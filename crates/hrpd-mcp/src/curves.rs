@@ -41,7 +41,6 @@ impl Curves {
         background: &[f64],
         free: usize,
     ) -> Self {
-        let sigma = setup.sigma();
         let followed = sigma_of(setup, calculated, free).ok().flatten();
         Self {
             pattern: pattern.to_owned(),
@@ -50,8 +49,8 @@ impl Curves {
             ratios: IntensityList::of(setup).is_some_and(|list| list.flipping.is_some()),
             reflections: reflections(setup),
             observed: setup.data.intensity.clone(),
-            weighted_by: followed.or_else(|| sigma.clone()),
-            sigma,
+            weighted_by: followed.or_else(|| setup.sigma()),
+            sigma: setup.errors(),
             calculated: calculated.to_vec(),
             background: background.to_vec(),
         }

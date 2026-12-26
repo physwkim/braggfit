@@ -6,8 +6,8 @@ use std::f64::consts::PI;
 use super::*;
 use crate::SizeShape;
 use crate::extinction::volume;
-use crate::faults::{Factor, Factors, Grid, Rods, Stacking, Which};
-use crate::stacked::{Column, Sites, StackCount, StackModel, Stacked};
+use crate::faults::{FACTOR_STEP, Factor, Factors, Grid, Powder, Rods, Stacking, Which};
+use crate::stacked::{Column, Sites, StackCount, StackModel, StackTexture, Stacked};
 
 /// Grid steps over the narrowest line (FWHM). [`crate::faults::Powder`] needs five.
 const FINENESS: f64 = 8.0;
@@ -45,7 +45,10 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
         TermSpec::Size { phase, .. } => Some((*phase, "a size by direction")),
         TermSpec::March { phase, .. }
         | TermSpec::TextureMixture { phase, .. }
-        | TermSpec::Harmonics { phase, .. } => Some((*phase, "a texture")),
+        | TermSpec::Harmonics { phase, .. } => Some((
+            *phase,
+            "a texture by direction; the normals of the layers have theirs as `texture` of the stack",
+        )),
         TermSpec::Oriented { phase, .. } => Some((*phase, "an orientation")),
         TermSpec::Extinction { phase, .. } | TermSpec::BeckerCoppens { phase, .. } => {
             Some((*phase, "extinction"))
@@ -123,10 +126,6 @@ impl StackedModel {
             (phase.magnetic.is_some(), "a magnetic structure"),
             (phase.modulated.is_some(), "a modulated structure"),
             (!phase.shells.is_empty(), "atoms spread over a shell"),
-            (
-                EnergyDispersive::of(setup).is_some(),
-                "an energy-dispersive pattern",
-            ),
             (setup.terms.iter().any(is_list), "a list of intensities"),
         ];
         let what = has.iter().find(|(has, _)| *has).map(|(_, what)| *what);
@@ -160,6 +159,7 @@ impl StackedModel {
             start: 0.1,
             step: 1.0e-3,
             count: 2,
+            factors: FACTOR_STEP,
         };
         let atoms = model.sites().concat().len();
         let nothing = Factor {
@@ -177,6 +177,33 @@ impl StackedModel {
             slow: None,
         }))
     }
+}
+
+/// Gives every point of a rod the density of the normals of the layers that it needs, and returns
+/// the slopes by the coefficient of March. A rod that has a width is taken at its middle.
+fn lean(
+    part: &mut Powder,
+    (aside, by_wanted): (f64, Vec<f64>),
+    grid: Grid,
+    texture: StackTexture,
+) -> Vec<f64> {
+    let mut by_march = vec![0.0; part.strength.len()];
+    for (at, by_march) in by_march.iter_mut().enumerate() {
+        let own = (grid.start + grid.step * at as f64).powi(2);
+        let square = 1.0 - aside / own;
+        let Some([value, by_square, by_r]) = texture.axis.march(square.max(0.0), texture.march)
+        else {
+            continue;
+        };
+        let strength = part.strength[at];
+        let by_aside = if square > 0.0 { -by_square / own } else { 0.0 };
+        for (slopes, moved) in part.slopes.iter_mut().zip(&by_wanted) {
+            slopes[at] = value * slopes[at] + strength * by_aside * moved;
+        }
+        *by_march = strength * by_r;
+        part.strength[at] = value * strength;
+    }
+    by_march
 }
 
 /// Label and element of the atoms of each content.
@@ -233,6 +260,7 @@ impl Model<'_> {
             start: LEAST_S,
             step: top.max(LEAST_S),
             count: 2,
+            factors: self.factor_step(p),
         };
         let rods = Rods::new(&stacking, grid, &factors, &[]).map_err(refuse)?;
         let parts: Vec<&[[f64; 3]]> = points.chunks(256).collect();
@@ -420,6 +448,16 @@ impl Model<'_> {
         Ok((stacking, stack.model.sites()))
     }
 
+    /// Over energies f′ and f″ jump at an edge, which must not be drawn out over more than a line.
+    fn factor_step(&self, p: usize) -> f64 {
+        let phase = &self.phases[p];
+        let step = phase.stack.as_ref().map_or(0.0, |stack| stack.step);
+        match phase.scattering {
+            Scattering::EnergyDispersive(..) if step > 0.0 => step.min(FACTOR_STEP),
+            _ => FACTOR_STEP,
+        }
+    }
+
     /// The layers as they are now, and the scattering factors of their atoms.
     fn scattering<'m>(
         &'m self,
@@ -500,14 +538,28 @@ impl Model<'_> {
             start: f64::from(*first) * stack.step,
             step: stack.step,
             count: (last - first) as usize + 2,
+            factors: self.factor_step(p),
         };
         let refuse = |why: String| unsupported(format!("{}: {why}", self.setup.phases[p].name));
         let rods = Rods::new(&stacking, grid, &factors, &which).map_err(refuse)?;
         let place: Vec<usize> = (phase.hkl.iter())
             .map(|[_, _, k]| (k - first) as usize)
             .collect();
-        let parts = execution().map_ordered(rods.len(), 2, |i| rods.rod(i));
-        for part in &parts {
+        let parts = execution().map_ordered(rods.len(), 2, |i| {
+            let mut part = rods.rod(i);
+            let by_march = own
+                .texture
+                .map(|own| lean(&mut part, rods.aside(i), grid, own));
+            (part, by_march)
+        });
+        let march = (own.march()).filter(|&i| columns.contains(&Column::Own(i)));
+        for (part, by_march) in &parts {
+            if let (Some(i), Some(slopes)) = (march, by_march) {
+                let values = &mut structure.by_fault[i * points..][..points];
+                for (sum, &at) in values.iter_mut().zip(&place) {
+                    *sum += slopes[at];
+                }
+            }
             for (sum, &at) in structure.intensity.iter_mut().zip(&place) {
                 *sum += part.strength[at];
             }
@@ -570,10 +622,11 @@ mod tests {
 
     use super::super::tests::check_params;
     use super::*;
+    use crate::faults::Spread;
     use crate::{
         Control, Experiment, ExtinctionModel, Line, March, PulseShape, Sampling, StackCount,
-        StackLayer, StackOrder, StackTransition, State, Status, TextureAxis, TimeOfFlight,
-        Weighting, calculate, initial_parameters, rietveld,
+        StackLayer, StackOrder, StackTexture, StackTransition, State, Status, TextureAxis,
+        TimeOfFlight, Weighting, calculate, initial_parameters, rietveld,
     };
 
     fn phase(cell: [f64; 6], group: &str, sites: &[(&str, &str, [f64; 3], f64)]) -> Phase {
@@ -604,7 +657,7 @@ mod tests {
             to: to.into(),
             probability,
             shift,
-            spread: [0.0; 2],
+            spread: Spread::default(),
         }
     }
 
@@ -694,9 +747,10 @@ mod tests {
             count: StackCount::Mean(12.0),
             average: None,
             width: None,
+            texture: None,
         };
         for transition in &mut faults.transitions {
-            transition.spread = [0.02, 0.01];
+            transition.spread = Spread::Plane([0.02, 0.01]);
         }
         faults
     }
@@ -715,9 +769,44 @@ mod tests {
                 count: StackCount::Infinite,
                 average: None,
                 width: None,
+                texture: None,
             });
             let off = apart(&curve(&ordinary, 1.0), &curve(&stacked, 1.0));
             assert!(off < 2.0e-3, "{off}");
+        }
+    }
+
+    #[test]
+    fn a_texture_of_the_layers_is_that_of_their_planes() {
+        let half = phase(
+            [2.5, 2.5, 4.1, 90.0, 90.0, 120.0],
+            "P 1",
+            &[("Co1", "Co", [0.0; 3], 0.006)],
+        );
+        for axis in [TextureAxis::ScatteringVector, TextureAxis::Spindle] {
+            for march in [0.6, 1.0, 1.5] {
+                let mut ordinary = setup(half.clone());
+                let plain = curve(&ordinary, 1.0);
+                let term = March::new(0, &ordinary.phases[0], [0, 0, 1], axis, march);
+                let mut stacked = ordinary.clone();
+                ordinary.terms.push(Arc::new(term.unwrap()));
+                stacked.phases[0].faults = Some(Stacked {
+                    layers: vec![layer("A", &["Co1"])],
+                    transitions: vec![next("A", "A", None, [0.0, 0.0, 1.0])],
+                    count: StackCount::Infinite,
+                    average: None,
+                    width: None,
+                    texture: Some(StackTexture { axis, march }),
+                });
+                let found = curve(&stacked, 1.0);
+                let off = apart(&curve(&ordinary, 1.0), &found);
+                assert!(off < 2.0e-3, "{axis:?} {march}: {off}");
+                let moved = apart(&plain, &found);
+                assert!(
+                    (march == 1.0) == (moved < 0.02),
+                    "{axis:?} {march}: {moved}"
+                );
+            }
         }
     }
 
@@ -741,6 +830,7 @@ mod tests {
             count: StackCount::Infinite,
             average: None,
             width: None,
+            texture: None,
         });
         let off = apart(&curve(&ordinary, 0.25), &curve(&stacked, 1.0));
         assert!(off < 2.0e-3, "{off}");
@@ -752,20 +842,33 @@ mod tests {
             StackCount::Mean(12.0),
             StackCount::Layers(["one", "one", "two", "two", "one"].map(String::from).into()),
         ] {
-            derivatives_match(count, None);
+            derivatives_match(count, None, None);
         }
     }
 
     #[test]
     fn derivatives_of_layers_of_finite_width_match_finite_differences() {
-        derivatives_match(StackCount::Mean(12.0), Some([70.0, 110.0]));
+        derivatives_match(StackCount::Mean(12.0), Some([70.0, 110.0]), None);
     }
 
-    fn derivatives_match(count: StackCount, width: Option<[f64; 2]>) {
+    #[test]
+    fn derivatives_of_layers_that_lie_flat_match_finite_differences() {
+        for axis in [TextureAxis::ScatteringVector, TextureAxis::Spindle] {
+            let texture = StackTexture { axis, march: 0.7 };
+            derivatives_match(StackCount::Mean(12.0), None, Some(texture));
+        }
+    }
+
+    fn derivatives_match(
+        count: StackCount,
+        width: Option<[f64; 2]>,
+        texture: Option<StackTexture>,
+    ) {
         let mut own = setup(oblique());
         own.phases[0].faults = Some(Stacked {
             count,
             width,
+            texture,
             ..oblique_faults()
         });
         shorten(&mut own, 400);
@@ -805,6 +908,7 @@ mod tests {
             count: StackCount::Layers("ABCB".chars().map(String::from).collect()),
             average: None,
             width: None,
+            texture: None,
         });
         shorten(&mut own, 250);
         own
@@ -862,6 +966,7 @@ mod tests {
             count: StackCount::Infinite,
             average: None,
             width: None,
+            texture: None,
         });
         let params = start(&own, 1.0);
         let points = [
@@ -927,6 +1032,7 @@ mod tests {
             count: StackCount::Infinite,
             average: None,
             width: None,
+            texture: None,
         });
         let params = start(&own, 1.0);
         let name = own.phases[0].name.clone();
@@ -982,6 +1088,7 @@ mod tests {
                 count: StackCount::Exactly(1),
                 average: None,
                 width: None,
+                texture: None,
             });
             let params = start(&single, 1.0);
             let found = crate::stack_intensities(&single, &params, of, None, &points).unwrap();
@@ -1017,6 +1124,7 @@ mod tests {
             count: StackCount::Infinite,
             average: None,
             width: None,
+            texture: None,
         };
         let near = |steps: &[usize], truth: [f64; 6]| {
             let found = own.repeated(cell, steps).unwrap().0;
@@ -1077,6 +1185,7 @@ mod tests {
             count: StackCount::Infinite,
             average: None,
             width: None,
+            texture: None,
         });
         let own = |setup: &Setup| calculate(setup, &start_of_bank(setup)).unwrap().calculated;
         let off = apart(&own(&ordinary), &own(&stacked));
@@ -1087,9 +1196,54 @@ mod tests {
     }
 
     #[test]
+    fn a_stack_is_calculated_over_energies() {
+        // Among them the K edge of iron, 7.112 keV.
+        let energy: Vec<f64> = (0..500).map(|i| 5.0 + 0.02 * f64::from(i)).collect();
+        let mut ordinary = setup(oblique());
+        ordinary.data = Arc::new(hrpd_io::Pattern {
+            intensity: vec![100.0; energy.len()],
+            two_theta: energy,
+            sigma: None,
+        });
+        ordinary.lines = vec![Line::sharp(1.0)];
+        (ordinary.axial, ordinary.radius_mm) = (None, None);
+        ordinary.phases[0].anomalous.table = true;
+        let detector = TermSpec::EnergyDispersive(EnergyDispersive::new(30.0));
+        ordinary.terms = vec![detector.build(&ordinary.phases).unwrap()];
+        let mut stacked = ordinary.clone();
+        stacked.phases[0].faults = Some(Stacked {
+            layers: vec![layer("all", &["Fe1", "O1", "S1"])],
+            transitions: vec![next("all", "all", None, [0.0, 0.0, 1.0])],
+            count: StackCount::Infinite,
+            average: None,
+            width: None,
+            texture: None,
+        });
+        let start = |setup: &Setup| {
+            let mut params = start(setup, 1.0);
+            params.get_mut("pattern/sigma0").unwrap().value = 1.0e-3;
+            params.get_mut("pattern/gamma0").unwrap().value = 0.01;
+            params
+        };
+        let own = |setup: &Setup| calculate(setup, &start(setup)).unwrap().calculated;
+        let off = apart(&own(&ordinary), &own(&stacked));
+        assert!(off < 2.0e-3, "{off}");
+        stacked.phases[0].faults = Some(oblique_faults());
+        let params = start(&stacked);
+        check_params(&stacked, params, &Intensities::Structure, true, 1.0e-3);
+    }
+
+    #[test]
     fn faults_are_refined() {
         let mut own = setup(oblique());
-        own.phases[0].faults = Some(oblique_faults());
+        let texture = StackTexture {
+            axis: TextureAxis::ScatteringVector,
+            march: 0.75,
+        };
+        let mut faults = oblique_faults();
+        faults.transitions[2].spread = Spread::Tensor([0.05, 0.02, 0.015, 0.004, -0.006, 0.02]);
+        faults.texture = Some(texture);
+        own.phases[0].faults = Some(faults);
         let truth = start(&own, 0.02);
         own.data = Arc::new(hrpd_io::Pattern {
             intensity: calculate(&own, &truth).unwrap().calculated,
@@ -1103,8 +1257,12 @@ mod tests {
             ("g/stacking_2_probability", 0.7),
             ("g/stacking_3_probability", 1.2),
             ("g/stacking_2_x", 0.95),
+            ("g/stacking_3_spread_11", 0.7),
+            ("g/stacking_3_spread_22", 1.6),
+            ("g/stacking_3_spread_12", 0.5),
             ("g/O1/x", 1.01),
             ("g/layers", 1.3),
+            ("g/layer_march", 1.25),
         ];
         for param in params.values_mut() {
             param.state = State::Fixed;
@@ -1123,6 +1281,22 @@ mod tests {
             let (own, truth) = (outcome.params[name].value, truth[name].value);
             assert!((own / truth - 1.0).abs() < 2.0e-3, "{name}: {own} {truth}");
         }
+    }
+
+    #[test]
+    fn a_spread_below_zero_is_told() {
+        let warned = |u12: f64| {
+            let mut own = setup(oblique());
+            let mut faults = oblique_faults();
+            faults.transitions[2].spread = Spread::Tensor([0.05, 0.02, 0.015, 0.004, -0.006, u12]);
+            own.phases[0].faults = Some(faults);
+            let params = start(&own, 0.02);
+            let model = Model::new(&own).unwrap();
+            model.atom_warnings(&params).unwrap().join("; ")
+        };
+        assert_eq!(warned(0.02), "");
+        let warning = warned(0.05);
+        assert!(warning.starts_with("g/stacking_3: the spread"), "{warning}");
     }
 
     #[test]
@@ -1154,6 +1328,9 @@ mod tests {
         assert!(lost.contains("S1"), "{lost}");
         let sum = faults(&|own| own.transitions[0].probability = Some(0.7));
         assert!(sum.starts_with("g: ") && sum.contains("rest"), "{sum}");
+        let lying = |axis, march| faults(&|own| own.texture = Some(StackTexture { axis, march }));
+        assert!(lying(TextureAxis::Beam, 0.8).contains("spindle"));
+        assert!(lying(TextureAxis::Spindle, 0.05).contains("march = 0.05"));
         let much = faults(&|own| own.transitions[1].probability = Some(1.4));
         assert!(much.starts_with("g: "), "{much}");
     }
@@ -1256,6 +1433,7 @@ mod tests {
             count: StackCount::Layers(order.chars().map(String::from).collect()),
             average: None,
             width: None,
+            texture: None,
         });
         let params = start(&stacked, 12.0);
         assert!(!params.contains_key("g/stacking_2_probability"));
@@ -1279,6 +1457,7 @@ mod tests {
             count: StackCount::Exactly(1),
             average: None,
             width: None,
+            texture: None,
         });
         let off = apart(&curve(&stacked, 12.0), &curve(&whole, 1.0));
         assert!(off < 2.0e-3, "{off}");

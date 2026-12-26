@@ -461,6 +461,7 @@ fn superspace() -> Case {
             crenel: None,
             moment: Some(ModulatedMoment {
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 mean: moment[0],
                 waves: vec![harmonic(moment)],
             }),
@@ -743,6 +744,7 @@ fn a_line_of_a_list_is_weakened_as_in_a_pattern() {
         kind: ListKind::Powder,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(observations.to_vec()),
     });

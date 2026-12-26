@@ -46,9 +46,58 @@ pub struct EnergyAbsorption {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpectrumCurve {
-    /// keV
+    /// keV, or µs in a pattern of times.
     pub range: [f64; 2],
     pub terms: usize,
+}
+
+impl SpectrumCurve {
+    /// What it needs and has not.
+    pub(crate) fn lacks(&self) -> Option<String> {
+        let [low, high] = self.range;
+        if !(low > 0.0 && low < high && high.is_finite()) {
+            return Some("a growing range for the curve of its spectrum".into());
+        }
+        (!(1..=MOST_TERMS).contains(&self.terms))
+            .then(|| format!("1 to {MOST_TERMS} terms in the curve of its spectrum"))
+    }
+
+    pub(crate) fn parameters(&self) -> impl Iterator<Item = Parameter> {
+        (1..=self.terms).map(|i| Parameter {
+            intensity_only: true,
+            ..Parameter::new(&format!("{SPECTRUM}{i}"), 0.0)
+        })
+    }
+
+    /// The factor at a place of the axis with its slopes by the coefficients, which begin at
+    /// `first` of `values`, and its slope by the place.
+    pub(crate) fn factor(&self, at: f64, first: usize, values: &[f64]) -> (Effect, f64) {
+        let [low, high] = self.range;
+        let inside = at.clamp(low, high);
+        let x = (2.0 * inside - low - high) / (high - low);
+        let mut effect = Effect::constant(0.0, values.len());
+        // T and T′ of the last two degrees.
+        let ([mut before, mut now], [mut slope_before, mut slope_now]) = ([1.0, x], [0.0, 1.0]);
+        let (mut log, mut slope) = (0.0, 0.0);
+        for (i, value) in values.iter().enumerate().skip(first).take(self.terms) {
+            log += value * now;
+            slope += value * slope_now;
+            effect.by_parameters[i] = now;
+            let next = 2.0 * x * now - before;
+            let slope_next = 2.0 * (now + x * slope_now) - slope_before;
+            (before, now) = (now, next);
+            (slope_before, slope_now) = (slope_now, slope_next);
+        }
+        effect.value = log.exp();
+        for by in &mut effect.by_parameters[first..first + self.terms] {
+            *by *= effect.value;
+        }
+        let by_place = match inside == at {
+            true => effect.value * slope * 2.0 / (high - low),
+            false => 0.0,
+        };
+        (effect, by_place)
+    }
 }
 
 /// [`TermSpec::EnergyDispersive`], which makes a pattern one of energies: `two_theta` of its data
@@ -192,16 +241,8 @@ impl EnergyDetector {
                 return refuse("an angle away from 90° when the specimen is a plate");
             }
         }
-        if let Some(SpectrumCurve { range, terms }) = spec.curve {
-            let [low, high] = range;
-            if !(low > 0.0 && low < high && high.is_finite()) {
-                return refuse("a range of growing energies for the curve of its spectrum");
-            }
-            if !(1..=MOST_TERMS).contains(&terms) {
-                return refuse(&format!(
-                    "1 to {MOST_TERMS} terms in the curve of its spectrum"
-                ));
-            }
+        if let Some(what) = spec.curve.and_then(|curve| curve.lacks()) {
+            return refuse(&what);
         }
         let spectrum = spec.spectrum.clone().map(IncidentSpectrum::Table);
         let absorption = spec.absorption.as_ref().map(|absorption| {
@@ -293,31 +334,9 @@ impl EnergyDetector {
     }
 
     fn curve(&self, energy: f64, values: &[f64]) -> Option<Effect> {
-        let SpectrumCurve { range, terms } = self.spec.curve?;
-        let [low, high] = range;
         let first = SIZE + usize::from(self.absorption.is_some());
-        let inside = energy.clamp(low, high);
-        let x = (2.0 * inside - low - high) / (high - low);
-        let mut effect = Effect::constant(0.0, values.len());
-        // T and T′ of the last two degrees.
-        let ([mut before, mut now], [mut slope_before, mut slope_now]) = ([1.0, x], [0.0, 1.0]);
-        let (mut log, mut slope) = (0.0, 0.0);
-        for (i, value) in values.iter().enumerate().skip(first).take(terms) {
-            log += value * now;
-            slope += value * slope_now;
-            effect.by_parameters[i] = now;
-            let next = 2.0 * x * now - before;
-            let slope_next = 2.0 * (now + x * slope_now) - slope_before;
-            (before, now) = (now, next);
-            (slope_before, slope_now) = (slope_now, slope_next);
-        }
-        effect.value = log.exp();
-        for by in &mut effect.by_parameters[first..first + terms] {
-            *by *= effect.value;
-        }
-        if inside == energy {
-            effect.by_wavelength = -effect.value * slope * 2.0 / (high - low) * energy;
-        }
+        let (mut effect, by_energy) = self.spec.curve?.factor(energy, first, values);
+        effect.by_wavelength = -by_energy * energy;
         Some(effect)
     }
 
@@ -365,11 +384,7 @@ impl EnergyDetector {
                 ..Parameter::new(name, absorption.size_mm)
             });
         }
-        let terms = self.spec.curve.map_or(0, |curve| curve.terms);
-        all.extend((1..=terms).map(|i| Parameter {
-            intensity_only: true,
-            ..Parameter::new(&format!("{SPECTRUM}{i}"), 0.0)
-        }));
+        all.extend(self.spec.curve.iter().flat_map(SpectrumCurve::parameters));
         all
     }
 }

@@ -10,7 +10,8 @@ use hrpd_io::Pattern;
 #[path = "../src/faults.rs"]
 mod faults;
 use faults::{
-    Atom, Count, Factor, Factors, Grid, Powder, Rods, Stacking, Thermal, Transition, Which,
+    Atom, Count, FACTOR_STEP, Factor, Factors, Grid, Powder, Rods, Spread, Stacking, Thermal,
+    Transition, Which,
 };
 
 const WAVELENGTH: f64 = 1.54;
@@ -31,7 +32,7 @@ fn next(from: usize, to: usize, probability: Option<f64>, x: f64) -> Transition 
         to,
         probability,
         shift: [x, -x, 1.0],
-        spread: [0.0; 2],
+        spread: Spread::default(),
     }
 }
 
@@ -51,6 +52,7 @@ fn grid(top: f64) -> Grid {
     let step = 2.0e-4;
     let start = 0.06;
     Grid {
+        factors: FACTOR_STEP,
         start,
         step,
         count: ((top - start) / step) as usize,
@@ -258,7 +260,7 @@ fn shifts_at_random_are_the_turbostratic_layers() {
     // The layer in the long cell is the only one, and the sum over l has `long` points.
     let engine = ordinary(tall, "P 1", &sites, f64::from(long).sqrt(), Some(long));
     let mut any = next(0, 0, None, 0.0);
-    any.spread = [1.0e4, 0.0];
+    any.spread = Spread::Plane([1.0e4, 0.0]);
     let own = Stacking {
         cell,
         contents: vec![HEIGHTS.map(|(_, xyz, u)| atom(xyz, u)).to_vec()],
@@ -297,12 +299,14 @@ fn mixed(count: Count) -> Stacking {
         to,
         probability,
         shift,
-        spread,
+        spread: Spread::Plane(spread),
     };
     let mut first = atom([0.1, 0.2, 0.05], 0.01);
     first.occupancy = 0.8;
     let mut second = atom([0.6, 0.35, 0.4], 0.0);
     second.thermal = Thermal::Anisotropic([0.01, 0.02, 0.015, 0.002, -0.001, 0.004]);
+    let mut turned = link(1, 1, Some(0.15), [0.0, 0.0, 1.2], [0.0, 0.0]);
+    turned.spread = Spread::Tensor([0.03, 0.012, 0.02, 0.004, -0.007, 0.01]);
     Stacking {
         cell: [4.1, 5.2, 6.3, 82.0, 97.0, 105.0],
         contents: vec![
@@ -315,7 +319,7 @@ fn mixed(count: Count) -> Stacking {
             link(0, 1, Some(0.5), [0.25, 0.0, 1.1], [0.02, 0.01]),
             link(0, 2, None, [0.0, 0.4, 1.0], [0.0, 0.0]),
             link(1, 0, None, [0.4, 0.2, 1.0], [0.0, 0.03]),
-            link(1, 1, Some(0.15), [0.0, 0.0, 1.2], [0.0, 0.0]),
+            turned,
             link(1, 1, Some(0.25), [0.5, 0.0, 1.05], [0.01, 0.0]),
             link(2, 1, None, [0.1, 0.1, 1.0], [0.0, 0.0]),
         ],
@@ -327,6 +331,7 @@ fn mixed(count: Count) -> Stacking {
 fn general(stacking: &Stacking, wanted: &[Which]) -> Rods {
     let factors = |s: &[f64]| Ok(s.iter().map(|&s| waves(s).to_vec()).collect());
     let grid = Grid {
+        factors: FACTOR_STEP,
         start: 0.08,
         step: 5.0e-4,
         count: 1300,
@@ -381,6 +386,14 @@ fn by_sequences(stacking: &Stacking, count: usize, hkl: [f64; 3]) -> f64 {
     let reciprocal = axes(stacking.cell);
     let s: [f64; 3] = std::array::from_fn(|x| (0..3).map(|i| hkl[i] * reciprocal[i][x]).sum());
     let square: f64 = s.iter().map(|v| v * v).sum();
+    let long = reciprocal.map(|v| v.iter().map(|x| x * x).sum::<f64>().sqrt());
+    let through = |u: [f64; 6]| {
+        let [h, k, l] = [0, 1, 2].map(|i| hkl[i] * long[i]);
+        h * h * u[0]
+            + k * k * u[1]
+            + l * l * u[2]
+            + 2.0 * (k * l * u[3] + h * l * u[4] + h * k * u[5])
+    };
     let phase = |r: [f64; 3]| TAU * hkl.iter().zip(r).map(|(h, x)| h * x).sum::<f64>();
     let factors = waves(0.5 * square.sqrt());
     let amplitudes: Vec<[f64; 2]> = (stacking.layers.iter())
@@ -392,14 +405,7 @@ fn by_sequences(stacking: &Stacking, count: usize, hkl: [f64; 3]) -> f64 {
             {
                 let exponent = match own.thermal {
                     Thermal::Isotropic(u) => u * square,
-                    Thermal::Anisotropic(u) => {
-                        let long = reciprocal.map(|v| v.iter().map(|x| x * x).sum::<f64>().sqrt());
-                        let [h, k, l] = [0, 1, 2].map(|i| hkl[i] * long[i]);
-                        h * h * u[0]
-                            + k * k * u[1]
-                            + l * l * u[2]
-                            + 2.0 * (k * l * u[3] + h * l * u[4] + h * k * u[5])
-                    }
+                    Thermal::Anisotropic(u) => through(u),
                 };
                 let size = own.occupancy * (-2.0 * PI * PI * exponent).exp();
                 let (sin, cos) = phase(own.xyz).sin_cos();
@@ -431,8 +437,11 @@ fn by_sequences(stacking: &Stacking, count: usize, hkl: [f64; 3]) -> f64 {
                     None if own.from == last => chance(stacking, own),
                     _ => continue,
                 };
-                let [within, along] = own.spread;
-                let more = 2.0 * PI * PI * (within * (square - normal) + along * normal);
+                let more = match own.spread {
+                    Spread::Plane([within, along]) => within * (square - normal) + along * normal,
+                    Spread::Tensor(u) => through(u),
+                };
+                let more = 2.0 * PI * PI * more;
                 let mut longer = stack.clone();
                 longer.push((own.to, at + phase(own.shift), blur + more));
                 open.push((weight * chance, longer));
@@ -526,7 +535,7 @@ fn moved(stacking: &Stacking, which: Which, by: f64) -> Stacking {
         },
         Which::Probability(t) => *own.transitions[t].probability.as_mut().unwrap() += by,
         Which::Shift(t, axis) => own.transitions[t].shift[axis] += by,
-        Which::Spread(t, i) => own.transitions[t].spread[i] += by,
+        Which::Spread(t, i) => own.transitions[t].spread.values_mut()[i] += by,
         Which::Count => match &mut own.count {
             Count::Mean(mean) => *mean += by,
             _ => unreachable!(),
@@ -548,6 +557,7 @@ fn all() -> Vec<Which> {
         all.extend((0..3).map(|axis| Which::Shift(t, axis)));
     }
     all.extend([(1, 0), (1, 1), (3, 1), (5, 0)].map(|(t, i)| Which::Spread(t, i)));
+    all.extend((0..6).map(|i| Which::Spread(4, i)));
     all
 }
 
@@ -603,6 +613,22 @@ fn slopes_of_the_powder_are_those_of_differences() {
     compare_slopes(&stacking, &wanted);
 }
 
+#[test]
+fn a_rod_moves_aside_with_the_cell() {
+    let wanted: Vec<Which> = (0..6).map(Which::Cell).collect();
+    let stacking = mixed(Count::Infinite);
+    let rods = general(&stacking, &wanted);
+    let step = 1.0e-5;
+    for (at, &which) in wanted.iter().enumerate() {
+        let [up, down] = [step, -step].map(|by| general(&moved(&stacking, which, by), &[]));
+        for rod in 0..12 {
+            let slope = (up.aside(rod).0 - down.aside(rod).0) / (2.0 * step);
+            let (aside, slopes) = rods.aside(rod);
+            assert!((slope - slopes[at]).abs() < 1.0e-6 * (aside + 1.0e-3));
+        }
+    }
+}
+
 fn compare_slopes(stacking: &Stacking, wanted: &[Which]) {
     let wide = |strength: &[f64]| -> Vec<f64> {
         let centers = (40..660).step_by(10);
@@ -650,12 +676,13 @@ fn a_layer_of_finite_width_scatters_as_its_pairs() {
             to: 0,
             probability: None,
             shift: [0.0, 0.0, 1.0],
-            spread: [0.0; 2],
+            spread: Spread::default(),
         }],
         count: Count::Exactly(1),
         width: Some([width; 2]),
     };
     let grid = Grid {
+        factors: FACTOR_STEP,
         start: 0.05,
         step: 5.0e-4,
         count: 1400,
@@ -764,6 +791,7 @@ fn sharp_peaks_do_not_feel_the_grid() {
         for faults in [0.0, 0.05] {
             let of = |fraction: f64, stacking: &Stacking, wanted: &[Which]| {
                 let grid = Grid {
+                    factors: FACTOR_STEP,
                     start: center - (100.0 + fraction) * step,
                     step,
                     count: 201,
@@ -829,6 +857,58 @@ fn sharp_peaks_do_not_feel_the_grid() {
 }
 
 #[test]
+fn six_numbers_that_spread_evenly_are_the_two() {
+    let two = mixed(Count::Mean(5.5));
+    let reciprocal = axes(two.cell);
+    let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let mut six = two.clone();
+    for own in &mut six.transitions {
+        if let Spread::Plane([within, normal]) = own.spread {
+            let tensor = [[0, 0], [1, 1], [2, 2], [1, 2], [0, 2], [0, 1]].map(|[i, j]| {
+                // c* is along z.
+                let (a, b) = (reciprocal[i], reciprocal[j]);
+                let across = a[2] * b[2];
+                (within * (dot(a, b) - across) + normal * across) / (dot(a, a) * dot(b, b)).sqrt()
+            });
+            own.spread = Spread::Tensor(tensor);
+        }
+    }
+    let cells: Vec<Which> = (0..6).map(Which::Cell).collect();
+    let [one, other] = [&two, &six].map(|own| general(own, &[]));
+    let away = |own: &Stacking| add(&general(own, &cells)).strength;
+    for hkl in POINTS {
+        let [one, other] = [&one, &other].map(|own| own.at(hkl)[0]);
+        assert!((one - other).abs() < 1.0e-9 * one, "{hkl:?}: {one} {other}");
+    }
+    let (one, other) = (away(&two), away(&six));
+    let largest = one.iter().copied().fold(0.0, f64::max);
+    for (one, other) in one.iter().zip(&other) {
+        assert!((one - other).abs() < 1.0e-9 * largest, "{one} {other}");
+    }
+}
+
+#[test]
+fn a_tensor_below_zero_along_a_direction_counts_as_zero_there() {
+    let with = |u: [f64; 6]| {
+        let mut own = mixed(Count::Infinite);
+        for transition in &mut own.transitions {
+            transition.spread = Spread::Tensor(u);
+        }
+        own
+    };
+    let wanted = [Which::Spread(1, 0), Which::Spread(1, 5)];
+    let below = general(&with([0.01, 0.01, 0.01, 0.0, 0.0, 0.03]), &wanted);
+    let none = general(&with([0.0; 6]), &[]);
+    let (along, against) = ([1.0, 1.0, 0.37], [1.0, -2.0, 0.37]);
+    let held = below.at(against);
+    assert!((held[0] - none.at(against)[0]).abs() < 1.0e-12 * held[0]);
+    assert_eq!(held[1..], [0.0, 0.0]);
+    let damped = below.at(along);
+    assert!((damped[0] - none.at(along)[0]).abs() > 1.0e-3 * damped[0]);
+    assert!(damped[1..].iter().all(|&slope| slope != 0.0), "{damped:?}");
+}
+
+#[test]
 fn what_is_no_stack_is_refused() {
     let new = |stacking: &Stacking, wanted: &[Which]| {
         Rods::new(stacking, grid(0.5), &neutrons(&[1.0]), wanted).map(|rods| rods.is_empty())
@@ -849,7 +929,7 @@ fn what_is_no_stack_is_refused() {
         |own: &mut Stacking| own.transitions[0].probability = Some(0.9),
         |own: &mut Stacking| own.transitions[1].probability = None,
         |own: &mut Stacking| own.transitions[1].probability = Some(1.2),
-        |own: &mut Stacking| own.transitions[1].spread[0] = -0.1,
+        |own: &mut Stacking| own.transitions[1].spread = Spread::Plane([-0.1, 0.0]),
         |own: &mut Stacking| {
             own.layers = vec![0, 0];
             own.transitions = vec![next(0, 0, None, THIRD), next(1, 1, None, -THIRD)];

@@ -119,6 +119,20 @@ fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
     };
     let turned = ratios(&["--orientation", MATRIX]);
     assert!(turned.iter().any(|row| (row[4] - 1.0).abs() > 0.2));
+    assert_eq!(turned.len(), rows(&text).len());
+    let of_wave = |field: &str| {
+        let made = rows(&place.made("wave.hkl", &["--field", field]).unwrap());
+        let own = made.into_iter().filter(|row| row[3] != 0.0);
+        own.map(|row| (row[4] - 1.0).abs()).fold(0.0, f64::max)
+    };
+    assert!(of_wave("0,0,1") < 1.0e-6);
+    let helix = "{ real = [3, 0, 0], imaginary = [0, 3, 0] }";
+    write(
+        "model.toml",
+        input("", 2.0, 0.5).replace("{ real = [3, 0, 0] }", helix),
+    );
+    assert!(of_wave("0,0,1") > 0.5);
+    write("model.toml", input("", 2.0, 0.5));
     assert_eq!(
         turned,
         ratios(&["--field", "0.0649839,0.1752437,-0.0000000"])

@@ -72,12 +72,12 @@ const GROUPS: [Group; 8] = [
             (
                 "roughness",
                 "Rough surface, Suortti",
-                "Loss of intensity at low angles",
+                "Loss of intensity at low angles, also of a plate under a fixed beam",
             ),
             (
                 "pitschke",
                 "Rough surface, Pitschke",
-                "Loss of intensity at low angles",
+                "Loss of intensity at low angles, for equal angles in and out",
             ),
         ],
     ),
@@ -261,7 +261,7 @@ const GROUPS: [Group; 8] = [
             (
                 "magnetic_domains",
                 "Magnetic domains",
-                "Domains with their shares, for a list of intensities",
+                "Domains with their shares, for a list of intensities or of flipping ratios",
             ),
             (
                 "mode_amplitudes",

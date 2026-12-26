@@ -12,14 +12,14 @@ use hrpd_engine::{
     Body, CellAxis, Cloud, Crenel, DirectedPart, DisplacementWave, EnergyAbsorption,
     EnergyDispersive, ExtinctionModel, ExtinctionPart, ExtraSize, Flipping, Formula, FourierMoment,
     Harmonic, HklFactor, HklRule, HklShift, HolderWall, Hump, Image, IncidentSpectrum,
-    IntensityFormat, IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing,
-    LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated,
-    ModulatedAtom, ModulatedMoment, MomentForm, Moments, MosaicSpread, Multipole,
+    IntensityFormat, IntensityList, Internal, Interpolation, Least, Line, Link, ListFile, Listed,
+    Listing, LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member,
+    Modulated, ModulatedAtom, ModulatedMoment, MomentForm, Moments, MosaicSpread, Multipole,
     OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
     PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, Sides,
     SizeShape, SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount,
-    StackLayer, StackTransition, Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Weighting,
+    StackLayer, StackSpread, StackTexture, StackTransition, Stacked, State, StrainComponent,
+    StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -482,6 +482,10 @@ fn everything() -> Project {
     let revision = project.snapshot().revision;
     let bank = TimeOfFlight {
         relative_bins: Some(0.001 / 3.0),
+        curve: Some(SpectrumCurve {
+            range: [0.1 + 0.2, 1.0e6 / 3.0],
+            terms: 2,
+        }),
         ..TimeOfFlight::new(90.0, 5000.0, PulseShape::Crossover)
     };
     project
@@ -569,6 +573,8 @@ fn everything() -> Project {
                     polarization: 0.95,
                     flipper: 0.98,
                     listed_nuclei: false,
+                    twin_fields: Vec::new(),
+                    angle: None,
                 }),
                 ..ListFile::new(IntensityFormat::Columns)
             },
@@ -600,7 +606,8 @@ fn everything() -> Project {
                 half_wavelength: true,
                 domain_scales: true,
                 flipping: None,
-                min_over_sigma: Some(-1.0e3),
+                min_over_sigma: Some(Least::All(-1.0e3)),
+                weights: [("g".into(), 4.0)].into(),
                 partial: None,
                 transmission: false,
             },
@@ -660,6 +667,13 @@ fn modulated() -> Modulated {
                     ion: Some("Mn3+".into()),
                     curve: MagneticCurve::Table(vec![[0.0, 1.0], [0.1 + 0.2, 0.6], [2.0, 0.01]]),
                 },
+                multipoles: vec![Multipole::Slater {
+                    slater: SlaterMultipole {
+                        order: 3,
+                        power: 4,
+                        zeta: 0.1 + 0.2,
+                    },
+                }],
                 mean: [0.5, 0.0, 0.1 + 0.2],
                 waves: vec![harmonic([1.0, 0.0, 0.0], [0.0, 2.0, 0.0])],
             }),
@@ -1545,23 +1559,26 @@ fn a_stack_with_faults_survives_with_its_values() {
         to: "A".into(),
         probability,
         shift,
-        spread: [0.0, 0.1 + 0.2],
+        spread: StackSpread::Plane([0.0, 0.1 + 0.2]),
     };
+    let mut turned = follows(Some(0.1), [0.0, 0.5, 1.0]);
+    turned.spread = StackSpread::Tensor([0.02, 0.01, 0.3, 0.0, -0.004, 0.1 + 0.2 - 0.3]);
     let given = Stacked {
         layers: vec![StackLayer {
             name: "A".into(),
             atoms: atoms.collect(),
         }],
-        transitions: vec![
-            follows(None, [0.0, 0.0, 1.0]),
-            follows(Some(0.1), [0.0, 0.5, 1.0]),
-        ],
+        transitions: vec![follows(None, [0.0, 0.0, 1.0]), turned],
         count: StackCount::Mean(30.0),
         average: Some(Average::Cycle {
             cycle: vec![1, 2],
             group: "P 1".into(),
         }),
         width: Some([150.0, 90.0]),
+        texture: Some(StackTexture {
+            axis: TextureAxis::Spindle,
+            march: 0.7,
+        }),
     };
     let project = Project::new(setup).unwrap();
     let alone = Command::SetSymmetry {
@@ -1591,6 +1608,7 @@ fn a_stack_with_faults_survives_with_its_values() {
     assert_eq!(shown.transitions[1].probability, Some(0.3));
     let unit = |name| hrpd_project::units::unit(&now.experiment, name);
     assert_eq!(unit("g/stacking_1_spread_normal"), unit("g/b_overall"));
+    assert_eq!(unit("g/stacking_2_spread_13"), unit("g/b_overall"));
     assert_eq!(unit("g/stacking_2_y"), Some(""));
     // The numbers that come with the command count, not those from before it.
     opened.execute(set(Some(given))).unwrap();

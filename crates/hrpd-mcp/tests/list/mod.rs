@@ -68,6 +68,7 @@ pub fn of_kinds(mut setup: Setup) -> Project {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(observations),
     });

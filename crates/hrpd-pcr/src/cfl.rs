@@ -27,7 +27,7 @@ pub use pawley::{Rewritten, asks_for_pawley, rewrite_pawley};
 pub use search::{asks_for_search, convert_search};
 
 /// Instructions of the crystal that are known and not taken over, by what is said of them.
-const LEFT: [(&str, &[&str]); 7] = [
+const LEFT: [(&str, &[&str]); 6] = [
     (
         "they ask for tables, maps or drawings",
         &[
@@ -50,7 +50,6 @@ const LEFT: [(&str, &[&str]); 7] = [
         &["DISTANCE", "DMAX"],
     ),
     ("a drawing comes from `hrpd draw`", &["FST_CMD"]),
-    ("a torsion cannot be restrained here", &["TFIX"]),
     (
         "they act where the file is converted into a project",
         &[
@@ -602,20 +601,25 @@ impl Crystal {
         text
     }
 
-    /// Of `DFIX` and `AFIX`.
+    /// Of `DFIX`, `AFIX` and, at 0° and 180°, `TFIX`.
     pub fn restraints<'a>(
         &mut self,
         lines: impl Iterator<Item = &'a Statement<'a>>,
     ) -> Result<Vec<Restraint>, Issue> {
         let mut wanted = Vec::new();
-        let mut exact = Vec::new();
+        let (mut exact, mut turned) = (Vec::new(), Vec::new());
         for line in lines {
             let count = match line.keyword.as_str() {
                 "DFIX" => 2,
                 "AFIX" => 3,
+                "TFIX" => 4,
                 _ => continue,
             };
             let target = line.number(0, "the target")?;
+            if count == 4 && target.rem_euclid(180.0) != 0.0 {
+                turned.push(line.line);
+                continue;
+            }
             let mut sigma = line.number(1, "sigma")?;
             if sigma == 0.0 {
                 sigma = SIGMA;
@@ -635,6 +639,13 @@ impl Crystal {
         if let Some(line) = exact.first() {
             let item = at_lines("a sigma of 0", &exact);
             let reason = format!("taken as {SIGMA}, as the programs do");
+            self.notes.push(Issue::new(*line, item, reason));
+        }
+        if let Some(line) = turned.first() {
+            let reason = "not taken over: the guide does not say which way round is positive. A \
+                          restraint of a `torsion` holds it, positive for a last bond turned \
+                          clockwise";
+            let item = at_lines("TFIX", &turned);
             self.notes.push(Issue::new(*line, item, reason));
         }
         let operations = self.operations(&wanted);
@@ -800,15 +811,27 @@ impl Wanted {
         let place = |end: &End| end.place(crystal, &known[&end.number]);
         let places: Vec<Vector> = self.ends.iter().map(place).collect();
         let length = |a: usize, b: usize| crystal.length(between(places[a], places[b]));
+        let mut target = self.target.to_radians();
         let found = match places.len() {
             2 => return (length(0, 1) - self.target).abs(),
-            _ => {
+            3 => {
                 let (a, b, c) = (length(0, 1), length(1, 2), length(0, 2));
                 (a * a + b * b - c * c) / (2.0 * a * b)
             }
+            _ => {
+                // The cosine alone: a torsion is taken at 0° and 180° only.
+                target = target.cos().acos();
+                let square = |a: usize, b: usize| length(a, b).powi(2);
+                let (first, axis, last) = (square(0, 1), square(1, 2), square(2, 3));
+                let of_first = 0.5 * (square(0, 2) - first - axis);
+                let of_last = 0.5 * (square(1, 3) - axis - last);
+                let ends = 0.5 * (square(0, 3) + axis - square(0, 2) - square(1, 3));
+                let size = (first * axis - of_first.powi(2)) * (axis * last - of_last.powi(2));
+                (of_first * of_last - ends * axis) / size.sqrt()
+            }
         };
         let angle = found.clamp(-1.0, 1.0).acos();
-        ARM * (angle - self.target.to_radians()).abs()
+        ARM * (angle - target).abs()
     }
 
     fn restraint(
@@ -830,11 +853,15 @@ impl Wanted {
                 phase,
                 atoms: [image(a), image(b)],
             },
-            [a, b, c, ..] => Quantity::Angle {
+            [a, b, c] => Quantity::Angle {
                 phase,
                 atoms: [image(a), image(b), image(c)],
             },
-            _ => unreachable!("a restraint has two atoms or three"),
+            [a, b, c, d] => Quantity::Torsion {
+                phase,
+                atoms: [image(a), image(b), image(c), image(d)],
+            },
+            _ => unreachable!("a restraint has two to four atoms"),
         };
         Restraint {
             quantity,
@@ -979,7 +1006,7 @@ pub fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
     lines.retain(|line| !crystal.bare.contains(&line.line));
     let asked = valence::commands(&crystal, &lines)?;
     notes.extend(asked.iter().map(ToString::to_string));
-    let taken = [&["AFIX", "DFIX"][..], &valence::KEYWORDS].concat();
+    let taken = [&["AFIX", "DFIX", "TFIX"][..], &valence::KEYWORDS].concat();
     let others = left(&file, own, &lines, &taken).into_iter();
     notes.extend(others.map(|(_, named, reason)| match reason {
         Some(reason) => format!("not taken over, {reason}: {named}"),

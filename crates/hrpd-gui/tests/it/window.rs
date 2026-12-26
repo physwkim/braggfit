@@ -2095,6 +2095,17 @@ fn type_waves(size: [f32; 2]) {
     let ion = "ion g/Pb1: ion";
     screen.reach(ion);
     takes(&mut screen, |s| s.enter(ion, "MX2, 0.5"));
+    let multipoles = "multipoles g/Pb1: multipoles";
+    screen.reach(multipoles);
+    takes(&mut screen, |s| s.enter(multipoles, "2"));
+    let coefficient = "g/Pb1/multipole_2_0";
+    let has = |s: &Screen| (s.session().view().snapshot.params).contains_key(coefficient);
+    assert!(has(&screen));
+    let density = "density g/Pb1: density";
+    screen.reach(density);
+    screen.picture("waves-density");
+    takes(&mut screen, |s| s.enter(multipoles, ""));
+    assert!(!has(&screen));
     let now = waves(&screen);
     assert_eq!(now.wave, [0.0, 0.0, 0.32]);
     let atom = &now.atoms[0];

@@ -209,8 +209,8 @@ fn what_has_no_meaning_is_refused() {
     let curve = |range: [f64; 2], terms: usize| {
         move |spec: &mut EnergyDispersive| spec.curve = Some(SpectrumCurve { range, terms })
     };
-    refused(&curve([100.0, 10.0], 3), "a range of growing energies");
-    refused(&curve([0.0, 100.0], 3), "a range of growing energies");
+    refused(&curve([100.0, 10.0], 3), "a growing range");
+    refused(&curve([0.0, 100.0], 3), "a growing range");
     refused(&curve([5.0, 150.0], 0), "1 to 8 terms");
     refused(&curve([5.0, 150.0], 9), "1 to 8 terms");
     refused(

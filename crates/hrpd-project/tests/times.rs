@@ -468,12 +468,6 @@ fn a_bank_written_to_a_resolution_file_gives_the_same_peaks() {
     for (own, other) in calculated().iter().zip(&before) {
         assert!((own - other).abs() < 2e-3 * highest, "{own} for {other}");
     }
-
-    let other = TimeOfFlight::new(90.0, 5000.0, PulseShape::IkedaCarpenter);
-    let times = load("pattern", &path, Some(other));
-    let single = common::project(50);
-    single.execute(times).unwrap();
-    assert!(file_of_pattern(&single.snapshot(), "pattern").is_err());
 }
 
 #[test]

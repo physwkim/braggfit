@@ -1,10 +1,10 @@
 //! A pattern that is a list of integrated intensities.
 
-use hrpd_engine::{Setup, State, TermSpec, Weighting};
+use hrpd_engine::{IntensityList, Setup, State, TermSpec, Weighting};
 
 use crate::common::{folder, project, save};
 use crate::list;
-use crate::reach::{changes, chooses, enters, load_list};
+use crate::reach::{changes, chooses, enters, load_list, loads};
 use crate::screen::{SIZES, Screen};
 use crate::search::search;
 
@@ -188,4 +188,33 @@ fn the_kinds_of_reflections_of_a_list_have_r_values() {
     }
     screen.settle();
     screen.picture("list-kinds");
+}
+
+#[test]
+fn the_form_of_a_list_takes_a_weight_and_a_limit_by_phase() {
+    let folder = folder("weights-of-a-list");
+    let (path, file) = (folder.join("start.json"), folder.join("list.txt"));
+    save(&project(60), &path);
+    std::fs::write(&file, "1 1 1 25 1\n1 2 1 4 2\n2 1 1 36 1\n").unwrap();
+    let mut screen = Screen::opened("weights-of-a-list", &path, SIZES[0]);
+    screen.click("1 Data");
+    screen.reach("Load a list of intensities…");
+    screen.click("Load a list of intensities…");
+    screen.settle();
+    screen.reach("format of the list");
+    screen.click("format of the list");
+    screen.click("columns h k l F² σ");
+    screen.settle();
+    for (field, text) in [
+        ("weakest I/σ of the list", "g 3"),
+        ("weights of phases of the list", "g 4"),
+    ] {
+        screen.reach(field);
+        screen.typed(field, text);
+    }
+    screen.picture("weights-of-a-list");
+    loads(&mut screen, "Choose the list…", &file);
+    let own = setup(&screen);
+    assert_eq!(own.data.intensity, [25.0, 36.0]);
+    assert_eq!(IntensityList::of(&own).unwrap().weights, [4.0]);
 }

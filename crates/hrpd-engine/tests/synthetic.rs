@@ -6,16 +6,17 @@ use hrpd_engine::{
     Amount, Anomalous, Asymmetry, AxisWidths, BasisVector, BeamAbsorption, Body, Capillary,
     Control, CorrelatedStrain, Crenel, DirectedPart, DirectedStrain, DisplacementWave,
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    Folded, FormFactor, Formula, FourierMoment, HalfWidths, Harmonic, HarmonicStrain, Image,
-    InstrumentWidths, Internal, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength,
-    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
-    MagneticLines, MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments,
-    Multipole, Numerical, Offset, OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params,
-    PeakShape, Period, Phase, PhaseLineWidths, Pitschke, Plate, PlateLine, PoleDensity, PoleShare,
-    Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling,
-    SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status,
-    StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Transmission, Triple, VoigtWidths, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    FixedIncidence, Folded, FormFactor, Formula, FourierMoment, HalfWidths, Harmonic,
+    HarmonicStrain, Image, InstrumentWidths, Internal, Line, LineAbsorption, LineRatio,
+    LineThickness, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
+    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, PhaseLineWidths, Pitschke,
+    Plate, PlateLine, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation,
+    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve,
+    Split, State, Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Transmission, Triple, VoigtWidths, Wavelength, Weighting,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -465,6 +466,36 @@ const HOLLOW: Case = Case {
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
+    ..RIETVELD
+};
+
+/// A spectrum of the beam that nothing but the known displacement tells from one of the atoms.
+const TIMES_CURVE: Case = Case {
+    prepare: |setup| {
+        bank(setup, PulseShape::BackToBack, Some(6.0e-4));
+        let mut bank = TimeOfFlight::of(setup).unwrap();
+        bank.curve = Some(SpectrumCurve {
+            range: [5000.0, 20000.0],
+            terms: 3,
+        });
+        setup.terms = vec![TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 30.0),
+        ("pattern/alpha1", 0.2),
+        ("pattern/beta0", 0.05),
+        ("pattern/spectrum/1", -0.6),
+        ("pattern/spectrum/2", -0.3),
+        ("pattern/spectrum/3", 0.15),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    free: |name| name != "g/Pb1/uiso",
     ..RIETVELD
 };
 
@@ -1097,6 +1128,15 @@ const ROUGH: Case = Case {
         ("pattern/background/1", -15.0),
     ],
     ..RIETVELD
+};
+
+/// As above under a beam at 5° to the plate, where the loss changes the more with the angle out.
+const ROUGH_AT_FIXED_INCIDENCE: Case = Case {
+    prepare: |setup| {
+        let fixed = FixedIncidence::new(5.0).unwrap();
+        setup.terms = vec![Arc::new(Roughness { p: 0.4, q: 0.1 }), Arc::new(fixed)];
+    },
+    ..ROUGH
 };
 
 /// τ is held, as q above.
@@ -1934,6 +1974,7 @@ fn a_bank_recovers_the_truth() {
 fn energies_recover_the_truth() {
     recovers_the_truth(&ENERGIES);
     recovers_the_truth(&SPECTRUM_CURVE);
+    recovers_the_truth(&TIMES_CURVE);
 }
 
 #[test]
@@ -2398,6 +2439,39 @@ fn restraints_narrow_what_they_hold() {
     }
 }
 
+/// Whole turns make no difference, on whichever side of 180° the target is.
+#[test]
+fn a_torsion_is_held_by_the_shorter_way_round() {
+    let (experiment, params) = at_the_truth(&RESTRAINED);
+    let truth = structural_truth(&experiment, &params);
+    let (mut held, start) = with_start(&RESTRAINED, &truth, None);
+    let labels = ["Pb1", "S1", "O1", "Pb1"];
+    let mut atoms = labels.map(Image::new);
+    atoms[3] = Image::parse("Pb1 x+1/2,1/2-y,-z").unwrap();
+    let phase = "g".to_owned();
+    let quantity = Quantity::Torsion { phase, atoms };
+    let phases = &experiment.patterns[0].setup.phases;
+    let own = quantity.measure(phases, &params).unwrap().value;
+    for target in [own + 3.0, own + 363.0, own - 357.0] {
+        held.restraints = vec![Restraint {
+            quantity: quantity.clone(),
+            target,
+            sigma: 1.0e-3,
+        }];
+        let fit = rietveld(&held, &start, &Control::default()).unwrap();
+        let value = fit.restraints[0].value;
+        assert!((value - target).abs() < 0.05, "{value} {target}");
+        let moved = quantity.measure(phases, &fit.params).unwrap().value;
+        let off = (moved - own - 3.0) / 360.0;
+        assert!((off - off.round()).abs() < 2.0e-4, "{moved} {own}");
+    }
+    held.restraints[0].quantity = Quantity::Torsion {
+        phase: "g".into(),
+        atoms: ["Pb1", "S1", "Pb1 x,y,z+1", "S1 x,y,z+1"].map(|own| Image::parse(own).unwrap()),
+    };
+    assert!(rietveld(&held, &start, &Control::default()).is_ok());
+}
+
 #[test]
 fn a_restraint_reaches_through_ties_and_is_checked() {
     let (mut experiment, mut start) = at_the_truth(&RIETVELD);
@@ -2736,6 +2810,11 @@ fn widths_of_a_line_that_cannot_have_them_are_refused() {
 #[test]
 fn roughness_recovers_the_truth() {
     recovers_the_truth(&ROUGH);
+}
+
+#[test]
+fn roughness_under_a_fixed_beam_recovers_the_truth() {
+    recovers_the_truth(&ROUGH_AT_FIXED_INCIDENCE);
 }
 
 #[test]
@@ -3175,6 +3254,7 @@ fn wavy(setup: &mut Setup, occupancy: [f64; 2], position: Harmonic, moment: Opti
             crenel: None,
             moment: moment.map(|wave| ModulatedMoment {
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 mean: [0.0; 3],
                 waves: vec![wave],
             }),
@@ -3213,6 +3293,41 @@ const MODULATED: Case = Case {
         ("pattern/background/1", -15.0),
     ],
     ..RIETVELD
+};
+
+/// The moments of the wave with a density that is not the same in all directions.
+const DENSE_WAVE: Case = Case {
+    prepare: |setup| {
+        (MODULATED.prepare)(setup);
+        let modulated = setup.phases[0].modulated.as_mut().unwrap();
+        let moment = modulated.atoms[0].moment.as_mut().unwrap();
+        moment.multipoles = vec![Multipole::Integral(RadialTerm {
+            weight: 1.0,
+            order: 2,
+            gaussians: [[3.0, 18.0], [4.0, 7.0], [1.2, 2.6]],
+            constant: 0.002,
+        })];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/kz", 0.3112),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/x_c1", 0.01),
+        ("g/Pb1/x_s1", 0.02),
+        ("g/Pb1/mx_c1", 3.0),
+        ("g/Pb1/my_s1", -2.0),
+        ("g/Pb1/multipole_2_0", 0.5),
+        ("g/Pb1/multipole_2_2+", -0.3),
+        ("g/Pb1/multipole_2_2-", 0.4),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..MODULATED
 };
 
 fn short_ranged(setup: &mut Setup) {
@@ -3449,6 +3564,7 @@ fn helix_recovers_the_truth() {
 #[test]
 fn modulated_neutrons_recovers_the_truth() {
     recovers_the_truth(&MODULATED);
+    recovers_the_truth(&DENSE_WAVE);
 }
 
 #[test]

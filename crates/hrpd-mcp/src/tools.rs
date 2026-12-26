@@ -365,12 +365,19 @@ struct ListName {
     /// The values are flipping ratios of polarized neutrons, spins along the field over spins
     /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
     /// a, b, c of the crystal, both shares 1 without them. A fullprof file of flipping ratios
-    /// brings its own.
+    /// brings its own. `twins` turn the field as well; for domains that the file has, `twin_fields`
+    /// is the list of the fields in the axes of domain 2, 3, …. With `kind` powder the moments keep
+    /// their place to the field in every crystal, and `angle` is that between the field and the
+    /// scattering vector in degrees, 90 without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     flipping: Option<Value>,
-    /// Leaves out what is below this many σ.
+    /// Leaves out what is below this many σ: a number, or one for each phase by its name.
     #[serde(skip_serializing_if = "Option::is_none")]
-    min_over_sigma: Option<f64>,
+    min_over_sigma: Option<LeastOfList>,
+    /// By the name of the phase, what the weights of its intensities are multiplied by, 1 without:
+    /// for phases that share parameters, or a list against restraints.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    weights: BTreeMap<String, f64>,
     /// Adds the partial structure factors that a fullprof file has, times this: 1 for electrons,
     /// 10 for the 10⁻¹² cm of neutron lengths. In flipping ratios they stand for all the nuclei:
     /// 10 times the lattice points of the cell, times 2 with a centre of symmetry.
@@ -383,6 +390,13 @@ struct ListName {
     /// In Å. Without it that of the file, else of the pattern before.
     #[serde(skip_serializing)]
     wavelength: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+enum LeastOfList {
+    All(f64),
+    ByPhase(BTreeMap<String, f64>),
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -612,7 +626,8 @@ struct SetModel {
     /// to U, V and W for that line, and `phase_line_widths` `<phase>/U2` … for one phase alone. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
     /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
     /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
-    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
+    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. A plate in reflection can be rough: `roughness` (Suortti, also under a fixed
+    /// beam) or `pitschke` (not there). `variable_slit`
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
     /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ, times or energies. `phase_shift` moves the lines of one
@@ -629,7 +644,7 @@ struct SetModel {
     /// numbers, turns the moments, with `turns_atoms` true the atoms as well, and `conjugate` true gives
     /// a helix its other sense. `amplitudes` n above 0 takes instead of the `amplitudes` of the basis
     /// vectors the n-th entry of their `domains`, with the same coefficients. What the nuclei scatter
-    /// is the same in all.
+    /// is the same in all, but in flipping ratios the nuclei of a domain with `turns_atoms` turn too.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a
     /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
     /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave
@@ -665,7 +680,7 @@ struct SetModel {
     /// angle `two_theta` of a pattern of energies, whose places are all in keV; it comes and goes
     /// with its data, by load_data, as `pair_distribution` does for a G(r), and here only its angle, `spectrum` ([keV, photons per keV]), `curve` and
     /// `absorption` change. `curve` is a factor of the spectrum with `terms` parameters
-    /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
+    /// `pattern/spectrum/i` over `range` (keV, or µs for the same key of `time_of_flight`), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
     /// coefficients have to cover the data. `intensities` is a list, loaded by load_data; here only
     /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction`, whose
@@ -705,14 +720,18 @@ struct SetModel {
     /// the space group that of a single layer. `layers` name their atoms; each of the
     /// `transitions` has the `probability` that `to` comes after `from` (one of the same `from`
     /// has none: it takes the rest), the `shift` between the origins of the two in cell edges,
-    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it.
+    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it, or six
+    /// numbers U11, U22, U33, U23, U13, U12 as of an atom in a CIF.
     /// `count` is "infinite", {"exactly": n} or {"mean": n} layers in a crystal. The parameters
-    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal of transition 1
+    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal
+    /// (_spread_11 to _spread_12 of six numbers) of transition 1
     /// and <phase>/layers of a mean, and start with the numbers given. `average`, {"cell": [a, b,
     /// c, α, β, γ], "group": "R -3 m"} or {"cycle": [1, 2], "group": …} with transitions that
     /// repeat, is the crystal whose reflections are marked; it does not change the pattern.
     /// `width`, [120, 80], gives the layers mean widths (Å) along a and in their plane normal to
-    /// it, <phase>/layer_width_a and _b; pictures and rods of `layers` leave it out.
+    /// it, <phase>/layer_width_a and _b; pictures and rods of `layers` leave it out. `texture`,
+    /// {"axis": "scattering_vector" of a flat plate or "spindle" of a capillary, "march": 0.8}, is
+    /// for layers that lie flat (below 1) or upright, <phase>/layer_march; those leave it out too.
     faults: Option<Value>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
@@ -778,6 +797,8 @@ struct SetModel {
     /// have to be the space group of the phase. `period` is {"incommensurate": {"order": 1}},
     /// with satellites up to that order, or {"commensurate": {"phase": 0}}, with x₄ = k·r + phase
     /// and k fixed. Only numbers that these operations leave free become parameters (g/Mn1/x_c1).
+    /// `form_factor` and `multipoles` of a `moment` are as in `magnetic`, the same all along the
+    /// wave, with the coefficients g/Mn1/multipole_2_0 that the symmetry at every x₄ allows.
     modulated: Option<Value>,
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,
@@ -1775,7 +1796,7 @@ struct AskedCrystal {
     counts: Option<f64>,
     /// The same seed gives the same noise; 1 if left out.
     seed: Option<u64>,
-    /// For neutrons and a magnetic phase: flipping ratios of the main reflections in place of F², with the field in
+    /// For neutrons and a magnetic phase: flipping ratios in place of F², of satellites too, with the field in
     /// components along a, b, c. Either this or `orientation`.
     field: Option<[f64; 3]>,
     /// The same with the field along the vertical, the third axis of the diffractometer: the matrix

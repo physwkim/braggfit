@@ -90,6 +90,7 @@ pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{Beam, ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
 pub use extraction::{Extraction, Held, Overlap, Part, Tie, read_held, read_indices};
 pub use factors::{HklFactor, HklFactors};
+pub use faults::Spread as StackSpread;
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
 pub use geometry::{
@@ -108,8 +109,8 @@ pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
 pub use list::{
-    Component, Flipping, Integrated, IntensityList, ListFile, ListKind, Mean, Merged, OwnBeam,
-    Spread, average, cell_axes, field_of,
+    Component, Flipping, Integrated, IntensityList, Least, ListFile, ListKind, Mean, Merged,
+    OwnBeam, Spread, average, cell_axes, field_of,
 };
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
@@ -156,8 +157,8 @@ pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, Siz
 pub use solid::Solid;
 pub use squares::{AreaSquares, area_squares};
 pub use stacked::{
-    Average, StackCount, StackLayer, StackOrder, StackPiece, StackTransition, Stacked, stack_at,
-    stack_intensities, stack_structure,
+    Average, StackCount, StackLayer, StackOrder, StackPiece, StackTexture, StackTransition,
+    Stacked, stack_at, stack_intensities, stack_structure,
 };
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
@@ -168,7 +169,7 @@ pub use symmetry::{
     centring, centring_vectors, identity_first, inversion, inversion_centre, laue_class, operation,
     parse_operation, setting_symbol, space_group,
 };
-pub use tails::back_to_back;
+pub use tails::{back_to_back, erfc, pulsed};
 pub use terms::{
     Condition, Depth, Effect, HeldBackground, LeastMeasured, LineRatio, LineWavelength, LineWidths,
     Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails,

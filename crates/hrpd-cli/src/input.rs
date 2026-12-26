@@ -244,6 +244,8 @@ struct RestraintEntry {
     phase: Option<String>,
     distance: Option<[String; 2]>,
     angle: Option<[String; 3]>,
+    /// About the middle two, positive clockwise.
+    torsion: Option<[String; 4]>,
     /// The first distance less the second.
     difference: Option<[[String; 2]; 2]>,
     /// Name of a magnetic atom.
@@ -272,6 +274,11 @@ pub fn restraint(restraint: &Restraint) -> String {
         Quantity::Angle { phase, atoms } => {
             let atoms = [named(&atoms[0]), atoms[1].to_string(), named(&atoms[2])];
             format!("phase = {phase:?}\nangle = {atoms:?}")
+        }
+        Quantity::Torsion { phase, atoms } => {
+            let [a, b, c, d] = atoms;
+            let atoms = [named(a), b.to_string(), named(c), named(d)];
+            format!("phase = {phase:?}\ntorsion = {atoms:?}")
         }
         Quantity::Difference { phase, atoms } => {
             let pairs = atoms.each_ref();
@@ -303,24 +310,46 @@ impl RestraintEntry {
         let given = (
             &self.distance,
             &self.angle,
+            &self.torsion,
             &self.difference,
             &self.moment,
             &self.sum,
         );
         let quantity = match given {
-            (Some([from, to]), None, None, None, None) => {
+            (Some([from, to]), None, None, None, None, None) => {
                 let phase = phase()?;
                 let [to] = images(project, &phase, from, [to])?;
                 let atoms = [Image::parse(from)?, to];
                 Quantity::Distance { phase, atoms }
             }
-            (None, Some([a, centre, b]), None, None, None) => {
+            (None, Some([a, centre, b]), None, None, None, None) => {
                 let phase = phase()?;
                 let [a, b] = images(project, &phase, centre, [a, b])?;
                 let atoms = [a, Image::parse(centre)?, b];
                 Quantity::Angle { phase, atoms }
             }
-            (None, None, Some([[a, b], [c, d]]), None, None) => {
+            (None, None, Some([a, b, c, d]), None, None, None) => {
+                let phase = phase()?;
+                let [first, second] = images(project, &phase, b, [a, c])?;
+                let is_moved = second != Image::new(&second.label);
+                let mut last = Image::parse(d)?;
+                if last.label == d.trim() {
+                    if is_moved {
+                        let error =
+                            format!("{d}: beside {second} it needs an operation of its own");
+                        return Err(error.into());
+                    }
+                    [last] = images(project, &phase, &second.label, [d])?;
+                }
+                let atoms = [first, Image::parse(b)?, second, last];
+                if (1..4).any(|i| atoms[..i].contains(&atoms[i])) {
+                    let error =
+                        format!("{a}, {b}, {c}, {d}: say by an operation which {d} is meant");
+                    return Err(error.into());
+                }
+                Quantity::Torsion { phase, atoms }
+            }
+            (None, None, None, Some([[a, b], [c, d]]), None, None) => {
                 let phase = phase()?;
                 // Two of a kind around one atom are two atoms.
                 let [to, other] = if a.trim() == c.trim() {
@@ -333,14 +362,15 @@ impl RestraintEntry {
                 let atoms = [[Image::parse(a)?, to], [Image::parse(c)?, other]];
                 Quantity::Difference { phase, atoms }
             }
-            (None, None, None, Some(atom), None) => Quantity::Moment {
+            (None, None, None, None, Some(atom), None) => Quantity::Moment {
                 phase: phase()?,
                 atom: atom.clone(),
             },
-            (None, None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
+            (None, None, None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
             _ => {
                 return Err(
-                    "a restraint is of one of distance, angle, difference, moment and sum".into(),
+                    "a restraint is of one of distance, angle, torsion, difference, moment and sum"
+                        .into(),
                 );
             }
         };
@@ -767,6 +797,7 @@ struct BankEntry {
     dif_c: Option<f64>,
     pulse: PulseShape,
     spectrum: Option<SpectrumEntry>,
+    curve: Option<SpectrumCurve>,
     absorption: Option<AbsorptionEntry>,
 }
 
@@ -888,6 +919,7 @@ impl BankEntry {
         Ok(TimeOfFlight {
             relative_bins,
             spectrum,
+            curve: self.curve,
             absorption,
             ..TimeOfFlight::new(two_theta, dif_c, self.pulse)
         })
@@ -1059,6 +1091,7 @@ enum Specimen {
     /// An opaque plate under a beam that is fixed at `incidence` (degrees) to its surface.
     FixedIncidence {
         incidence: f64,
+        roughness: Option<RoughnessEntry>,
         /// As of a capillary.
         #[serde(default)]
         offset: bool,
@@ -1075,7 +1108,10 @@ enum Specimen {
     },
     /// Layers of single phases from the surface down, in symmetric reflection; adds
     /// `<phase>/mu_t`.
-    Film { layers: Vec<LayerEntry> },
+    Film {
+        layers: Vec<LayerEntry>,
+        roughness: Option<RoughnessEntry>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1114,6 +1150,15 @@ impl Specimen {
         }
     }
 
+    fn roughness(&self) -> Option<RoughnessEntry> {
+        match *self {
+            Self::Plate { roughness, .. }
+            | Self::FixedIncidence { roughness, .. }
+            | Self::Film { roughness, .. } => roughness,
+            Self::Capillary { .. } | Self::Transmission { .. } => None,
+        }
+    }
+
     /// `lines` are those with a `mu_per_cm` of their own.
     fn terms(
         &self,
@@ -1139,7 +1184,7 @@ impl Specimen {
             } => {
                 terms.push(Arc::new(Transmission::new(mu_t, incidence)?));
             }
-            Self::Film { ref layers } => {
+            Self::Film { ref layers, .. } => {
                 let read = |own: &LayerEntry| {
                     let phase = phases.iter().position(|phase| phase.name == own.phase);
                     let name = &own.phase;
@@ -1159,8 +1204,8 @@ impl Specimen {
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
-                roughness,
                 mu_r,
+                ..
             } => {
                 if let Some(mu_r) = mu_r {
                     terms.push(Arc::new(Capillary::new(mu_r)));
@@ -1179,15 +1224,13 @@ impl Specimen {
                     }
                     (None, None) => {}
                 }
-                match roughness {
-                    None => {}
-                    Some(RoughnessEntry::Suortti([p, q])) => {
-                        terms.push(Arc::new(Roughness { p, q }));
-                    }
-                    Some(RoughnessEntry::Pitschke(PitschkeEntry { c, tau })) => {
-                        terms.push(Arc::new(Pitschke { c, tau }));
-                    }
-                }
+            }
+        }
+        match self.roughness() {
+            None => {}
+            Some(RoughnessEntry::Suortti([p, q])) => terms.push(Arc::new(Roughness { p, q })),
+            Some(RoughnessEntry::Pitschke(PitschkeEntry { c, tau })) => {
+                terms.push(Arc::new(Pitschke { c, tau }));
             }
         }
         Ok(terms)
@@ -1793,8 +1836,8 @@ fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
     move |path| ion_table(&directory.join(path))
 }
 
-/// Of an entry with the label of its atom.
-fn read_form_factor(
+/// The form factor and multipoles of an entry with a moment, with the label of its atom.
+fn read_density(
     entry: &mut toml::Value,
     site: Option<toml::Value>,
     directory: &Path,
@@ -1805,6 +1848,10 @@ fn read_form_factor(
         let label = site.as_ref().and_then(|site| site.as_str());
         resolve_axes(&mut given, phase, label.unwrap_or_default())?;
         *own = toml::Value::try_from(form_factor(given, read_table(directory))?)?;
+    }
+    if let Some(own) = entry.get_mut("multipoles") {
+        let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
+        *own = toml::Value::try_from(found)?;
     }
     Ok(())
 }
@@ -1848,7 +1895,7 @@ fn modulated(mut entry: toml::Table, directory: &Path, phase: &Phase) -> Result<
     for atom in atoms.into_iter().flatten() {
         let site = atom.get("site").cloned();
         if let Some(moment) = atom.get_mut("moment") {
-            read_form_factor(moment, site, directory, phase)?;
+            read_density(moment, site, directory, phase)?;
         }
     }
     Ok(entry.try_into()?)
@@ -1863,11 +1910,7 @@ fn magnetic(mut entry: toml::Table, directory: &Path, phase: &Phase) -> Result<M
         .flatten();
     for atom in atoms {
         let site = atom.get("site").cloned();
-        read_form_factor(atom, site, directory, phase)?;
-        if let Some(own) = atom.get_mut("multipoles") {
-            let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
-            *own = toml::Value::try_from(found)?;
-        }
+        read_density(atom, site, directory, phase)?;
     }
     let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
     for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {
@@ -3289,6 +3332,17 @@ mod tests {
             panic!("an angle")
         };
         assert_ne!(a, b);
+        let given = project(r#"torsion = ["O1", "S1", "O1", "Pb1 x,y,z+1"]"#).unwrap();
+        let held = given.snapshot().experiment.restraints[0].clone();
+        let Quantity::Torsion { atoms, .. } = &held.quantity else {
+            panic!("a torsion")
+        };
+        assert_ne!(atoms[0], atoms[2]);
+        let written: Written = toml::from_str(&restraint(&held)).unwrap();
+        assert_eq!(written.restraint[0].read(&[], &given).unwrap(), held);
+        let refused = project(r#"torsion = ["Pb1", "S1", "O1", "S1"]"#).err();
+        assert!(refused.unwrap().to_string().contains("operation"));
+
         let alike = project(r#"difference = [["S1", "O1"], ["S1", "O1"]]"#).unwrap();
         let Quantity::Difference {
             atoms: [[_, a], [_, b]],
@@ -3391,11 +3445,17 @@ mod tests {
         }
         let stack = "symmetry = [\"x,y,z\"]\nfaults = { layers = [{ name = \"A\", atoms = [\"Pb1\", \"S1\", \"O1\"] }], \
                      transitions = [{ from = \"A\", to = \"A\", shift = [0, 0, 1] }, \
-                     { from = \"A\", to = \"A\", probability = 0.1, shift = [0, 0.5, 1] }], \
+                     { from = \"A\", to = \"A\", probability = 0.1, shift = [0, 0.5, 1], \
+                     spread = [0.02, 0.01, 0.01, 0, 0, 0.005] }], \
                      count = { mean = 40 } }";
         let given = project(neutron, stack).unwrap().snapshot();
         assert_eq!(given.params["g/stacking_2_probability"].value, 0.1);
         assert_eq!(given.params["g/layers"].value, 40.0);
+        assert_eq!(given.params["g/stacking_1_spread_normal"].value, 0.0);
+        assert_eq!(given.params["g/stacking_2_spread_12"].value, 0.005);
+        let three = stack.replace("0.01, 0.01, 0, 0, 0.005", "0.01, 0.01");
+        let error = project(neutron, &three).err().unwrap().to_string();
+        assert!(error.contains("a spread has two numbers"), "{error}");
         for (instrument, phase, message) in [
             ("", "", "an X-ray instrument needs a polarization"),
             (
@@ -3473,6 +3533,16 @@ mod tests {
             terms("\"symmetric\"").unwrap(),
             expected(PulseShape::Symmetric, None, None)
         );
+        let TermSpec::TimeOfFlight(curved) =
+            &terms("\"symmetric\"\ncurve = { range = [5, 90], terms = 3 }").unwrap()[0]
+        else {
+            panic!("no bank");
+        };
+        let curve = SpectrumCurve {
+            range: [5.0, 90.0],
+            terms: 3,
+        };
+        assert_eq!(curved.curve, Some(curve));
         let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
         let points = measured.two_theta.iter().zip(&measured.intensity);
         let table = IncidentSpectrum::Table(points.map(|(t, y)| [*t, *y]).collect());
@@ -3978,6 +4048,28 @@ mod tests {
             let params = &project.snapshot().params;
             assert_eq!(params["pattern/offset_across"].value, 0.0, "{specimen}");
         }
+    }
+
+    #[test]
+    fn a_plate_in_reflection_can_be_rough() {
+        let film = "film]\nlayers = [{ phase = \"g\", mu_t = 0.2 }]";
+        let fixed = "fixed_incidence]\nincidence = 5";
+        let of = |specimen: &str, roughness: &str| {
+            let project = project(&format!("[specimen.{specimen}\nroughness = {roughness}"));
+            project.map(|project| project.snapshot().params.clone())
+        };
+        for specimen in [film, fixed] {
+            let params = of(specimen, "[0.4, 0.1]").unwrap();
+            assert_eq!(params["pattern/roughness_p"].value, 0.4, "{specimen}");
+        }
+        let pitschke = "{ c = 0.8, tau = 0.02 }";
+        assert_eq!(
+            of(film, pitschke).unwrap()["pattern/roughness_c"].value,
+            0.8
+        );
+        let error = of(fixed, pitschke).unwrap_err().to_string();
+        assert!(error.contains("that of Suortti takes both"), "{error}");
+        assert!(of("transmission]\nmu_t = 0.3", "[0.4, 0.1]").is_err());
     }
 
     #[test]

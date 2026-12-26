@@ -181,6 +181,68 @@ fn the_share_of_the_last_domain_is_the_rest() {
 }
 
 #[test]
+fn shares_of_many_domains_take_further_lines() {
+    // Six numbers a line, and a seventh rather than one alone, as FullProf writes them.
+    let layouts = [
+        (6, "2 .1 .1 .1 .1 .1 .5\n31 41 0 0 0 0\n"),
+        (7, "2 .1 .1 .1 .1 .1\n31 41 0 0 0 0\n.2 .3\n71\n"),
+        (
+            12,
+            "2 .1 .1 .1 .1 .1\n31 41 0 0 0 0\n.2 .05 .05 .05 .05 .05 .05\n71 0 0 0 0 0\n",
+        ),
+    ];
+    for (count, own) in layouts {
+        let head = "0.0000    1      0      0      0\n";
+        let text = with(
+            CRYSTAL,
+            head,
+            &format!("0.0000    1      0      0      {count}\n"),
+        );
+        let text = with(&text, "       6    !Number", "       7    !Number");
+        let text = with(&text, SCALES, own);
+        let written = Pcr::parse(&text).unwrap().pcr.to_string();
+        for text in [text, written] {
+            let p = project(&text, &of_domains(count));
+            near(value(&p, "Oxide/twin5"), 0.1);
+            let last = if count == 12 {
+                0.05
+            } else {
+                0.5 - 0.2 * f64::from(count > 6)
+            };
+            near(value(&p, &format!("Oxide/twin{count}")), last);
+            assert!(is_free(&p, "Oxide/scale"), "{count}");
+        }
+    }
+}
+
+#[test]
+fn shares_beside_scales_become_scales() {
+    let head = "0.0000    1      0      0      0\n";
+    let film = |codes: &str| {
+        two_phases(0, |second| {
+            let second = with(second, head, "0.0000    1      0      0      2\n");
+            let scales = SCALES.replace("31.00       41.00", "71.00       81.00");
+            with(&second, &scales, &format!("4 0.25 0.75\n{codes}\n"))
+        })
+    };
+    let more = "   1   1   0    90.0     3.0   1   2\n   0   0   0     0.0";
+    let list = MIXED.replace("   0   0   0     0.0", more);
+    let conversion = convert(&film("71 81"), Some(&list), false).unwrap();
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    let intensities = &p["data"]["intensities"];
+    assert_eq!(intensities["domain_scales"].as_bool(), Some(true));
+    let unit = value(&p, "Oxide/scale") / 3.0;
+    near(value(&p, "Film/scale"), unit);
+    near(value(&p, "Film/scale2"), 3.0 * unit);
+    assert!(is_free(&p, "Film/scale") && is_free(&p, "Film/scale2"));
+    // With the shares held, one scale follows the other.
+    let conversion = convert(&film("71 0"), Some(&list), false).unwrap();
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    near(value(&p, "Film/scale2"), 3.0 * unit);
+    assert_ne!(is_free(&p, "Film/scale"), is_free(&p, "Film/scale2"));
+}
+
+#[test]
 fn powder_lines_have_half_the_factor_and_no_extinction() {
     let row = "   1   0   1   0   0   0   0   0   3   0   0   0   0 ";
     let thinned = with(
@@ -230,6 +292,44 @@ fn a_partial_structure_factor() {
     assert_eq!(list["partial"].as_float(), Some(10.0));
 }
 
+/// The program corrects nothing for these two models.
+#[test]
+fn a_model_of_becker_and_coppens_is_left_off() {
+    let text = with(CRYSTAL, "       1\n      51.00", "       2\n      51.00");
+    let done = convert(&text, Some(TWINNED), false).unwrap();
+    let mut notes = done.notes.iter().filter(|n| n.item == "Ext-Model");
+    assert!(notes.any(|n| n.reason.contains("becker_coppens")));
+    let own = project(&text, TWINNED);
+    assert!(
+        !own["phase"][0]
+            .as_table()
+            .unwrap()
+            .contains_key("extinction")
+    );
+}
+
+/// The program only reads the coordinate across the layer in Å there.
+#[test]
+fn a_layer_with_a_list_scatters_as_a_crystal() {
+    let block = "\nOxide\nCOMMANDS\nLAYER_C 2\nEND_COMMANDS\n";
+    let text = with(CRYSTAL, "\nOxide\n", block);
+    let text = with(
+        &text,
+        "0.50000  0.00000  0.00000  0.50000",
+        "0.50000  0.00000  2.60000  0.50000",
+    );
+    let done = convert(&text, Some(TWINNED), false).unwrap();
+    assert!(
+        done.notes
+            .iter()
+            .any(|n| n.reason.contains("leaves no reflection out"))
+    );
+    assert!(!done.files[0].1.contains("turbostratic"));
+    let cif = &done.files.iter().find(|f| f.0.ends_with(".cif")).unwrap().1;
+    let atom = cif.lines().find(|l| l.starts_with("O ")).unwrap();
+    assert!(atom.contains(" 0.5 0.0 0.5 "), "{atom}");
+}
+
 #[test]
 fn what_a_list_cannot_say_is_refused_by_name() {
     let missing = convert(CRYSTAL, None, false).err().unwrap();
@@ -238,12 +338,6 @@ fn what_a_list_cannot_say_is_refused_by_name() {
     assert!(broken.contains("the list of intensities"), "{broken}");
     for (old, new, item) in [
         ("1.0   0   4   0", "1.0   0   0   0", "Irf"),
-        (
-            "       1\n      51.00",
-            "       2\n      51.00",
-            "Ext-Model",
-        ),
-        ("  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ", "RMuc"),
         ("  3.0000  0.0000    1 ", "  3.0000  0.0000    2 ", "Jtyp"),
     ] {
         let text = with(CRYSTAL, old, new);
@@ -255,6 +349,22 @@ fn what_a_list_cannot_say_is_refused_by_name() {
     let heavier = with(CRYSTAL, "  1.0000  3.0000", "  2.0000  3.0000");
     let done = convert(&heavier, Some(TWINNED), false).unwrap();
     assert!(done.notes.iter().any(|n| n.item == "RMua"));
+    assert!(!done.files[0].1.contains("weights ="));
+
+    let held = with(
+        &heavier,
+        "   2   0   0 0.0 0.0 1.0",
+        "   2   1   0 0.0 0.0 1.0",
+    );
+    let end = "       61.00        0.00        0.00        0.00        0.00\n";
+    let restraint = "! Soft distance constraints:\n\
+                     Ni   O      1  0.00000  0.00000  0.00000  2.0500  0.00200\n";
+    let held = with(&held, end, &format!("{end}{restraint}"));
+    let done = convert(&held, Some(TWINNED), false).unwrap_or_else(|r| panic!("{r}"));
+    let p: toml::Table = done.files[0].1.parse().unwrap();
+    let own = &p["data"]["intensities"]["weights"];
+    assert_eq!(*own, toml::Value::Table("Oxide = 2.0".parse().unwrap()));
+    assert!(done.notes.iter().any(|n| n.to_string().contains("by χ²")));
 }
 
 const LIMITED: [(&str, &str); 4] = [
@@ -729,16 +839,61 @@ fn half_of_the_wavelength_of_each_reflection_has_a_share() {
 }
 
 #[test]
-fn weights_follow_the_misfit_of_a_list() {
+fn weights_divided_by_the_misfit_are_left_off() {
     let text = with(CRYSTAL, "  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ");
-    let plain = with(&text, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333\n", "");
+    let plain = with(&text, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333 fixed\n", "");
     let sigma = with(
         &plain,
         "   0   3   0   0   0   0 ",
         "   0   0   0   0   0   0 ",
     );
-    let p = project(&sigma, TWINNED);
-    assert_eq!(p["data"]["weighting"].as_str(), Some("chi2"));
+    let done = convert(&sigma, Some(TWINNED), false).unwrap();
+    assert!(!done.files[0].1.contains("weighting"));
+    assert!(done.notes.iter().any(|n| n.item == "RMuc"));
+}
+
+#[test]
+fn a_mixed_list_has_the_weight_and_the_limit_of_each_phase() {
+    let own = |phase: &str| with(phase, "  1.0000  3.0000", "  4.0000  0.0000");
+    let text = two_phases(0, own);
+    let equal = with(
+        &text,
+        "   0   3   0   0   0   0 ",
+        "   0   1   0   0   0   0 ",
+    );
+    let equal = with(&equal, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333 fixed\n", "");
+    for (text, is_told) in [(text, false), (equal, true)] {
+        let done = convert(&text, Some(MIXED), false).unwrap_or_else(|r| panic!("{r}"));
+        let p: toml::Table = done.files[0].1.parse().unwrap();
+        let list = &p["data"]["intensities"];
+        assert_eq!(
+            list["weights"],
+            toml::Value::Table("Film = 4.0".parse().unwrap())
+        );
+        let least = toml::Value::Table("Oxide = 3.0".parse().unwrap());
+        assert_eq!(list["min_over_sigma"], least);
+        assert!(p.get("weight").is_none());
+        assert_eq!(p["data"].get("weighting").is_none(), is_told);
+        assert_eq!(done.notes.iter().any(|n| n.item == "Iwg"), is_told);
+    }
+}
+
+#[test]
+fn the_weights_of_a_list_are_those_that_fullprof_takes() {
+    let of = |iwg: &str, line: &str| {
+        let text = with(CRYSTAL, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333 fixed\n", line);
+        let own = format!("   0   {iwg}   0   0   0   0 ");
+        let text = with(&text, "   0   3   0   0   0   0 ", &own);
+        let done = convert(&text, Some(TWINNED), false).unwrap_or_else(|r| panic!("{r}"));
+        let p: toml::Table = done.files[0].1.parse().unwrap();
+        let shelx = &p["data"]["weighting"]["shelx"];
+        let is_told = done.notes.iter().any(|n| n.item == "WGHT");
+        ([shelx["a"].as_float(), shelx["b"].as_float()], is_told)
+    };
+    assert_eq!(of("2", ""), ([Some(0.1), Some(0.0)], false));
+    assert_eq!(of("3", ""), ([Some(0.2), Some(0.0)], false));
+    let short = "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333\n";
+    assert_eq!(of("3", short), ([Some(0.1), Some(0.0)], true));
 }
 
 #[test]

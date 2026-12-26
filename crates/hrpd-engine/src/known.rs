@@ -271,6 +271,7 @@ impl<'a> Known<'a> {
             Quantity::Sum(_) => &now.params,
             Quantity::Distance { .. }
             | Quantity::Angle { .. }
+            | Quantity::Torsion { .. }
             | Quantity::Difference { .. }
             | Quantity::Moment { .. } => &*shared.params,
         };
@@ -285,6 +286,7 @@ impl<'a> Known<'a> {
         (self.restraints.iter())
             .map(|restraint| {
                 let (value, slopes) = self.measure(&restraint.quantity, now, &shared)?;
+                let value = restraint.beside_target(value);
                 let restraint = restraint.clone();
                 Ok((Restrained { restraint, value }, slopes))
             })

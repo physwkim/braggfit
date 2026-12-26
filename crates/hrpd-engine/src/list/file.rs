@@ -1,5 +1,6 @@
 //! The reflections of a file as those of a phase.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_io::{Indexed, Intensities, IntensityFormat, Pattern, Ratios};
@@ -15,6 +16,14 @@ use crate::{EngineError, Radiation, unsupported};
 const NEAR_WHOLE: f64 = 0.05;
 /// Propagation vectors are written with three or more digits.
 const SAME_WAVE: f64 = 1.0e-3;
+
+/// Of all intensities, or of those of each phase by its name, where one that is left out has none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Least {
+    All(f64),
+    ByPhase(BTreeMap<String, f64>),
+}
 
 /// What to take a file of integrated intensities for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,7 +54,10 @@ pub struct ListFile {
     pub flipping: Option<Flipping>,
     /// Leaves out what is below this many σ. The others keep their numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_over_sigma: Option<f64>,
+    pub min_over_sigma: Option<Least>,
+    /// By name, [`IntensityList::weights`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub weights: BTreeMap<String, f64>,
     /// Takes the partial structure factors of the file, times this, for [`Component::partial`]: 1
     /// for electrons, 10 for the 10⁻¹² cm of neutron lengths. In flipping ratios they stand for the
     /// whole amplitude of the nuclei in the cell.
@@ -69,6 +81,7 @@ impl ListFile {
             domain_scales: false,
             flipping: None,
             min_over_sigma: None,
+            weights: BTreeMap::new(),
             partial: None,
             transmission: false,
         }
@@ -208,8 +221,16 @@ impl ListFile {
             }
             all
         };
-        let least = self.min_over_sigma.unwrap_or(f64::NEG_INFINITY);
-        if least.is_nan() {
+        let least = match &self.min_over_sigma {
+            None => vec![f64::NEG_INFINITY; phases.len()],
+            Some(Least::All(least)) => vec![*least; phases.len()],
+            Some(Least::ByPhase(own)) => by_phase(own, phases, f64::NEG_INFINITY)?,
+        };
+        let weights = match self.weights.is_empty() {
+            true => Vec::new(),
+            false => by_phase(&self.weights, phases, 1.0)?,
+        };
+        if least.iter().any(|least| least.is_nan()) {
             return Err(unsupported("min_over_sigma has to be a number".into()));
         }
         let has_sigma = file.observations.iter().any(|own| own.sigma > 0.0);
@@ -225,6 +246,8 @@ impl ListFile {
         let mut observations = Vec::with_capacity(file.observations.len());
         for (n, own) in (1..).zip(&file.observations) {
             let mut unused = seen.clone();
+            let last = own.reflections.last().and_then(|last| last.phase);
+            let least = least[last.unwrap_or(index)];
             let is_in = !has_sigma || own.sigma > 0.0 && own.value >= least * own.sigma;
             let seen = if is_in { &mut seen } else { &mut unused };
             let all = own.reflections.iter();
@@ -251,18 +274,29 @@ impl ListFile {
                 "domain_scales needs a list with reflections of more than one domain".into(),
             ));
         }
-        let flipping = match (self.flipping, &file.ratios) {
+        let mut flipping = match (&self.flipping, &file.ratios) {
             (None, Some(ratios)) => Some(beam(ratios, phase)?),
-            (given, _) => given,
+            (given, _) => given.clone(),
         };
+        if let Some(own) = &mut flipping {
+            own.listed_nuclei = self.partial.is_some();
+            if !self.twins.is_empty() {
+                if !own.twin_fields.is_empty() {
+                    return Err(unsupported(
+                        "the matrices of the twins turn the field too, so it takes no twin_fields"
+                            .into(),
+                    ));
+                }
+                let turned = self.twins.iter().map(|twin| turned_field(twin, own.field));
+                own.twin_fields = turned.collect();
+            }
+        }
         let list = IntensityList {
             kind,
             half_wavelength: self.half_wavelength,
             domain_scales: self.domain_scales,
-            flipping: flipping.map(|own| Flipping {
-                listed_nuclei: self.partial.is_some(),
-                ..own
-            }),
+            weights,
+            flipping,
             observations: Arc::new(observations),
         };
         Ok((list, data))
@@ -302,6 +336,19 @@ impl ListFile {
     }
 }
 
+fn by_phase(
+    own: &BTreeMap<String, f64>,
+    phases: &[Phase],
+    others: f64,
+) -> Result<Vec<f64>, EngineError> {
+    let is_known = |name: &&String| phases.iter().any(|phase| phase.name == **name);
+    if let Some(name) = own.keys().find(|name| !is_known(name)) {
+        return Err(unsupported(format!("no phase is named {name}")));
+    }
+    let of = |phase: &Phase| own.get(&phase.name).copied().unwrap_or(others);
+    Ok(phases.iter().map(of).collect())
+}
+
 fn beam(ratios: &Ratios, phase: &Phase) -> Result<Flipping, EngineError> {
     let refuse = |what: String| unsupported(format!("{}: {what}", phase.name));
     let [up, down] = ratios.polarizations;
@@ -317,6 +364,19 @@ fn beam(ratios: &Ratios, phase: &Phase) -> Result<Flipping, EngineError> {
         polarization: up,
         flipper: down / up,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
+    })
+}
+
+/// The components along the axes of a twin, which has h, k, l turned by the matrix: the product of
+/// a direction with a scattering vector is the same in both.
+fn turned_field(twin: &[[f64; 3]; 3], field: [f64; 3]) -> [f64; 3] {
+    let size = determinant(twin);
+    std::array::from_fn(|i| {
+        let mut other = *twin;
+        other[i] = field;
+        determinant(&other) / size
     })
 }
 

@@ -107,8 +107,22 @@ fn weight_of(member: &Member) -> f64 {
     }
 }
 
+/// Of the whole list; one with several phases has [`by_phase`] instead.
 pub fn weight(setting: &Setting) -> f64 {
-    setting.phases.first().map_or(1.0, weight_of)
+    match setting.input.list.as_deref().is_some_and(is_mixed) {
+        true => 1.0,
+        false => setting.phases.first().map_or(1.0, weight_of),
+    }
+}
+
+/// The values that are not the usual one, as an inline table.
+fn by_phase(setting: &Setting, usual: f64, of: impl Fn(&Member) -> f64) -> Option<String> {
+    let all = setting.phases.iter().map(|m| (&m.name, of(m)));
+    let own = all.filter(|(_, value)| *value != usual);
+    let own: Vec<String> = own
+        .map(|(name, value)| format!("{name:?} = {value:?}"))
+        .collect();
+    (!own.is_empty()).then(|| format!("{{ {} }}", own.join(", ")))
 }
 
 const UNUSED_FOR_POWDER: &str = "the program has no use for it in a list of powder lines";
@@ -178,20 +192,28 @@ pub fn tables(
     let name = setting.file(FILE);
     let mut toml = format!("[{}]\nfile = \"{name}\"\n", setting.table("data"));
     let mut weighting = weighting(setting.pattern, log);
-    let follows = |m: &Member| m.contribution.orientation.item.rmu_c.get() > 0.9;
-    if let Some(own) = setting.phases.iter().find(|m| follows(m)) {
-        let line = own.contribution.orientation.line;
-        if weighting.is_some() {
-            log.drop(line, "RMuc", "weights divided by χ² beside those of Iwg");
-        } else if !setting.phases.iter().all(follows) {
-            log.drop(
-                line,
-                "RMuc",
-                "weights divided by χ² for some phases of a list",
-            );
-        } else {
-            weighting = Some("\"chi2\"".into());
-        }
+    let has_phases = is_mixed(&text);
+    let iwg = control.at(control.item.iwg);
+    if iwg.item == 1 && (has_phases || setting.scope.is_some()) {
+        let reason = "FullProf has equal weights only for a single list without phase numbers, and \
+                      takes 1/σ² here; weighting = \"common\" of data gives them";
+        log.note(iwg.line, "Iwg", reason);
+        weighting = None;
+    }
+    let follows = |m: &&Member| m.contribution.orientation.item.rmu_c.get() > 0.9;
+    if let Some(own) = setting.phases.iter().find(follows) {
+        let reason = match has_phases {
+            true => {
+                "in a list with several phases FullProf then takes only those with 1, with equal \
+                 weights, which its manual does not say; left off. weighting = \"chi2\" of data \
+                 divides the weights by the χ² of the list"
+            }
+            false => {
+                "the weights divided by χ² move no result in FullProf; left off. weighting = \
+                 \"chi2\" of data applies them"
+            }
+        };
+        log.note(own.contribution.orientation.line, "RMuc", reason);
     }
     if let Some(weighting) = weighting {
         writeln!(toml, "weighting = {weighting}").ok()?;
@@ -199,7 +221,7 @@ pub fn tables(
     let table = setting.table("data.intensities");
     write!(toml, "\n[{table}]\n{format}").ok()?;
     let factors_at = has_factors.then_some(toml.len());
-    if setting.scope.is_some() && !is_mixed(&text) {
+    if setting.scope.is_some() && !has_phases {
         writeln!(toml, "phase = \"{}\"", member.name).ok()?;
     }
     if kind.item.irf < 0 && !is_flipping {
@@ -213,33 +235,29 @@ pub fn tables(
     if scales.any(|scale| has_half(scale, is_powder || is_flipping)) {
         toml.push_str("half_wavelength = true\n");
     }
-    match own_scales(setting, &domains) {
-        Ok(false) => {}
-        Ok(true) => toml.push_str("domain_scales = true\n"),
-        Err(line) => {
-            let reason = "shares of the domains in one phase and a scale for each in another";
-            log.fatal(line, "N_Domains", reason);
-        }
+    if has_own_scales(setting, &domains) {
+        toml.push_str("domain_scales = true\n");
     }
-    let least = member.contribution.orientation.item.rmu_b;
-    if least.get() != 0.0 {
-        writeln!(toml, "min_over_sigma = {:?}", least.get()).ok()?;
+    let least_of = |m: &Member| m.contribution.orientation.item.rmu_b.get();
+    let least = least_of(member);
+    if setting.phases.iter().any(|m| least_of(m) != least) {
+        let own = by_phase(setting, 0.0, least_of)?;
+        writeln!(toml, "min_over_sigma = {own}").ok()?;
+    } else if least != 0.0 {
+        writeln!(toml, "min_over_sigma = {least:?}").ok()?;
     }
-    for other in &setting.phases {
-        let own = other.contribution.orientation;
-        if own.item.rmu_b != least {
-            let reason = "another limit of the intensities than that of the first phase";
-            log.drop(own.line, "RMub", reason);
+    if has_phases {
+        if let Some(own) = by_phase(setting, 1.0, weight_of) {
+            writeln!(toml, "weights = {own}").ok()?;
         }
-        if weight_of(other) != weight(setting) {
-            let reason = "another weight than that of the first phase";
-            log.drop(own.line, "RMua", reason);
-        }
-    }
-    if setting.scope.is_none() && weight(setting) != 1.0 {
+    } else if setting.scope.is_none() && weight(setting) != 1.0 {
         let line = member.contribution.orientation.line;
         if holds_restraints(setting) {
-            log.drop(line, "RMua", "a weight of the only list against restraints");
+            let own = by_phase(setting, 1.0, weight_of)?;
+            writeln!(toml, "weights = {own}").ok()?;
+            let reason = "FullProf also multiplies the weights of its restraints by χ², which is \
+                          not done here: the balance of the list and the restraints can differ";
+            log.note(line, "RMua", reason);
         } else {
             log.note(
                 line,
@@ -488,7 +506,8 @@ fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> 
     let control = &setting.pattern.control;
     if member.contribution.control.item.irf < 0 {
         let reason = "-4: the program takes the wavelength and the angle of each reflection of a \
-                      white beam for its partial structure factor";
+                      white beam for its partial structure factor; `partial` of data.intensities \
+                      reads one from two more columns after the path";
         log.fatal(member.contribution.control.line, "Irf", reason);
         return None;
     }
@@ -553,14 +572,25 @@ fn is_remark(line: &str) -> bool {
     line.trim_start().starts_with('!')
 }
 
+/// The weights of FullProf's own runs where no usable `WGHT` line is given; the manual has 0.2 for
+/// all of them.
+const DEFAULT: &str = "{ shelx = { a = 0.1, b = 0.0 } }";
+const DEFAULT_OF_POWDER: &str = "{ shelx = { a = 0.2, b = 0.0 } }";
+
 /// By `Iwg` 1 to 3, the last two for a powder pattern as well.
 pub fn weighting(pattern: &Pattern, log: &mut Log) -> Option<String> {
     let iwg = pattern.control.at(pattern.control.item.iwg);
-    let default = "{ shelx = { a = 0.2, b = 0.0 } }".to_owned();
     match (iwg.item, &pattern.weights) {
         (0, _) => None,
         (1, _) => Some("\"common\"".into()),
-        (2, _) | (3, None) => Some(default),
+        (2, _) if pattern.is_list => Some(DEFAULT.into()),
+        (2, _) | (3, None) => Some(DEFAULT_OF_POWDER.into()),
+        (3, Some(given)) if given.item.split_whitespace().count() < 8 => {
+            let reason = "FullProf does not read a line without a word after the six numbers and \
+                          takes a = 0.1, b = 0";
+            log.note(given.line, "WGHT", reason);
+            Some(DEFAULT.into())
+        }
         (3, Some(given)) => {
             let words = given.item.split_whitespace().skip(1);
             let values: Vec<f64> = words.map_while(|word| word.parse().ok()).collect();
@@ -791,22 +821,13 @@ fn value(param: Param) -> f64 {
     param.item.value.get()
 }
 
-/// Whether the domains of the list have a scale each. `Err` has the line of one with shares
-/// beside them.
-fn own_scales(setting: &Setting, domains: &[usize]) -> Result<bool, usize> {
-    let kind = |(member, count): (&Member, &usize)| {
-        let own = member.contribution.list.as_ref()?;
-        let line = own.domains.first().line;
-        (*count > 1).then_some((matches!(own.domains, DomainScales::Each(_)), line))
+/// Whether the domains of some phase of the list have a scale each.
+fn has_own_scales(setting: &Setting, domains: &[usize]) -> bool {
+    let is_own = |(member, count): (&Member, &usize)| {
+        let own = member.contribution.list.as_ref();
+        *count > 1 && own.is_some_and(|own| matches!(own.domains, DomainScales::Each(_)))
     };
-    let kinds: Vec<_> = (setting.phases.iter().zip(domains))
-        .filter_map(kind)
-        .collect();
-    let is_own = kinds.iter().any(|(is_own, _)| *is_own);
-    match kinds.iter().find(|(each, _)| is_own && !each) {
-        Some((_, line)) => Err(*line),
-        None => Ok(is_own),
-    }
+    setting.phases.iter().zip(domains).any(is_own)
 }
 
 fn has_half(scale: &ListScale, is_out: bool) -> bool {
@@ -880,10 +901,10 @@ pub fn scale(
         4 if setting.is_neutron() || setting.is_electron() => ("anisotropic", &TENSOR, intensity),
         4 => ("anisotropic", &TENSOR, 1.0e-3 * intensity),
         2 | 3 => {
-            let reason = "the extinction of Becker and Coppens needs the mean path through the \
-                          crystal, which the file does not have: give becker_coppens = { part = \
-                          \"type_1\", mosaic, path } to the phase";
-            log.drop(own.model.line, "Ext-Model", reason);
+            let reason = "the program corrects nothing for it; the extinction of Becker and \
+                          Coppens needs the mean path through the crystal: give becker_coppens = \
+                          { part = \"type_1\", mosaic, path } to the phase";
+            log.note(own.model.line, "Ext-Model", reason);
             return None;
         }
         other => {
@@ -906,6 +927,42 @@ pub fn scale(
 }
 
 const TENSOR: [&str; 6] = ["11", "22", "33", "12", "13", "23"];
+
+/// The shares of the domains and their scale as a scale of each, where another phase of the list
+/// has such. What the scale and any of the shares can reach is flat in the scales, so straight
+/// lines at the values given are exact.
+fn as_scales(
+    name: &impl Fn(String) -> String,
+    (scale, shares): (Param, &[Param]),
+    unit: Unit,
+    links: &mut Links,
+    log: &mut Log,
+) {
+    let reason = "beside a phase with a scale for each domain, the shares become scales too; \
+                  FullProf calculates such a list, but its fit of the scales goes astray";
+    log.note(scale.line, "N_Domains", reason);
+    let own = |i: usize| match i {
+        0 => name("scale".into()),
+        _ => name(format!("scale{}", i + 1)),
+    };
+    let total = unit.of(value(scale));
+    let mut parts: Vec<f64> = shares.iter().map(|p| value(*p)).collect();
+    parts.push(1.0 - parts.iter().sum::<f64>());
+    for (i, part) in parts.iter().enumerate() {
+        links.set(own(i), total * part);
+    }
+    let last = shares.len();
+    for (i, share) in shares.iter().enumerate() {
+        let both = [(i, total), (last, -total)];
+        let moved =
+            both.map(|(i, by)| (own(i), Unit::meeting(by, value(*share), total * parts[i])));
+        links.refine_together(moved.into(), *share, log);
+    }
+    let by = unit.of(1.0);
+    let moved = parts.iter().enumerate();
+    let moved = moved.map(|(i, part)| (own(i), Unit::scale(by * part)));
+    links.refine_together(moved.collect(), scale, log);
+}
 
 /// The scale of each domain, or one scale and the shares of all domains but the first.
 fn domains(
@@ -935,6 +992,10 @@ fn domains(
             let rest = 1.0 - shares.iter().map(|p| value(*p)).sum::<f64>();
             if rest < 0.0 || shares.iter().any(|p| value(*p) < 0.0) {
                 log.fatal(scale.line, "Dom1", "domains need shares above zero");
+                return;
+            }
+            if has_own_scales(setting, &given.domains) {
+                as_scales(&name, (*scale, shares), unit, links, log);
                 return;
             }
             links.set(name(format!("twin{last}")), rest);

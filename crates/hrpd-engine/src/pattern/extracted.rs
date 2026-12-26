@@ -557,7 +557,7 @@ impl Model<'_> {
         };
         // The real parts of the scattering factors alone make the mean of F(hkl) and the conjugate
         // of F(-h-k-l), which is the Fourier coefficient of the density.
-        let sums = self.sums(p, &s, params, &atoms, &scattering)?;
+        let sums = self.sums(p, (&phase.hkl, &s), params, &atoms, &scattering)?;
         let factor = |sum: &Sums| [sum.value[0].re, sum.value[0].im];
         Ok(sums.iter().map(factor).collect())
     }

@@ -186,7 +186,7 @@ impl IntensityList {
             return Err(unsupported(format!("{what} are not merged")));
         }
         let sigma = setup
-            .sigma()
+            .errors()
             .ok_or_else(|| unsupported("merging needs the σ of the intensities".into()))?;
         let least = NOTHING * calculated.iter().copied().fold(0.0, f64::max);
         let points = setup.data.two_theta.iter().zip(&setup.data.intensity);

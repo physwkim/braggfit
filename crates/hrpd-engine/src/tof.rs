@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{Momenta, curvature, spline};
+use crate::energy::SpectrumCurve;
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
 use crate::shapes::{Along, Drawn, Samples, Voigt, accumulate, thompson_cox_hastings};
@@ -124,6 +125,9 @@ pub struct TimeOfFlight {
     pub relative_bins: Option<f64>,
     #[serde(default)]
     pub spectrum: Option<IncidentSpectrum>,
+    /// A refinable factor of the spectrum, or all of it without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<SpectrumCurve>,
     #[serde(default)]
     pub absorption: Option<BeamAbsorption>,
 }
@@ -137,6 +141,7 @@ impl TimeOfFlight {
             pulse,
             relative_bins: None,
             spectrum: None,
+            curve: None,
             absorption: None,
         }
     }
@@ -481,6 +486,7 @@ pub struct Bank {
     /// all but what gives the time and the ratio of the radii.
     shared: Vec<usize>,
     first_of_absorption: usize,
+    first_of_curve: usize,
     given: Given,
 }
 
@@ -632,6 +638,9 @@ impl Bank {
         if let Some((_, what)) = refused.iter().find(|(is, _)| *is) {
             return Err(EngineError::Unsupported(format!("a bank needs {what}")));
         }
+        if let Some(what) = spec.curve.and_then(|curve| curve.lacks()) {
+            return Err(EngineError::Unsupported(format!("a bank needs {what}")));
+        }
         let of_pattern = of_pattern(spec);
         let of_time = match spec.pulse {
             PulseShape::Crossover => PULSE..PULSE + 4,
@@ -639,13 +648,15 @@ impl Bank {
                 PULSE..PULSE
             }
         };
-        // The hollow is one of the specimen, not of a phase.
-        let last = of_pattern.len() - usize::from(inner.is_some());
+        // The hollow is one of the specimen and the spectrum one of the beam, not of a phase.
+        let first_of_curve = of_pattern.len() - spec.curve.map_or(0, |curve| curve.terms);
+        let last = first_of_curve - usize::from(inner.is_some());
         let shared = (SIGMA..last).filter(|i| !of_time.contains(i));
         Ok(Self {
             shared: shared.collect(),
             of_pattern,
             first_of_absorption: PULSE + pulse_parameters(spec).len(),
+            first_of_curve,
             spectrum: spec.spectrum.as_ref().map(Spectrum::new).transpose()?,
             spec: spec.clone(),
             range: None,
@@ -700,7 +711,7 @@ impl Bank {
             });
         }
         let by_d = !flight.rise_and_decay_by_d.is_empty();
-        if by_d && pulse == PulseShape::IkedaCarpenter {
+        if by_d && matches!(pulse, PulseShape::IkedaCarpenter | PulseShape::Crossover) {
             return refuse("with rates by d is for the pulse back_to_back");
         }
         let constants = flight.rise_and_decay;
@@ -783,14 +794,12 @@ impl Bank {
         names.find(|name| !has(name))
     }
 
-    /// Gaussian variance (µs²), Lorentzian FWHM (µs) and the rates of rise and fall (1/µs) at this
-    /// d-spacing, without what size, strain and widths of its own a phase adds. `own` gives the
-    /// parameters by their names without `pattern/`. `None` for another pulse than back-to-back.
+    /// Gaussian variance (µs²), Lorentzian FWHM (µs), the rates of rise and fall (1/µs) and the slow
+    /// share at this d-spacing, without what size, strain and widths of its own a phase adds; the
+    /// last three are 0 for a pulse without them. `own` gives the parameters by their names without
+    /// `pattern/`.
     #[must_use]
-    pub fn instrumental(&self, d: f64, own: impl Fn(&str) -> Option<f64>) -> Option<[f64; 4]> {
-        if self.spec.pulse != PulseShape::BackToBack {
-            return None;
-        }
+    pub fn instrumental(&self, d: f64, own: impl Fn(&str) -> Option<f64>) -> Option<[f64; 5]> {
         let value = |p: &Parameter| own(p.name.strip_prefix("pattern/")?);
         let values = self.of_pattern.iter();
         let values: Vec<f64> = values.map(|p| value(p).unwrap_or(p.default)).collect();
@@ -804,8 +813,27 @@ impl Bank {
             two_theta: self.spec.two_theta,
         };
         let widths = self.widths(&ray, &values)?;
-        let tails = self.tails(&ray, &values)?;
-        Some([widths.variance, widths.lorentzian, tails.rise, tails.fall].map(|own| own.value))
+        let tails = self.tails(&ray, &values);
+        let tails = tails.map_or([0.0; 3], |own| {
+            [own.rise, own.fall, own.share].map(|e| e.value)
+        });
+        let [rise, fall, share] = tails;
+        Some([
+            widths.variance.value,
+            widths.lorentzian.value,
+            rise,
+            fall,
+            share,
+        ])
+    }
+
+    /// A constant of the law of the pulse, by its name without `pattern/`, with that of the
+    /// resolution file; `own` as in [`Self::instrumental`].
+    #[must_use]
+    pub fn with_that_of_file(&self, name: &str, own: impl Fn(&str) -> Option<f64>) -> Option<f64> {
+        let at = |p: &Parameter| p.name.strip_prefix("pattern/") == Some(name);
+        let at = self.of_pattern.iter().position(at)?;
+        Some(own(name).unwrap_or(self.of_pattern[at].default) + self.constant(at))
     }
 
     /// Where the file differs from what the pattern has and does not refine.
@@ -890,13 +918,16 @@ impl Bank {
                 "a time of flight of {first} µs"
             )));
         }
-        if let Some([low, high]) = self.spectrum.as_ref().map(Spectrum::range)
-            && !(low <= first && last <= high)
-        {
-            return Err(EngineError::Unsupported(format!(
-                "the incident spectrum goes from {low} to {high} µs and the data from {first} to \
-                 {last} µs"
-            )));
+        let table = self.spectrum.as_ref().map(Spectrum::range);
+        let curve = self.spec.curve.map(|curve| curve.range);
+        for (what, range) in [("incident spectrum", table), ("curve of it", curve)] {
+            if let Some([low, high]) = range
+                && !(low <= first && last <= high)
+            {
+                return Err(EngineError::Unsupported(format!(
+                    "the {what} goes from {low} to {high} µs and the data from {first} to {last} µs"
+                )));
+            }
         }
         self.range = Some([first, last].map(|t| t / self.spec.dif_c));
         Ok(self)
@@ -1205,6 +1236,7 @@ fn of_pattern(spec: &TimeOfFlight) -> Vec<Parameter> {
         }
         None => {}
     }
+    all.extend(spec.curve.iter().flat_map(SpectrumCurve::parameters));
     all
 }
 
@@ -1534,6 +1566,15 @@ impl Term for Bank {
             let [value, slope] = spectrum.at(time.value);
             let mut incident = time.scaled(slope);
             incident.value = value;
+            total = total.times(&incident, &all);
+        }
+        if let Some(curve) = &self.spec.curve {
+            let time = self.time(d, values);
+            let (factor, slope) = curve.factor(time.value, self.first_of_curve, values);
+            let mut incident = time.scaled(slope);
+            incident.value = factor.value;
+            let own = self.first_of_curve..self.first_of_curve + curve.terms;
+            incident.by_parameters[own.clone()].copy_from_slice(&factor.by_parameters[own]);
             total = total.times(&incident, &all);
         }
         if let Some(kind) = self.spec.absorption {

@@ -465,7 +465,9 @@ impl TryFrom<Named> for PeakShape {
             }
         }
         if instrument.is_some() && (axial.is_some() || asymmetry.is_some()) {
-            return Err("a shape with an instrument has no asymmetry and no axial".into());
+            return Err("a shape with an instrument has no asymmetry and no axial: \
+                        thompson_cox_hastings beside a resolution file has both"
+                .into());
         }
         let given =
             |key, values: Option<&[f64]>, belongs| (key, values.map(<[f64]>::to_vec), belongs);
@@ -953,7 +955,8 @@ fn unit_areas() -> [f64; 2] {
     [0.5 * (PI / LN_2).sqrt(), 0.5 * PI]
 }
 
-fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> [f64; 4] {
+/// Of area 1, with the slopes by `x`, FWHM and η.
+pub(crate) fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> [f64; 4] {
     let u = x / fwhm;
     let [[g, dg], [l, dl]] = unit_pair(u);
     let [area_g, area_l] = unit_areas();

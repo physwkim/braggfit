@@ -340,8 +340,7 @@ impl MagneticFormFactor {
             MagneticCurve::Table(points) => return cubics(points),
             MagneticCurve::Slater(_) | MagneticCurve::Orbitals(_) => {
                 return Err(unsupported(
-                    "a modulated structure takes no Slater function or orbitals for its moments"
-                        .into(),
+                    "a Slater function or orbitals have parameters of their own".into(),
                 ));
             }
         };
@@ -756,6 +755,20 @@ pub(crate) struct Densities {
 }
 
 impl Densities {
+    pub(crate) fn new(cell: [f64; 6], each: Vec<Option<Density>>) -> Self {
+        if each.iter().all(Option::is_none) {
+            return Self::default();
+        }
+        Self {
+            cell,
+            metric: Some(Metric::new(cell)),
+            counts: (each.iter())
+                .map(|own| own.as_ref().map_or(0, Density::count))
+                .collect(),
+            each,
+        }
+    }
+
     fn at(&self, atom: usize, image: usize, q: [f64; 3]) -> Option<Aspherical> {
         let density = self.each.get(atom)?.as_ref()?;
         Some(density.at(image, q, self.cell, self.metric.as_ref()?))
@@ -836,7 +849,12 @@ impl Now {
                     spacing,
                     multiplicity,
                 };
-                built.evaluate_with(&satellite, lengths, counts, spread)
+                let density = magnetic::Shapes {
+                    counts: &self.densities.counts,
+                    at: |site, q| self.densities.at(site, 0, q),
+                };
+                let spread = magnetic::Shapes { counts, at: spread };
+                built.evaluate_with(&satellite, lengths, density, spread)
             }
         }
     }
@@ -893,6 +911,7 @@ impl Now {
     pub(crate) fn polarized(
         &self,
         satellite: &Satellite,
+        domains: &[magnetic::Domain],
         field: [f64; 3],
     ) -> Option<(magnetic::Strength, magnetic::Polarized)> {
         let reflection = magnetic::Reflection {
@@ -901,15 +920,44 @@ impl Now {
             spacing: satellite.spacing,
             multiplicity: satellite.multiplicity,
         };
+        let domain = &domains[satellite.domain];
         let (own, densities) = (&self.densities.counts, &self.densities);
         match &self.built {
             Built::Atoms(built) => {
                 let density = |atom, q| densities.at(atom, 0, q);
-                built.polarized_with(&reflection, own, density, field)
+                built.polarized_with(&reflection, domain, own, density, field)
             }
             Built::Modes(built) => {
                 let density = |(site, image), q| densities.at(site, image, q);
-                built.polarized_with(&reflection, own, density, field)
+                built.polarized_with(&reflection, domain, own, density, field)
+            }
+            Built::Modulated(_) => None,
+        }
+    }
+
+    /// `None` where [`magnetic::Structure::standing_with`] has it.
+    pub(crate) fn standing(
+        &self,
+        satellite: &Satellite,
+        domains: &[magnetic::Domain],
+        field: [f64; 3],
+    ) -> Option<magnetic::Standing> {
+        let reflection = magnetic::Reflection {
+            wave: satellite.wave,
+            hkl: satellite.hkl,
+            spacing: satellite.spacing,
+            multiplicity: satellite.multiplicity,
+        };
+        let domain = &domains[satellite.domain];
+        let (own, densities) = (&self.densities.counts, &self.densities);
+        match &self.built {
+            Built::Atoms(built) => {
+                let density = |atom, q| densities.at(atom, 0, q);
+                built.standing_with(&reflection, domain, own, density, field)
+            }
+            Built::Modes(built) => {
+                let density = |(site, image), q| densities.at(site, image, q);
+                built.standing_with(&reflection, domain, own, density, field)
             }
             Built::Modulated(_) => None,
         }
@@ -1256,7 +1304,7 @@ impl Nuclear<'_> {
     }
 
     /// Rotations of the space group that keep a site.
-    fn keepers(&self, site: usize) -> Vec<[[i32; 3]; 3]> {
+    pub(crate) fn keepers(&self, site: usize) -> Vec<[[i32; 3]; 3]> {
         let at = self.sites[site].position;
         let keeps = |(rotation, translation): &&([[i32; 3]; 3], [f64; 3])| {
             cells(moved(rotation, *translation, at), at).is_some()
@@ -1638,9 +1686,6 @@ impl MagneticModel {
     }
 
     fn densities(&self, cell: [f64; 6], own: &[f64]) -> Densities {
-        if self.carriers.iter().all(|c| c.shape.is_none()) {
-            return Densities::default();
-        }
         let each: Vec<Option<Density>> = (self.carriers.iter().enumerate())
             .map(|(c, carrier)| {
                 let rotations = match &self.modes {
@@ -1650,13 +1695,7 @@ impl MagneticModel {
                 Some(Density::new(carrier.shape.clone()?, own, rotations))
             })
             .collect();
-        let count = |density: &Option<Density>| density.as_ref().map_or(0, Density::count);
-        Densities {
-            cell,
-            metric: Some(Metric::new(cell)),
-            counts: each.iter().map(count).collect(),
-            each,
-        }
+        Densities::new(cell, each)
     }
 
     /// The parameters of the densities, in the order of [`Densities`].
@@ -2132,7 +2171,8 @@ impl MagneticModel {
         Ok(spec)
     }
 
-    /// Size of the moment of an atom in μ_B, with its slopes by the parameters and by the cell.
+    /// Size of the moment of an atom in μ_B, with its slopes by the parameters and by the cell: the
+    /// root of the mean square over the cells.
     pub(crate) fn size(
         &self,
         spec: &Magnetic,
@@ -2141,62 +2181,74 @@ impl MagneticModel {
         own: &[f64],
     ) -> Result<(f64, Vec<f64>, [f64; 6]), EngineError> {
         let missing = || unsupported(format!("no magnetic atom {atom}"));
-        let alike = matches!(spec.waves[..], [_]) && self_opposite(self.wave(0, own));
-        if !alike {
-            return Err(unsupported(format!(
-                "the moment of {atom} has a size of its own in every cell: only one propagation \
-                 vector of zeros and halves keeps it"
-            )));
-        }
-        // The components as sums of `raw`.
-        let weights: Vec<(usize, [f64; 3])> = match &spec.moments {
+        let waves: Vec<[f64; 3]> = (0..self.wave_count()).map(|w| self.wave(w, own)).collect();
+        // For the real and the imaginary part of each wave, the components as sums of `raw`.
+        let mut parts: Vec<Vec<(usize, [f64; 3])>> = vec![Vec::new(); 2 * waves.len()];
+        match &spec.moments {
             Moments::Atoms(atoms) => {
                 let at = atoms.iter().position(|one| one.name == atom);
-                let first = 6 * at.ok_or_else(missing)?;
-                (0..3).map(|c| (first + c, one(c).map(|v| v.re))).collect()
+                let first = 3 * parts.len() * at.ok_or_else(missing)?;
+                for (n, part) in parts.iter_mut().enumerate() {
+                    part.extend((0..3).map(|c| (first + 3 * n + c, one(c).map(|v| v.re))));
+                }
             }
             Moments::Modes(sites) => {
                 let at = sites.iter().position(|one| one.name == atom);
                 let at = at.ok_or_else(missing)?;
                 let first = 2 * sites[..at].iter().map(|own| own.modes.len()).sum::<usize>();
-                (sites[at].modes.iter().enumerate())
-                    .flat_map(|(m, mode)| {
-                        let parts = [0, 1].map(|c| mode.amplitudes[0].map(|v| v[c]));
-                        let raw = first + 2 * m;
-                        [(raw, parts[0]), (raw + 1, parts[1].map(|v| -v))]
-                    })
-                    .collect()
+                for (m, mode) in sites[at].modes.iter().enumerate() {
+                    let [real, imaginary] = [0, 1].map(|c| mode.amplitudes[0].map(|v| v[c]));
+                    let raw = first + 2 * m;
+                    let at = 2 * mode.wave;
+                    parts[at].extend([(raw, real), (raw + 1, imaginary.map(|v| -v))]);
+                    parts[at + 1].extend([(raw, imaginary), (raw + 1, real)]);
+                }
             }
-        };
+        }
         let vectors = self.vectors(cell, own)?;
         let raw = self.raw_at(&vectors, own);
-        let moment = [0, 1, 2].map(|i| weights.iter().map(|(n, by)| raw[*n] * by[i]).sum::<f64>());
-        let size = length(cell, moment);
+        let cosines = [3, 4, 5].map(|i| cell[i].to_radians().cos());
+        let share = |n: usize| match (self_opposite(waves[n / 2]), n % 2) {
+            (true, 0) => 1.0,
+            (true, _) => 0.0,
+            (false, _) => 0.5,
+        };
+        let of_parts: Vec<_> = (parts.into_iter().enumerate())
+            .map(|(n, weights)| {
+                let sum = |i: usize| weights.iter().map(|(n, by)| raw[*n] * by[i]).sum::<f64>();
+                (share(n), [0, 1, 2].map(sum), weights)
+            })
+            .collect();
+        let square =
+            |(share, moment, _): &(f64, [f64; 3], _)| share * length(cell, *moment).powi(2);
+        let size = of_parts.iter().map(square).sum::<f64>().sqrt();
         let (mut by_own, mut by_cell) = (vec![0.0; own.len()], [0.0; 6]);
         if size == 0.0 {
             return Ok((size, by_own, by_cell));
-        }
-        let cosines = [3, 4, 5].map(|i| cell[i].to_radians().cos());
-        let along = [0, 1, 2].map(|i| {
-            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-            (moment[i] + moment[j] * cosines[k] + moment[k] * cosines[j]) / size
-        });
-        for (k, slope) in by_cell[3..].iter_mut().enumerate() {
-            let sine = cell[3 + k].to_radians().sin().to_radians();
-            *slope = -moment[(k + 1) % 3] * moment[(k + 2) % 3] * sine / size;
         }
         let mut add = |by: By, slope: f64| match by {
             By::Own(i) => by_own[i] += slope,
             By::Cell(i) => by_cell[i] += slope,
             _ => {}
         };
-        for (n, by) in weights {
-            let by = dot(along, by);
-            match &self.raw[n] {
-                Raw::Tied(tied) => (tied.by.iter()).for_each(|(i, w)| add(By::Own(*i), by * w)),
-                Raw::Turned { vector, axis, .. } => {
-                    for (own, slope) in &vectors[*vector].by {
-                        add(*own, by * slope[*axis]);
+        for (share, moment, weights) in of_parts {
+            let along = [0, 1, 2].map(|i| {
+                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                share * (moment[i] + moment[j] * cosines[k] + moment[k] * cosines[j]) / size
+            });
+            for k in 0..3 {
+                let sine = cell[3 + k].to_radians().sin().to_radians();
+                let product = moment[(k + 1) % 3] * moment[(k + 2) % 3];
+                add(By::Cell(3 + k), -share * product * sine / size);
+            }
+            for (n, by) in weights {
+                let by = dot(along, by);
+                match &self.raw[n] {
+                    Raw::Tied(tied) => (tied.by.iter()).for_each(|(i, w)| add(By::Own(*i), by * w)),
+                    Raw::Turned { vector, axis, .. } => {
+                        for (own, slope) in &vectors[*vector].by {
+                            add(*own, by * slope[*axis]);
+                        }
                     }
                 }
             }

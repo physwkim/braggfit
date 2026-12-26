@@ -10,7 +10,7 @@ use hrpd_project::Snapshot;
 
 use super::Request;
 use super::desk::{Desk, caption, colored, fact, heading, name};
-use super::form_factor::Whose;
+use super::form_factor::{self, Whose};
 use super::magnetic::{RandomStart, allowed, ion, kept, kept_number, numbers, pick, table_choice};
 use crate::cells;
 use crate::magnetic as typed;
@@ -397,10 +397,19 @@ fn atom(
         form_factor: &moment.form_factor,
         table: table.map(|(_, text)| &**text),
     };
-    ion(ui, desk, of, |ion| {
+    let with = |form_factor| {
         let mut changed = now.clone();
         if let Some(moment) = &mut changed.atoms[index].moment {
-            moment.form_factor = ion;
+            moment.form_factor = form_factor;
+        }
+        set(phase, Some(changed))
+    };
+    ion(ui, desk, of, with);
+    form_factor::density(ui, desk, of, with);
+    form_factor::multipoles(ui, desk, of, &moment.multipoles, |terms| {
+        let mut changed = now.clone();
+        if let Some(moment) = &mut changed.atoms[index].moment {
+            moment.multipoles = terms;
         }
         set(phase, Some(changed))
     });

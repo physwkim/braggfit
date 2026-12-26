@@ -37,6 +37,7 @@ fn list(observations: Vec<Vec<Component>>, kind: ListKind) -> IntensityList {
         kind,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(observations),
     }
@@ -504,6 +505,8 @@ fn what_the_joint_search_cannot_do_is_said() {
         polarization: 0.9,
         flipper: 1.0,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
     });
     assert!(reason(tried(ratios)).contains("flipping ratios"));
 

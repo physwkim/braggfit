@@ -2589,6 +2589,12 @@ fn kind_of_data(term: &TermSpec) -> Option<&'static str> {
     }
 }
 
+fn common_curve(curves: Option<(SpectrumCurve, SpectrumCurve)>) -> Option<SpectrumCurve> {
+    let (curve, own) = curves.filter(|(curve, own)| curve.range == own.range)?;
+    let terms = curve.terms.min(own.terms);
+    Some(SpectrumCurve { terms, ..curve })
+}
+
 /// `wanted` with those of its parameters alone that mean the same in `own`, of the same [`kind_of_data`].
 fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
     let mut common = wanted.clone();
@@ -2605,6 +2611,8 @@ fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
             if wanted.absorption != own.absorption {
                 common.absorption = None;
             }
+            let alike = wanted.spectrum == own.spectrum;
+            common.curve = common_curve(common.curve.zip(own.curve).filter(|_| alike));
         }
         (
             TermSpec::EnergyDispersive(common),
@@ -2615,14 +2623,7 @@ fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
                 common.absorption = None;
             }
             let alike = wanted.spectrum == own.spectrum;
-            let curves = common.curve.zip(own.curve).filter(|_| alike);
-            common.curve =
-                curves
-                    .filter(|(curve, own)| curve.range == own.range)
-                    .map(|(curve, own)| SpectrumCurve {
-                        terms: curve.terms.min(own.terms),
-                        ..curve
-                    });
+            common.curve = common_curve(common.curve.zip(own.curve).filter(|_| alike));
         }
         (
             TermSpec::PairDistribution(common),
@@ -2851,31 +2852,50 @@ fn set_magnetic(
     }
     renew(next, current, &common)?;
     if let Some(magnetic) = magnetic {
-        keep_densities(next, current, name, magnetic);
+        let before = phases_named(current, name).find_map(|own| own.magnetic.as_ref());
+        let before = before.map(magnetic_densities).unwrap_or_default();
+        keep_densities(next, current, name, magnetic_densities(magnetic), before);
         keep_states(next, current);
     }
     Ok(())
 }
 
-/// The coefficients and exponents of densities that stay are not in the structure itself.
-fn keep_densities(next: &mut Snapshot, current: &Snapshot, phase: &str, magnetic: &Magnetic) {
-    fn densities(magnetic: &Magnetic) -> Vec<(&str, &MagneticCurve, &[Multipole])> {
-        match &magnetic.moments {
-            Moments::Atoms(atoms) => (atoms.iter())
-                .map(|own| (&*own.name, &own.form_factor.curve, &*own.multipoles))
-                .collect(),
-            Moments::Modes(sites) => (sites.iter())
-                .map(|own| (&*own.name, &own.form_factor.curve, &*own.multipoles))
-                .collect(),
-        }
+/// Of all patterns.
+fn phases_named<'a>(snapshot: &'a Snapshot, name: &'a str) -> impl Iterator<Item = &'a Phase> {
+    let phases = (snapshot.experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    phases.filter(move |own| own.name == name)
+}
+
+/// Of each atom with a moment its name in the parameters and what its density is made of.
+type MomentDensities<'a> = Vec<(String, &'a MagneticCurve, &'a [Multipole])>;
+
+fn magnetic_densities(magnetic: &Magnetic) -> MomentDensities<'_> {
+    match &magnetic.moments {
+        Moments::Atoms(atoms) => (atoms.iter())
+            .map(|own| (own.name.clone(), &own.form_factor.curve, &*own.multipoles))
+            .collect(),
+        Moments::Modes(sites) => (sites.iter())
+            .map(|own| (own.name.clone(), &own.form_factor.curve, &*own.multipoles))
+            .collect(),
     }
-    let phases = (current.experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
-    let mut phases = phases.filter(|own| own.name == phase);
-    let Some(before) = phases.find_map(|own| own.magnetic.as_ref()) else {
-        return;
-    };
-    let before = densities(before);
-    for (name, curve, multipoles) in densities(magnetic) {
+}
+
+fn modulated_densities(modulated: &Modulated) -> MomentDensities<'_> {
+    (modulated.atoms.iter())
+        .filter_map(|atom| Some((atom.site.replace('/', "_"), atom.moment.as_ref()?)))
+        .map(|(name, own)| (name, &own.form_factor.curve, &*own.multipoles))
+        .collect()
+}
+
+/// The coefficients and exponents of densities that stay are not in the structure itself.
+fn keep_densities(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    phase: &str,
+    now: MomentDensities<'_>,
+    before: MomentDensities<'_>,
+) {
+    for (name, curve, multipoles) in now {
         let Some((_, old, known)) = before.iter().find(|own| own.0 == name) else {
             continue;
         };
@@ -2905,7 +2925,7 @@ fn keep_densities(next: &mut Snapshot, current: &Snapshot, phase: &str, magnetic
         for (param, was) in &current.params {
             let own = param.strip_prefix(phase).and_then(|rest| {
                 let rest = rest.strip_prefix('/')?;
-                rest.strip_prefix(name)?.strip_prefix('/')
+                rest.strip_prefix(&*name)?.strip_prefix('/')
             });
             if own.is_some_and(|own| kept.iter().any(|kept| own.starts_with(&**kept)))
                 && let Some(param) = next.params.get_mut(param)
@@ -2941,7 +2961,10 @@ fn set_modulated(
         }
     }
     renew(next, current, &common)?;
-    if modulated.is_some() {
+    if let Some(modulated) = modulated {
+        let before = phases_named(current, name).find_map(|own| own.modulated.as_ref());
+        let before = before.map(modulated_densities).unwrap_or_default();
+        keep_densities(next, current, name, modulated_densities(modulated), before);
         keep_states(next, current);
     }
     Ok(())

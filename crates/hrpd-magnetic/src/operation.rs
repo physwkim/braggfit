@@ -133,6 +133,17 @@ pub(crate) fn determinant(m: &Rotation) -> i32 {
         .sum()
 }
 
+/// Of a matrix with the determinant 1 or −1.
+pub(crate) fn inverse(m: &Rotation) -> Rotation {
+    let sign = determinant(m);
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let at = |a: usize, b: usize| m[(j + a) % 3][(i + b) % 3];
+            sign * (at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1))
+        })
+    })
+}
+
 /// What an operation does to a wave: the amplitude S of the starting point becomes
 /// ±det(R)·R·S·exp(−2πi(k·`along` + `constant`)) at the new point, with S* for S where `sign` is −1.
 #[derive(Clone, Copy, Debug)]

@@ -445,6 +445,7 @@ fn a_magnetic_domain_is_drawn() {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new((0..27).map(one).collect()),
     });

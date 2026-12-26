@@ -6,7 +6,8 @@ use hrpd_project::{Command, Project, Reply};
 use crate::result::parse_value;
 
 pub const EXAMPLE: &str = "A: Si - O 1-x,y,z = 1.61 ± 0.01 is a distance in phase A, three atoms \
-                           make an angle at the second; A: Si - O minus Al - O = 0 ± 0.02 is a \
+                           make an angle at the second, four a torsion about the middle two, \
+                           positive clockwise; A: Si - O minus Al - O = 0 ± 0.02 is a \
                            difference of two distances; A: moment Fe1 = 4 ± 0.1 is the size \
                            of a magnetic moment in μ_B; sum: 1 A/x + 2 A/y = 1 ± 0.01";
 
@@ -57,9 +58,12 @@ pub fn parse(text: &str) -> Result<Restraint, String> {
         } else {
             match <[Image; 2]>::try_from(atoms(&rest)?) {
                 Ok(atoms) => Quantity::Distance { phase, atoms },
-                Err(atoms) => Quantity::Angle {
-                    phase,
-                    atoms: atoms.try_into().map_err(|_| form())?,
+                Err(atoms) => match <[Image; 3]>::try_from(atoms) {
+                    Ok(atoms) => Quantity::Angle { phase, atoms },
+                    Err(atoms) => Quantity::Torsion {
+                        phase,
+                        atoms: atoms.try_into().map_err(|_| form())?,
+                    },
                 },
             }
         }
@@ -109,6 +113,7 @@ mod tests {
         for line in [
             "A: Si – O 1-x,y,z = 1.61 ± 0.01",
             "A: O – Si – O x,-y,z+1/2 = 109.5 ± 1",
+            "A: O – Si – O x,-y,z+1/2 – Si x,-y,z+1/2 = -170 ± 5",
             "A: Si – O 1-x,y,z minus Al – O x,y,z+1 = 0 ± 0.02",
             "A: moment Fe-1 = 4 ± 0.1",
             "sum: 1 A/x + -2 A/y = 1 ± 0.01",
@@ -126,6 +131,7 @@ mod tests {
             "",
             "A: Si = 1 ± 1",
             "A: Si - O = 1",
+            "A: Si - O - Si - O - Si = 1 ± 1",
             "Si - O = 1 ± 1",
             "sum: A/x = 1 ± 1",
         ] {

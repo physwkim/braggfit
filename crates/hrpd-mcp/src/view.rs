@@ -479,9 +479,11 @@ pub fn example_faults() -> Value {
             "transitions": [
                 { "from": "A", "to": "A", "probability": 0.2, "shift": [0.0, 0.0, 1.0], "spread": [0.0, 0.01] },
                 { "from": "A", "to": "B", "shift": [0.0, 0.5, 1.0] },
-                { "from": "B", "to": "A", "shift": [0.0, 0.5, 1.0] },
+                { "from": "B", "to": "A", "shift": [0.0, 0.5, 1.0],
+                    "spread": [0.02, 0.01, 0.01, 0.0, 0.0, 0.005] },
             ],
             "count": { "mean": 40.0 },
+            "texture": { "axis": "scattering_vector", "march": 0.8 },
         },
     ])
 }
@@ -503,6 +505,7 @@ pub fn example_restraints() -> Vec<&'static str> {
     vec![
         "A: Si - O 1-x,y,z = 1.61 ± 0.01",
         "A: O - Si - O x,-y,z = 109.5 ± 1",
+        "A: O - Si - O x,-y,z - Al = 180 ± 5",
         "A: moment Fe1 = 4 ± 0.1",
         "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01",
     ]
@@ -1242,7 +1245,7 @@ pub fn data_text(snapshot: &Snapshot, pattern: Option<&str>) -> Result<String, S
     let mut members = snapshot.experiment.patterns.iter();
     let member = members.find(|member| member.name == name);
     let setup = &member.ok_or("no such pattern")?.setup;
-    let sigma = setup.sigma();
+    let sigma = setup.errors();
     let sigma = sigma.ok_or("the data have no standard uncertainty: choose a weighting first")?;
     Ok(hrpd_io::table(
         &[Axis::of(setup).column(), "observed", "sigma"],
