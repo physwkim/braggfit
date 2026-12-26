@@ -133,7 +133,7 @@ struct Lines {
 impl Lines {
     /// Two titles, with `waves` their number and one line `n k1 k2 k3` for each, then
     /// `h k l [n] m [value]`. There n is the number of a vector, in superspace the order of the
-    /// satellite.
+    /// satellite, and three numbers stand before the value.
     fn read(text: &str, waves: &[[f64; 3]], order: Option<i32>, has_values: bool) -> Self {
         let mut own = Self {
             lines: Vec::new(),
@@ -160,13 +160,14 @@ impl Lines {
                 vectors = all.collect();
             }
         } else if is_remark && let Some((i, line)) = rest.next() {
-            let line = line_of(line, None, has_values);
+            let line = line_of(line, None, has_values.then_some(0));
             own.swallowed = line.as_ref().map(|_| i + 1);
             own.lines.extend(line.and_then(Result::ok));
         }
         let vectors = (!waves.is_empty()).then_some(vectors.as_slice());
+        let value = has_values.then_some(if order.is_some() { 3 } else { 0 });
         for (_, line) in rest.filter(|(_, line)| !line.trim().is_empty()) {
-            match line_of(line, vectors, has_values) {
+            match line_of(line, vectors, value) {
                 Some(Ok(line)) => own.lines.push(line),
                 Some(Err(Nameless)) => own.nameless += 1,
                 // The program reads no further either.
@@ -195,7 +196,7 @@ struct Nameless;
 fn line_of(
     line: &str,
     vectors: Option<&[(i32, [f64; 3])]>,
-    has_value: bool,
+    before_value: Option<usize>,
 ) -> Option<Result<Line, Nameless>> {
     let mut words = line.split_whitespace();
     let mut whole = || words.next()?.parse::<i32>().ok();
@@ -206,7 +207,15 @@ fn line_of(
     };
     let mut decimal = || words.next()?.parse::<f64>().ok();
     let multiplicity = decimal()?;
-    let value = if has_value { decimal()? } else { 1.0 };
+    let value = match before_value {
+        Some(others) => {
+            for _ in 0..others {
+                decimal()?;
+            }
+            decimal()?
+        }
+        None => 1.0,
+    };
     if number != 0 {
         let known = vectors?.iter().find(|(n, _)| *n == number);
         let Some((_, k)) = known else {

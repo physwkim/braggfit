@@ -502,7 +502,8 @@ fn a_list_gives_the_order_of_a_satellite() {
     };
     let text = extracted.text().replace(" 2 -1 2 0 0 ", " 2 2 2 0 0 ");
     let list = "Made up\n 5 0 0.00 SPGr: P3(0,0,g)t\nNumber of propagation vectors: 1\n 1 0.0 0.0 0.31\n \
-                0 0 1 0 2 5.0\n 0 0 1 -1 2 4.0\n 0 0 1 1 2 4.0\n 1 0 0 1 6 4.0\n 0 0 3 -2 2 4.0\n";
+                0 0 1 0 2 1 1 0.05 5.0\n 0 0 1 -1 2 1 1 0.03 4.0\n 0 0 1 1 2 1 1 0.07 4.0\n \
+                1 0 0 1 6 1 1 0.1 4.0\n 0 0 3 -2 2 1 1 0.1 4.0\n";
     let input = Input {
         intensities: [(2, list.to_owned())].into_iter().collect(),
         ..Input::default()
