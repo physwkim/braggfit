@@ -2433,6 +2433,8 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         }
     } else if control.irf == -1 && is_magnetic(phase) {
         // Its reflections come from the symbol all the same.
+    } else if control.irf == 3 && phase.superspace.is_some() {
+        // See `reflections::known`.
     } else if !matches!(control.irf, 0..=2) && listed(phase).is_none() {
         log.drop(
             line,
