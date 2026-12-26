@@ -347,9 +347,7 @@ pub fn pattern<'a>(
             | TermSpec::Harmonics { .. } => {
                 leave_term(codes, scope, setup, &spec, "the texture");
             }
-            TermSpec::Turbostratic { .. } => {
-                leave_term(codes, scope, setup, &spec, "turbostratic layers");
-            }
+            TermSpec::Turbostratic { .. } => terms.push(spec),
             TermSpec::Extinction { .. } if is_of_times && flight::is_written_extinction(&spec) => {
                 terms.push(spec);
             }

@@ -26,6 +26,7 @@ use crate::model::{
 use crate::text::Number;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
+const EDGES: [&str; 3] = ["a", "b", "c"];
 
 pub fn upstream(error: impl std::fmt::Display) -> EngineError {
     EngineError::Unsupported(error.to_string())
@@ -163,11 +164,16 @@ fn phase(
         None => 1.0,
     };
 
+    let layer = layer(plans, &places, codes);
     let (mut atoms, atz) = if is_lebail {
         claim_atoms(first_plan, first, codes);
         (Vec::new(), 0.0)
     } else {
-        atoms(first_plan, first, kinds, codes)?
+        let mut edges = [1.0; 3];
+        if let Some((axis, _)) = layer {
+            edges[axis] = first.cell()[axis];
+        }
+        atoms(first_plan, first, edges, kinds, codes)?
     };
     let mut superspace = None;
     let mut waves = Vec::new();
@@ -189,6 +195,17 @@ fn phase(
         waves.push(space.wave(codes));
     }
     let mut commands = Vec::new();
+    if let Some((axis, count)) = layer {
+        commands.push(at(format!("LAYER_{} {count}", ["A", "B", "C"][axis])));
+        let edge = first_plan
+            .scope
+            .name(codes, &format!("{name}/{}", EDGES[axis]));
+        if codes.is_active(&edge) {
+            let reason = "the atoms of a layer keep their distances in the program and grow with \
+                          the cell here";
+            codes.leave(&edge, reason, Loss::Refinement);
+        }
+    }
     let mut contributions = Vec::new();
     let mut has_more = false;
     let (strain, by_class) = of_crystallites(plans, &places);
@@ -599,6 +616,8 @@ fn claim_atoms(plan: &Plan, phase: &Known, codes: &mut Codes) {
 fn atoms(
     plan: &Plan,
     phase: &Known,
+    // What a coordinate of 1 is in the file.
+    edges: [f64; 3],
     kinds: &Kinds,
     codes: &mut Codes,
 ) -> Result<(Vec<Atom>, f64), ExportError> {
@@ -615,9 +634,9 @@ fn atoms(
         let free = directions::<3>(model.basis());
         let [x, y, z] = [0, 1, 2].map(|i| {
             let terms: Vec<(String, f64)> = (free.iter())
-                .map(|(axis, direction)| (own(codes, AXES[*axis]), direction[i]))
+                .map(|(axis, direction)| (own(codes, AXES[*axis]), edges[i] * direction[i]))
                 .collect();
-            codes.linear(site.xyz[i], &terms)
+            codes.linear(edges[i] * site.xyz[i], &terms)
         });
         let orbit = group
             .expand_sites(&[site.xyz], TOLERANCE)
@@ -668,6 +687,45 @@ fn atoms(
         });
     }
     Ok((made, mass))
+}
+
+/// The axis across the layer that the phase is in every pattern, and the spacings in the cell.
+fn layer(plans: &[Plan], places: &[Option<usize>], codes: &mut Codes) -> Option<(usize, u32)> {
+    let there: Vec<_> = (plans.iter().zip(places))
+        .filter_map(|(plan, place)| Some((plan, (*place)?)))
+        .collect();
+    let of = |plan: &Plan, place: usize| {
+        (plan.terms.iter()).position(
+            |term| matches!(term, TermSpec::Turbostratic { phase, .. } if *phase == place),
+        )
+    };
+    let read = |&(plan, place): &(&Plan, usize)| {
+        let TermSpec::Turbostratic {
+            stacking,
+            layers,
+            broadening,
+            ..
+        } = &plan.terms[of(plan, place)?]
+        else {
+            return None;
+        };
+        let phase = &plan.phases[place];
+        let steps = if plan.flight.is_some() { 1.0 } else { 2.0 };
+        let is_plain = !phase.lebail && phase.magnetic.is_none() && phase.modulated.is_none();
+        (is_plain && *broadening == steps).then_some((*stacking as usize, *layers))
+    };
+    let mut known = there.iter().map(read);
+    let first = known.next()?;
+    if first.is_some() && known.all(|other| other == first) {
+        return first;
+    }
+    for (plan, place) in there {
+        if let Some(i) = of(plan, place) {
+            let what = "turbostratic layers";
+            leave_term(codes, plan.scope, plan.setup, &plan.terms[i], what);
+        }
+    }
+    None
 }
 
 /// Of at most six characters, each once.

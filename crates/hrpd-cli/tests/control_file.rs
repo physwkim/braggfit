@@ -172,6 +172,34 @@ fn a_structure_over_energies_is_refused() {
     assert!(!folder.join("w.pcr").exists());
 }
 
+#[test]
+fn a_layer_comes_back() {
+    let layer = |steps: u32| {
+        let layer =
+            format!("turbostratic = {{ stacking = \"c\", layers = 6, broadening = {steps} }}\n");
+        let values = VALUES.replace(
+            "\"c/scale\" = { value = 1e-3",
+            "\"c/scale\" = { value = 1.0",
+        );
+        let atom = "\"c/O1/x\" = { value = 0.307, refine = true, min = 0.29, max = 0.32 }\n\
+                    \"c/Al1/z\" = { value = 0.353, refine = true, min = 0.34, max = 0.36 }\n";
+        let phase = PHASE.replace("c.cif", "l.cif");
+        format!("{HEAD}{phase}{layer}{values}{atom}")
+    };
+    let folder = made("layer", &layer(2));
+    std::fs::write(folder.join("l.cif"), CORUNDUM.replace("R -3 c", "P 3 m 1")).unwrap();
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+
+    std::fs::write(folder.join("p.toml"), layer(3)).unwrap();
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "x.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("turbostratic"),
+        "{said}"
+    );
+}
+
 const CORUNDUM: &str = "data_c\n_cell_length_a 4.76\n_cell_length_b 4.76\n_cell_length_c 12.99\n\
                         _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 120\n\
                         _symmetry_space_group_name_H-M 'R -3 c'\nloop_\n_atom_site_label\n\
