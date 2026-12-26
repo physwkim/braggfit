@@ -94,6 +94,7 @@ const BLOCKS: &[Entry] = &[
         "@table\n[[phase]]\nname = \"ZnO\"\ncif = \"ZnO.cif\"\n[[phase]]\nname = \"Si\"\ncif = \"Si.cif\"",
     ),
     ("texture = {", &[], PLATE),
+    ("file = \"banks.gss\"", &[], "@"),
     (
         "directed_strain = {",
         &[],
@@ -1075,6 +1076,11 @@ pub fn fill(folder: &Path) {
     let times = (0..2770).map(|n| 16000.0 * 1.00064_f64.powi(n));
     let bank: String = times.map(|time| format!("{time:.3} 10 1\n")).collect();
     write("bank.dat", &bank);
+    let angles = points(10.0, 90.0, 0.05, 100.0, 10.0);
+    write(
+        "banks.gss",
+        &format!("made up\nBANK 1\n{angles}BANK 2\n{angles}"),
+    );
     write("vanadium.dat", &points(15000.0, 95000.0, 1000.0, 10.0, 1.0));
     write("energies.dat", &points(12.0, 60.0, 0.02, 100.0, 10.0));
     write("beam.dat", &points(5.0, 70.0, 1.0, 100.0, 10.0));

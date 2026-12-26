@@ -4798,6 +4798,38 @@ fn energies() -> String {
 }
 
 #[test]
+fn the_bank_of_a_file_is_named_as_in_change_pattern() {
+    let shared = project(60, 5);
+    let place = Place::new("bank-of-file", Some(shared.clone()));
+    let client = place.client();
+    let bank = |own: u32| {
+        let line = |i| format!("{:.2} 0.{own} 0.01\n", 12.0 + 0.04 * f64::from(i));
+        format!(
+            "BANK {own} 900 900\n{}",
+            (0..900).map(line).collect::<String>()
+        )
+    };
+    let text = format!("made up\n{}{}", bank(1), bank(2));
+    std::fs::write(place.root.join("project/banks.dat"), text).unwrap();
+    let load = |named: Value| {
+        let mut asked = json!({
+            "base_revision": shared.snapshot().revision, "path": "banks.dat",
+            "energy_dispersive": { "two_theta": 8 },
+        });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(named.as_object().unwrap().clone());
+        client.call("load_data", asked)
+    };
+    let refused = load(json!({})).unwrap_err();
+    assert!(refused.contains("fullprof:14,2"), "{refused}");
+    let refused = load(json!({ "as": "bank 2" })).unwrap_err();
+    assert!(refused.contains("columns:"), "{refused}");
+    load(json!({ "as": "fullprof:14,2" })).unwrap();
+    let data = shared.snapshot().experiment.patterns[0].setup.data.clone();
+    assert!(data.intensity.iter().all(|y| (y - 200.0).abs() < 1e-9));
+}
+
+#[test]
 fn a_pattern_becomes_g_of_r() {
     let shared = project(60, 5);
     let place = Place::new("pairs", Some(shared.clone()));

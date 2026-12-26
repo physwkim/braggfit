@@ -1376,6 +1376,17 @@ spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { 
 absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
 ```
 
+A file of several banks, or one that does not say how it is laid out, is given its layout in the words of `--as` of the changes of patterns below; the banks
+of time, intensity and σ of ISIS are format 14 of FullProf, whose intensities are taken times 1000 unless a line `# fac_y` says otherwise:
+
+```toml
+[data]
+file = "banks.gss"
+as = "fullprof:14,2"               # the second bank; or "gsas-times:2", "columns:1,3"
+```
+
+In a project it is `as` of `load_data` and "read as" beside "Load data…". The same goes for energies and for G(r).
+
 `absorption` is also `{ exponential = { coefficient } }` for exp(−Aλ²), `{ exponential_linear = { coefficient } }` for
 exp(−Aλ), A being `pattern/absorption`, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
 radius is `inner` times the outer one R of μR. `pattern/inner` can be refined where the drawing of the holder is not to be

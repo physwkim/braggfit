@@ -16,7 +16,8 @@ use crate::combine::{nxazint::named_hdf5, text};
 use crate::{Axis, ProjectError, Snapshot, file};
 
 pub use adjust::{Adjust, Ground};
-pub use layout::Layout;
+pub(crate) use layout::unread;
+pub use layout::{Layout, load};
 pub use scale::Scale;
 
 /// The points that are changed.

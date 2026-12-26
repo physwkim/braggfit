@@ -59,6 +59,7 @@ use hrpd_mcp::structure::Mode;
 use hrpd_mcp::view::{Across, Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
+use hrpd_project::change::Layout as FileLayout;
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
@@ -147,6 +148,7 @@ pub enum Purpose {
     Data {
         pattern: String,
         frame: Option<usize>,
+        layout: Option<FileLayout>,
         min: Option<f64>,
         max: Option<f64>,
         other: Option<Other>,
@@ -957,6 +959,7 @@ impl App {
             Purpose::Data {
                 pattern,
                 frame,
+                layout,
                 min,
                 max,
                 other,
@@ -970,6 +973,7 @@ impl App {
                 Some(Other::Energies(detector)) => Command::LoadEnergies {
                     pattern,
                     path,
+                    layout,
                     min,
                     max,
                     detector,
@@ -977,6 +981,7 @@ impl App {
                 Some(Other::Pairs(pairs)) => Command::LoadPairs {
                     pattern,
                     path,
+                    layout,
                     min,
                     max,
                     pairs,
@@ -984,6 +989,7 @@ impl App {
                 Some(Other::Times(bank)) => Command::LoadData {
                     pattern,
                     path,
+                    layout,
                     frame,
                     min,
                     max,
@@ -992,6 +998,7 @@ impl App {
                 None => Command::LoadData {
                     pattern,
                     path,
+                    layout,
                     frame,
                     min,
                     max,

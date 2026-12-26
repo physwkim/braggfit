@@ -4,13 +4,15 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use hrpd_io::{Measurement, Pattern};
+use hrpd_io::{Distances, Loaded, Measurement, Pattern, PatternError};
 use hrpd_pcr::Data;
+use serde::{Deserialize, Serialize};
 
 use super::Source;
-use crate::Axis;
+use crate::{Axis, ProjectError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum Layout {
     /// As a control file of FullProf numbers it (`Ins`), and the bank, from 1.
     FullProf { ins: i32, bank: usize },
@@ -62,6 +64,20 @@ impl FromStr for Layout {
     }
 }
 
+impl TryFrom<String> for Layout {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        text.parse()
+    }
+}
+
+impl From<Layout> for String {
+    fn from(layout: Layout) -> Self {
+        layout.to_string()
+    }
+}
+
 impl fmt::Display for Layout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -76,29 +92,76 @@ impl fmt::Display for Layout {
     }
 }
 
+fn refused(path: &Path, reason: &dyn fmt::Display) -> ProjectError {
+    ProjectError::File {
+        path: path.display().to_string(),
+        reason: reason.to_string(),
+    }
+}
+
+pub(crate) fn unread(path: &Path, error: PatternError) -> ProjectError {
+    match error {
+        PatternError::Read { source, .. } => ProjectError::io(path)(source),
+        other => refused(path, &other),
+    }
+}
+
+/// The pattern of a data file, in this `layout` or in the one that the file shows. `frame`: as in
+/// [`Loaded::read`].
+pub fn load(
+    path: &Path,
+    frame: Option<usize>,
+    layout: Option<Layout>,
+) -> Result<Loaded, ProjectError> {
+    match (frame, layout) {
+        (frame, None) => Loaded::read(path, frame).map_err(|error| unread(path, error)),
+        (Some(_), Some(_)) => {
+            let reason = "a frame is of an NXazint1d file, which shows its layout itself";
+            Err(refused(path, &reason))
+        }
+        (None, Some(layout)) => {
+            let (_, pattern, remarks) = laid_out(path, layout)?;
+            let columns = matches!(layout, Layout::Columns { .. });
+            Ok(Loaded {
+                pattern,
+                azint: None,
+                distances: columns.then(|| Distances::of(path)).flatten(),
+                remark: (!remarks.is_empty()).then(|| remarks.join("; ")),
+            })
+        }
+    }
+}
+
+fn laid_out(
+    path: &Path,
+    layout: Layout,
+) -> Result<(Option<Axis>, Pattern, Vec<String>), ProjectError> {
+    let text = hrpd_io::text(path).map_err(ProjectError::io(path))?;
+    let bank = |ins, bank: usize, by_time| {
+        let data = Data::of_file(&text, ins, bank - 1, by_time);
+        let data = data.map_err(|error| refused(path, &error))?;
+        let pattern = Pattern {
+            two_theta: data.two_theta,
+            intensity: data.intensity,
+            sigma: data.sigma,
+        };
+        Ok::<_, ProjectError>((pattern, data.remarks))
+    };
+    let (axis, (pattern, remarks)) = match layout {
+        Layout::FullProf { ins, bank: own } => (None, bank(ins, own, false)?),
+        Layout::Times { bank: own } => (Some(Axis::Time), bank(12, own, true)?),
+        Layout::Columns { x, y, sigma } => {
+            let read = Measurement::of_columns(&text, x, y, sigma);
+            let read = read.map_err(|error| refused(path, &error))?;
+            (None, (read.pattern, read.remarks))
+        }
+    };
+    Ok((axis, pattern, remarks))
+}
+
 impl Source {
     pub fn laid_out(path: &Path, layout: Layout) -> Result<Self, String> {
-        let failed = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
-        let text = hrpd_io::text(path).map_err(|error| failed(&error))?;
-        let bank = |ins, bank: usize, by_time| {
-            let data = Data::of_file(&text, ins, bank - 1, by_time);
-            let data = data.map_err(|error| failed(&error))?;
-            let pattern = Pattern {
-                two_theta: data.two_theta,
-                intensity: data.intensity,
-                sigma: data.sigma,
-            };
-            Ok::<_, String>((pattern, data.remarks))
-        };
-        let (axis, (pattern, remarks)) = match layout {
-            Layout::FullProf { ins, bank: own } => (None, bank(ins, own, false)?),
-            Layout::Times { bank: own } => (Some(Axis::Time), bank(12, own, true)?),
-            Layout::Columns { x, y, sigma } => {
-                let read = Measurement::of_columns(&text, x, y, sigma);
-                let read = read.map_err(|error| failed(&error))?;
-                (None, (read.pattern, read.remarks))
-            }
-        };
+        let (axis, pattern, remarks) = laid_out(path, layout).map_err(|error| error.to_string())?;
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = format!("{} ({layout})", name.to_string_lossy());
         let mut source = Self::new(name, axis, pattern, true);

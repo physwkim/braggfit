@@ -25,6 +25,7 @@ fn energies(path: &Path, detector: &EnergyDispersive) -> Command {
     Command::LoadEnergies {
         pattern: "pattern".into(),
         path: path.to_owned(),
+        layout: None,
         min: Some(14.0),
         max: None,
         detector: detector.clone(),
@@ -35,6 +36,7 @@ fn data(path: &Path, bank: Option<TimeOfFlight>) -> Command {
     Command::LoadData {
         pattern: "pattern".into(),
         path: path.to_owned(),
+        layout: None,
         frame: None,
         min: None,
         max: None,
@@ -231,4 +233,66 @@ fn energies_and_their_detector_come_together() {
     assert_eq!(project.snapshot().params["pattern/gain"].value, 1.01);
     assert_eq!(detector_of(&project), Some(other));
     calculates(&project);
+}
+
+#[test]
+fn the_bank_that_is_named_is_loaded_from_a_file_of_several() {
+    let project = project(50);
+    let bank = |number: usize, start: f64, step: f64| {
+        let line = |i| format!("{:.3} 0.{number} 0.01\n", start + step * f64::from(i));
+        let lines: String = (0..900).map(line).collect();
+        format!("BANK {number} 900 900 FXYE\n{lines}")
+    };
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let path = folder.join("banks-of-energies.dat");
+    let text = format!(
+        "made up\n# two banks\n{}{}",
+        bank(1, 10.0, 0.05),
+        bank(2, 12.0, 0.04)
+    );
+    std::fs::write(&path, text).unwrap();
+    let detector = EnergyDispersive::new(8.0);
+
+    let plain = project.execute(energies(&path, &detector)).unwrap_err();
+    assert!(plain.to_string().contains("fullprof:14,2"), "{plain}");
+
+    let laid = |mut command: Command, name: &str| {
+        if let Command::LoadData { layout, .. } | Command::LoadEnergies { layout, .. } =
+            &mut command
+        {
+            *layout = Some(name.parse().unwrap());
+        }
+        let text = serde_json::to_string(&command).unwrap();
+        assert!(text.contains(&format!("\"layout\":\"{name}\"")), "{text}");
+        assert_eq!(serde_json::from_str::<Command>(&text).unwrap(), command);
+        project.execute(command)
+    };
+    laid(energies(&path, &detector), "fullprof:14,2").unwrap();
+    let own = project.snapshot().experiment.patterns[0].setup.data.clone();
+    assert!(
+        (own.two_theta[0] - 14.0).abs() < 1e-9,
+        "{}",
+        own.two_theta[0]
+    );
+    assert!(own.intensity.iter().all(|y| (y - 200.0).abs() < 1e-9));
+    assert!(
+        own.sigma
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|s| (s - 10.0).abs() < 1e-9)
+    );
+    calculates(&project);
+
+    let third = laid(energies(&path, &detector), "fullprof:14,3").unwrap_err();
+    assert!(
+        third.to_string().contains("banks-of-energies.dat"),
+        "{third}"
+    );
+    let mut framed = data(&path, None);
+    if let Command::LoadData { frame, .. } = &mut framed {
+        *frame = Some(1);
+    }
+    let both = laid(framed, "fullprof:14,2").unwrap_err().to_string();
+    assert!(both.contains("frame"), "{both}");
 }

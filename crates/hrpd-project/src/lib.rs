@@ -75,11 +75,12 @@ use hrpd_engine::{
     Stacked, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting,
     is_scale,
 };
-use hrpd_io::{Distances, Intensities, Loaded, Pattern, PatternError};
+use hrpd_io::{Distances, Intensities, Loaded, Pattern};
 use serde::{Deserialize, Serialize};
 
 pub use axis::Axis;
 use beside::{Beside, Seen, Target};
+use change::{Layout, unread};
 use cut::Cuts;
 use mirror::Form;
 use peaks::{Listed, PeakEdit};
@@ -501,6 +502,9 @@ pub enum Command {
     LoadData {
         pattern: String,
         path: PathBuf,
+        /// How the file is laid out, where it does not show it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<Layout>,
         /// Of an area detector's file (NXazint1d), from 1. It may be left out if there is only one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frame: Option<usize>,
@@ -520,6 +524,9 @@ pub enum Command {
     LoadEnergies {
         pattern: String,
         path: PathBuf,
+        /// How the file is laid out, where it does not show it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<Layout>,
         min: Option<f64>,
         max: Option<f64>,
         detector: EnergyDispersive,
@@ -532,6 +539,9 @@ pub enum Command {
     LoadPairs {
         pattern: String,
         path: PathBuf,
+        /// How the file is laid out, where it does not show it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<Layout>,
         min: Option<f64>,
         max: Option<f64>,
         pairs: PairDistribution,
@@ -1005,23 +1015,34 @@ const IS_PAIRS: &str = "the file is a G(r): load it as one, with its Qmax";
 
 impl Change {
     fn read(command: Command) -> Result<Self, ProjectError> {
-        let failed = |path: &Path, error: PatternError| match error {
-            PatternError::Read { source, .. } => ProjectError::io(path)(source),
-            other => ProjectError::File {
-                path: path.display().to_string(),
-                reason: other.to_string(),
-            },
-        };
-        let pattern = |path: &Path| Pattern::read(path).map_err(|error| failed(path, error));
+        let pattern = |path: &Path| Pattern::read(path).map_err(|error| unread(path, error));
         let text = |path: &Path| hrpd_io::text(path).map_err(ProjectError::io(path));
         let not_that = |path: &Path, error: EngineError| ProjectError::File {
             path: path.display().to_string(),
             reason: error.to_string(),
         };
         let content = match &command {
-            Command::LoadData { path, min, max, .. }
-            | Command::LoadEnergies { path, min, max, .. }
-            | Command::LoadPairs { path, min, max, .. } => {
+            Command::LoadData {
+                path,
+                layout,
+                min,
+                max,
+                ..
+            }
+            | Command::LoadEnergies {
+                path,
+                layout,
+                min,
+                max,
+                ..
+            }
+            | Command::LoadPairs {
+                path,
+                layout,
+                min,
+                max,
+                ..
+            } => {
                 let frame = match &command {
                     Command::LoadData {
                         frame,
@@ -1030,9 +1051,9 @@ impl Change {
                     } => Some(*frame),
                     _ => None,
                 };
-                let loaded = match frame {
-                    Some(frame) => Loaded::read(path, frame).map_err(|e| failed(path, e))?,
-                    None => Loaded::of_text(path).map_err(|e| failed(path, e))?,
+                let loaded = match (frame, layout) {
+                    (None, None) => Loaded::of_text(path).map_err(|e| unread(path, e))?,
+                    _ => change::load(path, frame.flatten(), *layout)?,
                 };
                 let holds = Holds::of(&loaded);
                 let is_pairs = matches!(command, Command::LoadPairs { .. });
@@ -1059,7 +1080,7 @@ impl Change {
             }
             Command::LoadIntensityList { path, list, .. } => {
                 let found = Intensities::read(path, list.format);
-                Content::List(Box::new(found.map_err(|error| failed(path, error))?))
+                Content::List(Box::new(found.map_err(|error| unread(path, error))?))
             }
             Command::LoadBackground { path, .. } => Content::Data {
                 data: Arc::new(pattern(path)?),

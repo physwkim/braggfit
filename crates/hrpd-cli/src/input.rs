@@ -27,6 +27,7 @@ use hrpd_engine::{
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
 use hrpd_project::background::{self, Find};
+use hrpd_project::change::{Layout, load};
 use hrpd_project::create::{Polarization, read_structure};
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles, resolve_axes};
 use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
@@ -470,6 +471,9 @@ struct Data {
     file: PathBuf,
     /// Of a file with more than one, from 1.
     frame: Option<usize>,
+    /// How the file is laid out, where it does not show it.
+    #[serde(rename = "as")]
+    layout: Option<Layout>,
     /// Needed for a pattern.
     sampling: Option<SamplingEntry>,
     /// Makes the file a list of integrated intensities; `min`, `max` and `excluded` are then
@@ -611,7 +615,7 @@ impl Data {
                 remark: None,
             });
         }
-        let read = Loaded::read(&directory.join(&self.file), self.frame)?;
+        let read = load(&directory.join(&self.file), self.frame, self.layout)?;
         Ok(Loaded {
             pattern: self.cut(read.pattern),
             ..read
@@ -2115,6 +2119,7 @@ impl Input {
         self.data = Some(Data {
             file: PathBuf::new(),
             frame: None,
+            layout: None,
             sampling: Some(SamplingEntry::Point),
             intensities: None,
             pair_distribution: None,
@@ -2766,7 +2771,7 @@ impl Input {
                 continue;
             }
             let path = directory.join(&data.file);
-            for note in hrpd_project::azint::notes(&path, data.frame, &member.setup) {
+            for note in hrpd_project::azint::notes(&path, data.frame, data.layout, &member.setup) {
                 notes.push(match patterns.len() {
                     1 => note,
                     _ => format!("{}: {note}", member.name),

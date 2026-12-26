@@ -215,6 +215,7 @@ fn data_are_replaced_and_a_phase_is_added_with_the_rest_kept() {
     let load = |pattern: &str, min| Command::LoadData {
         pattern: pattern.into(),
         path: path.clone(),
+        layout: None,
         frame: None,
         min,
         max: Some(35.0),

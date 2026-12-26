@@ -86,3 +86,59 @@ fn a_g_of_r_is_not_read_as_a_pattern_over_angles() {
     let told = String::from_utf8_lossy(&done.stderr);
     assert!(told.contains("made.gr: the file is a G(r)"), "{told}");
 }
+
+#[test]
+fn an_input_names_the_bank_of_its_file() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let tiny = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bank-of-input");
+    std::fs::create_dir_all(&folder).unwrap();
+    let bank = |own: u32| {
+        let line = |i| format!("{} 0.{own} 0.01\n", 10000 + 20 * i);
+        format!(
+            "BANK {own} 200 200 FXYE\n{}",
+            (0..200).map(line).collect::<String>()
+        )
+    };
+    std::fs::write(
+        folder.join("banks.gss"),
+        format!("made up\n{}{}", bank(1), bank(2)),
+    )
+    .unwrap();
+    let flight = "radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 90\n\
+                  dif_c = 5000\npulse = \"back_to_back\"";
+    let calc = |named: &str| {
+        let input = tiny
+            .replace("wavelength = 1.2\npolarization = 0.5", flight)
+            .replace(
+                "file = \"tiny.xye\"",
+                &format!("file = \"banks.gss\"\n{named}"),
+            )
+            .replace("\"../", &format!("\"{}/../", data.display()));
+        std::fs::write(folder.join("banks.toml"), input).unwrap();
+        let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .args([
+                "calc",
+                "banks.toml",
+                "--data",
+                "used.csv",
+                "--out",
+                "out.csv",
+            ])
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&done.stderr).into_owned();
+        done.status.success().then_some(()).ok_or(told)
+    };
+    let told = calc("").unwrap_err();
+    assert!(told.contains("fullprof:14,2"), "{told}");
+    calc("as = \"fullprof:14,2\"").unwrap();
+    let used = std::fs::read_to_string(folder.join("used.csv")).unwrap();
+    let first = used.lines().nth(1).unwrap();
+    let values: Vec<f64> = first
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    assert_eq!(values[..2], [10000.0, 200.0], "{first}");
+}

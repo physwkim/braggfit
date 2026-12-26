@@ -1268,8 +1268,9 @@ impl Worker {
                 pattern,
                 path,
                 frame,
+                layout,
                 ..
-            } => Some((pattern.clone(), path.clone(), *frame)),
+            } => Some((pattern.clone(), path.clone(), (*frame, *layout))),
             _ => None,
         });
         let loaded: Vec<_> = loaded.collect();
@@ -1282,10 +1283,11 @@ impl Worker {
             done.notes = changed.lost_ties(&before);
         }
         done.notes.extend_from_slice(changed.notes());
-        for (pattern, path, frame) in loaded {
+        for (pattern, path, (frame, layout)) in loaded {
             let mut patterns = changed.experiment.patterns.iter();
             if let Some(own) = patterns.find(|own| own.name == pattern) {
-                done.notes.extend(azint::notes(&path, frame, &own.setup));
+                done.notes
+                    .extend(azint::notes(&path, frame, layout, &own.setup));
             }
         }
         Ok(done)

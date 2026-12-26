@@ -298,6 +298,11 @@ struct LoadData {
     path: PathBuf,
     /// Of an NXazint1d file with more than one, from 1.
     frame: Option<usize>,
+    /// How the file is laid out, where it does not show it, as in change_pattern:
+    /// "fullprof:INS[,BANK]" with FullProf's number of the format (14: banks of time, intensity and
+    /// σ of ISIS), "gsas-times:BANK" or "columns:X,Y[,SIGMA]".
+    #[serde(rename = "as")]
+    layout: Option<String>,
     /// The pattern whose data these replace; not needed when there is only one.
     pattern: Option<String>,
     /// Leaves out the points below this 2θ, time or energy.
@@ -2872,7 +2877,14 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let snapshot = server.project()?.snapshot();
+            let layout: Option<change::Layout> =
+                asked.layout.as_deref().map(str::parse).transpose()?;
             if let Some(list) = asked.intensity_list {
+                if layout.is_some() {
+                    return Err(
+                        "`as` is of a pattern: `format` of the list says how it is read".into(),
+                    );
+                }
                 if asked.time_of_flight.is_some() || asked.energy_dispersive.is_some() {
                     return Err("a list of intensities has no detector".into());
                 }
@@ -2926,6 +2938,7 @@ impl Server {
                 Some(TermSpec::EnergyDispersive(detector)) => Command::LoadEnergies {
                     pattern,
                     path,
+                    layout,
                     min,
                     max,
                     detector,
@@ -2933,6 +2946,7 @@ impl Server {
                 Some(TermSpec::PairDistribution(pairs)) => Command::LoadPairs {
                     pattern,
                     path,
+                    layout,
                     min,
                     max,
                     pairs,
@@ -2940,6 +2954,7 @@ impl Server {
                 detector => Command::LoadData {
                     pattern,
                     path,
+                    layout,
                     frame: asked.frame,
                     min,
                     max,
@@ -2956,7 +2971,7 @@ impl Server {
             let mut patterns = snapshot.experiment.patterns.iter();
             let own = patterns.find(|own| own.name == at);
             let notes = match own {
-                Some(own) if angles => azint::notes(&read, asked.frame, &own.setup),
+                Some(own) if angles => azint::notes(&read, asked.frame, layout, &own.setup),
                 _ => snapshot.notes().to_vec(),
             };
             answer(&Changed {

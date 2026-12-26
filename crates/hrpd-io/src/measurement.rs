@@ -258,6 +258,10 @@ fn columns(text: &str) -> Result<(Vec<Row>, usize), PatternError> {
             titles.push(line);
             continue;
         }
+        if !rows.is_empty() && trimmed.to_uppercase().starts_with("BANK") {
+            let reason = "a second BANK: say which to read as fullprof:14,2";
+            return Err(PatternError::Line { line, reason });
+        }
         let values = numbers.into_iter().collect::<Result<Vec<_>, _>>();
         let reason = "not a number";
         let values = values.map_err(|_| PatternError::Line { line, reason })?;
