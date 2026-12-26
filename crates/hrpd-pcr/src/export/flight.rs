@@ -38,6 +38,7 @@ fn absorption(bank: &TimeOfFlight) -> (i32, f64) {
         Some(BeamAbsorption::Plate { .. }) if cosine <= -1.0e-3 => {
             (1, (1.0 - cosine.recip()) / 2.0)
         }
+        Some(BeamAbsorption::PlateBackwards { .. }) => (1, 1.0),
         Some(BeamAbsorption::ExponentialLinear { .. }) => (3, 1.0),
         Some(BeamAbsorption::Cylinder { .. }) => (4, 1.0),
         Some(BeamAbsorption::Annulus { .. }) => (5, 1.0),
