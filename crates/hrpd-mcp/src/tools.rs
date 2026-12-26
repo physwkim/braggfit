@@ -23,9 +23,9 @@ use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, CrystalSimulation, FieldAt, FilesOf, Frames, Method, Polarized,
-    Project, ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start, Steps, XAxis,
-    azint, forms, guarded,
+    Author, Caller, Command, CrystalSimulation, FieldAt, FileList, FilesOf, Frames, Method,
+    Polarized, Project, ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start,
+    Steps, XAxis, azint, forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -1489,8 +1489,14 @@ struct RunSequence {
     base_revision: u64,
     #[serde(default)]
     method: MethodName,
-    /// The data files, in order.
+    /// The data files, in order; left out with `list`.
+    #[serde(default)]
     files: Vec<PathBuf>,
+    /// Text file that names the data files instead, one in each line, with its temperature if it
+    /// has one: "run_1.xye T=5K", "run_1.xye 5" (K) or "run_1.xye P=2GPa". They are looked for
+    /// beside the list. With `others`, whose files are then left out, a line names a file of each
+    /// pattern.
+    list: Option<PathBuf>,
     /// Of each NXazint1d file with more than one frame: "all" (the default), "3", "2 to 9" or
     /// "1 to 500 by 10". Each frame is fitted like a file.
     frames: Option<String>,
@@ -1524,7 +1530,8 @@ struct RunSequence {
 #[serde(deny_unknown_fields)]
 struct FilesOfPattern {
     pattern: String,
-    /// In order.
+    /// In order; left out with `list`.
+    #[serde(default)]
     files: Vec<PathBuf>,
 }
 
@@ -4312,27 +4319,52 @@ impl Server {
         Parameters(asked): Parameters<RunSequence>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let files = asked.files.iter().map(|path| server.folders.input(path));
-            let others = asked.others.iter().map(|other| FilesOf {
-                pattern: other.pattern.clone(),
-                files: (other.files.iter())
+            let input = |files: &[PathBuf]| -> Vec<PathBuf> {
+                files
+                    .iter()
                     .map(|path| server.folders.input(path))
-                    .collect(),
-            });
+                    .collect()
+            };
+            let (files, others, x_axis) = match &asked.list {
+                None => {
+                    let others = asked.others.iter().map(|other| FilesOf {
+                        pattern: other.pattern.clone(),
+                        files: input(&other.files),
+                    });
+                    let x_axis = asked.x_axis.clone().map(XAxis::from);
+                    (input(&asked.files), others.collect(), x_axis)
+                }
+                Some(list) => {
+                    let named = asked.others.iter().any(|other| !other.files.is_empty());
+                    if named || !asked.files.is_empty() || asked.x_axis.is_some() {
+                        return Err(
+                            "the list names the files and their values: leave out files \
+                                    and x_axis"
+                                .into(),
+                        );
+                    }
+                    let list = FileList::read(&server.folders.input(list))?;
+                    let first = asked.pattern.clone().unwrap_or_default();
+                    let others = asked.others.iter().map(|other| other.pattern.clone());
+                    let patterns: Vec<String> = std::iter::once(first).chain(others).collect();
+                    let (files, others) = list.of_patterns(&patterns)?;
+                    (files, others, list.x_axis)
+                }
+            };
             let frames: Option<Frames> = asked.frames.as_deref().map(str::parse).transpose()?;
             let sequence = |table: Option<PathBuf>| {
                 Command::Sequence(Sequence {
                     method: asked.method.into(),
                     pattern: asked.pattern.clone(),
-                    files: files.clone().collect(),
-                    others: others.clone().collect(),
+                    files: files.clone(),
+                    others: others.clone(),
                     frames,
                     start: match asked.start {
                         StartName::Last => Start::Last,
                         StartName::Initial => Start::Initial,
                     },
                     rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
-                    x_axis: asked.x_axis.clone().map(XAxis::from),
+                    x_axis: x_axis.clone(),
                     table,
                     cycles: asked.cycles,
                 })

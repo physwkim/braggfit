@@ -900,6 +900,19 @@ fn a_sequence_gives_a_table_and_a_trend() {
         .push(std::mem::take(&mut files));
     screen.click("Choose files…");
     screen.until("files", |s| s.sees("4 chosen"));
+    let list = folder.join("list.txt");
+    std::fs::write(&list, "a.xye 5\nb.xye T=\n").unwrap();
+    screen.pick(&list);
+    screen.click("List…");
+    screen.until("fault", |s| s.sees("line 2"));
+    assert!(screen.sees("4 chosen"));
+    let lines = "a.xye T=5K\nb.xye T = 10 K # warmer\nnone.xye 20\nc.xye 40\n";
+    std::fs::write(&list, lines).unwrap();
+    screen.pick(&list);
+    screen.click("List…");
+    screen.until("values", |s| {
+        s.harness.query_all_by_value("5 10 20 40").next().is_some()
+    });
     let table = folder.join("table.csv");
     screen.pick(&table);
     screen.click("Write to…");
@@ -923,14 +936,15 @@ fn a_sequence_gives_a_table_and_a_trend() {
     screen.settle();
     screen.picture("sequence");
     let job = screen.session().view().sequence.clone().unwrap();
-    let summary = job.summary(None).unwrap();
+    let summary = job.summary(Some("file number")).unwrap();
     let mut all = summary.quantities.iter();
     let own = all.find(|own| own.name == "g/scale").unwrap();
     assert!(own.lowest.file == 1 && own.highest.file == 4);
-    assert!(screen.sees(&own.text("file number")), "{own:?}");
+    assert!(screen.sees(&own.text(&summary.against)), "{own:?}");
     assert_eq!(screen.session().view().snapshot.revision, before);
     let lines = std::fs::read_to_string(table).unwrap();
     assert!(lines.contains("c.xye"), "{lines}");
+    assert!(lines.contains("temperature (K)"), "{lines}");
     let after = folder.join("after.csv");
     screen.pick(&after);
     screen.click("Save table…");

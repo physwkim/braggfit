@@ -45,9 +45,9 @@ use hrpd_project::notes::sorted;
 use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
-    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, FilesOf, Frames, JobStatus,
-    Method, Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps, UNEXPLAINED,
-    XAxis, is_project,
+    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, FileList, FilesOf, Frames,
+    JobStatus, Method, Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps,
+    UNEXPLAINED, XAxis, is_project,
 };
 
 use hrpd_cli::input::{self, Error, Input};
@@ -661,8 +661,13 @@ struct Refine {
 #[derive(Args)]
 struct Files {
     input: PathBuf,
-    #[arg(required = true)]
+    #[arg(required_unless_present = "list")]
     files: Vec<PathBuf>,
+    /// Text file that names the data files instead, one in each line, with its temperature if it
+    /// has one: "run_1.xye T=5K", or "run_1.xye 5". With several --pattern a line names a file of
+    /// each. The files are looked for beside the list.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["files", "x_values"])]
+    list: Option<PathBuf>,
     /// Of each NXazint1d file with more than one frame: all (the default), 3, "2 to 9" or
     /// "1 to 500 by 10".
     #[arg(long)]
@@ -1191,7 +1196,15 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     })
 }
 
-fn sequence(args: &Files) -> Result<ExitCode, Error> {
+/// The files of the first pattern and of the others, and what is given for each.
+type Chosen = (Vec<PathBuf>, Vec<FilesOf>, Option<XAxis>);
+
+fn files_of_sequence(args: &Files) -> Result<Chosen, Error> {
+    if let Some(list) = &args.list {
+        let list = FileList::read(list)?;
+        let (files, others) = list.of_patterns(&args.pattern)?;
+        return Ok((files, others, list.x_axis));
+    }
     let x_axis = match (&args.x_name, &args.x_values) {
         (Some(name), Some(values)) => Some(XAxis {
             name: name.clone(),
@@ -1200,6 +1213,22 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         }),
         _ => None,
     };
+    let count = args.pattern.len().max(1);
+    let each = args.files.len() / count;
+    if each * count != args.files.len() {
+        let files = args.files.len();
+        return Err(format!("{files} files are not as many for each of {count} patterns").into());
+    }
+    let others = args.pattern.iter().zip(args.files.chunks(each)).skip(1);
+    let others = others.map(|(pattern, files)| FilesOf {
+        pattern: pattern.clone(),
+        files: files.to_vec(),
+    });
+    Ok((args.files[..each].to_vec(), others.collect(), x_axis))
+}
+
+fn sequence(args: &Files) -> Result<ExitCode, Error> {
+    let (files, others, x_axis) = files_of_sequence(args)?;
     let (input, project) = open(&args.input)?;
     note_files(input.as_ref(), &args.input, &project);
     note_no_phase(&project, "only the background is fitted");
@@ -1214,22 +1243,10 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
     if staged.is_some() && !stages(staged, &project, method, before.as_deref(), |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
-    let count = args.pattern.len().max(1);
-    let each = args.files.len() / count;
-    if each * count != args.files.len() {
-        let files = args.files.len();
-        return Err(format!("{files} files are not as many for each of {count} patterns").into());
-    }
-    let others = args.pattern.iter().zip(args.files.chunks(each)).skip(1);
-    let others = others.map(|(pattern, files)| FilesOf {
-        pattern: pattern.clone(),
-        files: files.to_vec(),
-    });
-    let others = others.collect();
     let request = Request::Sequence(Sequence {
         method,
         pattern: args.pattern.first().cloned(),
-        files: args.files[..each].to_vec(),
+        files,
         others,
         frames: args.frames,
         start: match args.start {

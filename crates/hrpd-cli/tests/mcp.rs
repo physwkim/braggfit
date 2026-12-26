@@ -174,6 +174,20 @@ fn a_sequence_refines_every_file_and_leaves_the_project() {
     let set = json!({ "base_revision": 0, "changes": free });
     let base = client.call("set_parameters", set)["revision"].clone();
     let files = ["data.xye", "none.xye", "data.xye"];
+    std::fs::write(
+        folder.join("run.txt"),
+        "data.xye T=5K\nnone.xye 10\ndata.xye 20",
+    )
+    .unwrap();
+    let listed = json!({ "base_revision": base, "list": "run.txt", "table": "listed.csv" });
+    let started = client.call("run_sequence", listed);
+    let status = client.end(&started["job"]);
+    assert_eq!(status["file_count"], 3, "{status}");
+    let table = std::fs::read_to_string(folder.join("listed.csv")).unwrap();
+    assert!(
+        table.lines().next().unwrap().contains("temperature (K)"),
+        "{table}"
+    );
     let asked = json!({ "base_revision": base, "files": files, "table": "table.csv" });
     let started = client.call("run_sequence", asked);
     let status = client.end(&started["job"]);

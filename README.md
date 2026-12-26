@@ -1429,6 +1429,11 @@ What the files do not say, such as the temperature of a `.xye` file, is pasted u
 for each file in their order (`x_axis` in `run_sequence`). It is a column of the table, and the parameters can be plotted
 against it. The command line takes it as `--x-name temperature --x-unit K --x-values "300 290 280"`.
 
+A text file can name the data files with their temperatures, one in each line: `run_1.xye T=5K`, or `run_1.xye 5`, as a
+number alone is a temperature in K; `run_1.xye P=2GPa` names another quantity. The files are looked for beside the list, a name
+with blanks stands in quotes, and what follows `#` or `!` is a remark. For several patterns together a line names a file of each.
+`hrpd sequence lab6.h5 --list run.txt` takes such a list, as "List…" in Series and `list` in `run_sequence` do.
+
 "Side by side" in the lower part "Series" shows the files of a series together, before or after they are refined: as lines one behind the
 other, as a surface, or from above with the intensity as colour. A drag turns the first two; in the third the pattern under the
 pointer is named below, a dragged range is enlarged, and a double click shows all again. The patterns stand in their order or

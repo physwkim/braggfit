@@ -61,7 +61,7 @@ use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
-use hrpd_project::{Command, Kind, Method, Snapshot};
+use hrpd_project::{Command, FileList, Kind, Method, Snapshot};
 
 use crate::edits::Edits;
 use crate::files::{self, Chooser, Question};
@@ -113,6 +113,8 @@ pub enum Purpose {
     PcrData,
     PcrIons,
     SequenceFiles,
+    /// Names them, with their temperatures.
+    SequenceList,
     /// Of a further pattern.
     SequenceFilesOf {
         pattern: String,
@@ -869,6 +871,16 @@ impl App {
             }
             Purpose::SequenceFiles => {
                 self.sequence.set_files(paths);
+                return;
+            }
+            Purpose::SequenceList => {
+                let patterns = &self.session.view().snapshot.experiment.patterns;
+                let names = patterns.iter().map(|member| member.name.clone()).collect();
+                let read = FileList::read(&path);
+                let taken = read.and_then(|list| self.sequence.set_list(&list, names));
+                if let Err(reason) = taken {
+                    self.notice = Some((true, reason));
+                }
                 return;
             }
             Purpose::SequenceFilesOf { pattern } => {
@@ -2909,6 +2921,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             many: true,
             ..ask("Choose the files of the series", None)
         },
+        Purpose::SequenceList => ask("Choose the list of the data files", None),
         Purpose::SequenceTable | Purpose::TableOf { .. } => {
             ask("Write the results to", new("-sequence.csv"))
         }
