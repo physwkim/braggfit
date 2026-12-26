@@ -143,7 +143,10 @@ pub fn corrections() -> Vec<Value> {
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
             "spectrum": null,
-            "absorption": { "annulus": { "mu_r": 0.1, "per_angstrom": 0.1, "inner": 0.8 } },
+            "absorption": { "annulus": {
+                "mu_r": 0.1, "per_angstrom": 0.1, "inner": 0.8,
+                "wall": { "thickness": 0.02, "mu_r": 0.0, "per_angstrom": 0.01 },
+            } },
         } }),
         json!({ "pair_distribution": {
             "qmax": 25.0, "within": 3.0, "spheres": [{ "phase": 0, "diameter": 50.0, "degree": 4 }],

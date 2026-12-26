@@ -9,7 +9,7 @@ use hrpd_engine::{
     CellAxis, Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
     EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
     Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
-    HeldBackground, HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image,
+    HeldBackground, HklFactor, HklFactors, HklShift, HklShifts, HolderWall, Hump, Humps, Image,
     IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Inverse,
     LeastMeasured, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
     Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain,
@@ -811,6 +811,7 @@ enum AbsorptionEntry {
         #[serde(default)]
         per_angstrom: f64,
         inner: f64,
+        wall: Option<HolderWall>,
     },
 }
 
@@ -864,10 +865,12 @@ impl BankEntry {
                 mu_r,
                 per_angstrom,
                 inner,
+                wall,
             } => BeamAbsorption::Annulus {
                 mu_r,
                 per_angstrom,
                 inner,
+                wall,
             },
         });
         Ok(TimeOfFlight {

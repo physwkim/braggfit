@@ -108,6 +108,16 @@ fn intensities_match_finite_differences() {
                 mu_r: 0.2,
                 per_angstrom: 0.3,
                 inner: 0.7,
+                wall: None,
+            }),
+            vec![0.2, 0.3, 0.7],
+        ),
+        (
+            Some(BeamAbsorption::Annulus {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+                inner: 0.7,
+                wall: Some(WALL),
             }),
             vec![0.2, 0.3, 0.7],
         ),
@@ -160,6 +170,54 @@ fn the_cubic_pieces_follow_the_transmission_of_a_cylinder() {
             assert!((own / exact - 1.0).abs() < 1.0e-5, "{two_theta} {mu_r}");
         }
     }
+}
+
+const WALL: HolderWall = HolderWall {
+    thickness: 0.05,
+    mu_r: 0.4,
+    per_angstrom: 0.6,
+};
+
+#[test]
+fn a_specimen_in_a_holder_is_seen_through_its_walls() {
+    let inner = 0.7;
+    let of = |wall| {
+        let absorption = BeamAbsorption::Annulus {
+            mu_r: 0.2,
+            per_angstrom: 0.3,
+            inner,
+            wall,
+        };
+        Bank::new(&TimeOfFlight {
+            absorption: Some(absorption),
+            ..bank(PulseShape::BackToBack)
+        })
+    };
+    let own = of(Some(WALL)).unwrap();
+    let angle = own.spec.two_theta.to_radians();
+    for wavelength in [0.31, 1.0, 2.47, 9.8] {
+        let walls = [WALL.thickness, WALL.mu_r + WALL.per_angstrom * wavelength];
+        let exact = hollow_transmission(0.2 + 0.3 * wavelength, angle, inner, walls, 24, 32)[0];
+        let got = own.cylinder.lined([0.2, 0.3], inner, WALL, wavelength)[0];
+        assert!(
+            (got / exact - 1.0).abs() < 1.0e-6,
+            "{wavelength} {got} {exact}"
+        );
+    }
+    // Walls of nothing change nothing, by either way of keeping the numbers.
+    let none = HolderWall {
+        thickness: 0.0,
+        ..WALL
+    };
+    let bare = own.cylinder.transmission(0.8, inner)[0];
+    let got = own.cylinder.lined([0.2, 0.3], inner, none, 2.0)[0];
+    assert!((got / bare - 1.0).abs() < 1.0e-5, "{got} {bare}");
+    let thick = HolderWall {
+        thickness: 1.5,
+        ..WALL
+    };
+    let refused = of(Some(thick)).unwrap_err().to_string();
+    assert!(refused.contains("walls of the holder"), "{refused}");
 }
 
 /// A beam that enters at 0 and leaves at depth x after the way x + (T - x)/cos 2θ, or back x/|cos|.

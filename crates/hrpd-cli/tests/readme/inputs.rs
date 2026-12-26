@@ -30,6 +30,11 @@ const DIRECTED: &str =
 const FLIGHT: &str = "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\n\
                       radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
                       dif_c = 20752.1\npulse = \"back_to_back\"\nabsorption = @";
+const HOLLOW: &str = "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\n\
+                      radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
+                      dif_c = 20752.1\npulse = \"back_to_back\"\n\
+                      [instrument.time_of_flight.absorption.annulus]\nmu_r = 0.1\n\
+                      per_angstrom = 0.1\ninner = 0.5\n@";
 /// Words in the templates for what several of them have.
 const SHORT: [(&str, &str); 5] = [
     (
@@ -815,6 +820,14 @@ const PIECES: &[Entry] = &[
             "mu_r = 0.1, per_angstrom = 0.1, inner = 0.5",
         )],
         FLIGHT,
+    ),
+    (
+        "wall = { thickness, mu_r, per_angstrom }",
+        &[(
+            "thickness, mu_r, per_angstrom",
+            "thickness = 0.02, mu_r = 0.0, per_angstrom = 0.01",
+        )],
+        HOLLOW,
     ),
     ("profile = true", &[], "[search]\n@"),
     (

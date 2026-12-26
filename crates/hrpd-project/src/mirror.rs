@@ -267,6 +267,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
                     mu_r,
                     per_angstrom,
                     inner,
+                    ..
                 }) => {
                     vec![("muR", mu_r), ("muR_per_A", per_angstrom), ("inner", inner)]
                 }

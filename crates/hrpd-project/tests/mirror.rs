@@ -454,6 +454,7 @@ fn a_bank_and_bodies_show_their_parameters() {
         mu_r,
         per_angstrom,
         inner: 0.5,
+        wall: None,
     };
     for (absorption, names) in [
         (

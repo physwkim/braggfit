@@ -1,6 +1,7 @@
 //! One detector bank of a time-of-flight neutron diffractometer. Its scattering angle stays, and
 //! every reflection has its own wavelength λ = 2 d sin θ.
 
+use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -72,12 +73,28 @@ pub enum BeamAbsorption {
     Exponential { coefficient: f64 },
     /// exp(-absorption λ)
     ExponentialLinear { coefficient: f64 },
-    /// As the cylinder, R the outer radius, with nothing that absorbs within `inner` R.
+    /// As the cylinder, R the outer radius, with nothing that absorbs within `inner` R but the
+    /// holder.
     Annulus {
         mu_r: f64,
         per_angstrom: f64,
         inner: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall: Option<HolderWall>,
     },
+}
+
+/// Of both cylinders between which the specimen is, or of the only one if it has no hollow. What
+/// it scatters is not in the pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HolderWall {
+    /// By the outer radius R of the specimen.
+    pub thickness: f64,
+    /// μ of the wall times R is `mu_r` + `per_angstrom` λ.
+    pub mu_r: f64,
+    #[serde(default)]
+    pub per_angstrom: f64,
 }
 
 /// [`TermSpec::TimeOfFlight`], which makes a pattern one of a bank: `two_theta` of its data are
@@ -310,6 +327,15 @@ pub(crate) struct Cylinder {
     two_theta: f64,
     /// For the last radius of the hollow asked for.
     table: Mutex<Option<Arc<Hollow>>>,
+    lined: Mutex<Lined>,
+}
+
+/// Transmission in a holder at even steps of the wavelength, for the last numbers asked for.
+#[derive(Debug, Default)]
+struct Lined {
+    of: [u64; 6],
+    /// ln A and its slopes by μR, by the inner radius and by the μR of the walls.
+    knots: HashMap<i64, [f64; 4]>,
 }
 
 #[derive(Debug)]
@@ -328,12 +354,60 @@ impl Cylinder {
         Self {
             two_theta: two_theta.to_radians(),
             table: Mutex::new(None),
+            lined: Mutex::default(),
         }
+    }
+
+    /// Of a specimen with μR = `own[0]` + `own[1]` λ in a holder: A and its slopes by μR, by the
+    /// inner radius and by the μR of the walls.
+    fn lined(&self, own: [f64; 2], inner: f64, wall: HolderWall, wavelength: f64) -> [f64; 4] {
+        let rate = own[1].max(wall.per_angstrom).max(1.0);
+        let place = wavelength * rate / Self::STEP;
+        let (k, t) = (place.floor() as i64, place - place.floor());
+        let HolderWall {
+            thickness,
+            mu_r,
+            per_angstrom,
+        } = wall;
+        let of = [own[0], own[1], inner, thickness, mu_r, per_angstrom].map(f64::to_bits);
+        // Only whole knots of the numbers in `of` are ever in it, whatever another thread did.
+        let mut lined = self.lined.lock().unwrap_or_else(PoisonError::into_inner);
+        if lined.of != of {
+            *lined = Lined {
+                of,
+                knots: HashMap::new(),
+            };
+        }
+        let weights = [
+            -t * (t - 1.0) * (t - 2.0) / 6.0,
+            (t + 1.0) * (t - 1.0) * (t - 2.0) / 2.0,
+            -(t + 1.0) * t * (t - 2.0) / 2.0,
+            (t + 1.0) * t * (t - 1.0) / 6.0,
+        ];
+        let mut sum = [0.0; 4];
+        for (k, weight) in (k - 1..).zip(weights) {
+            let knot = lined.knots.entry(k).or_insert_with(|| {
+                let at = k as f64 * Self::STEP / rate;
+                let mu_wall = mu_r + per_angstrom * at;
+                let mu_r = own[0] + own[1] * at;
+                let walls = [thickness, mu_wall];
+                let [a, by_mu, by_inner, _, by_wall] =
+                    hollow_transmission(mu_r, self.two_theta, inner, walls, 24, 32);
+                [a.ln(), by_mu / a, by_inner / a, by_wall / a]
+            });
+            for (total, own) in sum.iter_mut().zip(*knot) {
+                *total += weight * own;
+            }
+        }
+        let value = sum[0].exp();
+        [value, value * sum[1], value * sum[2], value * sum[3]]
     }
 
     fn exact(&self, mu_r: f64, inner: f64) -> [f64; 4] {
         if inner > 0.0 {
-            return hollow_transmission(mu_r, self.two_theta, inner, 24, 32);
+            let [a, by_mu, by_inner, mixed, _] =
+                hollow_transmission(mu_r, self.two_theta, inner, [0.0; 2], 24, 32);
+            return [a, by_mu, by_inner, mixed];
         }
         let [a, slope] = transmission(mu_r, self.two_theta, 24, 32);
         [a, slope, 0.0, 0.0]
@@ -506,14 +580,25 @@ impl Bank {
     pub fn new(spec: &TimeOfFlight) -> Result<Self, EngineError> {
         let positive = |x: f64| x > 0.0 && x.is_finite();
         let plate = matches!(spec.absorption, Some(BeamAbsorption::Plate { .. }));
-        let inner = match spec.absorption {
-            Some(BeamAbsorption::Annulus { inner, .. }) => Some(inner),
-            _ => None,
+        let (inner, wall) = match spec.absorption {
+            Some(BeamAbsorption::Annulus { inner, wall, .. }) => (Some(inner), wall),
+            _ => (None, None),
+        };
+        let is_wall = |wall: HolderWall| {
+            (0.0..=1.0).contains(&wall.thickness)
+                && [wall.mu_r, wall.per_angstrom]
+                    .iter()
+                    .all(|mu| (0.0..=20.0).contains(mu))
         };
         let refused = [
             (
                 inner.is_some_and(|inner| !(0.0..=WIDEST).contains(&inner)),
                 "an inner radius from 0 to 0.999 of that of the specimen",
+            ),
+            (
+                wall.is_some_and(|wall| !is_wall(wall)),
+                "walls of the holder from 0 to 1 times the radius of the specimen thick, with a μR \
+                 from 0 to 20",
             ),
             (
                 !(spec.two_theta > 0.0 && spec.two_theta < 180.0),
@@ -873,6 +958,16 @@ impl Bank {
         let first = self.first_of_absorption;
         let own = &values[first..];
         let [value, slope] = match kind {
+            BeamAbsorption::Annulus {
+                wall: Some(wall), ..
+            } => {
+                let [value, slope, by_inner, by_wall] =
+                    self.cylinder
+                        .lined([own[0], own[1]], own[2], wall, wavelength);
+                effect.by_parameters[first + 2] = by_inner;
+                effect.by_wavelength = by_wall * wall.per_angstrom * wavelength;
+                [value, slope]
+            }
             BeamAbsorption::Cylinder { .. } | BeamAbsorption::Annulus { .. } => {
                 let inner = own
                     .get(2)
@@ -903,7 +998,7 @@ impl Bank {
             }
         };
         effect.value = value;
-        effect.by_wavelength = slope * own[1] * wavelength;
+        effect.by_wavelength += slope * own[1] * wavelength;
         effect.by_parameters[first] = slope;
         effect.by_parameters[first + 1] = slope * wavelength;
         effect
