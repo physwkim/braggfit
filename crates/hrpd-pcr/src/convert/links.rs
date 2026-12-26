@@ -111,6 +111,14 @@ pub struct Sum {
     pub multiplier: f64,
 }
 
+/// What one number of the control file moves.
+pub struct Searched<'a> {
+    pub names: Vec<&'a str>,
+    /// The one that the others are tied to.
+    pub first: &'a str,
+    pub limit: Option<&'a Limit>,
+}
+
 /// A change of a curve with one parameter of the control file.
 pub struct Move {
     /// The first of the values with its number.
@@ -145,6 +153,8 @@ pub struct Links {
     /// Numbers that others give.
     constraints: Vec<At<Constraint>>,
     values: BTreeMap<String, f64>,
+    /// Coordinates and angles that symmetry leaves free and no codeword moves.
+    at_rest: BTreeSet<String>,
     owned: BTreeMap<Owner, Vec<Link>>,
     count: usize,
     /// Backgrounds whose terms are not the program's.
@@ -172,6 +182,7 @@ impl Links {
             numbered: BTreeMap::new(),
             constraints: Vec::new(),
             values: BTreeMap::new(),
+            at_rest: BTreeSet::new(),
             owned: BTreeMap::new(),
             count: 0,
             curves: Vec::new(),
@@ -875,6 +886,49 @@ impl Links {
         })
     }
 
+    pub fn rest(&mut self, names: impl IntoIterator<Item = String>) {
+        self.at_rest.extend(names);
+    }
+
+    pub fn at_rest(&self) -> impl Iterator<Item = &str> {
+        self.at_rest.iter().map(String::as_str)
+    }
+
+    /// The names of all values so far.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.values.keys().map(String::as_str)
+    }
+
+    pub fn searched<'a>(&'a self, limits: &'a [At<Limit>]) -> Vec<Searched<'a>> {
+        let found = self.owned.iter().map(|(owner, links)| {
+            let limit = limit_of(owner, limits);
+            Searched {
+                names: links.iter().map(|link| &*link.name).collect(),
+                first: &links[self.first(owner, links, limit)].name,
+                limit,
+            }
+        });
+        found.collect()
+    }
+
+    /// The place of the value that the others with its number are tied to.
+    fn first(&self, owner: &Owner, links: &[Link], limit: Option<&Limit>) -> usize {
+        let is_line = |l: &Link| l.power == Some(1) && l.gain != 0.0;
+        let whole = |l: &Link| l.multiplier == 1.0;
+        // Limits are of the first value in the file with the number.
+        let first = match owner {
+            Owner::Number(number) if limit.is_some() => self.numbered.get(number),
+            _ => None,
+        };
+        let is_first = |l: &Link| first.is_some_and(|p| p.item.value.get() == l.given);
+        (links.iter())
+            .position(|l| is_line(l) && whole(l) && is_first(l))
+            .or_else(|| links.iter().position(|l| is_line(l) && whole(l)))
+            .or_else(|| links.iter().position(is_line))
+            .or_else(|| links.iter().position(whole))
+            .unwrap_or(0)
+    }
+
     /// The tables of `[parameters]`.
     pub fn toml(mut self, count: usize, limits: &[At<Limit>], log: &mut Log) -> String {
         if let (Some(first), Some(end)) = (self.beyond.first(), self.beyond.last()) {
@@ -902,22 +956,8 @@ impl Links {
         self.constrain(limits, &mut states, log);
         self.sums(limits, &mut states, log);
         for (owner, links) in std::mem::take(&mut self.owned) {
-            let is_line = |l: &Link| l.power == Some(1) && l.gain != 0.0;
-            let whole = |l: &Link| l.multiplier == 1.0;
-            let limit = (limits.iter())
-                .find(|l| owner == Owner::Number(u32::try_from(l.item.parameter).unwrap_or(0)));
-            // Limits are of the first value in the file with the number.
-            let first = match owner {
-                Owner::Number(number) if limit.is_some() => self.numbered.get(&number),
-                _ => None,
-            };
-            let is_first = |l: &Link| first.is_some_and(|p| p.item.value.get() == l.given);
-            let place = (links.iter())
-                .position(|l| is_line(l) && whole(l) && is_first(l))
-                .or_else(|| links.iter().position(|l| is_line(l) && whole(l)))
-                .or_else(|| links.iter().position(is_line))
-                .or_else(|| links.iter().position(whole))
-                .unwrap_or(0);
+            let limit = limit_of(&owner, limits);
+            let place = self.first(&owner, &links, limit);
             let mut masters = vec![&links[place]];
             for (i, link) in links.iter().enumerate() {
                 if i != place
@@ -944,7 +984,7 @@ impl Links {
                 }
                 let mut state = "refine = true".to_owned();
                 match limit.filter(|_| i == place) {
-                    Some(limit) => state.push_str(&bounds(link, &limit.item)),
+                    Some(limit) => state.push_str(&bounds(link, limit)),
                     None => state.push_str(&unlimited(link)),
                 }
                 if i != place {
@@ -972,6 +1012,12 @@ impl Links {
         }
         text
     }
+}
+
+fn limit_of<'a>(owner: &Owner, limits: &'a [At<Limit>]) -> Option<&'a Limit> {
+    let of = |l: &At<Limit>| Owner::Number(u32::try_from(l.item.parameter).unwrap_or(0));
+    let found = limits.iter().find(|l| *owner == of(l));
+    found.map(|limit| &limit.item)
 }
 
 /// The state of a value that is Σ factor × another + `constant`.

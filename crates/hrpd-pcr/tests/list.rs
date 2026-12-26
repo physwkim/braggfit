@@ -257,20 +257,107 @@ fn what_a_list_cannot_say_is_refused_by_name() {
     assert!(done.notes.iter().any(|n| n.item == "RMua"));
 }
 
-#[test]
-fn a_search_becomes_a_refinement_with_a_note() {
-    let text = with(
-        CRYSTAL,
-        "   0   0   0   0   0   1   0   0   0   0\nWGHT",
-        "   0   0   0   0   0   2   0   0   0   0\nWGHT",
-    );
-    let text = with(
-        &text,
+const LIMITED: [(&str, &str); 4] = [
+    (
+        "0.50000  0.00000  0.00000  0.50000   0.12500",
+        "0.50000  0.12000  0.30000  0.50000   0.50000",
+    ),
+    (
+        "0.00     0.00     0.00    21.00     0.00",
+        "0.00    71.00     0.00    21.00     0.00",
+    ),
+    ("       6    !Number", "       7    !Number"),
+    (
         "!  2Th1",
-        "!Nconfg Nsolu Num_Ref Nscalef\n   500   1   10   0\n!  2Th1",
+        "! Limits\n   7   0.0   1.0   0.0   1   Y_O\n!  2Th1",
+    ),
+];
+
+/// With a coordinate that is searched between limits, and one at rest.
+fn searching(kind: &str, settings: &str) -> String {
+    let old = "   0   0   1   0   0   0   0\nWGHT";
+    let new = format!("   0   1   {kind}   0   0   0   0\nWGHT");
+    let text = with(CRYSTAL, old, &new);
+    let text = (LIMITED.iter()).fold(text, |text, (old, new)| with(&text, old, new));
+    with(&text, "!  2Th1", &format!("{settings}!  2Th1"))
+}
+
+const ANNEALING: &str = "6.0 0.9 0.0003 60 0 0 12345\n40 1 10 1 0\n0 0\n";
+
+#[test]
+fn an_annealing_keeps_its_limits_and_settings() {
+    let p = project(&searching("3", ANNEALING), TWINNED);
+    let expected = "fixed = [\"Oxide/O/z\"]\nperiodic = [\"Oxide/O/y\"]\n\
+                    options = { cooling = 0.9, cycles = 40, seed = 12345 }\n\
+                    overlap = { equal = true }";
+    assert_eq!(p["search"], toml::Value::Table(expected.parse().unwrap()));
+    let y = &p["parameters"]["Oxide/O/y"];
+    assert_eq!(
+        (y["min"].as_float(), y["max"].as_float()),
+        (Some(0.0), Some(1.0))
     );
+
+    // With a lowest acceptance below 0 the cost is χ².
+    let p = project(
+        &searching("3", &with(ANNEALING, "0.0003", "-0.0003")),
+        TWINNED,
+    );
+    assert!(p["search"].get("overlap").is_none());
+
+    // A profile is compared as sums over the reflections of the list.
+    let text = with(
+        &searching("3", ANNEALING),
+        "   0   0   1   0   1   0   4   0",
+        "  -1   0   1   0   1   0   4   0",
+    );
+    let missing = convert(&text, Some(TWINNED), false).unwrap_err();
+    assert!(
+        missing.contains("points of the profile is missing"),
+        "{missing}"
+    );
+    let made = " 1 0 0\n 1 9 1 2 50.0 4.0 48.0 30.0\n 0.5 1.5\n";
+    let input = Input {
+        list: Some(TWINNED.into()),
+        points: Some(made.into()),
+        ..Input::default()
+    };
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let files = convert_with(&pcr, &[input], &Options::default())
+        .unwrap()
+        .files;
+    let p: toml::Table = files[0].1.parse().unwrap();
+    assert_eq!(p["search"]["points"].as_str(), Some("points.spr"));
+    assert_eq!(p["search"]["intensities"].as_str(), Some("list.int"));
+    let file = files.iter().find(|(name, _)| name == "points.spr");
+    assert_eq!(file.unwrap().1, made);
+
+    // The search takes no list of a powder unless it is named.
+    let p = project(&searching("3", ANNEALING), POWDER);
+    assert_eq!(p["search"]["intensities"].as_str(), Some("list.int"));
+}
+
+#[test]
+fn random_trials_become_an_annealing() {
+    let text = searching("2", "!Nconfg Nsolu Num_Ref Nscalef\n   500   1   10   0\n");
     let conversion = convert(&text, Some(TWINNED), false).unwrap_or_else(|r| panic!("{r}"));
-    assert!(conversion.notes.iter().any(|note| note.item == "Cry"));
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    assert!(p["search"].get("options").is_none());
+    let note = conversion.notes.iter().find(|note| note.item == "Cry");
+    assert!(note.unwrap().to_string().contains("random trials"));
+}
+
+#[test]
+fn a_search_of_nothing_is_left_out_with_a_note() {
+    let conversion = convert(&annealed(&[]), Some(TWINNED), false);
+    let conversion = conversion.unwrap_or_else(|r| panic!("{r}"));
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    assert!(!p.contains_key("search"));
+    let note = conversion.notes.iter().find(|note| note.item == "Cry");
+    assert!(
+        note.unwrap()
+            .to_string()
+            .contains("positions are all fixed")
+    );
 }
 
 fn annealed(constraints: &[&str]) -> String {

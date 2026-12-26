@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    AreaSquares, Component, Control, Extracted, IntensityList, Moments, Param, Params, Phase,
-    Sampling, Setup, State, calculate, observed_intensities, parameters, phases_at,
+    AreaSquares, Component, Control, Extracted, IntensityList, ListKind, Moments, Param, Params,
+    Phase, Sampling, Setup, State, TermSpec, calculate, observed_intensities, parameters,
+    phases_at,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
 use crate::anneal::{Move, Options, Report, Run, Searched, Walk, runs};
-use crate::data::{Observed, Overlap, Sum, together};
+use crate::data::{Observed, Overlap, ProfilePoint, Sum, together};
 use crate::random::Random;
 use crate::target::Target;
 use crate::walk::folded;
@@ -44,9 +45,10 @@ pub enum Intensities<'a> {
     Areas(&'a [Extracted], Overlap),
     /// Every point of the pattern of that fit.
     Profile(&'a [Extracted], &'a AreaSquares),
-    /// The list that the pattern is, with an error that is this part of each value. Its
-    /// extinction is left out.
-    List(f64),
+    /// The list that the pattern is, whose reflections do not overlap. Its extinction is left out.
+    List(Overlap),
+    /// Points of a profile over the reflections of that list, one after the other.
+    Points(&'a [ProfilePoint]),
 }
 
 fn is_moment(phase: &str, name: &str) -> bool {
@@ -367,12 +369,35 @@ impl MomentProblem {
                 };
                 (Form::new(names, of)?, Target::of_profile(squares)?)
             }
-            Intensities::List(error) => {
-                let (places, observed) = listed(&setup, phase, error)?;
+            Intensities::List(overlap) => {
+                let (places, observed) = listed(&setup, phase, overlap)?;
                 let of = |point: &[f64]| {
                     let all = calculate(&setup, &own(&searched, point))?.calculated;
                     Ok(places.iter().map(|&i| all[i]).collect())
                 };
+                (Form::new(names, of)?, Target::of_sums(&observed))
+            }
+            Intensities::Points(points) => {
+                let setup = singled(&setup, phase)?;
+                let count = setup.data.two_theta.len() / 2;
+                if points
+                    .iter()
+                    .any(|own| own.first + own.factors.len() > count)
+                {
+                    return Err(input("a point has reflections that the list does not have"));
+                }
+                let of = |point: &[f64]| {
+                    let all = calculate(&setup, &own(&searched, point))?.calculated;
+                    // Twice the mean of the two mates, as the factors have half the Lorentz factor
+                    // that goes with the scale.
+                    let mates: Vec<f64> = all.chunks(2).map(|own| own.iter().sum()).collect();
+                    let value = |own: &ProfilePoint| {
+                        let mates = mates[own.first..].iter().zip(&own.factors);
+                        mates.map(|(square, factor)| square * factor).sum()
+                    };
+                    Ok(points.iter().map(value).collect())
+                };
+                let observed = of_list(points.iter().map(|own| (own.value, own.sigma)));
                 (Form::new(names, of)?, Target::of_sums(&observed))
             }
         };
@@ -623,15 +648,11 @@ fn areas(
 fn listed(
     setup: &Setup,
     phase: &str,
-    error: f64,
+    overlap: Overlap,
 ) -> Result<(Vec<usize>, Vec<Observed>), SearchError> {
     let list =
         IntensityList::of(setup).ok_or_else(|| input("the pattern is no list of intensities"))?;
-    if !(error >= 0.0 && error.is_finite()) {
-        return Err(input(
-            "the error of the intensities must be a number from zero on",
-        ));
-    }
+    overlap.check()?;
     if list.flipping.is_some() {
         return Err(input("flipping ratios are no intensities"));
     }
@@ -648,7 +669,7 @@ fn listed(
                 .iter()
                 .all(of_phase)
         })
-        .map(|(i, ((_, value), sigma))| (i, (*value, sigma.hypot(error * value))))
+        .map(|(i, ((_, value), sigma))| (i, (*value, overlap.sigma(*value, sigma))))
         .unzip();
     match values[..] {
         [] => Err(input(format!(
@@ -656,6 +677,49 @@ fn listed(
         ))),
         _ => Ok((places, of_list(values.into_iter()))),
     }
+}
+
+/// Every reflection of the list that the pattern is by itself, each followed by its Friedel mate, with
+/// the scale and |F|² alone.
+fn singled(setup: &Setup, phase: &str) -> Result<Setup, SearchError> {
+    let list =
+        IntensityList::of(setup).ok_or_else(|| input("the pattern is no list of intensities"))?;
+    if list.flipping.is_some() {
+        return Err(input("flipping ratios are no intensities"));
+    }
+    let own: Vec<&Component> = list.observations.iter().flatten().collect();
+    if (own.iter()).any(|own| setup.phases[own.phase].name != phase) {
+        return Err(input(format!(
+            "the points of a profile need a list that is of {phase} alone"
+        )));
+    }
+    let mates = own.iter().flat_map(|own| {
+        [1, -1].map(|sign| {
+            vec![Component {
+                hkl: own.hkl.map(|h| sign * h),
+                satellite: sign * own.satellite,
+                multiplicity: None,
+                ..**own
+            }]
+        })
+    });
+    let list = IntensityList {
+        kind: ListKind::Crystal,
+        observations: Arc::new(mates.collect()),
+        ..list.clone()
+    };
+    let count = list.observations.len();
+    let mut setup = setup.clone();
+    setup.data = Arc::new(Pattern {
+        two_theta: (1..=count).map(|n| n as f64).collect(),
+        intensity: vec![0.0; count],
+        sigma: Some(vec![1.0; count]),
+    });
+    let place = (setup.terms.iter())
+        .position(|term| matches!(term.spec(), Some(TermSpec::Intensities(_))))
+        .expect("the list is a term");
+    setup.terms[place] = TermSpec::Intensities(list).build(&setup.phases)?;
+    Ok(setup)
 }
 
 pub(crate) struct Now<'a> {

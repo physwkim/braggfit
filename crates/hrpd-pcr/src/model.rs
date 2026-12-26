@@ -310,7 +310,8 @@ pub struct Pattern {
     /// Name of the resolution file, there when `Res` is not zero.
     pub resolution: Option<At<String>>,
     pub output: At<PatternOutput>,
-    /// Name of a file with points of the profile, there when `Ipr` is −2.
+    /// Name of a file with points of the profile, there when `Ipr` is −2; for −1 it is that of the
+    /// control file.
     pub points: Option<At<String>>,
     /// With time of flight and with energies there are only `Bkpos` and `Wdt`.
     pub optics: At<Optics>,

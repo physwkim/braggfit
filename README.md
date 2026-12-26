@@ -200,6 +200,11 @@ distance, as the order of the operations differs between versions of those progr
 the file do not settle one. `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map`
 that ask for the same.
 
+A PCR file that looks for a structure or for moments in the list of one phase (`Cry` 2 or 3) becomes a project for `hrpd search`
+too: what has a codeword moves within the limits of the file, the rest stays, with the cooling, cycles and seed of an
+annealing. Random trials become an annealing within the same limits. With `Ipr` −1 or −2 the points of the profile come
+along from the `.spr` file beside it. `hrpd rietveld` refines the same file from its values.
+
 A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
 occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
 has two origins, the first is taken and named.
@@ -1639,6 +1644,7 @@ free in the project, by a quarter of the distance or 10°. The stages of the inp
 the intensities of the last one are what the structure has to explain. Rigid bodies move as a whole, and a distance or
 angle inside one is searched only if it has limits. A position tied in `[parameters]`, `set_parameters` or the table of
 parameters to others, as `"A/Si2/x" = { tie = "2 * {A/Si1/x} - {A/O1/z}" }`, is no variable of its own: it follows them.
+So the amplitudes of displacement modes, to which the positions are tied, are searched between their limits.
 
 If the crystals are oriented, refine r of `march` or the harmonics with a phase of known structure in the same specimen, or take
 it from another measurement, and leave it at this value: the intensities are divided by it, with `profile` too. A Le Bail fit
@@ -1652,6 +1658,7 @@ limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
 periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
+# overlap = { equal = true }                  # every intensity counts alike, whatever its σ
 intensities = "list.int"                      # in place of those of the pattern
 # points = "list.spr"                         # the points of a profile as sums over the reflections of that list
 # profile = true                              # compares every point of the pattern; without the two lines above
@@ -1686,10 +1693,15 @@ A pattern that is a list of a crystal needs no Le Bail fit: its intensities are 
 the `transmission` of a white beam but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
 `intensities`.
 
+Some lists give reflections that were not observed as a value about 0 with a tiny σ. While the model is rough such lines
+outweigh all others and lead the search astray; `equal = true` in `overlap` then lets every intensity count alike.
+
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
 Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2
-for a powder; 1 there means that the values of overlapping reflections are sums of |F|. `points` is the `.spr` file that
-FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
+for a powder; 1 there means that the values of overlapping reflections are sums of |F|. The line of a monochromator that a
+powder list may have after it is used; a μR is refused. `points` is the `.spr` file that
+FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. A search for
+moments takes it too, over the list that the pattern itself is. An input with
 such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
 `--settings FILE` gives its fields.
 
