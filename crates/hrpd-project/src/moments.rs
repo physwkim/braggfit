@@ -344,7 +344,7 @@ fn sections(modulated: &Modulated, phase: f64) -> Result<Vec<f64>, String> {
         for operation in &operations {
             let along: f64 = (0..3).map(|i| k[i] * operation.translation[i]).sum();
             for fourth in &operation.extra {
-                let made = f64::from(fourth.sign) * (start + along - fourth.translation);
+                let made = f64::from(fourth.waves[0]) * (start + along - fourth.translation);
                 let same = |other: &f64| whole((made - other) * f64::from(count), 1.0e-3);
                 if !found.iter().any(same) {
                     found.push(made);

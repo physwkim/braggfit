@@ -1356,7 +1356,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
             .sum()
     };
     let keeps = |o: &Operation| {
-        let moved = |j: usize| turned(o, j) - f64::from(o.extra[0].sign) * vector[j];
+        let moved = |j: usize| turned(o, j) - f64::from(o.extra[0].waves[0]) * vector[j];
         (0..3).all(|j| (moved(j) - moved(j).round()).abs() < 1.0e-4)
     };
     if !all.iter().all(keeps) {
@@ -1367,7 +1367,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     for operation in &all {
         for (own, row) in mean.iter_mut().zip(operation.rotation) {
             for (value, entry) in own.iter_mut().zip(row) {
-                *value += f64::from(entry * operation.extra[0].sign) / all.len() as f64;
+                *value += f64::from(entry * operation.extra[0].waves[0]) / all.len() as f64;
             }
         }
     }

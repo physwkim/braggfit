@@ -152,22 +152,29 @@ pub(crate) fn after(second: &Operation, first: &Operation) -> Operation {
     let turned = |row: [i32; 3]| -> [i32; 3] {
         [0, 1, 2].map(|j| (0..3).map(|k| row[k] * first.rotation[k][j]).sum())
     };
-    let fourth = |(a, b): (&Fourth, &Fourth)| {
-        let index = turned(a.index);
-        Fourth {
-            index: [0, 1, 2].map(|j| index[j] + a.sign * b.index[j]),
-            sign: a.sign * b.sign,
-            translation: along(a.index, first.translation)
-                + f64::from(a.sign) * b.translation
-                + a.translation,
+    let fourth = |own: &Fourth| {
+        let mut made = Fourth {
+            index: turned(own.index),
+            waves: vec![0; own.waves.len()],
+            translation: along(own.index, first.translation) + own.translation,
+        };
+        for (factor, given) in own.waves.iter().zip(&first.extra) {
+            for (value, entry) in made.index.iter_mut().zip(given.index) {
+                *value += factor * entry;
+            }
+            for (value, entry) in made.waves.iter_mut().zip(&given.waves) {
+                *value += factor * entry;
+            }
+            made.translation += f64::from(*factor) * given.translation;
         }
+        made
     };
     Operation {
         rotation: second.rotation.map(turned),
         translation: [0, 1, 2]
             .map(|i| along(second.rotation[i], first.translation) + second.translation[i]),
         reverses_time: first.reverses_time != second.reverses_time,
-        extra: second.extra.iter().zip(&first.extra).map(fourth).collect(),
+        extra: second.extra.iter().map(fourth).collect(),
     }
 }
 
@@ -181,8 +188,9 @@ fn is_identity(own: &Operation) -> bool {
     own.rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
         && own.translation.iter().all(|t| is_near(*t, NEAR))
         && !own.reverses_time
-        && (own.extra.iter())
-            .all(|own| own.index == [0; 3] && own.sign == 1 && is_near(own.translation, NEAR))
+        && own.extra.iter().enumerate().all(|(i, own)| {
+            own.index == [0; 3] && own.sign(i) == Some(1) && is_near(own.translation, NEAR)
+        })
 }
 
 fn is_near(between: f64, tolerance: f64) -> bool {

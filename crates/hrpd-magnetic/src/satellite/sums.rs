@@ -1,10 +1,10 @@
 //! Intensities alone, for many trials in which only the waves of the atoms change.
 
-use super::{Growth, Local, Node, rule};
+use super::{Combination, Growth, Local, Node, rule};
 use crate::cell::dot;
 use crate::factor::{Aspherical, Moments, add, damping, perpendicular};
 use crate::operation::{turn, turn_moment};
-use crate::superspace::Indices;
+use crate::superspace::{Along, Indices};
 use crate::{
     LENGTH_PER_MAGNETON, ModulatedAtom, ModulatedModel, ModulatedStructure, Satellite, Shapes,
 };
@@ -72,7 +72,7 @@ impl ModulatedStructure {
         let mut terms: Vec<BTreeMap<(usize, Indices), Term>> = Vec::new();
         terms.resize_with(self.model.atoms.len(), BTreeMap::new);
         for (row, reflection) in reflections.iter().enumerate() {
-            let indices = (reflection.hkl, reflection.order);
+            let indices = (reflection.hkl, reflection.orders);
             let q = self.vector(indices);
             let square = self.cell.inverse_square(q);
             rows.push(Row {
@@ -86,10 +86,10 @@ impl ModulatedStructure {
                     .map(|own| Complex64::from(own.form_factor.at(0.25 * square).0));
                 for (place, member) in self.members.iter().enumerate() {
                     let turned = turn(q, &member.rotation);
-                    let (hkl, order) = member.turn(indices);
-                    let opposite = (hkl.map(|h| -h), -order);
-                    let is_opposite = opposite > (hkl, order);
-                    let own = if is_opposite { opposite } else { (hkl, order) };
+                    let (hkl, orders) = member.turn(indices);
+                    let opposite = (hkl.map(|h| -h), orders.map(|m| -m));
+                    let is_opposite = opposite > (hkl, orders);
+                    let own = if is_opposite { opposite } else { (hkl, orders) };
                     let damping = damping(&self.cell, &atom.displacement, turned);
                     let turns = dot(hkl.map(f64::from), atom.position) + member.phase(indices);
                     let unit = self.shares[number] * damping.value * Complex64::cis(TAU * turns);
@@ -161,19 +161,21 @@ impl ModulatedSums {
         let mut found = vec![ModulatedAmplitude::default(); self.rows.len()];
         let terms = &self.terms[number];
         let structure = &self.structure;
+        let harmonics = structure.model.combinations(atom);
+        let own = (atom, &harmonics[..]);
         let points: Vec<Vec<Point>> = match structure.section {
             Some(section) => (structure.members.iter())
-                .map(|member| points(atom, &structure.section_nodes(section, atom, member)))
+                .map(|member| points(own, &structure.section_nodes(section, atom, member)))
                 .collect(),
-            None => vec![points(atom, &self.every_term(atom, terms))],
+            None => vec![points(own, &self.every_term(own, terms))],
         };
         // The terms are in the order of their members and indices.
         let mut phases: Option<(usize, Phases<'_>)> = None;
         for term in terms {
             let points = &points[term.member];
             if phases.as_ref().is_none_or(|own| own.0 != term.member) {
-                let wave = structure.model.wave;
-                phases = Some((term.member, Phases::new(points, wave, terms)));
+                let waves = &structure.model.waves;
+                phases = Some((term.member, Phases::new(points, waves, terms)));
             }
             let (_, phases) = phases.as_mut().expect("it was just made");
             let (mut nuclear, mut moment) = (Complex64::ZERO, [Complex64::ZERO; 3]);
@@ -206,7 +208,11 @@ impl ModulatedSums {
     }
 
     /// Points that are enough for each of the terms.
-    fn every_term(&self, atom: &ModulatedAtom, terms: &[Term]) -> Vec<Node> {
+    fn every_term(
+        &self,
+        (atom, harmonics): (&ModulatedAtom, &[Combination]),
+        terms: &[Term],
+    ) -> Vec<Node> {
         fn largest<const N: usize>(of: impl Iterator<Item = [f64; N]>) -> [f64; N] {
             of.fold([0.0; N], |all, own| {
                 std::array::from_fn(|i| all[i].max(own[i].abs()))
@@ -214,9 +220,12 @@ impl ModulatedSums {
         }
         let q = largest(terms.iter().map(|term| self.structure.vector(term.indices)));
         let damping = largest(terms.iter().map(|term| term.damping));
-        let order = terms.iter().map(|term| term.indices.1.unsigned_abs());
-        let order = order.max().unwrap_or(0);
-        rule(atom, &Growth::new(atom, q, &damping), order, DIGITS)
+        let orders = terms.iter().map(|term| term.indices.1);
+        let orders = orders.fold([0; 3], |all: [u32; 3], own| {
+            std::array::from_fn(|i| all[i].max(own[i].unsigned_abs()))
+        });
+        let growth = Growth::new((atom, harmonics), q, &damping);
+        rule(atom, &growth, orders, DIGITS)
     }
 
     /// Of each reflection with the amplitudes that its atoms give it.
@@ -250,7 +259,8 @@ impl ModulatedSums {
 }
 
 struct Point {
-    x4: f64,
+    /// x₄, x₅ and x₆.
+    along: Along,
     /// With the weight.
     filling: f64,
     shift: [f64; 3],
@@ -258,12 +268,12 @@ struct Point {
     moment: Option<[f64; 3]>,
 }
 
-fn points(atom: &ModulatedAtom, nodes: &[Node]) -> Vec<Point> {
+fn points((atom, harmonics): (&ModulatedAtom, &[Combination]), nodes: &[Node]) -> Vec<Point> {
     let is_widened = super::is_widened(atom);
     let point = |node: &Node| {
-        let local = Local::new(atom, node);
+        let local = Local::new(atom, harmonics, node);
         Point {
-            x4: node.x4,
+            along: node.along,
             filling: node.weight * local.filling.0,
             shift: local.shift.map(|u| u.0),
             vibration: is_widened.then(|| local.vibration.map(|u| u.0)),
@@ -273,14 +283,14 @@ fn points(atom: &ModulatedAtom, nodes: &[Node]) -> Vec<Point> {
     nodes.iter().map(point).collect()
 }
 
-/// exp 2πi(h·u + n (x₄ + k·u)) with the filling of each point, by products of the powers of four
-/// numbers.
+/// exp 2πi(h·u + Σ mᵢ(yᵢ + kᵢ·u)), y = (x₄, x₅, x₆), with the filling of each point, by products of
+/// the powers of h, k, l and one number for each wave.
 struct Phases<'a> {
     points: &'a [Point],
-    /// Of h, k, l and n.
-    lowest: [i32; 4],
+    /// Of h, k, l and m.
+    lowest: Vec<i32>,
     /// One after another from the lowest, with one number for each point.
-    powers: [Vec<Complex64>; 4],
+    powers: Vec<Vec<Complex64>>,
     /// Products of the first two and of the first three with the filling, and all.
     pair: ([i32; 2], Vec<Complex64>),
     triple: ([i32; 3], Vec<Complex64>),
@@ -288,18 +298,19 @@ struct Phases<'a> {
 }
 
 impl<'a> Phases<'a> {
-    fn new(points: &'a [Point], wave: [f64; 3], terms: &[Term]) -> Self {
+    fn new(points: &'a [Point], waves: &[[f64; 3]], terms: &[Term]) -> Self {
         let each = |i: usize| {
             terms.iter().map(move |term| match i {
-                3 => term.indices.1,
-                _ => term.indices.0[i],
+                0..3 => term.indices.0[i],
+                _ => term.indices.1[i - 3],
             })
         };
-        let ends = [0, 1, 2, 3]
-            .map(|i| each(i).fold([0, 0], |[low, high], own| [low.min(own), high.max(own)]));
+        let numbers = 0..3 + waves.len();
+        let end = |i| each(i).fold([0, 0], |[low, high], own| [low.min(own), high.max(own)]);
+        let ends: Vec<[i32; 2]> = numbers.clone().map(end).collect();
         let turns = |i: usize, point: &Point| match i {
-            3 => point.x4 + dot(wave, point.shift),
-            _ => point.shift[i],
+            0..3 => point.shift[i],
+            _ => point.along[i - 3] + dot(waves[i - 3], point.shift),
         };
         let powers = |i: usize| {
             let [low, high] = ends[i];
@@ -324,8 +335,8 @@ impl<'a> Phases<'a> {
         };
         let mut phases = Self {
             points,
-            lowest: ends.map(|own| own[0]),
-            powers: [0, 1, 2, 3].map(powers),
+            lowest: ends.iter().map(|own| own[0]).collect(),
+            powers: numbers.map(powers).collect(),
             pair: ([0; 2], Vec::new()),
             triple: ([0; 3], Vec::new()),
             all: Vec::new(),
@@ -355,14 +366,18 @@ impl<'a> Phases<'a> {
         self.triple = (hkl, triple);
     }
 
-    fn at(&mut self, (hkl, order): Indices) -> &[Complex64] {
+    fn at(&mut self, (hkl, orders): Indices) -> &[Complex64] {
         if self.triple.0 != hkl {
             self.make(hkl);
         }
         let mut all = std::mem::take(&mut self.all);
         all.clear();
-        let both = self.triple.1.iter().zip(self.power(3, order));
+        let both = self.triple.1.iter().zip(self.power(3, orders[0]));
         all.extend(both.map(|(a, b)| a * b));
+        for i in 4..self.powers.len() {
+            let more = self.power(i, orders[i - 3]);
+            all.iter_mut().zip(more).for_each(|(all, by)| *all *= by);
+        }
         self.all = all;
         &self.all
     }

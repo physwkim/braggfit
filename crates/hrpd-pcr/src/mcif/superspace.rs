@@ -348,12 +348,12 @@ impl Place<'_> {
                 .collect();
             let mut allowed = vec![Complex64::default(); count];
             for keeper in self.keepers {
-                let fourth = keeper.extra[0];
+                let fourth = &keeper.extra[0];
                 let along = (0..3).map(|i| f64::from(fourth.index[i]) * self.xyz[i]);
                 let delay = f64::from(n) * (along.sum::<f64>() + fourth.translation);
                 for (i, allowed) in allowed.iter_mut().enumerate() {
                     let sum: Complex64 = (0..count).map(|j| turn(keeper, i, j) * own[j]).sum();
-                    let sum = if fourth.sign < 0 { sum.conj() } else { sum };
+                    let sum = if fourth.waves[0] < 0 { sum.conj() } else { sum };
                     *allowed += Complex64::cis(TAU * delay) * sum / self.keepers.len() as f64;
                 }
             }

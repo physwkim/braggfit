@@ -795,7 +795,7 @@ impl Now {
                 let satellites = found.into_iter().map(|r| Satellite {
                     hkl: r.hkl,
                     wave: 0,
-                    order: r.order,
+                    order: r.orders[0],
                     spacing: r.spacing,
                     multiplicity: r.multiplicity,
                     domain: 0,
@@ -845,7 +845,7 @@ impl Now {
             Built::Modulated(built) => {
                 let satellite = magnetic::Satellite {
                     hkl,
-                    order,
+                    orders: [order, 0, 0],
                     spacing,
                     multiplicity,
                 };
@@ -1041,18 +1041,24 @@ fn kept(k: [f64; 3], rotation: &[[i32; 3]; 3]) -> Option<i32> {
         .find(|&sign| (0..3).all(|i| from_integer(turned[i] - f64::from(sign) * k[i]) < 1.0e-4))
 }
 
+fn to_another(k: [f64; 3]) -> EngineError {
+    unsupported(format!(
+        "a magnetic operation turns the propagation vector {k:?} into another one"
+    ))
+}
+
 impl Member {
     fn new(operation: &Operation, waves: &[[f64; 3]]) -> Result<Self, EngineError> {
         let mut actions = Vec::with_capacity(waves.len());
         for (w, &k) in waves.iter().enumerate() {
-            let sign = kept(k, &operation.rotation).ok_or_else(|| {
-                unsupported(format!(
-                    "a magnetic operation turns the propagation vector {k:?} into another one"
-                ))
-            })?;
+            let sign = kept(k, &operation.rotation).ok_or_else(|| to_another(k))?;
             actions.push(match operation.extra.get(w) {
                 Some(extra) => Action {
-                    sign: if self_opposite(k) { 1 } else { extra.sign },
+                    sign: if self_opposite(k) {
+                        1
+                    } else {
+                        extra.sign(w).ok_or_else(|| to_another(k))?
+                    },
                     along: operation.translation,
                     constant: -extra.translation,
                 },

@@ -89,7 +89,7 @@ fn modulated(phase: &Phase) -> Result<Option<Superspace>, String> {
     Ok(Some(Superspace {
         atoms: built.filled(),
         general: built.general(),
-        wave: built.model().wave,
+        wave: built.model().waves[0],
         start,
     }))
 }

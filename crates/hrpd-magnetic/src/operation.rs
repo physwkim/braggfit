@@ -1,5 +1,6 @@
 use crate::Error;
 use crate::cell::dot;
+use crate::modulated::MOST_WAVES;
 use num_complex::Complex64;
 
 pub(crate) type Rotation = [[i32; 3]; 3];
@@ -23,12 +24,23 @@ pub struct Operation {
     pub extra: Vec<Fourth>,
 }
 
-/// x₄ → `index`·x + `sign`·x₄ + `translation`, where x₄ = k·r.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The new value of one of x₄, x₅, …, which are k·r of each wave: `index`·x +
+/// `waves`·(x₄, x₅, …) + `translation`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Fourth {
     pub index: [i32; 3],
-    pub sign: i32,
+    /// One for each wave.
+    pub waves: Vec<i32>,
     pub translation: f64,
+}
+
+impl Fourth {
+    /// ±1 where the wave with this number goes to itself or its opposite, not to another one.
+    pub fn sign(&self, wave: usize) -> Option<i32> {
+        let own = *self.waves.get(wave)?;
+        let all: i32 = self.waves.iter().map(|c| c.abs()).sum();
+        (own.abs() == 1 && all == 1).then_some(own)
+    }
 }
 
 impl Operation {
@@ -64,18 +76,19 @@ impl Operation {
         if determinant(&rotation).abs() != 1 {
             return Err(refuse());
         }
-        let mut extra = Vec::with_capacity(waves);
-        for (own, (row, translation)) in rows[3..].iter().enumerate() {
-            let sign = row[3 + own];
-            let others: i32 = row[3..].iter().map(|c| c.abs()).sum();
-            if sign.abs() != 1 || others != 1 {
-                return Err(refuse());
-            }
-            extra.push(Fourth {
+        let extra: Vec<Fourth> = (rows[3..].iter())
+            .map(|(row, translation)| Fourth {
                 index: [row[0], row[1], row[2]],
-                sign,
+                waves: row[3..].to_vec(),
                 translation: *translation,
-            });
+            })
+            .collect();
+        let is_turn = match waves {
+            0..=MOST_WAVES => determinant(&among_waves(&extra)).abs() == 1,
+            _ => (extra.iter().enumerate()).all(|(own, fourth)| fourth.sign(own).is_some()),
+        };
+        if !is_turn {
+            return Err(refuse());
         }
         Ok(Self {
             rotation,
@@ -84,6 +97,16 @@ impl Operation {
             extra,
         })
     }
+}
+
+/// What the operation makes of the waves, with 1 for each of those that are not there.
+pub(crate) fn among_waves(extra: &[Fourth]) -> Rotation {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| match extra.get(i) {
+            Some(fourth) => fourth.waves.get(j).copied().unwrap_or(0),
+            None => i32::from(i == j),
+        })
+    })
 }
 
 /// The coefficients of `-x+1/2` and its number.
@@ -191,8 +214,10 @@ impl Member {
                     constant: 0.0,
                 },
                 Some(extra) => {
+                    let mixed = Error::ExtraCoordinate { operation: number };
+                    let own_sign = extra.sign(i).ok_or(mixed)?;
                     let follows = (0..3).all(|a| {
-                        let expected = f64::from(extra.sign) * k[a] + f64::from(extra.index[a]);
+                        let expected = f64::from(own_sign) * k[a] + f64::from(extra.index[a]);
                         (turned[a] - expected).abs() < TOLERANCE
                     });
                     if !follows {
@@ -203,7 +228,7 @@ impl Member {
                         return Err(Error::ExtraCoordinate { operation: number });
                     }
                     Action {
-                        sign: if is_self_opposite(*k) { 1 } else { extra.sign },
+                        sign: if is_self_opposite(*k) { 1 } else { own_sign },
                         along: translation,
                         constant: -extra.translation,
                     }

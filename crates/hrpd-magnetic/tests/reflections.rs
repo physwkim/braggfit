@@ -56,7 +56,8 @@ fn without_atoms_time_reversal_alone_makes_room_for_moments() {
         let model = ModulatedModel {
             cell: TETRAGONAL,
             operations: vec![Operation::parse(centring).unwrap()],
-            wave: [0.0, 0.0, 0.21],
+            waves: vec![[0.0, 0.0, 0.21]],
+            harmonics: Vec::new(),
             period: Period::Incommensurate { order: 2 },
             atoms: Vec::new(),
         };

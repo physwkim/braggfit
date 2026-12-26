@@ -347,13 +347,13 @@ fn along(index: [i32; 3], v: [f64; 3]) -> f64 {
 fn close(generators: &[Operation]) -> Vec<Member> {
     let generators: Vec<Member> = (generators.iter())
         .map(|operation| {
-            let extra = operation.extra[0];
+            let extra = &operation.extra[0];
             Member {
                 rotation: operation.rotation,
                 translation: operation.translation,
                 reverses_time: operation.reverses_time,
                 index: extra.index,
-                sign: extra.sign,
+                sign: extra.waves[0],
                 shift: extra.translation,
             }
         })
@@ -477,7 +477,8 @@ impl ModulatedModel {
         let mut template = magnetic::ModulatedModel {
             cell: nuclear.cell,
             operations: generators,
-            wave: spec.wave,
+            waves: vec![spec.wave],
+            harmonics: Vec::new(),
             period,
             atoms: Vec::new(),
         };
@@ -835,7 +836,7 @@ impl ModulatedModel {
     ) -> Result<magnetic::ModulatedStructure, EngineError> {
         let mut model = self.template.clone();
         model.cell = cell;
-        model.wave = std::array::from_fn(|i| self.wave[i].at(own));
+        model.waves = vec![std::array::from_fn(|i| self.wave[i].at(own))];
         for (atom, site) in model.atoms.iter_mut().zip(sites) {
             atom.position = site.position;
             atom.occupancy = site.occupancy;
@@ -893,7 +894,7 @@ impl ModulatedModel {
         let targets = (built.parameters().iter())
             .map(|parameter| match *parameter {
                 ModulatedParameter::Cell(i) => vec![(By::Cell(i), 1.0)],
-                ModulatedParameter::Wave(axis) => add(&self.wave[axis]),
+                ModulatedParameter::Wave { axis, .. } => add(&self.wave[axis]),
                 ModulatedParameter::Atom { atom, part } => match part {
                     ModulatedPart::Position(i) => vec![(By::Coordinate(atom, i), 1.0)],
                     ModulatedPart::Occupancy => vec![(By::Occupancy(atom), 1.0)],

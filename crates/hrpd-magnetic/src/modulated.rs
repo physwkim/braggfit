@@ -2,37 +2,46 @@ use crate::cell::{Cell, dot};
 use crate::factor::PAIRS;
 use crate::operation::{Rotation, is_whole, rotate, snap, turn_moment};
 use crate::structure::{SAME_SITE, fits};
-use crate::superspace::{Indices, Member, close};
+use crate::superspace::{Along, Indices, Member, close};
 use crate::{Displacement, Error, FormFactor, Operation};
 use num_complex::Complex64;
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
+/// Wave vectors of one structure.
+pub(crate) const MOST_WAVES: usize = 3;
 const MOST_CANDIDATES: f64 = 2.0e7;
 const LONGEST_PERIOD: i32 = 1000;
 /// Of the largest component.
 const FORBIDDEN: f64 = 2.0e-3;
 
 /// A structure whose atoms are displaced, fill their sites, or have moments by functions of
-/// x₄ = k·r, with r the average position of the atom, not that of its cell.
+/// x₄ = k₁·r, x₅ = k₂·r and x₆ = k₃·r, with r the average position of the atom, not that of its
+/// cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModulatedModel {
     /// a, b, c in Å and α, β, γ in degrees.
     pub cell: [f64; 6],
     /// Generators or the whole group of superspace, with the centring translations, each with
-    /// its x₄; the identity may be left out.
+    /// its x₄, x₅ and x₆; the identity may be left out.
     pub operations: Vec<Operation>,
-    pub wave: [f64; 3],
+    /// Up to three.
+    pub waves: Vec<[f64; 3]>,
+    /// Harmonic n of the atoms is by h₁·x₄ + h₂·x₅ + h₃·x₆, with the numbers at n − 1 of this
+    /// list. Of a combination and its opposite only one is there, and with each those that symmetry
+    /// takes it to. With one wave the list may be empty: harmonic n is then by n·x₄.
+    pub harmonics: Vec<[i32; 3]>,
     pub period: Period,
     pub atoms: Vec<ModulatedAtom>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Period {
-    /// Satellites are listed up to `order`. No two of them may fall on one place, so a wave
-    /// vector with fractions alone is not for here.
+    /// Satellites are listed up to `order`, the sum of the orders in each wave, with those that
+    /// symmetry takes them to. No two of them may fall on one place, so a wave vector with
+    /// fractions alone is not for here.
     Incommensurate { order: u32 },
-    /// The wave vector is a fraction and x₄ = k·r + `phase`. Satellites that differ by a vector
+    /// The one wave vector is a fraction and x₄ = k·r + `phase`. Satellites that differ by a vector
     /// of the reciprocal lattice are one reflection, and only the operations that keep this
     /// phase make reflections equal.
     Commensurate { phase: f64 },
@@ -56,17 +65,17 @@ pub struct ModulatedAtom {
     pub magnetism: Option<Magnetism>,
 }
 
-/// `cosine`·cos(2πn·x₄) + `sine`·sin(2πn·x₄), in the components of the displacement of the atom:
-/// an isotropic one has the first alone.
+/// As [`Harmonic`], in the components of the displacement of the atom: an isotropic one has the
+/// first alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vibration {
     pub cosine: [f64; 6],
     pub sine: [f64; 6],
 }
 
-/// Petříček, van der Lee & Evain, Acta Cryst. A51 (1995) 529: a crenel function. The atom is there
-/// for x₄ from `centre` − `width`/2 to `centre` + `width`/2 alone; an atom of a commensurate
-/// structure on one of the ends counts half. Inside, t goes from −1 to 1, and order n of the
+/// Petříček, van der Lee & Evain, Acta Cryst. A51 (1995) 529: a crenel function, with one wave
+/// only. The atom is there for x₄ from `centre` − `width`/2 to `centre` + `width`/2 alone; an atom
+/// of a commensurate structure on one of the ends counts half. Inside, t goes from −1 to 1, and order n of the
 /// Legendre polynomials Pₙ(t) is at n − 1 of each list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -87,7 +96,8 @@ pub struct Magnetism {
     pub waves: Vec<Harmonic>,
 }
 
-/// `cosine`·cos(2πn·x₄) + `sine`·sin(2πn·x₄).
+/// `cosine`·cos(2πφ) + `sine`·sin(2πφ), where φ is n·x₄, or with several waves the combination
+/// h₁·x₄ + h₂·x₅ + h₃·x₆ of [`ModulatedModel::harmonics`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Harmonic {
     pub cosine: [f64; 3],
@@ -99,7 +109,10 @@ pub enum ModulatedParameter {
     /// a, b, c, α, β, γ; by Å or by degree.
     Cell(usize),
     /// Not for a commensurate structure.
-    Wave(usize),
+    Wave {
+        wave: usize,
+        axis: usize,
+    },
     Atom {
         atom: usize,
         part: ModulatedPart,
@@ -155,13 +168,13 @@ pub enum Term {
     Sine,
 }
 
-/// All reflections that symmetry makes equal: `hkl` + `order`·k, its equivalents, and their
+/// All reflections that symmetry makes equal: `hkl` + Σ `orders`ᵢ·kᵢ, its equivalents, and their
 /// opposites.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Satellite {
     pub hkl: [i32; 3],
-    /// 0 for a main reflection.
-    pub order: i32,
+    /// By wave, 0 for each that is not there; all 0 for a main reflection.
+    pub orders: [i32; 3],
     /// d in Å.
     pub spacing: f64,
     pub multiplicity: u32,
@@ -189,25 +202,30 @@ pub(crate) struct Section {
 impl ModulatedStructure {
     pub fn new(mut model: ModulatedModel) -> Result<Self, Error> {
         let cell = Cell::new(model.cell)?;
-        let section = match model.period {
-            Period::Incommensurate { .. } => None,
-            Period::Commensurate { phase } => {
-                let (exact, period) = fraction(model.wave).ok_or(Error::Fraction(model.wave))?;
-                model.wave = exact;
+        if !(1..=MOST_WAVES).contains(&model.waves.len()) {
+            return Err(Error::Waves(model.waves.len()));
+        }
+        let section = match (model.period, &mut model.waves[..]) {
+            (Period::Incommensurate { .. }, _) => None,
+            (Period::Commensurate { phase }, [wave]) => {
+                let (exact, period) = fraction(*wave).ok_or(Error::Fraction(*wave))?;
+                *wave = exact;
                 Some(Section { period, phase })
             }
+            _ => return Err(Error::SeveralWaves("a commensurate structure")),
         };
         for (number, operation) in model.operations.iter().enumerate() {
             if !fits(operation, &cell) {
                 return Err(Error::Metric { operation: number });
             }
         }
-        let members = close(&model.operations, model.wave)?;
+        let members = close(&model.operations, &model.waves)?;
+        model.check_harmonics(&members)?;
         let shares: Result<Vec<f64>, Error> = model
             .atoms
             .iter()
             .enumerate()
-            .map(|(number, atom)| share(number, atom, &members, &cell))
+            .map(|(number, atom)| share(number, atom, &model, &members, &cell))
             .collect();
         let parameters = parameters(&model);
         Ok(Self {
@@ -242,57 +260,62 @@ impl ModulatedStructure {
             (None, Period::Commensurate { .. }) => 0,
         };
         let candidates: f64 = ends.iter().map(|end| 2.0 * end + 1.0).product();
+        let count = self.model.waves.len();
+        let satellites = match count {
+            1 => f64::from(orders) + 1.0,
+            _ => (2.0 * f64::from(orders) + 1.0).powi(count as i32),
+        };
         // The negation also refuses NaN.
-        if !(smallest > 0.0 && candidates * (f64::from(orders) + 1.0) <= MOST_CANDIDATES) {
+        if !(smallest > 0.0 && candidates * satellites <= MOST_CANDIDATES) {
             return Err(Error::Range(smallest));
         }
-        let turns: BTreeSet<(Rotation, [i32; 3], i32)> = self
+        let turns: BTreeSet<(Rotation, [[i32; 3]; MOST_WAVES], Rotation)> = self
             .members
             .iter()
             .filter(|member| self.keeps_section(member))
-            .map(|member| (member.rotation, member.index, member.sign))
+            .map(|member| (member.rotation, member.index, member.waves))
             .collect();
         let turns: Vec<Member> = turns
             .into_iter()
-            .map(|(rotation, index, sign)| Member {
+            .map(|(rotation, index, waves)| Member {
                 rotation,
                 translation: [0.0; 3],
                 reverses_time: false,
                 index,
-                sign,
-                shift: 0.0,
+                waves,
+                shift: [0.0; MOST_WAVES],
             })
             .collect();
         let mut seen: BTreeSet<Indices> = BTreeSet::new();
         let mut found = Vec::new();
-        for order in 0..=orders {
-            let start = self.model.wave.map(|c| f64::from(order) * c);
+        for orders in half(orders, count) {
+            let start = self.vector(([0; 3], orders));
             let ranges = std::array::from_fn::<_, 3, _>(|a| {
                 (-ends[a] - start[a]).floor() as i32..=(ends[a] - start[a]).ceil() as i32
             });
             for h in ranges[0].clone() {
                 for k in ranges[1].clone() {
                     for l in ranges[2].clone() {
-                        let indices = ([h, k, l], order);
+                        let indices = ([h, k, l], orders);
                         let square = self.cell.inverse_square(self.vector(indices));
-                        let is_origin = indices == ([0; 3], 0);
+                        let is_origin = indices == ([0; 3], [0; MOST_WAVES]);
                         if is_origin || square > radius * radius || seen.contains(&indices) {
                             continue;
                         }
                         let mut set = BTreeSet::new();
                         for turn in &turns {
-                            let (hkl, order) = turn.turn(indices);
-                            set.insert(self.reduced((hkl, order)));
-                            set.insert(self.reduced((hkl.map(|i| -i), -order)));
+                            let (hkl, orders) = turn.turn(indices);
+                            set.insert(self.reduced((hkl, orders)));
+                            set.insert(self.reduced((hkl.map(|i| -i), orders.map(|m| -m))));
                         }
                         let multiplicity = set.len() as u32;
-                        let first = set.iter().rev().find(|i| i.1 == order).copied();
+                        let first = set.iter().rev().find(|i| i.1 == orders).copied();
                         seen.extend(set);
                         if !self.is_absent(indices) {
-                            let (hkl, order) = first.unwrap_or(indices);
+                            let (hkl, orders) = first.unwrap_or(indices);
                             found.push(Satellite {
                                 hkl,
-                                order,
+                                orders,
                                 spacing: square.sqrt().recip(),
                                 multiplicity,
                             });
@@ -305,23 +328,26 @@ impl ModulatedStructure {
         Ok(found)
     }
 
-    pub(crate) fn vector(&self, (hkl, order): Indices) -> [f64; 3] {
-        std::array::from_fn(|a| f64::from(hkl[a]) + f64::from(order) * self.model.wave[a])
+    pub(crate) fn vector(&self, (hkl, orders): Indices) -> [f64; 3] {
+        let mut q = hkl.map(f64::from);
+        for (order, k) in orders.iter().zip(&self.model.waves) {
+            for a in 0..3 {
+                q[a] += f64::from(*order) * k[a];
+            }
+        }
+        q
     }
 
     /// Of the indices of one reflection of a commensurate structure, those with 0 ≤ m < period.
-    fn reduced(&self, (hkl, order): Indices) -> Indices {
+    fn reduced(&self, (hkl, orders): Indices) -> Indices {
         let Some(Section { period, .. }) = self.section else {
-            return (hkl, order);
+            return (hkl, orders);
         };
-        let turns = order.div_euclid(period);
-        let whole = self
-            .model
-            .wave
-            .map(|c| (f64::from(period) * c).round() as i32);
+        let turns = orders[0].div_euclid(period);
+        let whole = self.model.waves[0].map(|c| (f64::from(period) * c).round() as i32);
         (
             std::array::from_fn(|a| hkl[a] + turns * whole[a]),
-            order - turns * period,
+            [orders[0] - turns * period, 0, 0],
         )
     }
 
@@ -329,8 +355,8 @@ impl ModulatedStructure {
     /// of x₄.
     fn keeps_section(&self, member: &Member) -> bool {
         self.section.is_none_or(|Section { period, phase }| {
-            let there = dot(self.model.wave, member.translation) + phase;
-            let here = f64::from(member.sign) * phase + member.shift;
+            let there = dot(self.model.waves[0], member.translation) + phase;
+            let here = f64::from(member.waves[0][0]) * phase + member.shift[0];
             is_whole(f64::from(period) * (there - here))
         })
     }
@@ -347,7 +373,7 @@ impl ModulatedStructure {
                 continue;
             }
             // Of the operation of space: its translation holds the cells that the phase needs.
-            let back = f64::from(indices.1 * (member.sign - 1)) * phase;
+            let back = f64::from(indices.1[0] * (member.waves[0][0] - 1)) * phase;
             let character = Complex64::cis(TAU * (member.phase(indices) + back));
             let trace: i32 = (0..3).map(|a| member.rotation[a][a]).sum();
             nuclear += character;
@@ -362,6 +388,101 @@ impl ModulatedStructure {
     }
 }
 
+impl ModulatedModel {
+    /// Of harmonic `place` + 1.
+    pub(crate) fn combination(&self, place: usize) -> [i32; MOST_WAVES] {
+        match self.harmonics.is_empty() {
+            true => [place as i32 + 1, 0, 0],
+            false => self.harmonics[place],
+        }
+    }
+
+    /// The place of a combination, and whether its opposite stands there.
+    pub(crate) fn place(&self, combination: [i32; MOST_WAVES]) -> Option<(usize, bool)> {
+        if self.harmonics.is_empty() {
+            let place = combination[0].unsigned_abs().checked_sub(1)?;
+            return Some((place as usize, combination[0] < 0));
+        }
+        let opposite = combination.map(|h| -h);
+        let mut places = self.harmonics.iter().enumerate();
+        places.find_map(|(place, own)| match *own {
+            own if own == combination => Some((place, false)),
+            own if own == opposite => Some((place, true)),
+            _ => None,
+        })
+    }
+
+    /// Of all harmonics of an atom.
+    pub(crate) fn combinations(&self, atom: &ModulatedAtom) -> Vec<[i32; MOST_WAVES]> {
+        (0..atom.harmonics())
+            .map(|place| self.combination(place))
+            .collect()
+    }
+
+    fn check_harmonics(&self, members: &[Member]) -> Result<(), Error> {
+        let count = self.waves.len();
+        for (n, own) in self.harmonics.iter().enumerate() {
+            let beyond = own[count..].iter().any(|h| *h != 0);
+            if beyond || *own == [0; 3] || self.place(*own) != Some((n, false)) {
+                return Err(Error::Combination(*own));
+            }
+        }
+        for own in &self.harmonics {
+            for member in members {
+                let to = member.image(*own);
+                if self.place(to).is_none() {
+                    return Err(Error::OpenCombinations { from: *own, to });
+                }
+            }
+        }
+        if self.harmonics.is_empty() && count == 1 {
+            return Ok(());
+        }
+        for (number, atom) in self.atoms.iter().enumerate() {
+            if atom.harmonics() > self.harmonics.len() {
+                return Err(Error::Combinations {
+                    atom: number,
+                    found: atom.harmonics(),
+                    expected: self.harmonics.len(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ModulatedAtom {
+    /// The length of the longest list of them.
+    fn harmonics(&self) -> usize {
+        let waves = self.magnetism.as_ref().map_or(0, |m| m.waves.len());
+        let others = [
+            self.fillings.len(),
+            self.shifts.len(),
+            self.vibrations.len(),
+        ];
+        others.into_iter().fold(waves, usize::max)
+    }
+}
+
+/// The orders of `count` waves whose absolute values add up to at most `most`, one of each and its
+/// opposite, from the lowest sum on.
+fn half(most: i32, count: usize) -> Vec<[i32; MOST_WAVES]> {
+    let end = |wave: usize| if wave < count { most } else { 0 };
+    let mut all = Vec::new();
+    for a in 0..=end(0) {
+        for b in -end(1)..=end(1) {
+            for c in -end(2)..=end(2) {
+                let is_first = [a, b, c].into_iter().find(|m| *m != 0) > Some(0);
+                if a + b.abs() + c.abs() <= most && (is_first || [a, b, c] == [0; 3]) {
+                    all.push([a, b, c]);
+                }
+            }
+        }
+    }
+    all.sort_by_key(|own| own.iter().map(|m| m.abs()).sum::<i32>());
+    all
+}
+
 fn fraction(k: [f64; 3]) -> Option<([f64; 3], i32)> {
     let k = k.map(snap);
     (1..=LONGEST_PERIOD).find_map(|period| {
@@ -374,7 +495,9 @@ fn fraction(k: [f64; 3]) -> Option<([f64; 3], i32)> {
 fn parameters(model: &ModulatedModel) -> Vec<ModulatedParameter> {
     let mut list: Vec<_> = (0..6).map(ModulatedParameter::Cell).collect();
     if matches!(model.period, Period::Incommensurate { .. }) {
-        list.extend((0..3).map(ModulatedParameter::Wave));
+        for wave in 0..model.waves.len() {
+            list.extend((0..3).map(|axis| ModulatedParameter::Wave { wave, axis }));
+        }
     }
     let terms = [Term::Cosine, Term::Sine];
     for (number, atom) in model.atoms.iter().enumerate() {
@@ -444,11 +567,12 @@ fn parameters(model: &ModulatedModel) -> Vec<ModulatedParameter> {
 fn share(
     number: usize,
     atom: &ModulatedAtom,
+    model: &ModulatedModel,
     members: &[Member],
     cell: &Cell,
 ) -> Result<f64, Error> {
-    // With each, how far it moves x₄ at the site.
-    let keepers: Vec<(&Member, f64)> = members
+    // With each, how far it moves x₄, x₅ and x₆ at the site.
+    let keepers: Vec<(&Member, Along)> = members
         .iter()
         .filter(|member| {
             let moved = rotate(&member.rotation, atom.position);
@@ -457,15 +581,12 @@ fn share(
                 (shift - shift.round()).abs() < SAME_SITE
             })
         })
-        .map(|member| {
-            let along = dot(member.index.map(f64::from), atom.position);
-            (member, along + member.shift)
-        })
+        .map(|member| (member, member.delay(atom.position)))
         .collect();
     let share = 1.0 / keepers.len() as f64;
     let refused = |what| Error::Modulation { atom: number, what };
     // `image` is what a keeper makes of the coefficients.
-    let check = |what, given: &[Complex64], image: &dyn Fn(&Member, f64) -> Vec<Complex64>| {
+    let check = |what, given: &[Complex64], image: &dyn Fn(&Member, Along) -> Vec<Complex64>| {
         let mut kept = vec![Complex64::ZERO; given.len()];
         for (member, shift) in &keepers {
             for (kept, image) in kept.iter_mut().zip(image(member, *shift)) {
@@ -479,19 +600,37 @@ fn share(
             false => Ok(()),
         }
     };
-    let check_wave = |what, harmonic: usize, given: &[Complex64], turn: &Turning| {
-        check(what, given, &|member, shift| {
-            let delay = Complex64::cis(TAU * harmonic as f64 * shift);
-            let image = turn(member, given).into_iter();
-            image
-                .map(|c| delay * if member.sign < 0 { c.conj() } else { c })
-                .collect()
-        })
+    let check_waves = |what, given: Vec<Vec<Complex64>>, turn: &Turning| {
+        let size = |own: &[Complex64]| own.iter().map(|c| c.norm()).fold(0.0, f64::max);
+        let mut kept: Vec<Vec<Complex64>> = Vec::new();
+        let mut largest: Vec<f64> = Vec::new();
+        for (n, own) in given.iter().enumerate() {
+            for (member, shift) in &keepers {
+                let (place, image) = member.wave(model, n, *shift, turn(member, own));
+                if kept.len() <= place {
+                    kept.resize(place + 1, vec![Complex64::ZERO; own.len()]);
+                    largest.resize(place + 1, 0.0);
+                }
+                largest[place] = largest[place].max(size(own));
+                for (kept, image) in kept[place].iter_mut().zip(image) {
+                    *kept += share * image;
+                }
+            }
+        }
+        for (place, kept) in kept.iter().enumerate() {
+            let given = given.get(place).into_iter().flatten().copied();
+            let given = given.chain(std::iter::repeat(Complex64::ZERO));
+            let mut pairs = kept.iter().zip(given);
+            if pairs.any(|(kept, given)| (kept - given).norm() > FORBIDDEN * largest[place]) {
+                return Err(refused(what));
+            }
+        }
+        Ok(())
     };
     // Order n of the polynomials goes with (−1)ⁿ where x₄ is turned round.
     let check_window = |what, order: usize, given: &[Complex64], turn: &Turning| {
         check(what, given, &|member, _| {
-            let is_odd = member.sign < 0 && order % 2 == 1;
+            let is_odd = member.waves[0][0] < 0 && order % 2 == 1;
             let sign = if is_odd { -1.0 } else { 1.0 };
             turn(member, given).into_iter().map(|c| sign * c).collect()
         })
@@ -518,20 +657,22 @@ fn share(
         });
         made.into()
     };
-    for (i, [cosine, sine]) in atom.fillings.iter().enumerate() {
-        let given = [Complex64::new(*cosine, *sine)];
-        check_wave("occupancy", i + 1, &given, &|_, filling| filling.into())?;
-    }
-    for (i, shift) in atom.shifts.iter().enumerate() {
-        check_wave("displacement", i + 1, &shift.amplitude(), polar)?;
-    }
-    for (i, Vibration { cosine, sine }) in atom.vibrations.iter().enumerate() {
-        let given: Vec<Complex64> = (0..components)
-            .map(|c| Complex64::new(cosine[c], sine[c]))
-            .collect();
-        check_wave("displacement parameters", i + 1, &given, tensor)?;
-    }
+    let amplitudes = |waves: &[Harmonic]| waves.iter().map(|w| w.amplitude().into()).collect();
+    let fillings = atom.fillings.iter();
+    let fillings = fillings.map(|[cosine, sine]| vec![Complex64::new(*cosine, *sine)]);
+    check_waves("occupancy", fillings.collect(), &|_, filling| {
+        filling.into()
+    })?;
+    check_waves("displacement", amplitudes(&atom.shifts), polar)?;
+    let vibrations = atom.vibrations.iter().map(|Vibration { cosine, sine }| {
+        let each = (0..components).map(|c| Complex64::new(cosine[c], sine[c]));
+        each.collect()
+    });
+    check_waves("displacement parameters", vibrations.collect(), tensor)?;
     if let Some(window) = &atom.window {
+        if model.waves.len() > 1 {
+            return Err(Error::SeveralWaves("a window"));
+        }
         let Window { centre, width, .. } = *window;
         if !(width > 0.0 && width <= 1.0 && centre.is_finite()) {
             return Err(Error::Window {
@@ -539,8 +680,8 @@ fn share(
                 width,
             });
         }
-        let is_kept = |(member, shift): &(&Member, f64)| {
-            let moved = shift + f64::from(member.sign) * centre - centre;
+        let is_kept = |(member, shift): &(&Member, Along)| {
+            let moved = shift[0] + f64::from(member.waves[0][0]) * centre - centre;
             (moved - moved.round()).abs() < SAME_SITE
         };
         if !keepers.iter().all(is_kept) {
@@ -559,19 +700,41 @@ fn share(
             let turned = turn_moment(&member.rotation, three(moment), cell.lengths);
             turned.map(|c| member.moment_sign() * c).into()
         };
-        check_wave("moment", 0, &magnetism.mean.map(Complex64::from), turn)?;
-        for (i, wave) in magnetism.waves.iter().enumerate() {
-            check_wave("moment", i + 1, &wave.amplitude(), turn)?;
-        }
+        let mean = magnetism.mean.map(Complex64::from);
+        check("moment", &mean, &|member, _| turn(member, &mean))?;
+        check_waves("moment", amplitudes(&magnetism.waves), turn)?;
     }
     Ok(share)
 }
 
 type Turning<'a> = dyn Fn(&Member, &[Complex64]) -> Vec<Complex64> + 'a;
 
+impl Member {
+    /// The place of harmonic `place` + 1 at an image whose x₄, x₅ and x₆ are moved by `shift`, and
+    /// its amplitude there, where `turned` is the one before with its components turned.
+    pub(crate) fn wave(
+        &self,
+        model: &ModulatedModel,
+        place: usize,
+        shift: Along,
+        turned: impl IntoIterator<Item = Complex64>,
+    ) -> (usize, Vec<Complex64>) {
+        let combination = self.image(model.combination(place));
+        let (place, is_opposite) = model
+            .place(combination)
+            .expect("the list holds the images of its combinations");
+        let delay = Complex64::cis(TAU * dot(combination.map(f64::from), shift));
+        let moved = turned.into_iter().map(|c| {
+            let c = delay * c;
+            if is_opposite { c.conj() } else { c }
+        });
+        (place, moved.collect())
+    }
+}
+
 impl Harmonic {
-    /// S in Re[S·exp(−2πin·x₄)].
-    fn amplitude(&self) -> [Complex64; 3] {
+    /// S in Re[S·exp(−2πi(h₁·x₄ + h₂·x₅ + h₃·x₆))].
+    pub(crate) fn amplitude(&self) -> [Complex64; 3] {
         std::array::from_fn(|a| Complex64::new(self.cosine[a], self.sine[a]))
     }
 }

@@ -352,7 +352,7 @@ impl Model<'_> {
         };
         let of_crate = |own: &crate::modulated::Satellite| magnetic::Satellite {
             hkl: own.hkl,
-            order: own.order,
+            orders: [own.order, 0, 0],
             spacing: own.spacing,
             multiplicity: own.multiplicity,
         };

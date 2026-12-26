@@ -401,8 +401,8 @@ pub fn marks(
         let found = modulated::reflections(phase, own, setup.radiation, shortest)?;
         let satellites = scattering == Scattering::Satellites;
         let marks = (found.iter())
-            .filter(|r| (r.order != 0) == satellites)
-            .map(|r| place(r.hkl, Added::Order(r.order), r.spacing));
+            .filter(|r| (r.orders[0] != 0) == satellites)
+            .map(|r| place(r.hkl, Added::Order(r.orders[0]), r.spacing));
         return Ok(marks.filter(within).collect());
     }
     if scattering == Scattering::Satellites {

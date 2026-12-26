@@ -14,7 +14,8 @@
 //! vectors ([`ModeModel`]), which a [`Star`] computes from the space group and the wave vector.
 //!
 //! In a [`ModulatedStructure`] positions, occupancies, displacement parameters and moments are
-//! waves with harmonics, or an atom fills a window of the wave, under operations of superspace. It gives nuclear and magnetic intensity together.
+//! functions of up to three waves with their harmonics, or an atom fills a window of the one wave,
+//! under operations of superspace. It gives nuclear and magnetic intensity together.
 //!
 //! The two count a wave from different places. For an atom at r in the cell at R:
 //!
@@ -127,6 +128,22 @@ pub enum Error {
     Modulation { atom: usize, what: &'static str },
     #[error("the crenel of atom {atom} is {width} wide, not between 0 and 1")]
     Window { atom: usize, width: f64 },
+    #[error("{0} wave vectors, not 1, 2 or 3")]
+    Waves(usize),
+    #[error("with several wave vectors {0} is not possible")]
+    SeveralWaves(&'static str),
+    #[error("the combination {0:?} of the wave vectors is 0, or there twice or with its opposite")]
+    Combination([i32; 3]),
+    #[error("symmetry takes the combination {from:?} of the wave vectors to {to:?}: give that too")]
+    OpenCombinations { from: [i32; 3], to: [i32; 3] },
+    #[error(
+        "atom {atom} has {found} harmonics, but {expected} combinations of the waves are given"
+    )]
+    Combinations {
+        atom: usize,
+        found: usize,
+        expected: usize,
+    },
     #[error("wave vector {0:?} is not a fraction with a denominator up to 1000")]
     Fraction([f64; 3]),
     #[error("a smallest spacing of {0} Å gives too many reflections")]
