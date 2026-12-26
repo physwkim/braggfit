@@ -153,7 +153,8 @@ pub(crate) fn contrast(
     found.map(Box::new).map_err(ProjectError::Refused)
 }
 
-pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectError> {
+/// Of each pattern of a project, as [`crate::Command::Reflections`] answers.
+pub fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectError> {
     snapshot.need_data("a list of observed reflections")?;
     let experiment = fitted(snapshot)?;
     let extracted = snapshot.extracted();

@@ -1,0 +1,417 @@
+mod made;
+
+use std::sync::Arc;
+
+use hrpd_engine::{
+    BasisVector, Component, Control, Extinction, ExtinctionModel, Flipping, Formula, IntensityList,
+    ListKind, MagneticDomain, MagneticDomains, MagneticSite, Moments, Params, Setup, State,
+    TermSpec, calculate, parameters,
+};
+use hrpd_io::Pattern;
+use hrpd_search::{
+    Intensities, JointProblem, Options, ProfilePoint, Report, Scale, SearchError, beside_positions,
+    search_joint,
+};
+
+use made::{EXACT, OVERLAP, Values, areas, free, in_the_cell, known, over_a_list, truth, turning};
+
+fn component(hkl: [i32; 3], satellite: i32) -> Component {
+    Component {
+        hkl,
+        satellite,
+        ..Component::default()
+    }
+}
+
+fn hkls(most: i32) -> Vec<[i32; 3]> {
+    let all = (-most..=most)
+        .flat_map(|h| (-most..=most).flat_map(move |k| (0..=most).map(move |l| [h, k, l])));
+    all.filter(|hkl| *hkl != [0; 3]).collect()
+}
+
+fn list(observations: Vec<Vec<Component>>, kind: ListKind) -> IntensityList {
+    IntensityList {
+        kind,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: None,
+        observations: Arc::new(observations),
+    }
+}
+
+/// The setup with a list in the place of its pattern.
+fn listed(mut setup: Setup, own: IntensityList) -> Setup {
+    let count = own.observations.len();
+    setup.data = Arc::new(Pattern {
+        two_theta: (1..=count).map(|n| n as f64).collect(),
+        intensity: vec![1.0; count],
+        sigma: Some(vec![1.0; count]),
+    });
+    setup.background_terms = 0;
+    setup.terms = vec![TermSpec::Intensities(own).build(&setup.phases).unwrap()];
+    setup
+}
+
+/// With the intensities that the engine gives at `values`.
+fn filled(mut setup: Setup, values: &Params) -> Setup {
+    let intensity = calculate(&setup, values).unwrap().calculated;
+    setup.data = Arc::new(Pattern {
+        two_theta: setup.data.two_theta.clone(),
+        sigma: Some(intensity.iter().map(|v| 0.01 * v + 0.01).collect()),
+        intensity,
+    });
+    setup
+}
+
+fn crystal(setup: Setup, satellites: &[i32]) -> Setup {
+    let all = hkls(2).into_iter();
+    let all = all.flat_map(|hkl| satellites.iter().map(move |&n| vec![component(hkl, n)]));
+    listed(setup, list(all.collect(), ListKind::Crystal))
+}
+
+/// Where a rotation about b keeps the cell.
+fn right_angled() -> Setup {
+    let mut setup = in_the_cell();
+    let own = &mut setup.phases[0];
+    let ([a, b, c, ..], sites) = (own.cell(), own.sites());
+    own.restore([a, b, c, 90.0, 90.0, 90.0], &sites).unwrap();
+    setup
+}
+
+/// Every atom anywhere in the cell.
+fn places(setup: &Setup, values: &Params) -> Params {
+    let is_place = |name: &String| ["/x", "/y", "/z"].iter().any(|end| name.ends_with(end));
+    let mut own: Params = (values.iter())
+        .filter(|(name, _)| {
+            setup.phases[0]
+                .sites()
+                .iter()
+                .any(|site| name.contains(&site.label))
+        })
+        .filter(|(name, _)| is_place(name))
+        .map(|(name, own)| (name.clone(), own.clone()))
+        .collect();
+    free(&mut own, 0.0, 1.0);
+    own
+}
+
+/// The moments free within 5 μB and forgotten.
+fn beside(setup: &Setup, values: &Params) -> Params {
+    let mut all = beside_positions(setup, "A", values).unwrap();
+    all.retain(|name, _| !name.contains("extinction"));
+    free(&mut all, -5.0, 5.0);
+    all.values_mut().for_each(|own| own.value = 0.0);
+    all
+}
+
+fn new(
+    setup: &Setup,
+    values: &Params,
+    beside: &Params,
+    intensities: Intensities<'_>,
+    scale: Option<Scale>,
+) -> Result<JointProblem, SearchError> {
+    let places = places(setup, values);
+    JointProblem::new(
+        setup,
+        "A",
+        &[],
+        values,
+        [&places, beside],
+        intensities,
+        &[],
+        scale,
+    )
+}
+
+fn run(problem: &JointProblem, runs: usize) -> Report {
+    let options = Options {
+        runs,
+        cycles: 100,
+        ..Options::default()
+    };
+    search_joint(problem, &options, &Control::default(), &|_| {}).unwrap()
+}
+
+fn sizes(values: &Values) -> Vec<f64> {
+    let mut all: Vec<f64> = values.values().map(|v| v.abs()).collect();
+    all.sort_by(f64::total_cmp);
+    all
+}
+
+/// The moments of the best run have the sizes of `truth`, up to `within`.
+fn has_sizes(problem: &JointProblem, values: &Values, truth: &Values, within: f64) {
+    let named = problem.named(values).unwrap();
+    let own = named
+        .into_iter()
+        .filter(|(name, _)| truth.contains_key(name));
+    let (own, truth) = (sizes(&own.collect()), sizes(truth));
+    assert_eq!(own.len(), truth.len());
+    for (a, b) in own.iter().zip(&truth) {
+        assert!((a - b).abs() < within, "{own:?} {truth:?}");
+    }
+}
+
+fn reason<T>(own: Result<T, SearchError>) -> String {
+    own.err().expect("this is refused").to_string()
+}
+
+#[test]
+fn positions_moments_and_extinction_are_found_together() {
+    let mut setup = crystal(in_the_cell(), &[0]);
+    let law = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, 0.0);
+    setup.terms.push(Arc::new(law));
+    let mut values = known(&setup);
+    values.get_mut("A/extinction").unwrap().value = 0.4;
+    let setup = filled(setup, &values);
+    let truth = truth(&hrpd_search::moments(&setup, "A", &values).unwrap());
+    let mut all = beside(&setup, &values);
+    let mut x = beside_positions(&setup, "A", &values).unwrap();
+    x.retain(|name, _| name == "A/extinction");
+    assert_eq!(x.len(), 1);
+    free(&mut x, 0.0, 2.0);
+    all.extend(x);
+    let problem = new(&setup, &values, &all, Intensities::List(EXACT), None).unwrap();
+    assert_eq!(problem.warnings(), Vec::<String>::new());
+    assert_eq!(problem.scale(), Scale::Fitted);
+    let report = run(&problem, 6);
+    let best = report.best().unwrap();
+    println!("{:?} {best:?}", report.solutions);
+    assert!(best.misfit < 1.0e-6, "{}", best.misfit);
+    assert!((best.values["A/extinction"] - 0.4).abs() < 0.01);
+    has_sizes(&problem, &best.values, &truth, 0.02);
+
+    // The engine itself explains the data with what was found.
+    let mut found = setup.clone();
+    found.phases[0] = problem.phase(&best.values).unwrap();
+    let mut all = parameters(&found).unwrap();
+    all.get_mut("A/scale").unwrap().value = 1.0;
+    all.get_mut("A/extinction").unwrap().value = best.values["A/extinction"];
+    let theirs = calculate(&found, &all).unwrap().calculated;
+    let data = &setup.data.intensity;
+    let scale = data.iter().sum::<f64>() / theirs.iter().sum::<f64>();
+    let most = data.iter().fold(0.0, |all: f64, v| all.max(*v));
+    for (a, b) in theirs.iter().zip(data) {
+        assert!((a * scale - b).abs() < 0.01 * most, "{} {b}", a * scale);
+    }
+}
+
+#[test]
+fn a_powder_gives_positions_and_moments() {
+    let setup = in_the_cell();
+    let values = known(&setup);
+    let truth = truth(&hrpd_search::moments(&setup, "A", &values).unwrap());
+    let own = areas(&setup);
+    // One of the two moments is known, and stays.
+    let mut beside = beside(&setup, &values);
+    for (name, own) in &mut beside {
+        if let Some(value) = truth.get(name).filter(|_| name.contains("two")) {
+            own.value = *value;
+            own.state = State::Fixed;
+        }
+    }
+    let problem = new(
+        &setup,
+        &values,
+        &beside,
+        Intensities::Areas(&own, OVERLAP),
+        None,
+    )
+    .unwrap();
+    assert_eq!(problem.warnings(), Vec::<String>::new());
+    let report = run(&problem, 8);
+    let best = report.best().unwrap();
+    println!("{:?} {best:?}", report.solutions);
+    assert!(best.misfit < 1.0e-3);
+    let one = truth.into_iter().filter(|(name, _)| name.contains("one"));
+    has_sizes(&problem, &best.values, &one.collect(), 0.3);
+}
+
+#[test]
+fn the_points_of_a_profile_are_compared() {
+    let (setup, values, points) = over_a_list();
+    let mut near = places(&setup, &values);
+    for own in near.values_mut() {
+        own.state = State::Free {
+            min: Some(own.value - 0.05),
+            max: Some(own.value + 0.05),
+        };
+    }
+    let own = beside(&setup, &values);
+    let new = |points: &[ProfilePoint]| {
+        let given = Intensities::Points(points);
+        let params = [&near, &own];
+        JointProblem::new(&setup, "A", &[], &values, params, given, &[], None)
+    };
+    let problem = new(&points).unwrap();
+    let truth = truth(&hrpd_search::moments(&setup, "A", &values).unwrap());
+    let report = run(&problem, 4);
+    let best = report.best().unwrap();
+    assert!(best.misfit < 1.0e-4, "{}", best.misfit);
+    has_sizes(&problem, &best.values, &truth, 0.1);
+    let mut far = points.clone();
+    far[0].first = points.len();
+    assert!(reason(new(&far)).contains("does not have"));
+}
+
+/// `new` compares every intensity with the engine and warns or refuses where one is off.
+fn is_that_of_the_engine(setup: Setup) -> JointProblem {
+    let values = known(&setup);
+    let setup = filled(setup, &values);
+    let own = beside(&setup, &values);
+    let problem = new(
+        &setup,
+        &values,
+        &own,
+        Intensities::List(EXACT),
+        Some(Scale::Fitted),
+    )
+    .unwrap();
+    let of_size = |text: &String| text.contains("no size");
+    assert!(
+        problem.warnings().iter().all(of_size),
+        "{:?}",
+        problem.warnings()
+    );
+    problem
+}
+
+#[test]
+fn the_intensities_are_those_of_the_engine() {
+    // A wave of a general direction, with its satellites on both sides.
+    is_that_of_the_engine(crystal(turning(), &[0, 1, -1]));
+
+    // A powder, several reflections to an intensity.
+    let all: Vec<Vec<Component>> = (hkls(2).chunks(3))
+        .map(|own| own.iter().map(|&hkl| component(hkl, 0)).collect())
+        .collect();
+    is_that_of_the_engine(listed(in_the_cell(), list(all.clone(), ListKind::Powder)));
+    // The same of a crystal, where the nuclear parts are far larger.
+    is_that_of_the_engine(listed(in_the_cell(), list(all, ListKind::Crystal)));
+
+    // Magnetic domains, weakened by each its own extinction.
+    let mut setup = crystal(right_angled(), &[0]);
+    let domain = MagneticDomain {
+        amplitudes: 0,
+        rotation: [[-1, 0, 0], [0, 1, 0], [0, 0, -1]],
+        turns_atoms: false,
+        conjugate: false,
+    };
+    let domains = MagneticDomains::new(0, &setup.phases[0], &[domain]).unwrap();
+    let law = Extinction::new(0, &setup.phases[0], ExtinctionModel::Anisotropic, 0.3);
+    setup.terms.push(Arc::new(domains));
+    setup.terms.push(Arc::new(law));
+    is_that_of_the_engine(setup);
+
+    // Coefficients of basis vectors in the place of components.
+    let mut setup = crystal(in_the_cell(), &[0]);
+    let own = setup.phases[0].magnetic.as_mut().unwrap();
+    let Moments::Atoms(atoms) = &own.moments else {
+        unreachable!()
+    };
+    let along = |axis: usize, sign: f64, real: f64| {
+        let amplitude = |size: f64| {
+            let mut amplitude = [[0.0; 2]; 3];
+            amplitude[axis] = [size, 0.0];
+            amplitude
+        };
+        BasisVector {
+            wave: 0,
+            amplitudes: vec![amplitude(1.0), amplitude(sign)],
+            domains: Vec::new(),
+            real,
+            imaginary: 0.0,
+        }
+    };
+    own.moments = Moments::Modes(vec![MagneticSite {
+        name: "one".into(),
+        site: "Mn1".into(),
+        images: vec!["x,y,z".into(), "-x,-y,-z".into()],
+        form_factor: atoms[0].form_factor.clone(),
+        multipoles: Vec::new(),
+        modes: vec![along(0, 1.0, 1.7), along(2, -1.0, 0.8)],
+    }]);
+    is_that_of_the_engine(setup);
+}
+
+#[test]
+fn moments_that_are_not_free_stay_while_the_atoms_move() {
+    let setup = crystal(in_the_cell(), &[0]);
+    let values = known(&setup);
+    let setup = filled(setup, &values);
+    let own = beside_positions(&setup, "A", &values).unwrap();
+    let problem = new(&setup, &values, &own, Intensities::List(EXACT), None).unwrap();
+    let report = run(&problem, 6);
+    let best = report.best().unwrap();
+    assert!(best.misfit < 1.0e-6, "{}", best.misfit);
+    assert!(
+        best.values
+            .keys()
+            .all(|name| name.contains("Mn1") || name.contains("O1"))
+    );
+}
+
+#[test]
+fn what_the_joint_search_cannot_do_is_said() {
+    let base = in_the_cell();
+    let all: Vec<Vec<Component>> = hkls(1).iter().map(|&hkl| vec![component(hkl, 0)]).collect();
+    let tried = |own: IntensityList| {
+        let setup = listed(base.clone(), own);
+        let values = known(&setup);
+        let own = beside(&setup, &values);
+        new(&setup, &values, &own, Intensities::List(EXACT), None)
+    };
+    let mut half = list(all.clone(), ListKind::Crystal);
+    half.half_wavelength = true;
+    assert!(reason(tried(half)).contains("λ/2"));
+    let mut ratios = list(all.clone(), ListKind::Crystal);
+    ratios.flipping = Some(Flipping {
+        field: [0.0, 0.0, 1.0],
+        polarization: 0.9,
+        flipper: 1.0,
+    });
+    assert!(reason(tried(ratios)).contains("flipping ratios"));
+
+    let single = all.clone();
+    let mut setup = listed(base.clone(), list(all, ListKind::Crystal));
+    let law = Extinction::new(0, &setup.phases[0], ExtinctionModel::Sabine, 0.2);
+    setup.terms.push(Arc::new(law));
+    let values = known(&setup);
+    let setup = filled(setup, &values);
+    assert!(
+        !beside_positions(&setup, "A", &values)
+            .unwrap()
+            .contains_key("A/extinction")
+    );
+    let own = beside(&setup, &values);
+    let problem = new(&setup, &values, &own, Intensities::List(EXACT), None).unwrap();
+    assert!(problem.warnings()[0].contains("extinction of A is left out"));
+
+    let mut tied = listed(base.clone(), list(single, ListKind::Crystal));
+    let law = Extinction::new(0, &tied.phases[0], ExtinctionModel::Empirical, 0.2);
+    tied.terms.push(Arc::new(law));
+    let values_of = known(&tied);
+    let mut beside_of = beside_positions(&tied, "A", &values_of).unwrap();
+    let formula = Formula::parse("0.1 * {A/one/mx}").unwrap();
+    beside_of.get_mut("A/extinction").unwrap().state = State::Tied(formula);
+    let refused = new(
+        &tied,
+        &values_of,
+        &beside_of,
+        Intensities::List(EXACT),
+        None,
+    );
+    assert!(reason(refused).contains("A/extinction is tied"));
+
+    let mut open = own.clone();
+    open.get_mut("A/one/mx").unwrap().state = State::Free {
+        min: None,
+        max: Some(1.0),
+    };
+    let refused = new(&setup, &values, &open, Intensities::List(EXACT), None);
+    assert!(reason(refused).contains("needs two limits"));
+
+    let mut nothing = setup.clone();
+    nothing.phases[0].magnetic = None;
+    assert!(reason(beside_positions(&nothing, "A", &values)).contains("no magnetic moments"));
+}

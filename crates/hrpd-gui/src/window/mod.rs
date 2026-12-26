@@ -25,6 +25,7 @@ mod modulated;
 pub mod parameters;
 pub mod peaks;
 mod planes;
+mod reflections;
 mod resolution;
 pub mod result;
 pub mod search;
@@ -181,6 +182,8 @@ pub enum Request {
     /// Shows the parameters that match.
     Parameters(String),
     SideBySide,
+    /// Shows the list of peaks.
+    Peaks,
 }
 
 struct Picked {
@@ -212,6 +215,7 @@ pub enum Side {
     /// The intensities of a single crystal.
     Crystal,
     Planes,
+    Reflections,
     Twins,
     Calculator,
     Ai,
@@ -255,49 +259,72 @@ impl Middle {
     }
 }
 
-/// What not every refinement needs: the word in the menu, and the one above the panel.
-fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
-    let parts = Part::TOOLS.map(|part| (Side::Part(part), part.title(), part.title()));
-    let first = [
-        (Side::Peaks, "Peaks of the pattern", "Peaks"),
-        (Side::Index, "Cell from the peaks", "Cell from the peaks"),
-        (
-            Side::Waves,
-            "Propagation vector",
-            "Propagation vector from the extra peaks",
-        ),
-        (Side::Lattice, "Conventional cell", "Conventional cell"),
-        (
-            Side::Fragment,
-            "Fragment of a structure",
-            "Fragment of a structure",
-        ),
-        (Side::Trial, "Trial cell", "Reflections of a trial cell"),
-        (
-            Side::Resolution,
-            "Instrument widths",
-            "Peak widths of the instrument",
-        ),
-        (
-            Side::WilliamsonHall,
-            "Size and strain",
-            "Size and strain from the peaks",
-        ),
-        (Side::Change, "Pattern operations", "Pattern operations"),
-        (Side::Groups, "Space groups", "Space and magnetic groups"),
-        (Side::Search, "Search for a structure", "Search"),
-        (Side::Simulate, "Simulated data", "Simulated data"),
-        (Side::Crystal, "Single-crystal data", "Single-crystal data"),
-        (
-            Side::Planes,
-            "Reciprocal planes",
-            "Planes of the reciprocal lattice",
-        ),
-        (Side::Twins, "Twin laws", "Twin laws"),
-        (Side::Calculator, "Calculator", "Calculator"),
-    ];
-    let last = (Side::Ai, "AI client", "AI");
-    first.into_iter().chain(parts).chain([last])
+/// What not every refinement needs, by what it is about: the word in the menu, and the one above
+/// the panel.
+fn tools() -> [Vec<(Side, &'static str, &'static str)>; 6] {
+    let same = |side, text| (side, text, text);
+    let part = |part: Part| same(Side::Part(part), part.title());
+    [
+        vec![
+            (Side::Peaks, "Peaks of the pattern", "Peaks"),
+            same(Side::Index, "Cell from the peaks"),
+            (
+                Side::Reflections,
+                "Reflections",
+                "Reflections of the pattern",
+            ),
+            (
+                Side::Waves,
+                "Propagation vector",
+                "Propagation vector from the extra peaks",
+            ),
+            (Side::Trial, "Trial cell", "Reflections of a trial cell"),
+            (
+                Side::Resolution,
+                "Instrument widths",
+                "Peak widths of the instrument",
+            ),
+            (
+                Side::WilliamsonHall,
+                "Size and strain",
+                "Size and strain from the peaks",
+            ),
+            same(Side::Change, "Pattern operations"),
+            same(Side::Simulate, "Simulated data"),
+        ],
+        vec![
+            (Side::Search, "Search for a structure", "Search"),
+            same(Side::Fragment, "Fragment of a structure"),
+            part(Part::Geometry),
+            part(Part::Restraints),
+            part(Part::Bodies),
+        ],
+        vec![
+            part(Part::Magnetic),
+            part(Part::Modulated),
+            part(Part::Scattering),
+            part(Part::Own),
+            part(Part::Corrections),
+            part(Part::OtherData),
+        ],
+        vec![
+            (Side::Groups, "Space groups", "Space and magnetic groups"),
+            same(Side::Lattice, "Conventional cell"),
+        ],
+        vec![
+            same(Side::Crystal, "Single-crystal data"),
+            (
+                Side::Planes,
+                "Reciprocal planes",
+                "Planes of the reciprocal lattice",
+            ),
+            same(Side::Twins, "Twin laws"),
+        ],
+        vec![
+            same(Side::Calculator, "Calculator"),
+            (Side::Ai, "AI client", "AI"),
+        ],
+    ]
 }
 
 const KEYS: [Key; 7] = [
@@ -315,6 +342,8 @@ const KEYS: [Key; 7] = [
 const STRUCTURES: &[&str] = &[
     "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL", "cel", "CEL",
 ];
+const STRUCTURES_ARE: &str =
+    "CIF or magnetic CIF, SHELX (.ins, .res), FullProf .cfl or PowderCell .cel";
 /// What is done sooner needs no word.
 const AT_ONCE: Duration = Duration::from_millis(400);
 const PLOT_HEIGHT: f32 = 330.0;
@@ -532,6 +561,7 @@ pub struct App {
     change: change::Changing,
     groups: groups::Browser,
     planes: planes::Planes,
+    reflections: reflections::Table,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
     server: server::Server,
@@ -650,6 +680,7 @@ impl App {
             change: change::Changing::new(render),
             groups: groups::Browser::default(),
             planes: planes::Planes::default(),
+            reflections: reflections::Table::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
             server: server::Server::default(),
@@ -1086,6 +1117,7 @@ impl App {
                     self.look_into(Side::All);
                 }
                 Request::SideBySide => self.go_beside(),
+                Request::Peaks => self.look_into(Side::Peaks),
             }
         }
     }
@@ -1236,6 +1268,7 @@ impl App {
                 }
                 if ui
                     .add_enabled(some, Button::new("CIF as a phase…"))
+                    .on_hover_text(STRUCTURES_ARE)
                     .clicked()
                 {
                     self.ask(
@@ -1342,7 +1375,7 @@ impl App {
                                 self.ask(&ctx, Purpose::Export(merged));
                             }
                         }
-                        if !is_list {
+                        if !is_list && Axis::of(&member.setup) != Axis::Distance {
                             let text = format!("Reflections of {pattern}…");
                             let about = "Positions, widths, F² observed and calculated, size and strain, \
                                          as a table or as CIF, or the magnetic structure factors";
@@ -1422,11 +1455,10 @@ impl App {
                         }
                         if Axis::of(&member.setup) == Axis::Distance {
                             let button = ui.button(format!("Pairs of {pattern}…"));
-                            let about = "The pairs of atoms up to 20 Å whose peaks make the G(r): \
-                                         distance, atoms, number, area and width";
+                            let about = "The pairs of atoms whose peaks make the G(r): distance, \
+                                         atoms, number, area and width, up to the distance you give";
                             if button.on_hover_text(about).clicked() {
-                                let pattern = pattern.clone();
-                                self.ask(&ctx, Purpose::Export(Export::Pairs { pattern }));
+                                self.look_into(Side::Reflections);
                             }
                         }
                         for phase in &member.setup.phases {
@@ -1505,9 +1537,12 @@ impl App {
                 if ui.button("Brillouin zone").clicked() {
                     self.middle = Middle::Zone;
                 }
-                for (tool, text, _) in tools() {
-                    if ui.button(text).clicked() {
-                        self.look_into(tool);
+                for tools in tools() {
+                    ui.separator();
+                    for (tool, text, _) in tools {
+                        if ui.button(text).clicked() {
+                            self.look_into(tool);
+                        }
                     }
                 }
             });
@@ -2185,7 +2220,10 @@ impl App {
     }
 
     fn title(&self) -> &'static str {
-        let tool = tools().find(|(tool, ..)| *tool == self.side);
+        let tool = tools()
+            .into_iter()
+            .flatten()
+            .find(|(tool, ..)| *tool == self.side);
         match self.side {
             Side::Step(step) => crate::steps::words(step).1,
             Side::All => "Every parameter",
@@ -2203,6 +2241,7 @@ impl App {
             | Side::Simulate
             | Side::Crystal
             | Side::Planes
+            | Side::Reflections
             | Side::Twins
             | Side::Calculator
             | Side::Ai
@@ -2230,6 +2269,7 @@ impl App {
             found: self.found.as_ref().map(|(name, new)| (&**name, *new)),
         };
         let mut requests = Vec::new();
+        let mut target = None;
         match self.side {
             Side::Step(step) => {
                 let pattern = self.plot.pattern;
@@ -2303,6 +2343,10 @@ impl App {
                     planes.show(ui, &desk, pattern, || reduction.file(), &mut requests);
                 });
             }
+            Side::Reflections => {
+                let seen = (self.plot.pattern, self.plot.range());
+                target = self.reflections.show(ui, &desk, seen, &mut requests);
+            }
             Side::Twins => self.twins.show(ui, &desk, &mut requests),
             Side::Calculator => self.calculator.show(ui, &desk, &mut requests),
             Side::Ai => self.server.show(ui, &desk, place),
@@ -2310,6 +2354,9 @@ impl App {
                 let (pattern, model) = (self.plot.pattern, &mut self.model);
                 steps::part(ui, &mut desk, part, model, pattern, &mut requests);
             }
+        }
+        if let Some(target) = target {
+            self.go_to(ui.ctx(), view, &target, 0.0);
         }
         if let Some((_, new)) = &mut self.found {
             *new = false;
@@ -2761,7 +2808,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Peaks { pattern }) => {
             ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
         }
-        Purpose::Export(Export::Pairs { pattern }) => {
+        Purpose::Export(Export::Pairs { pattern, .. }) => {
             ask("Export the pairs", new(&format!("-{pattern}-pairs.txt")))
         }
         Purpose::Export(Export::Widths { pattern }) => Question {

@@ -756,7 +756,7 @@ pub fn scattering(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Pha
             shells,
         },
     };
-    let words = ["sphere", "atom on a sphere or in a body"];
+    let words = ["sphere", "sphere or body"];
     of.show(ui, desk, &phase.name, words, &format!("{at}: sphere"));
 }
 

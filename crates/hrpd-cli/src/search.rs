@@ -91,7 +91,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     if !fitted && !stages(staged, &project, Method::LeBail, None, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
-    let of_moments = search.moments.is_some();
+    let atoms_stay = (search.moments.as_ref()).is_some_and(|own| !own.atoms);
     let found = searched(&project, search)?;
     of_engine(&found.warnings, &project.snapshot().experiment);
     if let Some(of_fit) = &found.factors {
@@ -99,7 +99,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         factors(of_fit);
     }
     println!("{} intensities", found.observed);
-    let unit = if of_moments { "μB" } else { "Å" };
+    let unit = if atoms_stay { "μB" } else { "Å" };
     for (index, candidate) in found.candidates.iter().enumerate() {
         println!(
             "== solution {}: {} of {} runs  cost {:.4}  spread {:.3} {unit}",

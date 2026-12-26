@@ -4,6 +4,7 @@ mod calculate;
 mod change;
 mod combine;
 mod crystal;
+mod fragment;
 mod groups;
 mod index;
 mod lattice;
@@ -559,6 +560,8 @@ enum Action {
     /// Look for the propagation vector of the peaks that no phase explains: magnetic or other
     /// satellites.
     Propagation(waves::Args),
+    /// The Z-matrix of atoms of a phase that are given by label, and a rigid body of them.
+    Fragment(fragment::Args),
     /// Corners, faces and special points and lines of the Brillouin zone of a phase, and where
     /// its propagation vectors lie in it.
     Zone(zone::Args),
@@ -1798,6 +1801,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
         Action::Propagation(args) => return waves::run(args),
+        Action::Fragment(args) => fragment::run(args)?,
         Action::Zone(args) => zone::run(args)?,
         Action::Combine(args) => combine::run(args)?,
         Action::Pattern(asked) => change::run(asked)?,

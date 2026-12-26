@@ -134,6 +134,7 @@ pub use pattern::{
 pub use pattern::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};
 pub use pattern::{Generated, Generation, Spot, generate};
+pub use pattern::{MagneticImages, SiteImage, magnetic_images};
 pub use plate::{Pitschke, Plate, PlateLine, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,

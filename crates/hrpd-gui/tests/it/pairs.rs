@@ -81,10 +81,23 @@ fn g_of_r_is_loaded_and_refined() {
         screen.pick(&listed);
         screen.click("Export");
         screen.settle();
+        assert!(
+            !screen.sees("Reflections of pattern"),
+            "a G(r) has no reflections"
+        );
         screen.take("Pairs of pattern…");
+        screen.until("pairs", |s| s.sees(" pairs up to 10 Å"));
+        screen.enter("reach of the pairs", "4.5");
+        screen.until("nearer pairs", |s| s.sees(" pairs up to 4.5 Å"));
+        of_distances(&screen);
+        screen.picture("pairs-listed");
+        screen.click("Write the pairs…");
         screen.until("pairs", |s| s.sees("pairs.txt"));
         let text = std::fs::read_to_string(&listed).unwrap();
-        assert!(text.starts_with("# pattern, up to 10 Å\n"), "{text:.200}");
+        assert!(text.starts_with("# pattern, up to 4.5 Å\n"), "{text:.200}");
+        screen.enter("reach of the pairs", "far");
+        assert!(screen.sees("“far” is no distance in Å"));
+        screen.enter("reach of the pairs", "");
         screen
             .harness
             .hover_at(egui::pos2(size[0] * 0.3, size[1] * 0.4));

@@ -2,14 +2,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Component, Formula, FourierMoment, IntensityList, Line, ListKind, Magnetic, MagneticAtom,
-    MagneticFormFactor, March, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
-    ScatteringLength, Setup, State, TermSpec, TextureAxis, Weighting, calculate, parameters,
+    Component, Extinction, ExtinctionModel, Formula, FourierMoment, IntensityList, Line, ListKind,
+    Magnetic, MagneticAtom, MagneticFormFactor, March, Member, Moments, Phase, RadialTerm,
+    Radiation, Sampling, ScatteringLength, Setup, State, TermSpec, TextureAxis, Weighting,
+    calculate, parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_project::search::{Found, SearchMoments};
 use hrpd_project::{Command, End, Project, Reply, Search};
-use hrpd_search::{Options, Scale};
+use hrpd_search::{Around, Contact, Options, Scale};
 
 type Six = [[f64; 3]; 2];
 
@@ -263,12 +264,14 @@ fn moments_by_size_and_angles_come_back_so_and_what_has_no_meaning_is_refused() 
     assert!(off(&project) < 0.02, "{}", off(&project));
 }
 
-#[test]
-fn moments_are_found_from_the_points_of_a_profile_over_the_own_list() {
-    let mut own = setup([0.0; 3], IN_THE_CELL);
-    let hkls: Vec<[i32; 3]> = (0..=2)
-        .flat_map(|h| (-2..=2).flat_map(move |k| (1..=3).map(move |l| [h, k, l])))
-        .collect();
+fn hkls() -> Vec<[i32; 3]> {
+    let all = (0..=2).flat_map(|h| (-2..=2).map(move |k| [h, k]));
+    all.flat_map(|[h, k]| (1..=3).map(move |l| [h, k, l]))
+        .collect()
+}
+
+/// The setup with intensities of a crystal in the place of its pattern, all of them 1.
+fn over(mut own: Setup, hkls: &[[i32; 3]]) -> Setup {
     let one = |&hkl: &[i32; 3]| Component {
         hkl,
         ..Component::default()
@@ -288,17 +291,110 @@ fn moments_are_found_from_the_points_of_a_profile_over_the_own_list() {
         intensity: vec![1.0; hkls.len()],
         sigma: Some(vec![1.0; hkls.len()]),
     });
+    own
+}
+
+fn free(project: &Project, name: &str, [min, max]: [f64; 2]) {
+    let (min, max) = (Some(min), Some(max));
+    let state = State::Free { min, max };
+    let name = name.into();
+    project.execute(Command::SetState { name, state }).unwrap();
+}
+
+fn joint(runs: usize) -> Search {
+    let mut search = search();
+    search.moments.as_mut().unwrap().atoms = true;
+    search.options.runs = runs;
+    search
+}
+
+#[test]
+fn atoms_moments_and_extinction_are_found_together_and_taken() {
+    let mut own = over(setup([0.0; 3], IN_THE_CELL), &hkls());
+    let law = Extinction::new(0, &own.phases[0], ExtinctionModel::Empirical, 0.0);
+    own.terms.push(Arc::new(law));
+    let mut truth = parameters(&own).unwrap();
+    truth.get_mut("A/scale").unwrap().value = SCALE;
+    truth.get_mut("A/extinction").unwrap().value = 0.4;
+    let made = calculate(&own, &truth).unwrap().calculated;
+    let data = Arc::make_mut(&mut own.data);
+    data.sigma = Some(made.iter().map(|v| 0.01 * v + 0.01).collect());
+    data.intensity = made;
+    let patterns = ["n", "m"].map(|name| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: own.clone(),
+    });
+    let project = unsolved(hrpd_engine::Experiment {
+        patterns: patterns.to_vec(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    });
+    for name in ["A/Mn1/x", "A/Mn1/y", "A/O1/x", "A/O1/z"] {
+        set(&project, name, 0.02);
+    }
+    free(&project, "n/A/extinction", [0.0, 2.0]);
+
+    let mut search = joint(6);
+    search.pattern = Some("n".into());
+    search.contacts = vec![Contact::Apart {
+        atoms: ["Mn1".into(), "O1".into()],
+        least: 1.2,
+        sigma: 0.1,
+    }];
+    search.periodic = vec!["n/A/extinction".into()];
+    let found = found(&project, search);
+    let best = &found.candidates[0];
+    let labels: Vec<&String> = best.atoms.keys().collect();
+    assert_eq!(labels, ["Mn1", "O1"]);
+    let names: Vec<&str> = best.moments.iter().map(|own| &*own.name).collect();
+    assert_eq!(names, ["one", "two", "extinction"]);
+    assert!(best.solved.restraints.is_some());
+    take(&project, &found);
+    let params = project.snapshot().params.clone();
+    let weakened = params["n/A/extinction"].value;
+    assert!((weakened - 0.4).abs() < 0.02, "{weakened}");
+    assert_eq!(params["m/A/extinction"].value, 0.0);
+    assert!(off(&project) < 0.02, "{}", off(&project));
+}
+
+#[test]
+fn atoms_and_moments_of_a_powder_move_near_their_values_and_the_rest_is_refused() {
+    let project = unsolved(setup([0.0; 3], IN_THE_CELL));
+    let truth = project.snapshot().params["A/Mn1/x"].value;
+    set(&project, "A/Mn1/x", truth + 0.03);
+    let near = Around {
+        distance: 0.3,
+        angle: 30.0,
+    };
+    let mut search = joint(6);
+    search.around = Some(near);
+    let found = found(&project, search.clone());
+    take(&project, &found);
+    assert!(off(&project) < 0.05, "{}", off(&project));
+
+    let refused = |search: &Search| {
+        let reply = project.execute(Command::Search(Box::new(search.clone())));
+        reply.map(|_| ()).unwrap_err().to_string()
+    };
+    search.limits = [("A/scale".into(), [0.0, 1.0])].into();
+    assert!(refused(&search).contains("no position, moment or extinction"));
+    search.limits.clear();
+    search.moments.as_mut().unwrap().atoms = false;
+    assert!(refused(&search).contains("unless the `atoms` move"));
+    search.moments.as_mut().unwrap().atoms = true;
+    search.intensities = Some("made.int".into());
+    assert!(refused(&search).contains("no use for a file"));
+}
+
+#[test]
+fn moments_are_found_from_the_points_of_a_profile_over_the_own_list() {
+    let mut own = setup([0.0; 3], IN_THE_CELL);
+    let hkls = hkls();
+    own = over(own, &hkls);
     let mates = |sign: i32| {
-        let mut own = own.clone();
-        let hkls = hkls.iter().map(|hkl| hkl.map(|h| sign * h));
-        let list = TermSpec::Intensities(IntensityList {
-            kind: ListKind::Crystal,
-            half_wavelength: false,
-            domain_scales: false,
-            flipping: None,
-            observations: Arc::new(hkls.map(|hkl| vec![one(&hkl)]).collect()),
-        });
-        own.terms = vec![list.build(&own.phases).unwrap()];
+        let hkls: Vec<_> = hkls.iter().map(|hkl| hkl.map(|h| sign * h)).collect();
+        let own = over(own.clone(), &hkls);
         calculate(&own, &parameters(&own).unwrap())
             .unwrap()
             .calculated

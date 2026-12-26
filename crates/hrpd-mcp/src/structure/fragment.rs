@@ -9,7 +9,7 @@ use hrpd_project::{Project, Snapshot};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::{Ball, Choice, Part, Structure, cross, distance, dot, structure};
+use super::{Ball, Choice, Part, Structure, cross, distance, dot, leaves_out, structure};
 use crate::drawing::SAME;
 use crate::magnetic;
 use crate::view::shown;
@@ -168,6 +168,12 @@ impl Structure {
             .ok_or_else(|| format!("the symmetry of phase {} has no {text}", self.phase))
     }
 
+    /// Two atoms of the cell at this distance, by the bonds that are drawn.
+    fn bound(&self, one: usize, two: usize, length: f64) -> bool {
+        let element = |own: usize| self.once[own].element.as_str();
+        self.rule.bound(one, two, length) && !leaves_out(&self.without, element(one), element(two))
+    }
+
     /// With all that bonds lead to.
     fn grown(&self, atoms: Vec<Of>) -> Result<Vec<Of>, String> {
         let mut cells: BTreeMap<usize, [i32; 3]> = BTreeMap::new();
@@ -189,7 +195,7 @@ impl Structure {
             let near = self.near_to(place, own, self.rule.reach());
             let bound = near
                 .into_iter()
-                .filter(|(other, _, _, length)| self.rule.bound(number, *other, *length));
+                .filter(|(other, _, _, length)| self.bound(number, *other, *length));
             let mut bound: Vec<Of> = bound.map(|(other, cell, ..)| (other, cell)).collect();
             bound.retain(|(other, cell)| cells.get(other) != Some(cell));
             waiting.extend(bound);
@@ -252,7 +258,7 @@ impl Structure {
         for b in 0..homed.len() {
             for a in 0..b {
                 let length = distance(places[a], places[b]);
-                if self.rule.bound(homed[a].0, homed[b].0, length) {
+                if self.bound(homed[a].0, homed[b].0, length) {
                     bonds.push([a, b]);
                 }
             }

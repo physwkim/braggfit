@@ -491,7 +491,7 @@ impl Problem {
 
     /// `observed` are the values that `target` is for, and the sums of those that nothing tells
     /// apart.
-    fn with(
+    pub(crate) fn with(
         setup: &Setup,
         phase: &str,
         bodies: &[Body],
@@ -770,7 +770,7 @@ impl Problem {
     }
 
     /// The other way round. What `values` lacks is an error.
-    fn point(&self, values: &BTreeMap<String, f64>) -> Result<Point, SearchError> {
+    pub(crate) fn point(&self, values: &BTreeMap<String, f64>) -> Result<Point, SearchError> {
         let value = |name: &String| {
             let found = values.get(name).copied();
             found.ok_or_else(|| input(format!("no value of {name}")))

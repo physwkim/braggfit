@@ -6,6 +6,7 @@ pub(crate) mod density;
 mod extracted;
 mod faulted;
 mod generated;
+mod images;
 mod integrated;
 mod listed;
 mod paired;
@@ -22,6 +23,7 @@ pub use extracted::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub(crate) use extracted::{Areas, Pair};
 use faulted::StackedModel;
 pub use generated::{Generated, Generation, Spot, generate};
+pub use images::{MagneticImages, SiteImage, magnetic_images};
 pub use vectors::MagneticFactor;
 
 use std::borrow::Cow;

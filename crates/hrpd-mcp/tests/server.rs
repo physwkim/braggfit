@@ -4638,6 +4638,10 @@ fn a_pattern_becomes_g_of_r() {
     client.call("export", asked).unwrap();
     let text = std::fs::read_to_string(place.root.join("project/pairs.txt")).unwrap();
     assert!(text.starts_with("# pattern, up to 9 Å\n"), "{text:.200}");
+    let asked = json!({ "kind": "pairs", "path": "far.txt", "reach": 25.0 });
+    client.call("export", asked).unwrap();
+    let text = std::fs::read_to_string(place.root.join("project/far.txt")).unwrap();
+    assert!(text.starts_with("# pattern, up to 25 Å\n"), "{text:.200}");
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["r_angstrom"], json!([1.0, 9.0]));
     plain().unwrap();
@@ -5252,6 +5256,36 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     again["discard_unsaved"] = json!(false);
     let refused = client.raw("new_project", again).unwrap_err();
     assert!(refused.contains("no file holds"), "{refused}");
+}
+
+#[test]
+fn a_new_project_knows_the_lines_of_a_tube() {
+    let place = example("new-tube");
+    let client = place.client();
+    let made = |changes: Value| {
+        let mut asked = json!({
+            "patterns": ["search.xy"],
+            "structures": [{ "path": "search.cif" }],
+            "tube": "cu",
+            "weighting": "sqrt",
+            "instrument": { "name": "tube", "polarization": 0.5, "sampling": "point" },
+        });
+        for (name, value) in changes.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.raw("new_project", asked)
+    };
+    let refused = made(json!({ "wavelength": 1.5 })).unwrap_err();
+    assert!(refused.contains("not both"), "{refused}");
+    let refused = made(json!({ "tube": "Xx" })).unwrap_err();
+    assert!(refused.contains("only Cr, Fe"), "{refused}");
+    let project: Value = serde_json::from_str(&made(json!({})).unwrap()).unwrap();
+    let same = json!({ "base_revision": project["revision"], "radiation": { "x_ray": { "polarization": 0.5 } } });
+    let setup = client.call("set_model", same).unwrap().to_string();
+    assert!(
+        setup.contains("1.5405929") && setup.contains("1.5444274"),
+        "{setup}"
+    );
 }
 
 #[test]
@@ -5934,6 +5968,19 @@ fn the_moments_of_the_example_are_searched_and_taken() {
     assert_eq!(fitted["state"], "converged", "{fitted}");
     base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
     search["base_revision"] = base.clone();
+    let mut both = search.clone();
+    both["moments"]["atoms"] = json!(true);
+    both["around"] = json!({ "distance": 0.1 });
+    both["contacts"] = json!([{ "apart": { "atoms": ["Mn1", "O1"], "least": 1, "sigma": 0.1 } }]);
+    both["fixed"] = json!(["A/O1/x", "A/O1/y", "A/O1/z"]);
+    both["runs"] = json!(3);
+    let status = ended("search", both);
+    let best = &status["solutions"][0];
+    assert!(best["spread_angstrom"].is_number(), "{status}");
+    let labels: Vec<&String> = best["atoms"].as_object().unwrap().keys().collect();
+    assert_eq!(labels, ["Mn1", "O1"]);
+    assert_eq!(best["moments"].as_array().unwrap().len(), 2, "{best}");
+
     let status = ended("search", search);
     let best = &status["solutions"][0];
     let names = |own: &Value| own["name"].as_str().unwrap().to_owned();
@@ -7584,6 +7631,13 @@ fn atoms_that_are_picked_become_a_z_matrix_and_a_rigid_body() {
     let across = ask(across).unwrap();
     let told = across["warnings"].to_string();
     assert!(!told.contains("only an image of C1"), "{told}");
+    let without = json!({ "atoms": ["C1"], "whole": true, "without_bonds": [["O", "C"]] });
+    let found = ask(without).unwrap();
+    let atoms = found["atoms"].as_array().unwrap();
+    assert!(
+        !atoms.is_empty() && atoms.iter().all(|own| own["element"] != "O"),
+        "{found}"
+    );
     let endless = json!({ "atoms": ["C1"], "whole": true, "longest_bond": 8.5 });
     for (asked, why) in [
         (endless, "without an end"),
