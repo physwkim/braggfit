@@ -11,6 +11,7 @@ use hrpd_index::flight::{self, LAW as OF_TIMES};
 use hrpd_index::resolution::Law;
 use hrpd_io::Pattern;
 use hrpd_project::create::{Instrument, Widths};
+use hrpd_project::instrument::Given;
 use hrpd_project::resolution::{Asked, Constant, Fit, Resolution, file_of_pattern};
 use hrpd_project::{Author, Caller, Command, Project, Snapshot};
 
@@ -366,6 +367,23 @@ fn the_only_pattern_takes_the_law_under_a_name_of_its_own() {
     for (own, value, _) in found.fit.constants() {
         assert_eq!(after.params[&format!("pattern/{own}")].value, value);
     }
+}
+
+#[test]
+fn the_only_pattern_takes_a_file_under_a_name_of_its_own() {
+    let mut experiment = (*measured().snapshot().experiment).clone();
+    experiment.patterns[0].name = "lab".into();
+    let project = Project::new(experiment).unwrap();
+    let given = Given {
+        instrument: Instrument {
+            zero: Some(0.0123),
+            ..Instrument::default()
+        },
+        ..Given::default()
+    };
+    let commands = given.commands(&project.snapshot(), "lab").unwrap();
+    project.change(USER, commands).unwrap();
+    assert_eq!(project.snapshot().params["pattern/zero"].value, 0.0123);
 }
 
 #[test]
