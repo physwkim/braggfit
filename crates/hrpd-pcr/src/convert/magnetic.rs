@@ -153,6 +153,7 @@ impl Mode {
 /// Where the operators put an atom.
 struct Images {
     texts: Vec<String>,
+    positions: Vec<[f64; 3]>,
     /// Image, operator, and the phase factors by wave.
     reached: Vec<(usize, usize, Vec<Complex64>)>,
     /// Operators per image, on average.
@@ -547,6 +548,7 @@ fn images(moves: &[Move], lattice: &[[f64; 3]], waves: &[[f64; 3]], x: [f64; 3])
     Images {
         fold: reached.len() as f64 / texts.len() as f64,
         texts,
+        positions,
         reached,
     }
 }
@@ -557,11 +559,45 @@ impl Images {
         let turned = |phases: &Vec<Complex64>| phases.iter().map(Complex64::conj).collect();
         Self {
             texts: self.texts.clone(),
+            positions: self.positions.clone(),
             reached: (self.reached.iter())
                 .map(|(image, s, phases)| (*image, *s, turned(phases)))
                 .collect(),
             fold: self.fold,
         }
+    }
+
+    /// These of a moved atom as images of the atom before, each at the place that is given for it.
+    fn seen_from(
+        &self,
+        before: &Self,
+        place: impl Fn([f64; 3]) -> [f64; 3],
+        waves: &[[f64; 3]],
+    ) -> Option<Self> {
+        if self.positions.len() != before.positions.len() {
+            return None;
+        }
+        let find = |at: &[f64; 3]| {
+            before.positions.iter().enumerate().find_map(|(image, p)| {
+                let p = place(*p);
+                let is_there = (0..3).all(|i| is_whole(at[i] - p[i], 1.0e-3));
+                is_there.then(|| (image, std::array::from_fn(|i| (at[i] - p[i]).round())))
+            })
+        };
+        let places: Vec<(usize, [f64; 3])> =
+            self.positions.iter().map(find).collect::<Option<_>>()?;
+        let reached = self.reached.iter().map(|(image, s, phases)| {
+            let (image, cells) = places[*image];
+            let phases = phases.iter().zip(waves);
+            let phases = phases.map(|(own, k)| own * cis(dot(*k, cells)));
+            (image, *s, phases.collect())
+        });
+        Some(Self {
+            texts: before.texts.clone(),
+            positions: before.positions.clone(),
+            reached: reached.collect(),
+            fold: self.fold,
+        })
     }
 
     /// The Fourier components of a sum of the parts.
@@ -1494,7 +1530,7 @@ pub fn magnetic(
     };
 
     let of_functions = functions(phase);
-    let domains = domains(setting, member, phase, links, log)?;
+    let mut domains = domains(setting, member, phase, links, log)?;
     let mut per_occ = vec![None; phase.atoms.len()];
     let mut mates = vec![false; phase.atoms.len()];
     let mut sizes = vec![Err("has no moment"); phase.atoms.len()];
@@ -1593,6 +1629,34 @@ pub fn magnetic(
             angles,
         });
     }
+    // The images in the domains that move the atoms: at the places of the first domain, or at
+    // those of the first domain turned as a whole, which is at one place for all atoms.
+    let mut of_moved: Vec<Vec<Images>> = Vec::new();
+    for (n, domain) in domains.iter_mut().enumerate() {
+        if domain.moves_by.is_none() {
+            of_moved.push(Vec::new());
+            continue;
+        }
+        let seen = |turns: bool| -> Option<Vec<Images>> {
+            let seen = found.iter().map(|of| {
+                let place = |x| if turns { domain.moved(x) } else { x };
+                let moved = images(&moves, &summed, &vectors, domain.moved(of.x));
+                moved.seen_from(&of.images, place, &vectors)
+            });
+            seen.collect()
+        };
+        let stays = seen(false);
+        let turns_atoms = stays.is_none();
+        // The first domain of the project is the one that is not turned.
+        let Some(seen) = stays.or_else(|| seen(true).filter(|_| n > 0)) else {
+            let reason = "MAGDOMT with an operator that takes the atoms neither to places they have \
+                          nor to those of a crystal turned as a whole";
+            log.fatal(phase.name.line, "MAGDOM", reason);
+            return None;
+        };
+        domain.turns_atoms = turns_atoms;
+        of_moved.push(seen);
+    }
     let has_amplitudes = domains.iter().any(Domain::has_amplitudes);
     let moves_angle = |of: &Found| {
         let given = of.moment.values.as_chunks::<3>().0.iter();
@@ -1617,13 +1681,13 @@ pub fn magnetic(
     }
 
     // The amplitudes a mode has: its own, and one entry for each domain that needs them.
-    let in_domains: Vec<&Domain> = (domains.iter().enumerate())
-        .filter(|(i, domain)| has_amplitudes && (*i == 0 || domain.has_amplitudes()))
-        .map(|(_, domain)| domain)
+    let in_domains: Vec<(&Domain, &Vec<Images>)> = (domains.iter().zip(&of_moved).enumerate())
+        .filter(|(i, (domain, _))| has_amplitudes && (*i == 0 || domain.has_amplitudes()))
+        .map(|(_, own)| own)
         .collect();
     let nvk = phase.control.item.nvk;
     let mut sites: Vec<Site> = Vec::new();
-    for of in found {
+    for (place, of) in found.into_iter().enumerate() {
         let Found {
             atom,
             moment,
@@ -1677,19 +1741,28 @@ pub fn magnetic(
         }
         let mut modes = Vec::new();
         // In the first domain and in the further ones.
-        let in_all = |images: &Images, wave: usize, plan: &Plan| {
-            let mut all = in_domains.iter().map(|domain| {
+        let in_all = |is_opposite: bool, wave: usize, plan: &Plan| {
+            let seen = |images: &Images, moves: &[Move], weights: &[Complex64]| match is_opposite {
+                true => images.opposite().amplitudes(moves, set, wave, weights),
+                false => images.amplitudes(moves, set, wave, weights),
+            };
+            let mut all = in_domains.iter().map(|(domain, own)| {
                 let (moves, weights) =
                     domain.apply(&moves, &plan.weights, plan.turns[0], of_functions);
-                images.amplitudes(&moves, set, wave, &weights)
+                let own = own.get(place);
+                let mut all = seen(own.unwrap_or(&images), &moves, &weights);
+                if own.is_some() && domain.turns_atoms {
+                    all.iter_mut().for_each(|v| *v = domain.turned_back(*v));
+                }
+                all
             });
             let first = all.next();
-            let as_given = || images.amplitudes(&moves, set, wave, &plan.weights);
+            let as_given = || seen(&images, &moves, &plan.weights);
             (first.unwrap_or_else(as_given), all.collect::<Vec<_>>())
         };
         for of in there.iter().filter(|b| !b.is_opposite || vek > 0) {
             for plan in &plans {
-                let (amplitudes, domains) = in_all(&images, of.wave, plan);
+                let (amplitudes, domains) = in_all(false, of.wave, plan);
                 modes.push(Mode {
                     wave: of.wave,
                     amplitudes,
@@ -1702,13 +1775,12 @@ pub fn magnetic(
         if vek > 0 && there[0].is_opposite {
             // As the wave of the project sees it.
             let wave = there[0].wave;
-            let opposite = images.opposite();
             let zero = vec![[Complex64::ZERO; 3]; images.texts.len()];
             let mut sum = zero.clone();
             let mut domains = vec![zero; in_domains.len().saturating_sub(1)];
             for plan in &plans {
                 let of = Complex64::new(plan.c.value, plan.s.value);
-                let (amplitudes, further) = in_all(&opposite, wave, plan);
+                let (amplitudes, further) = in_all(true, wave, plan);
                 let all = std::iter::once((&mut sum, &amplitudes));
                 for (sum, own) in all.chain(domains.iter_mut().zip(&further)) {
                     for (sum, v) in sum.iter_mut().flatten().zip(own.iter().flatten()) {

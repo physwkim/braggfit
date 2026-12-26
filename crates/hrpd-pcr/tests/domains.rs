@@ -156,10 +156,11 @@ fn vector(own: &toml::Value) -> Vector {
     })
 }
 
-/// The moments of the two images in a domain, 0 for the first.
-fn moments(project: &toml::Table, domain: usize) -> [Vector; 2] {
+/// The moments of the images in a domain, 0 for the first.
+fn moments(project: &toml::Table, domain: usize) -> Vec<Vector> {
     let of_site = &project["phase"][0]["magnetic"]["moments"]["modes"][0];
-    let mut sum = [[Complex64::ZERO; 3]; 2];
+    let images = of_site["images"].as_array().unwrap();
+    let mut sum = vec![[Complex64::ZERO; 3]; images.len()];
     for mode in of_site["modes"].as_array().unwrap() {
         let part = |name: &str| mode[name].as_float().unwrap();
         let coefficient = Complex64::new(part("real"), part("imaginary"));
@@ -176,7 +177,9 @@ fn moments(project: &toml::Table, domain: usize) -> [Vector; 2] {
     sum
 }
 
-fn same(given: [Vector; 2], expected: [Vector; 2]) {
+fn same(given: Vec<Vector>, expected: impl AsRef<[Vector]>) {
+    let expected = expected.as_ref();
+    assert_eq!(given.len(), expected.len());
     let pairs = given.iter().flatten().zip(expected.iter().flatten());
     for (a, b) in pairs {
         assert!((a - b).norm() < 1.0e-6, "{given:?} {expected:?}");
@@ -224,23 +227,58 @@ fn a_domain_turns_the_components_of_the_atom_before_the_operators() {
 #[test]
 fn a_twin_turns_atoms_and_moments_together() {
     let project = matrices(&[
-        "magdomt x,y,z : 0.60 0.00",
-        "magdomt -y+1/2,x+1/2,z : 0.40 0.00",
+        "magdom u,v,w, 0.0 : 0.60 0.00",
+        "magdom -v,u,w, 0.0 : 0.40 0.00 twin",
     ])
     .project();
     let domains = "[{ rotation = [[0, -1, 0], [1, 0, 0], [0, 0, 1]], turns_atoms = true }]";
     assert_eq!(project["phase"][0]["magnetic_domains"].to_string(), domains);
 
-    // One `twin` is for all lines.
-    let by_word = matrices(&[
+    let with_opposites = matrices(&[
         "magdom u,v,w, 0.1 : 0.60 0.00 0.00 0.00",
         "magdom -v,u,w, 0.1 : 0.00 0.40 0.00 0.00 twin",
     ])
     .project();
-    let last = &by_word["phase"][0]["magnetic_domains"][2];
+    let last = &with_opposites["phase"][0]["magnetic_domains"][2];
     assert_eq!(last["turns_atoms"].as_bool(), Some(true));
     assert_eq!(last["amplitudes"].as_integer(), Some(2));
-    same(moments(&by_word, 2), of_operators(conjugate(S)));
+    same(moments(&with_opposites, 2), of_operators(conjugate(S)));
+}
+
+#[test]
+fn an_operator_on_the_atom_moves_it_before_those_of_the_phase() {
+    let of = |line: &str| matrices(&["magdomt x,y,z : 0.60 0.00", line]).project();
+    let domains = |project: &toml::Table| project["phase"][0]["magnetic_domains"].to_string();
+
+    // To the place of the other image, with the second component the other way.
+    let to_other = of("magdomt x,-y,z : 0.40 0.00");
+    assert_eq!(domains(&to_other), "[{ amplitudes = 1 }]");
+    let [x, y, z] = S;
+    let [at_other, back] = of_operators([x, -y, z]);
+    same(moments(&to_other, 0), of_operators(S));
+    same(moments(&to_other, 1), [back, at_other]);
+
+    // To places of its own, which are those of the arrangement turned as a whole.
+    let elsewhere = of("magdomt -x,y,-z+1/2 : 0.40 0.00");
+    assert_eq!(
+        domains(&elsewhere),
+        "[{ amplitudes = 1, rotation = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]], turns_atoms = true }]"
+    );
+    same(moments(&elsewhere, 1), of_operators(S));
+
+    // The functions are turned where they are.
+    let of_functions = |line: &str| {
+        let given = Given {
+            has_functions: true,
+            phase: 0.13,
+            commands: &["magdom u,v,w, 0.0 : 0.60 0.00", line],
+        };
+        given.project()["phase"][0].to_string()
+    };
+    assert_eq!(
+        of_functions("magdomt -y+1/2,x,z : 0.40 0.00"),
+        of_functions("magdom -v,u,w, 0.0 : 0.40 0.00")
+    );
 }
 
 #[test]
@@ -331,8 +369,12 @@ fn what_the_program_would_do_otherwise_is_refused() {
     assert!(sum.contains("sum 1"), "{sum}");
     let code = of(&["magdom u,v,w, 0.1 : 0.30 0.70 0.0 11.0"]);
     assert!(code.contains("last share"), "{code}");
-    let twin = of(&["magdomt -y,x,z : 1.0 0.0"]);
+    let twin = of(&["magdom -v,u,w, 0.0 : 1.0 0.0 twin"]);
     assert!(twin.contains("as written"), "{twin}");
+    let moved = of(&["magdomt x,y,z : 0.5 0.0", "magdomt -y,x,z : 0.5 0.0 twin"]);
+    assert!(moved.contains("beside `twin`"), "{moved}");
+    let astray = of(&["magdomt x,y,z : 0.5 0.0", "magdomt -y,x,z : 0.5 0.0"]);
+    assert!(astray.contains("turned as a whole"), "{astray}");
     let unread = of(&["magdom u,v,w, 0.1 : 1.0 0.0"]);
     assert!(unread.contains("cannot be read"), "{unread}");
     let text = matrices(&["magdom u,v,w, 0.1 : 0.30 0.70 0.0 0.0"]).refined("21.0", 11.0);

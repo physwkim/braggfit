@@ -1,32 +1,64 @@
 //! Magnetic domains, `MAGDOM` and `MAGDOMT`: by runs of the program a rotation acts on the Fourier
-//! components of the atoms as written, before the operators, and with `twin` or `MAGDOMT` on the
-//! whole arrangement after them. The second share of a line is of the conjugate components, with
-//! the same `MagPh`.
+//! components of the atoms as written, before the operators, and with `twin` on the whole
+//! arrangement after them. `MAGDOMT` moves the atoms as written too, before the operators, but
+//! with basis functions it only turns these. The second share of a line is of the conjugate
+//! components, with the same `MagPh`.
 
 use num_complex::Complex64;
 
 use super::links::{Links, Unit};
-use super::magnetic::{Move, Rotation, Vector, matrix, position};
+use super::magnetic::{Move, Rotation, Vector, is_nuclear, matrix, position};
 use super::{Log, Member, Setting, list};
 use crate::model::{Coded, MomentSymmetry, Param, Phase};
 use crate::text::{At, Number};
 
+const SAME: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
 pub struct Domain {
     rotation: Rotation,
+    /// As a whole, after the operators of the phase.
     pub turns_atoms: bool,
     pub conjugate: bool,
+    /// Of an operator that takes the atoms as written to other places, before those of the phase.
+    pub moves_by: Option<[f64; 3]>,
     share: Param,
+}
+
+fn cofactor(r: &Rotation, i: usize, j: usize) -> i32 {
+    let ([a, b], [c, d]) = ([(i + 1) % 3, (i + 2) % 3], [(j + 1) % 3, (j + 2) % 3]);
+    r[a][c] * r[b][d] - r[a][d] * r[b][c]
+}
+
+fn determinant(r: &Rotation) -> i32 {
+    (0..3).map(|j| r[0][j] * cofactor(r, 0, j)).sum()
 }
 
 impl Domain {
     fn is_first(&self) -> bool {
-        const SAME: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-        self.rotation == SAME && !self.conjugate
+        self.rotation == SAME && !self.conjugate && self.moves_by.is_none()
+    }
+
+    /// Where it takes a place.
+    pub fn moved(&self, x: [f64; 3]) -> [f64; 3] {
+        let by = self.moves_by.unwrap_or_default();
+        std::array::from_fn(|i| {
+            let row = self.rotation[i].iter().zip(x);
+            row.map(|(r, x)| f64::from(*r) * x).sum::<f64>() + by[i]
+        })
+    }
+
+    /// The vector that the rotation, of determinant 1 or -1, takes to this one.
+    pub fn turned_back(&self, vector: Vector) -> Vector {
+        let r = &self.rotation;
+        std::array::from_fn(|i| {
+            let row = [0, 1, 2].map(|j| f64::from(cofactor(r, j, i) * determinant(r)));
+            row.iter().zip(vector).map(|(r, v)| v * r).sum()
+        })
     }
 
     /// Whether the moments of each atom have to be written for it.
     pub fn has_amplitudes(&self) -> bool {
-        !self.turns_atoms || self.conjugate
+        !self.turns_atoms || self.conjugate || self.moves_by.is_some()
     }
 
     fn of(&self, vector: Vector) -> Vector {
@@ -34,7 +66,7 @@ impl Domain {
             true => vector.map(|v| v.conj()),
             false => vector,
         };
-        if self.turns_atoms {
+        if self.turns_atoms && self.moves_by.is_none() {
             return vector;
         }
         let row = |i: usize| -> Complex64 {
@@ -82,9 +114,15 @@ pub fn is_domain(command: &str) -> bool {
 fn read(command: &At<String>) -> Option<(Vec<Domain>, bool)> {
     let (operator, shares) = command.item.split_once(':')?;
     let (word, operator) = operator.trim().split_once(char::is_whitespace)?;
-    let turns_atoms = word.eq_ignore_ascii_case("MAGDOMT");
-    let (rotation, phase) = if turns_atoms {
-        (position(operator)?.0, 0.0)
+    let mut moves_by = None;
+    let (rotation, phase) = if word.eq_ignore_ascii_case("MAGDOMT") {
+        let (rotation, by) = position(operator)?;
+        if determinant(&rotation).abs() != 1 {
+            return None;
+        }
+        let is_same = rotation == SAME && by.iter().all(|x| x.fract() == 0.0);
+        moves_by = (!is_same).then_some(by);
+        (rotation, 0.0)
     } else {
         let phase = operator.rsplit(',').next()?.trim().parse::<f64>().ok()?;
         let (operator, _) = operator.rsplit_once(',')?;
@@ -107,8 +145,9 @@ fn read(command: &At<String>) -> Option<(Vec<Domain>, bool)> {
     }
     let domain = |i: usize| Domain {
         rotation,
-        turns_atoms,
+        turns_atoms: false,
         conjugate: i == 1,
+        moves_by,
         share: At {
             line: command.line,
             item: Coded {
@@ -168,6 +207,25 @@ pub fn domains(
     }
     for domain in &mut own {
         domain.turns_atoms |= is_twin;
+        if functions(phase).is_some() {
+            domain.moves_by = None;
+        }
+    }
+    if is_twin && own.iter().any(|domain| domain.moves_by.is_some()) {
+        let reason =
+            "MAGDOMT beside `twin`; write MAGDOM with `twin` for crystals turned as a whole";
+        log.fatal(last.line, ITEM, reason);
+        return None;
+    }
+    if is_nuclear(phase) && own.iter().any(|domain| domain.moves_by.is_some()) {
+        let reason = "MAGDOMT in a phase with nuclei, whose places in the domain are not known";
+        log.fatal(last.line, ITEM, reason);
+        return None;
+    }
+    if is_twin && own.iter().any(|domain| domain.conjugate) {
+        let text = "two shares on a line with `twin` stop the program; they are converted as turned \
+                    crystals with the opposite component";
+        log.note(last.line, ITEM, text);
     }
     let first = own.iter().position(Domain::is_first);
     if first.is_none() && own.iter().any(|domain| domain.turns_atoms) {

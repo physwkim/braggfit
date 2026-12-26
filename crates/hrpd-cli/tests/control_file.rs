@@ -1302,3 +1302,109 @@ fn a_list_with_satellites_comes_back() {
     same_curve(&ours, &back);
     assert!(is_free(&back, "c/kz"));
 }
+
+const DOMAINS: &str = "COMM Made up
+! Not from any program or data set.
+!Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
+   1   0   1   0   0   1   0   0   0   0   0   0   0   0   1   0   0   0   1
+!Ipr Ppl Ioc Mat Pcr Ls1 Ls2 Ls3 NLI Prf Ins Rpa Sym Hkl Fou Sho Ana
+   0   0   1   0   2   0   4   0   0   0   0   0   0   0   0   0   0
+!NCY  Eps  R_at  R_an  R_pr  R_gl     Thmin       Step       Thmax    PSD    Sent0
+  10  0.01  1.00  1.00  1.00  1.00      5.0000   0.050000   150.0000   0.000   0.000
+MFE3  0.0 0.0 1
+ 0.4 12.0 0.6 5.0 0.0 1.0 0.0
+       3    !Number of refined parameters
+Wave
+COMMANDS
+{COMMANDS}
+END COMMANDS
+!Nat Dis Ang Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More
+   1   0   0 0.0 0.0 1.0   1   4   {ISY}   0   0        0.000   -1   0   0
+P 1                <--Space group symbol
+{SYMMETRY}!Atom
+Fe MFE3 1 0 0.11 0.23 0.37 0.3 1.0 3.0 1.0 -0.5
+ 0 0 0 0 0 21.00 0 0
+ {IM} 0 0 0 0.00000
+ 0 0 0 0 0 0 0.00
+!   Sc1        Sc2         Sc3         Sc4         Sc5         Sc6
+   100.0     1.000       0.000       0.000       0.000       0.000
+      11.00        0.00        0.00        0.00        0.00        0.00
+! Ext1       Ext2       Ext3       Ext4       Ext5       Ext6       Ext7  Ext-Model
+  0.0      0.000      0.000      0.000      0.000      0.000      0.000  1
+      00.00       0.00       0.00       0.00       0.00       0.00       0.00
+!     a          b         c        alpha      beta       gamma
+   5.1 5.1 7.3 90 90 90
+    0.00000    0.00000    0.00000    0.00000    0.00000    0.00000
+! x-Lambda/2  +          Not yet used parameters
+     0.00000     0.00000     0.00000     0.00000     0.00000
+       00.00        0.00        0.00        0.00        0.00
+! Propagation vectors:
+ 0.0 0.0 0.3
+ 0 0 0
+";
+
+const BY_MATRICES: &str = "!Nsym Cen Laue MagMat
+   2   1   1   1
+SYMM x,y,z
+MSYM u,v,w, 0.0
+SYMM x,-y,z
+MSYM u,-v,w, 0.17
+";
+
+const WAVED: &str = "Made up
+(4i4,2f12.3,i4)
+ 1.5000 0 0
+ 2
+ 1 0.0 0.0 0.3
+ 2 0.0 0.0 -0.3
+   1   0   0   1      90.000       3.000   1
+   0   1   1   1     120.000       4.000   1
+   1   1   0   2      50.000       3.000   1
+";
+
+#[test]
+fn a_domain_of_moved_atoms_is_the_phase_with_the_atom_moved() {
+    let folder = folder("moved-atoms");
+    std::fs::write(folder.join("a.int"), WAVED).unwrap();
+    let read = |name: &str, lines: &str, atom: [&str; 2]| {
+        let text = DOMAINS
+            .replace("{COMMANDS}", lines)
+            .replace("{ISY}", "-1")
+            .replace("{SYMMETRY}", BY_MATRICES)
+            .replace("{IM}", atom[1])
+            .replace("0.11 0.23 0.37 0.3 1.0 3.0 1.0 -0.5", atom[0])
+            .replace("       3    !", "       2    !");
+        std::fs::write(folder.join(format!("{name}.pcr")), text).unwrap();
+        let from = format!("{name}.pcr");
+        let args = ["convert", &from, "--data", "a.int", "--out", name];
+        done(CONVERT, &folder, &args);
+        snapshot(&folder.join(name).join("project.toml"))
+    };
+    let given = ["0.11 0.23 0.37 0.3 1.0 3.0 1.0 -0.5", "0.6 -1.1 0.8"];
+    for (n, (operator, atom)) in [
+        (
+            "x+1,-y,z",
+            ["1.11 -0.23 0.37 0.3 1.0 3.0 -1.0 -0.5", "0.6 1.1 0.8"],
+        ),
+        (
+            "-x,y,-z+1/3",
+            [
+                "-0.11 0.23 -0.0366667 0.3 1.0 -3.0 1.0 0.5",
+                "-0.6 -1.1 -0.8",
+            ],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // All but nothing of the atom as written, which has to be there.
+        let lines = format!("MAGDOMT {operator} : 1.0 0.0\nMAGDOMT x,y,z : 0.0 0.0");
+        let moved = read(&format!("moved-{n}"), &lines, given);
+        let explicit = read(
+            &format!("explicit-{n}"),
+            "MAGDOM u,v,w, 0.0 : 1.0 0.0",
+            atom,
+        );
+        same_curve(&moved, &explicit);
+    }
+}
