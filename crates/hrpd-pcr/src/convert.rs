@@ -3386,10 +3386,12 @@ fn atoms(
             moments = Some(made?);
         }
     }
-    // The program sums over half of the operators where nuclei and moments share a phase.
+    // The program sums over half of the operators where nuclei and moments share a phase, and with
+    // basis functions.
     let has_centre = |s: &Symmetry| s.header.item[1] == 2;
-    let is_half =
-        is_magnetic(phase) && is_nuclear(phase) && phase.symmetry.as_ref().is_some_and(has_centre);
+    let is_half = is_magnetic(phase)
+        && (is_nuclear(phase) || domains::functions(phase).is_some())
+        && phase.symmetry.as_ref().is_some_and(has_centre);
     let centre = if is_half { 0.5 } else { 1.0 };
     if let Some(moments) = &moments {
         for (site, per_occ) in placed.iter_mut().zip(&moments.per_occ) {

@@ -626,18 +626,6 @@ MSYM -u,v,-w,0.13
             );
         }
     }
-
-    let basis = "   1   2   1  -1   1\n 0\nSYMM x,y,z\nBASR 1 0 0\nBASI 0 0 0\n";
-    let reason = refusal(&with(
-        MOMENTS,
-        &[
-            (HEADER, &control(1, -2, -1, 1)),
-            (OPERATORS, basis),
-            (ATOM, &atom("Fe", 0, [1.0, 0.0, 0.0], [0.0; 3], 0.0)),
-            (VECTOR, &vectors(&[k])),
-        ],
-    ));
-    assert!(reason.contains("basis functions"), "{reason}");
 }
 
 #[test]
@@ -679,6 +667,17 @@ BASI   0  1  0   0  0  1
             }
         }
         same(project.sum(0, q), expected);
+    }
+
+    // A centre of symmetry puts the conjugate at −x, and the program takes the mean of the two.
+    let own = basis.replacen("2   1   1", "2   2   1", 1);
+    let centred = self::project(&with(&text, &[(basis, &own)]));
+    let scale = "Moments/scale";
+    assert!((centred.value(scale) / project.value(scale) - 0.25).abs() < 1.0e-9);
+    for h in NODES {
+        let q = plus(h, k);
+        let both = project.sum(0, q).map(|v| Complex64::from(2.0 * v.re));
+        same(centred.sum(0, q), both);
     }
 }
 

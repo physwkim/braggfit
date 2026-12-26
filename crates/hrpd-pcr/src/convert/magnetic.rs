@@ -1516,15 +1516,7 @@ pub fn magnetic(
     };
     let is_doubled = moves.iter().any(|m| m.is_conjugate) && vectors != [[0.0; 3]];
     let of_doubled;
-    let phase = if is_doubled {
-        if let Some(symmetry) = &phase.symmetry
-            && functions(phase).is_some()
-        {
-            let reason = "a centre of symmetry together with a propagation vector and basis \
-                          functions; write its operators";
-            log.fatal(symmetry.header.line, "Cen", reason);
-            return None;
-        }
+    let phase = if is_doubled && functions(phase).is_none() {
         of_doubled = real(phase, links, log);
         &of_doubled
     } else {
