@@ -1064,8 +1064,8 @@ impl Modulated {
         let [centre, width] = [crenel.centre, crenel.width].map(|p| p.item.value.get());
         let line = crenel.centre.line;
         if keepers.members[0].extra.len() > 1 {
-            let reason =
-                "a crenel in a phase with several wave vectors, on which the program stops";
+            let reason = "a crenel in a phase with several wave vectors, on which the program stops; \
+                 the project takes it as `crenel` of the atom, with `along` for the sum of waves";
             log.drop(line, "Crenel", reason);
             return keys;
         }

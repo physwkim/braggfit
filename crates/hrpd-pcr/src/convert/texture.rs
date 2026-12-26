@@ -53,7 +53,8 @@ pub fn series(
         |pattern: &crate::model::Pattern| pattern.flight.is_none() && pattern.control.item.uni == 0;
     if !setting.pcr.patterns.iter().all(steady) {
         let reason = "a texture in harmonics with patterns by time of flight or energy, on which the \
-                      program stops";
+                      program stops; the project takes it as `texture_order = { order = 6, \
+                      axis = \"scattering_vector\" }` under [[phase]]";
         log.drop(line, "Nor", reason);
         return None;
     }

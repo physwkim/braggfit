@@ -518,7 +518,8 @@ impl Builder<'_, '_> {
         shape.push("", axis([1.0, 0.0, 0.0]), &[1.0, 90.0], &[0]);
         let kind = group.head.kind;
         if kind == Internal::ZMatrix {
-            let reason = "a satellite of a body given as a Z-matrix";
+            let reason = "a satellite of a body given as a Z-matrix, which the program does not \
+                          place; its atoms can be further lines of that Z-matrix";
             self.log.fatal(group.line(), "P6", reason);
             return None;
         }
@@ -597,7 +598,8 @@ impl Builder<'_, '_> {
         let degree = group.degree();
         let kind = group.head.kind;
         if kind == Internal::ZMatrix {
-            let reason = "a satellite given as a Z-matrix";
+            let reason = "a satellite given as a Z-matrix; its atoms can be further lines of the \
+                          Z-matrix of a [[body]]";
             self.log.fatal(line, "P6", reason);
             return None;
         }
