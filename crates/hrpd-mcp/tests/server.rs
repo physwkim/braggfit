@@ -7881,6 +7881,7 @@ fn the_atoms_of_a_phase_get_random_moments() {
     let shared = project(500, 20);
     let place = Place::new("random-moments", Some(shared.clone()));
     let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
     let ask = |seed: u64| {
         let base = shared.snapshot().revision;
         json!({ "base_revision": base, "phase": "g", "size": 3.0, "seed": seed })
@@ -7889,7 +7890,7 @@ fn the_atoms_of_a_phase_get_random_moments() {
     assert!(refused.contains("no moment"), "{refused}");
     let atom = json!({
         "name": "Pb", "site": "Pb1", "image": "x,y,z", "moments": [{ "real": [0.0, 0.0, 1.0] }],
-        "form_factor": { "gaussians": [], "constant": 1.0 },
+        "form_factor": { "table": "ions.txt", "ion": "MX2" },
     });
     let magnetic = json!({ "waves": [[0.0, 0.0, 0.0]], "moments": { "atoms": [atom] } });
     let base = shared.snapshot().revision;

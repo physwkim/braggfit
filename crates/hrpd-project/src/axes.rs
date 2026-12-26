@@ -280,13 +280,15 @@ fn magnetic(turn: &Turn, own: &Magnetic) -> Result<Magnetic, EngineError> {
             sign: 1,
             translation: 0.0,
         };
+        let is_steady = own.waves.iter().flatten().all(|v| v.abs() < TINY);
+        let count = if is_steady { 0 } else { own.waves.len() };
         new.operations
             .extend(turn.centrings().into_iter().map(|own_shift| {
                 magnetic_text(&Operation {
                     rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                     translation: own_shift,
                     reverses_time: false,
-                    extra: vec![extra; own.waves.len()],
+                    extra: vec![extra; count],
                 })
             }));
     }

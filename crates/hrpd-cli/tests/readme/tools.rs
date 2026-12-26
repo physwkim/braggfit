@@ -11,6 +11,7 @@ const MAGNETIC: &str = r#""magnetic": { "waves": [[0, 0, 0.5]], "moments": { "re
 const SPHERICAL: &str = r#""form": "spherical""#;
 const HELICAL: &str = r#""form": "helix""#;
 const HELIX: &str = r#"{ "size": 3, "isize": 2, "theta": 60 }"#;
+const RANDOM: &str = r#"{ "phase": "A", "size": 4, "seed": 2 }"#;
 const MOMENT: &str = r#"{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }"#;
 const REFINE: &str = r#""refine": true"#;
 const MIN: &str = r#""min": -0.02"#;
@@ -66,6 +67,7 @@ fn the_calls_that_are_shown_do_their_work() {
             SPHERICAL,
             HELICAL,
             HELIX,
+            RANDOM,
             MOMENT,
             REFINE,
             MIN,
@@ -131,6 +133,9 @@ fn the_calls_that_are_shown_do_their_work() {
     );
     let models = client.call("list_models", json!({})).to_string();
     assert!(models.contains("spherical"), "{models}");
+    base = client.call("list_models", json!({}))["revision"].clone();
+    let random = with(json!({ "base_revision": base }), RANDOM);
+    client.call("random_moments", random);
 
     let atom = json!({
         "name": "Mn", "site": "Mn1", "moments": [object(HELIX)],

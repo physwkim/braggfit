@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Formula, FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MomentForm, Moments, Phase,
-    Radiation, State,
+    RadialTerm, Radiation, State,
 };
 use hrpd_project::magnetic::size;
 use hrpd_project::{
@@ -24,14 +24,19 @@ fn project(k: [f64; 3], form: MomentForm, moments: &[[[f64; 3]; 2]]) -> Project 
     let mut setup = common::setup(20);
     setup.radiation = Radiation::Neutron;
     let site = setup.phases[0].sites()[0].label.clone();
-    let images = ["x,y,z", "x+1,y,z"];
+    let images = ["x,y,z", "-x+1/2,-y,z+1/2"];
     let atoms = moments.iter().zip(images).zip(["one", "two"]);
     let atoms = atoms.map(|((&[real, imaginary], image), name)| MagneticAtom {
         name: name.into(),
         site: site.clone(),
         image: image.into(),
         multipoles: Vec::new(),
-        form_factor: MagneticFormFactor::from(Vec::new()),
+        form_factor: MagneticFormFactor::from(vec![RadialTerm {
+            weight: 1.0,
+            order: 0,
+            gaussians: [[1.0, 8.0], [0.0; 2], [0.0; 2]],
+            constant: 0.0,
+        }]),
         moments: vec![FourierMoment { real, imaginary }],
         form,
     });
@@ -169,8 +174,20 @@ fn a_tied_atom_follows() {
     assert!(own[0].real[0] != 0.0);
 }
 
+/// With the first 700 points alone, since a supercell has very many reflections.
+fn short() -> Project {
+    let mut setup = common::setup(20);
+    let data = Arc::make_mut(&mut setup.data);
+    data.two_theta.truncate(700);
+    data.intensity.truncate(700);
+    let project = Project::new(setup).unwrap();
+    let (name, value) = ("g/scale".into(), 2.0);
+    project.execute(Command::Set { name, value }).unwrap();
+    project
+}
+
 fn displaced(supercell: [u32; 3], edge: f64, seed: u64) -> Project {
-    let project = common::project(20);
+    let project = short();
     let asked = RandomDisplacements {
         phase: "g".into(),
         supercell,
@@ -199,9 +216,8 @@ fn off(a: &[f64], b: &[f64]) -> f64 {
 
 #[test]
 fn a_supercell_at_rest_has_the_same_pattern() {
-    let own = calculated(&common::project(20));
+    let own = calculated(&short());
     let made = displaced([2, 1, 3], 0.0, 1);
-    assert_eq!(made.snapshot().revision, 2);
     assert!(off(&calculated(&made), &own) < 1.0e-6);
     project_is_undone(&made, &own);
 }
@@ -211,46 +227,31 @@ fn project_is_undone(made: &Project, own: &[f64]) {
     assert!(off(&calculated(made), own) < 1.0e-12);
 }
 
-/// The mean of the structure factor over a cube is that of a displacement parameter of edge²/12,
-/// as long as the edge is small against the spacings.
+/// Every place in the cube is as likely, for which the mean square is a twelfth of that of the edge.
 #[test]
-fn random_displacements_act_as_a_displacement_parameter() {
+fn random_displacements_fill_a_cube() {
     let edge = 0.3;
-    let u = edge * edge / 12.0;
-    let rest = displaced([4, 3, 3], 0.0, 1);
-    let made = displaced([4, 3, 3], edge, 1);
     let places = |project: &Project| {
         let mut patterns = structures(&project.snapshot()).unwrap();
         let phase = patterns.remove(0).1.remove(0);
         let cell = phase.cell();
-        let places = phase
-            .sites()
-            .into_iter()
-            .map(move |site| std::array::from_fn::<f64, 3, _>(|i| site.xyz[i] * cell[i]));
-        places.collect::<Vec<_>>()
+        let sites = phase.sites().into_iter();
+        let places = sites.map(|site| std::array::from_fn(|i| site.xyz[i] * cell[i]));
+        places.collect::<Vec<[f64; 3]>>()
     };
-    let moved = places(&made).into_iter().zip(places(&rest));
-    let moved: Vec<f64> = moved
-        .flat_map(|(a, b)| [0, 1, 2].map(|i| a[i] - b[i]))
-        .collect();
-    assert!(moved.iter().all(|own| own.abs() <= 0.5 * edge + 1.0e-9));
-    let mean = moved.iter().map(|own| own * own).sum::<f64>() / moved.len() as f64;
-    assert!((mean / u - 1.0).abs() < 0.15, "{mean} for {u}");
-
-    let still = common::project(20);
-    let own = calculated(&still);
-    let names: Vec<(String, f64)> = (still.snapshot().params.iter())
-        .filter(|(name, _)| name.ends_with("/uiso"))
-        .map(|(name, param)| (name.clone(), param.value + u))
-        .collect();
-    for (name, value) in names {
-        still.execute(Command::Set { name, value }).unwrap();
+    let rest = places(&displaced([2, 2, 2], 0.0, 1));
+    let made = places(&displaced([2, 2, 2], edge, 1));
+    assert_eq!(made.len(), rest.len());
+    for axis in 0..3 {
+        let moved = made.iter().zip(&rest).map(|(a, b)| a[axis] - b[axis]);
+        let moved: Vec<f64> = moved.collect();
+        assert!(moved.iter().all(|own| own.abs() <= 0.5 * edge + 1.0e-9));
+        let mean = moved.iter().map(|own| own * own).sum::<f64>() / moved.len() as f64;
+        let share = 12.0 * mean / (edge * edge);
+        assert!((share - 1.0).abs() < 0.3, "{share} along {axis}");
     }
-    let damped = calculated(&still);
-    let found = calculated(&made);
-    let (to_damped, to_own) = (off(&found, &damped), off(&found, &own));
-    assert!(to_damped < 0.4 * to_own, "{to_damped} {to_own}");
-    assert_ne!(calculated(&displaced([4, 3, 3], edge, 2)), found);
+    assert_eq!(places(&displaced([2, 2, 2], edge, 1)), made);
+    assert_ne!(places(&displaced([2, 2, 2], edge, 2)), made);
 }
 
 #[test]

@@ -116,6 +116,8 @@ fn a_moment_can_be_given_by_its_size_and_angles() {
 #[test]
 fn random_displacements_go_to_a_project() {
     let path = input("disorder.toml", "[{ real = [0, 0, 3] }]");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("[[0, 0, 0.5]]", "[[0, 0, 0]]")).unwrap();
     let to = path.with_file_name("disorder.json");
     let run = |box_edge: &str, supercell: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
