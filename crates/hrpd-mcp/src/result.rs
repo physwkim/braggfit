@@ -720,8 +720,8 @@ pub fn state(state: &State) -> String {
     }
 }
 
-/// The text report: the result, then every parameter, then `history`.
-pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
+/// The text report: the result, then `model`, then every parameter, then `history`.
+pub fn text(judged: &Judged, model: &[String], params: &Params, history: &[String]) -> String {
     let mut text = String::from("Refinement report\n\n");
     if let Some(revision) = judged.revision {
         let _ = writeln!(text, "Snapshot {revision}");
@@ -785,6 +785,10 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
             100.0 * region.share_of_misfit,
             region.worst
         );
+    }
+    text += "\nModel\n";
+    for line in model {
+        let _ = writeln!(text, "{line}");
     }
     text += "\nParameters\n";
     let width = params.keys().map(String::len).max().unwrap_or(0);
@@ -862,7 +866,7 @@ mod tests {
         }
         let judged = Judged::new(&report, &empty(), Vec::new());
         let json = serde_json::to_string(&judged).unwrap();
-        for text in [json, text(&judged, &params, &[])] {
+        for text in [json, text(&judged, &[], &params, &[])] {
             let last = text.find("warning: w").unwrap();
             for r_value in ["rp_percent", "chi2", "Rwp"] {
                 assert!(text.find(r_value).is_none_or(|at| at > last), "{text}");

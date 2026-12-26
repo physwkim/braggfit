@@ -144,7 +144,7 @@ fn a_new_refinement_starts_from_g_of_r() {
         s.sees("G(r), 500 points, 1.50–11.48 Å, without σ")
     });
     assert!(screen.sees("Missing: a structure, radiation"));
-    for gone in ["Wavelength (Å)", "One point is", "Weights"] {
+    for gone in ["Wavelength (Å)", "Sampling: one point is", "Weights"] {
         assert!(!screen.sees(gone), "{gone}");
     }
     screen.click("Remove made.gr");

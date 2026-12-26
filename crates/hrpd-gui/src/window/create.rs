@@ -958,7 +958,7 @@ impl Form {
             ui.end_row();
         }
 
-        ui.label("One point is");
+        ui.label("Sampling: one point is");
         ui.horizontal(|ui| {
             let text = "the intensity at its 2θ";
             ui.radio_value(&mut fields.points, Points::Point, text)
