@@ -151,3 +151,61 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("no peak 9"), "{said}");
 }
+
+#[test]
+fn widths_over_times_go_to_a_file_for_the_pulse_of_the_pattern() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("widths-of-times");
+    std::fs::create_dir_all(&folder).unwrap();
+    let place = |n: i32| 5000.0 * 1.7 * 1.1f64.powi(n);
+    let row = |i: i32| {
+        let at = 8000.0 + 4.0 * f64::from(i);
+        let peak = |n: i32| {
+            // σ² = 100 d², and three times that of one peak.
+            let wide = if n == 4 { 3.0 } else { 1.0 };
+            let variance = wide * 100.0 * (place(n) / 5000.0).powi(2);
+            5000.0 * (-0.5 * (at - place(n)).powi(2) / variance).exp()
+        };
+        let count = 90.0 + (0..8).map(peak).sum::<f64>();
+        format!("{at} {count:.3} {:.3}\n", count.sqrt())
+    };
+    let rows: String = (0..2600).map(row).collect();
+    std::fs::write(folder.join("times.xye"), rows).unwrap();
+    let input = "[model]\nbackground_terms = 2\n[data]\nfile = \"times.xye\"\nsampling = \"point\"\n\
+                 [instrument]\nradiation = \"neutron\"\n[instrument.time_of_flight]\n\
+                 two_theta = 90\ndif_c = 5000\npulse = \"symmetric\"\n";
+    std::fs::write(folder.join("times.toml"), input).unwrap();
+    let asked = "peaks times.toml --widths t.irf --refine sigma1 --hold gamma1=0 --each sigma \
+                 --to-pattern --save t.h5";
+    let args: Vec<&str> = asked.split_whitespace().collect();
+    let done = hrpd(&folder, &args);
+    let error = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{error}");
+    let said = String::from_utf8(done.stdout).unwrap();
+    let mut single = said.lines().skip_while(|line| !line.contains("sigma²"));
+    assert!(single.next().unwrap().contains("gamma"), "{said}");
+    let single: Vec<[f64; 2]> = (single.take(8))
+        .map(|line| {
+            let mut own = line.split_whitespace().map(|own| {
+                let own = own.split('(').next().unwrap();
+                own.parse::<f64>().unwrap()
+            });
+            [own.next().unwrap(), own.next().unwrap()]
+        })
+        .collect();
+    for (n, [d, variance]) in single.iter().enumerate() {
+        let wide = if n == 4 { 3.0 } else { 1.0 };
+        assert!(
+            (variance / (wide * 100.0 * d * d) - 1.0).abs() < 0.03,
+            "{said}"
+        );
+    }
+    let text = std::fs::read_to_string(folder.join("t.irf")).unwrap();
+    assert!(
+        text.contains("NPROF 7") && text.contains("LISTSIGGAM 8"),
+        "{text}"
+    );
+    let done = hrpd(&folder, &["resolution", "t.h5", "--out", "again.irf"]);
+    assert!(done.status.success(), "{done:?}");
+    let again = std::fs::read_to_string(folder.join("again.irf")).unwrap();
+    assert!(again.contains("LISTSIGGAM 100"), "{again}");
+}
