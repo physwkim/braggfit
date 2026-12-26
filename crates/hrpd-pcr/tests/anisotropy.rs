@@ -689,6 +689,11 @@ fn the_strain_of_lanthanum_nickel() {
     assert!(p["Hexagonal/strain_variance1"].get("refine").is_some());
     assert!(!notes.contains("differs between"), "{notes}");
 
+    let more = "-0.2 0 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (_, p, _) = strained_phase(ORTHORHOMBIC, 5.0, "0.5 -0.3 0 9", "191 0 0", more);
+    check(&p, "strain_variance2", -0.3 * unit);
+    check(&p, "strain_variance3", -0.2 * unit);
+
     let more = "0 0 0 0 0\n0 0 0 0 0\n0 0\n";
     let (_, _, notes) = strained_phase(ORTHORHOMBIC, 5.0, "0 0 0.3 9", "0 0 0", more);
     assert!(notes.contains("h2k2_k2l2"), "{notes}");

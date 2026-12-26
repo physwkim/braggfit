@@ -1698,7 +1698,8 @@ fn after_thompson(
         if value(param) == 0.0 && !links.is_coded(param) {
             continue;
         }
-        if value(param) < 0.0 {
+        // The other two are terms of a polynomial, of which only the sum is a variance.
+        if value(param) < 0.0 && matches!(law, "uniform" | "h2k2_plus_k2l2_over_n2") {
             log.fatal(param.line, STRAINS, "a negative variance of a width");
             return None;
         }
