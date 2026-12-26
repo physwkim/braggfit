@@ -4,10 +4,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Bank, Line, PulseShape, Radiation, Sampling, Setup, TimeOfFlight, Weighting, back_to_back,
+    Bank, Line, PulseShape, Radiation, Sampling, Setup, TimeOfFlight, Weighting, erfc, pulsed,
 };
 use hrpd_index::Peak;
-use hrpd_index::flight::{self, LAW as OF_TIMES};
+use hrpd_index::flight::{self, Kind, Pulse};
 use hrpd_index::resolution::Law;
 use hrpd_io::Pattern;
 use hrpd_project::create::{Instrument, Widths};
@@ -223,11 +223,77 @@ const TRUE: [(&str, f64); 6] = [
     ("beta1", 0.03),
 ];
 
-fn true_values() -> [f64; OF_TIMES.len()] {
-    OF_TIMES.map(|(name, ..)| {
-        let own = TRUE.iter().find(|own| own.0 == name);
+const WIDTHS: [(&str, f64); 3] = [("sigma1", 60.0), ("sigma2", 8.0), ("gamma1", 4.0)];
+const CARPENTER: [(&str, f64); 4] = [
+    ("alpha0", 1.5),
+    ("alpha1", 2.5),
+    ("beta0", 25.0),
+    ("kappa", 40.0),
+];
+const CROSSOVER: [(&str, f64); 6] = [
+    ("alpha1_e", 3.0),
+    ("alpha0_t", 6.0),
+    ("beta1_e", 12.0),
+    ("beta0_t", 28.0),
+    ("crossover", 0.6),
+    ("crossover_width", 3.0),
+];
+
+fn of(pulse: PulseShape) -> (Kind, Vec<(&'static str, f64)>) {
+    let with = |own: &[(&'static str, f64)]| WIDTHS.iter().chain(own).copied().collect();
+    match pulse {
+        PulseShape::BackToBack => (Kind::BackToBack, TRUE.to_vec()),
+        PulseShape::IkedaCarpenter => (Kind::IkedaCarpenter, with(&CARPENTER)),
+        PulseShape::Crossover => (Kind::Crossover, with(&CROSSOVER)),
+        PulseShape::Symmetric => (Kind::Symmetric, with(&[])),
+    }
+}
+
+fn values_of(pulse: PulseShape) -> Vec<f64> {
+    let (kind, real) = of(pulse);
+    let value = |own: &flight::Term| {
+        let own = real.iter().find(|real| real.0 == own.name);
         own.map_or(0.0, |own| own.1)
-    })
+    };
+    kind.law().iter().map(value).collect()
+}
+
+/// At 90°.
+fn drawn(pulse: PulseShape) -> Pulse {
+    Pulse {
+        kind: of(pulse).0,
+        draw: |kind, x, widths, tails| {
+            let shape = match kind {
+                Kind::BackToBack => PulseShape::BackToBack,
+                Kind::IkedaCarpenter => PulseShape::IkedaCarpenter,
+                Kind::Crossover => PulseShape::Crossover,
+                Kind::Symmetric => PulseShape::Symmetric,
+            };
+            pulsed(shape, x, widths, tails)
+        },
+        erfc,
+        wavelength: 2.0f64.sqrt(),
+    }
+}
+
+fn true_values() -> Vec<f64> {
+    values_of(PulseShape::BackToBack)
+}
+
+fn parts(d: f64) -> flight::Parts {
+    drawn(PulseShape::BackToBack).parts(&true_values(), d)
+}
+
+/// The parts with the rates of rise and fall, as the engine tells them.
+fn rates(pulse: PulseShape, values: &[f64], d: f64) -> [f64; 5] {
+    let [variance, gamma, rise, fall, kappa] = drawn(pulse).parts(values, d);
+    let share = (-81.799 / (kappa * 2.0 * d * d)).exp();
+    match pulse {
+        PulseShape::BackToBack => [variance, gamma, rise, fall, 0.0],
+        PulseShape::IkedaCarpenter => [variance, gamma, 1.0 / rise, 1.0 / fall, share],
+        PulseShape::Crossover => [variance, gamma, 1.0 / rise, 1.0 / fall, 0.0],
+        PulseShape::Symmetric => [variance, gamma, 0.0, 0.0, 0.0],
+    }
 }
 
 fn d_of(n: i32) -> f64 {
@@ -251,16 +317,16 @@ fn times(pulse: PulseShape, wide: impl Fn(i32) -> f64) -> Project {
     };
     let peaks: Vec<_> = (0..16)
         .map(|n| {
-            let [variance, gamma, rise, fall] = flight::parts(&true_values(), d_of(n));
+            let [variance, gamma, tails @ ..] = rates(pulse, &values_of(pulse), d_of(n));
             // The peak is the sum of the Gaussian ones and the Lorentzian of the same FWHM.
             let own = [variance * wide(n), gamma];
-            (DIF_C * d_of(n), own, [rise, fall])
+            (DIF_C * d_of(n), own, tails)
         })
         .collect();
     let mut count = |at: &f64| {
-        let of = |(place, [variance, gamma], tails): &(f64, [f64; 2], [f64; 2])| {
+        let of = |(place, [variance, gamma], tails): &(f64, [f64; 2], [f64; 3])| {
             let widths = hrpd_index::resolution::voigt(*variance, *gamma);
-            60_000.0 * back_to_back(at - place, widths, *tails)[0]
+            60_000.0 * pulsed(pulse, at - place, widths, *tails)[0]
         };
         let own = 150.0 + peaks.iter().map(of).sum::<f64>();
         own + own.sqrt() * normal()
@@ -276,6 +342,18 @@ fn times(pulse: PulseShape, wide: impl Fn(i32) -> f64) -> Project {
     let bank = Bank::new(&TimeOfFlight::new(90.0, DIF_C, pulse)).unwrap();
     setup.terms = vec![Arc::new(bank)];
     let project = Project::new(setup).unwrap();
+    if pulse == PulseShape::Crossover {
+        let set = [
+            ("difC_e", DIF_C),
+            ("crossover", 0.6),
+            ("crossover_width", 3.0),
+        ];
+        let set = set.map(|(own, value)| Command::Set {
+            name: format!("{}/{own}", name(&project.snapshot())),
+            value,
+        });
+        project.change(USER, set.to_vec()).unwrap();
+    }
     let find = Command::FindPeaks {
         pattern: name(&project.snapshot()),
         search: hrpd_index::Search::default(),
@@ -286,32 +364,168 @@ fn times(pulse: PulseShape, wide: impl Fn(i32) -> f64) -> Project {
 
 #[test]
 fn the_law_over_times_is_that_of_the_model() {
-    let values: [f64; OF_TIMES.len()] = std::array::from_fn(|i| 0.3 + 0.1 * i as f64);
-    let spec = TimeOfFlight::new(90.0, DIF_C, PulseShape::BackToBack);
-    let bank = Bank::new(&spec).unwrap();
-    let own = |name: &str| {
-        let at = OF_TIMES.iter().position(|own| own.0 == name);
-        at.map(|i| values[i])
-    };
-    for d in [0.7, 1.9] {
-        let model = bank.instrumental(d, own).unwrap();
-        for (a, b) in flight::parts(&values, d).iter().zip(model) {
-            assert!((a / b - 1.0).abs() < 1e-9, "{a} {b}");
+    for pulse in ALL {
+        let law = of(pulse).0.law();
+        let value = |i: usize| f64::from(u8::from(law[i].of_pattern)) * (0.3 + 0.1 * i as f64);
+        let values: Vec<f64> = (0..law.len()).map(value).collect();
+        let bank = Bank::new(&TimeOfFlight::new(90.0, DIF_C, pulse)).unwrap();
+        let own = |name: &str| {
+            let at = law.iter().position(|own| own.name == name);
+            at.map(|i| values[i])
+        };
+        for d in [0.7, 1.9] {
+            let model = bank.instrumental(d, own).unwrap();
+            for (a, b) in rates(pulse, &values, d).iter().zip(model) {
+                assert!((a - b).abs() <= 1e-9 * b.abs(), "{pulse:?} {a} {b}");
+            }
         }
     }
 }
 
+const ALL: [PulseShape; 4] = [
+    PulseShape::BackToBack,
+    PulseShape::IkedaCarpenter,
+    PulseShape::Crossover,
+    PulseShape::Symmetric,
+];
+
 /// With the constants free that the peaks have.
 fn of_true(snapshot: &Snapshot) -> Asked {
+    of_pulse(snapshot, PulseShape::BackToBack)
+}
+
+fn of_pulse(snapshot: &Snapshot, pulse: PulseShape) -> Asked {
     let mut asked = Asked::of(snapshot, &name(snapshot));
-    for (i, (own, ..)) in OF_TIMES.iter().enumerate() {
-        let free = TRUE.iter().any(|(name, _)| name == own);
-        asked.constants[i] = match free {
+    let (kind, real) = of(pulse);
+    for (i, own) in kind.law().iter().enumerate() {
+        asked.constants[i] = match real.iter().any(|(name, _)| *name == own.name) {
+            _ if own.part.is_none() => Constant::Held(None),
             true => Constant::Free,
             false => Constant::Held(Some(0.0)),
         };
     }
     asked
+}
+
+#[test]
+fn every_pulse_has_its_law_from_the_list() {
+    for pulse in [
+        PulseShape::IkedaCarpenter,
+        PulseShape::Crossover,
+        PulseShape::Symmetric,
+    ] {
+        let project = times(pulse, |_| 1.0);
+        let before = project.snapshot();
+        let found = of_pulse(&before, pulse).run(&before).unwrap();
+        assert_eq!(found.fit.peaks().len(), 16, "{pulse:?}");
+        let (_, chi2, _) = found.fit.quality();
+        assert!((0.85..1.15).contains(&chi2), "{pulse:?} {chi2}");
+        for ((own, value, esd), real) in found.fit.constants().iter().zip(values_of(pulse)) {
+            let off = (value - real).abs();
+            assert!(
+                off <= 4.0 * esd && *esd <= 0.35 * real,
+                "{pulse:?} {own} {value} {esd} {real}"
+            );
+        }
+        // The place is that of the pulse and not of the top.
+        for (n, peak) in found.fit.peaks().iter().enumerate() {
+            let off = peak.at - DIF_C * d_of(n as i32);
+            assert!(off.abs() < 4.5 * peak.at_esd, "{pulse:?} {n} {off}");
+        }
+        project
+            .change(USER, found.commands(&before).unwrap())
+            .unwrap();
+        let after = project.snapshot();
+        assert_eq!(
+            found.irf().unwrap(),
+            file_of_pattern(&after, &name(&after)).unwrap()
+        );
+    }
+}
+
+/// The widths of the engine with a file are those that were written to it.
+#[test]
+fn every_pulse_can_have_widths_of_single_peaks() {
+    for pulse in [
+        PulseShape::IkedaCarpenter,
+        PulseShape::Crossover,
+        PulseShape::Symmetric,
+    ] {
+        let project = times(pulse, |n| if n == 7 { 3.0 } else { 1.0 });
+        let before = project.snapshot();
+        let mut asked = of_pulse(&before, pulse);
+        asked.own[0] = true;
+        let found = asked.run(&before).unwrap();
+        let shapes = found.fit.shapes();
+        assert!(shapes[6].parts[0] < 0.6 * shapes[7].parts[0], "{pulse:?}");
+        project
+            .change(USER, found.commands(&before).unwrap())
+            .unwrap();
+        let after = project.snapshot();
+        let bank = Bank::of(&after.experiment.patterns[0].setup);
+        let bank = bank.unwrap().unwrap();
+        let value = |own: &str| Some(after.params.get(&format!("{}/{own}", name(&after)))?.value);
+        let values: Vec<f64> = found.fit.constants().iter().map(|own| own.1).collect();
+        for own in shapes {
+            let model = bank.instrumental(own.spacing, value).unwrap();
+            let mut wanted = rates(pulse, &values, own.spacing);
+            wanted[..2].copy_from_slice(&own.parts[..2]);
+            for (a, b) in wanted.iter().zip(model) {
+                assert!(
+                    (a - b).abs() < 1e-4 * a.abs() + 1e-6,
+                    "{pulse:?} {own:?} {model:?}"
+                );
+            }
+        }
+        let again = file_of_pattern(&after, &name(&after)).unwrap();
+        let constants = |text: &str| {
+            let own = text.lines().filter(|line| line.starts_with("ALF"));
+            own.map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(constants(&again), constants(&found.irf().unwrap()));
+    }
+}
+
+#[test]
+fn a_file_has_no_place_for_the_pulse_of_single_peaks() {
+    let pulse = PulseShape::IkedaCarpenter;
+    let project = times(pulse, |_| 1.0);
+    let snapshot = project.snapshot();
+    let mut asked = of_pulse(&snapshot, pulse);
+    asked.own[3] = true;
+    let found = asked.run(&snapshot).unwrap();
+    let own = found.fit.shapes()[4];
+    assert!((own.parts[3] - 25.0).abs() < 4.0 * own.esds[3], "{own:?}");
+    for refused in [
+        found.irf().unwrap_err(),
+        found.commands(&snapshot).unwrap_err(),
+    ] {
+        assert!(refused.contains("not beta of every peak"), "{refused}");
+    }
+}
+
+/// The laws of other programs that the pattern has no parameter for.
+#[test]
+fn a_rate_by_another_power_goes_to_the_pattern_as_a_list() {
+    let project = times(PulseShape::BackToBack, |_| 1.0);
+    let before = project.snapshot();
+    let mut asked = of_true(&before);
+    let names = asked.kind.names();
+    let at = |own: &str| names.iter().position(|name| *name == own).unwrap();
+    asked.constants[at("beta1")] = Constant::Held(Some(0.0));
+    asked.constants[at("beta_over_d")] = Constant::Free;
+    let found = asked.run(&before).unwrap();
+    let value = found.fit.constants()[at("beta_over_d")].1;
+    assert!(value > 0.0, "{value}");
+    project
+        .change(USER, found.commands(&before).unwrap())
+        .unwrap();
+    let after = project.snapshot();
+    let bank = Bank::of(&after.experiment.patterns[0].setup);
+    let own = |own: &str| Some(after.params.get(&format!("{}/{own}", name(&after)))?.value);
+    let model = bank.unwrap().unwrap().instrumental(1.7, own).unwrap();
+    let beta0 = found.fit.constants()[at("beta0")].1;
+    assert!((model[3] - beta0 - value / 1.7).abs() < 1e-5, "{model:?}");
 }
 
 #[test]
@@ -338,11 +552,14 @@ fn the_law_over_times_comes_from_the_list_and_goes_to_the_pattern() {
     let commands = found.commands(&before).unwrap();
     project.change(USER, commands).unwrap();
     let after = project.snapshot();
-    for (own, value, _) in &constants {
+    for (own, value, _) in constants.iter().filter(|own| !own.0.contains("_over_d")) {
         let set = after.params[&format!("{}/{own}", name(&after))].value;
         assert_eq!(set, *value, "{own}");
     }
-    assert_eq!(found.irf(), file_of_pattern(&after, &name(&after)).unwrap());
+    assert_eq!(
+        found.irf().unwrap(),
+        file_of_pattern(&after, &name(&after)).unwrap()
+    );
     let refused = found.file(Path::new("w.json")).unwrap_err();
     assert!(refused.contains(".irf"), "{refused}");
 }
@@ -364,7 +581,12 @@ fn the_only_pattern_takes_the_law_under_a_name_of_its_own() {
         .change(USER, found.commands(&before).unwrap())
         .unwrap();
     let after = project.snapshot();
-    for (own, value, _) in found.fit.constants() {
+    for (own, _) in TRUE {
+        let at = of(PulseShape::BackToBack).0.law().iter();
+        let at = at
+            .zip(found.fit.constants())
+            .find(|(term, _)| term.name == own);
+        let value = at.unwrap().1.1;
         assert_eq!(after.params[&format!("pattern/{own}")].value, value);
     }
 }
@@ -391,10 +613,10 @@ fn a_peak_over_times_can_have_widths_of_its_own() {
     let project = times(PulseShape::BackToBack, |n| if n == 7 { 3.0 } else { 1.0 });
     let before = project.snapshot();
     let mut asked = of_true(&before);
-    asked.own = [true, false, false, false];
+    asked.own[0] = true;
     let found = asked.run(&before).unwrap();
     let shapes = found.fit.shapes();
-    let real = 3.0 * flight::parts(&true_values(), d_of(7))[0];
+    let real = 3.0 * parts(d_of(7))[0];
     let own = &shapes[7];
     assert!(
         (own.parts[0] / real - 1.0).abs() < 0.15,
@@ -426,17 +648,13 @@ fn a_peak_over_times_can_have_widths_of_its_own() {
 }
 
 #[test]
-fn a_law_over_times_needs_the_pulse_and_enough_peaks() {
-    let project = times(PulseShape::IkedaCarpenter, |_| 1.0);
+fn a_law_over_times_needs_enough_peaks() {
+    let project = times(PulseShape::BackToBack, |_| 1.0);
     let snapshot = project.snapshot();
-    let refused = Asked::of(&snapshot, &name(&snapshot)).run(&snapshot);
-    let refused = refused.unwrap_err();
-    assert!(refused.contains("back_to_back"), "{refused}");
-
     let start = flight::Start {
         values: true_values(),
-        free: [true; OF_TIMES.len()],
-        own: [false; 4],
+        free: vec![true; true_values().len()],
+        own: [false; 5],
         place_error: 0.0,
     };
     let peak = |at: f64| Peak {
@@ -452,7 +670,13 @@ fn a_law_over_times_needs_the_pulse_and_enough_peaks() {
         errors: None,
     };
     let peaks = [6000.0, 9000.0].map(peak);
-    let refused = flight::law(&data, back_to_back, &|at| at / DIF_C, &peaks, &start);
+    let refused = flight::law(
+        &data,
+        drawn(PulseShape::BackToBack),
+        &|at| at / DIF_C,
+        &peaks,
+        &start,
+    );
     let refused = refused.unwrap_err().to_string();
     assert!(refused.contains("as many peaks"), "{refused}");
 }

@@ -167,7 +167,7 @@ pub use symmetry::{
     centring, centring_vectors, identity_first, inversion, inversion_centre, laue_class, operation,
     parse_operation, setting_symbol, space_group,
 };
-pub use tails::back_to_back;
+pub use tails::{back_to_back, erfc, pulsed};
 pub use terms::{
     Condition, Depth, Effect, HeldBackground, LeastMeasured, LineRatio, LineWavelength, LineWidths,
     Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails,

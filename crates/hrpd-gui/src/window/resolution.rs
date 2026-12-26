@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use egui::{Checkbox, DragValue, Grid, Ui, vec2};
 use hrpd_project::peaks::Listed;
-use hrpd_project::resolution::{Asked, Constant, Kind, PART_NAMES, Resolution, present as now};
+use hrpd_project::resolution::{Asked, Constant, Kind, Resolution, flight, present as now};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
 use super::crystal::Answer;
@@ -23,22 +23,53 @@ const WORDS: [&str; 6] = [
     "Y tan θ of the Lorentzian width, deg",
     "S/L + H/L, the axial divergence, which draws out the peaks at low angles",
 ];
-const OF_TIMES: [&str; 14] = [
-    "σ² of the Gaussian part, µs²",
-    "σ² by d², µs²/Å²",
-    "σ² by d⁴, µs²/Å⁴",
-    "σ² by 1/d², µs² Å²",
-    "σ² by d, µs²/Å",
-    "Lorentzian width, µs",
-    "Lorentzian width by d, µs/Å",
-    "Lorentzian width by d², µs/Å²",
-    "rate of the rise, 1/µs",
-    "rate of the rise by 1/d, Å/µs",
-    "rate of the rise by 1/√d, √Å/µs",
-    "rate of the fall, 1/µs",
-    "rate of the fall by 1/d⁴, Å⁴/µs",
-    "rate of the fall by 1/d², Å²/µs",
-];
+/// Of times of flight, by the name of the constant.
+fn meaning(name: &str) -> &'static str {
+    match name {
+        "sigma0" => "σ² of the Gaussian part, µs²",
+        "sigma1" => "σ² by d², µs²/Å²",
+        "sigma2" => "σ² by d⁴, µs²/Å⁴",
+        "sigma_over_d2" => "σ² by 1/d², µs² Å²",
+        "sigma_times_d" => "σ² by d, µs²/Å",
+        "gamma0" => "Lorentzian width, µs",
+        "gamma1" => "Lorentzian width by d, µs/Å",
+        "gamma2" => "Lorentzian width by d², µs/Å²",
+        "alpha1" => "rate of the rise by 1/d, Å/µs",
+        "alphaQ" => "rate of the rise by 1/√d, √Å/µs",
+        "alpha_over_d2" => {
+            "rate of the rise by 1/d², Å²/µs. No parameter of the pattern: it gets a list by \
+             d-spacing"
+        }
+        "beta1" => "rate of the fall by 1/d⁴, Å⁴/µs",
+        "betaQ" => "rate of the fall by 1/d², Å²/µs",
+        "beta_over_d" => {
+            "rate of the fall by 1/d, Å/µs. No parameter of the pattern: it gets a list by \
+             d-spacing"
+        }
+        "kappa" => "how fast the slow neutrons lose their share with the energy, meV",
+        "alpha0_e" => "time of the rise of epithermal neutrons, µs",
+        "alpha1_e" => "time of the rise of epithermal neutrons by d, µs/Å",
+        "beta0_e" => "time of the fall of epithermal neutrons, µs",
+        "beta1_e" => "time of the fall of epithermal neutrons by d, µs/Å",
+        "alpha0_t" => "time of the rise of thermal neutrons, µs",
+        "alpha1_t" => "time of the rise of thermal neutrons by -1/d, µs Å",
+        "beta0_t" => "time of the fall of thermal neutrons, µs",
+        "beta1_t" => "time of the fall of thermal neutrons by -1/d, µs Å",
+        "crossover" => "1/d at which half of the neutrons are epithermal, 1/Å",
+        "crossover_width" => "how sharply the epithermal neutrons end, Å",
+        _ => "",
+    }
+}
+
+fn unit(part: &str) -> &'static str {
+    match part {
+        "sigma²" => "µs²",
+        "alpha" | "beta" => "1/µs",
+        "kappa" => "meV",
+        _ => "µs",
+    }
+}
+
 /// A peak this much broader than the law is told.
 const BROAD: f64 = 1.25;
 
@@ -66,9 +97,16 @@ impl Resolving {
         let of = |name: &str| now(&desk.view.snapshot, &asked.pattern, name);
         let kind = asked.kind;
         let names = kind.names();
-        let words = match kind {
-            Kind::Angles => &WORDS[..],
-            Kind::Times => &OF_TIMES[..],
+        let words = |i: usize| match (kind, names[i]) {
+            (Kind::Angles, _) => WORDS[i],
+            (Kind::Times(flight::Kind::IkedaCarpenter), "alpha0") => "time of the rise, µs",
+            (Kind::Times(flight::Kind::IkedaCarpenter), "alpha1") => {
+                "time of the rise by the wavelength, µs/Å"
+            }
+            (Kind::Times(flight::Kind::IkedaCarpenter), "beta0") => "time of the slow fall, µs",
+            (Kind::Times(_), "alpha0") => "rate of the rise, 1/µs",
+            (Kind::Times(_), "beta0") => "rate of the fall, 1/µs",
+            (Kind::Times(_), name) => meaning(name),
         };
         let present = |i: usize| match (kind, i) {
             (Kind::Angles, 5) => of("S_L") + of("H_L"),
@@ -78,7 +116,7 @@ impl Resolving {
             for (i, constant) in asked.constants.iter_mut().enumerate() {
                 let mut free = *constant == Constant::Free;
                 let tick = ui.add(Checkbox::new(&mut free, names[i]));
-                if tick.on_hover_text(words[i]).changed() {
+                if tick.on_hover_text(words(i)).changed() {
                     *constant = match free {
                         true => Constant::Free,
                         false => Constant::Held(None),
@@ -86,7 +124,7 @@ impl Resolving {
                 }
                 if let Constant::Held(held) = constant {
                     let mut value = held.unwrap_or_else(|| present(i));
-                    let least = if kind.is_width(i) { 0.0 } else { f64::MIN };
+                    let least = kind.least(i).max(f64::MIN);
                     let speed = (1.0e-3 * value.abs()).max(1.0e-5);
                     let field = DragValue::new(&mut value).speed(speed);
                     let field = ui.add(field.range(least..=f64::MAX).max_decimals(8));
@@ -101,14 +139,15 @@ impl Resolving {
                 ui.end_row();
             }
         });
-        if kind == Kind::Times {
+        if !kind.part_names().is_empty() {
             ui.horizontal(|ui| {
                 ui.label("of its own for every peak:").on_hover_text(
                     "After the fit of the law. The file and the pattern then get the list of \
-                     these values by d-spacing in place of the law",
+                     these values by d-spacing in place of the law; of another pulse than \
+                     back-to-back exponentials that is for σ² and γ only",
                 );
-                for (own, name) in asked.own.iter_mut().zip(PART_NAMES) {
-                    ui.checkbox(own, name);
+                for (own, name) in asked.own.iter_mut().zip(kind.part_names()) {
+                    ui.checkbox(own, *name);
                 }
             });
         }
@@ -199,7 +238,7 @@ impl Resolving {
         let kind = asked.kind;
         self.draw(ui, desk, &found);
         Self::shapes(ui, &found);
-        let digits = if kind == Kind::Times { 1 } else { 3 };
+        let digits = if kind == Kind::Angles { 3 } else { 1 };
         let peaks = found.fit.peaks();
         let broad = found
             .own
@@ -226,7 +265,10 @@ impl Resolving {
                     "A resolution file of FullProf (.irf, Res = 1) or values of an instrument \
                          (.json)"
                 }
-                Kind::Times => "A resolution file of FullProf (.irf, Res = 5)",
+                Kind::Times(flight::Kind::Crossover) => {
+                    "A resolution file of FullProf (.irf, Res = 6)"
+                }
+                Kind::Times(_) => "A resolution file of FullProf (.irf, Res = 5)",
             });
             if write.clicked() {
                 let export = Export::Resolution(found.clone());
@@ -249,7 +291,10 @@ impl Resolving {
     /// Where the peaks have values of their own.
     fn shapes(ui: &mut Ui, found: &Resolution) {
         let shapes = found.fit.shapes();
-        if !shapes.iter().any(|own| own.esds != [0.0; 4]) {
+        if !shapes
+            .iter()
+            .any(|own| own.esds.iter().any(|esd| *esd != 0.0))
+        {
             return;
         }
         let table = Grid::new("shapes of the peaks").striped(true);
@@ -260,13 +305,14 @@ impl Resolving {
             .show(ui, |ui| {
                 table.show(ui, |ui| {
                     ui.label("d (Å)");
-                    for (name, unit) in PART_NAMES.iter().zip(["µs²", "µs", "1/µs", "1/µs"]) {
-                        ui.label(format!("{name} ({unit})"));
+                    let names = found.fit.part_names();
+                    for name in names {
+                        ui.label(format!("{name} ({})", unit(name)));
                     }
                     ui.end_row();
                     for own in shapes {
                         ui.label(format!("{:.4}", own.spacing));
-                        for (value, esd) in own.parts.iter().zip(own.esds) {
+                        for (value, esd) in own.parts.iter().zip(own.esds).take(names.len()) {
                             ui.label(match esd {
                                 0.0 => format!("{value:.4}"),
                                 esd if esd.is_finite() => cells::value(*value, Some(esd)),

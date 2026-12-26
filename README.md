@@ -1570,11 +1570,17 @@ In the window, Tools, Instrument widths fits all peaks in use of the list togeth
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
 needed; the pattern should be that of a standard whose grains are large and free of strain. A constant can be held at a value. The picture
 has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
-list. Of times of flight with the pulse `back_to_back` the constants are those of the pattern: σ² and γ by powers of d and the rates α
-and β of rise and fall. After the law, "of its own for every peak" fits σ², γ, α or β of each peak by itself (`each` over MCP); the
-file and the pattern then get the list by d-spacing (Res = 5) in place of the law. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
+list. Of times of flight the constants are those of the pattern: σ² and γ by powers of d and what its pulse has, the rates α and β
+for `back_to_back`, the times 1/α and 1/β and κ for `ikeda_carpenter`, the times of both kinds of neutrons for `crossover`, nothing
+more for `symmetric`. The place of a peak is the time of its pulse and not the top of the curve. `crossover` and `crossover_width`
+stay at the pattern's values unless they are asked for, since the calibration has them too. Two constants of `back_to_back` are laws of
+other programs that the pattern has no parameter for, `alpha_over_d2` (α by 1/d²) and `beta_over_d` (β by 1/d); with one of them the
+file and the pattern get a list by d-spacing (Res = 5) in place of the law. After the law, "of its own for every peak" fits σ², γ, α,
+β or κ of each peak by itself (`each` over MCP, `--each` on the command line), and the file and the pattern get such a list too. For
+other pulses than `back_to_back` FullProf's files have lists of σ² and γ only: single values of the pulse are then told but neither
+written nor given to the pattern. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
 least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
-over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
+over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1, over times 5, or 6 for `crossover`) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`. On the command line
 `hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0` does the same with the peaks that it finds or, with `--keep`,
 those of a saved project; `--to-pattern` with `--save` gives the widths to the pattern.
@@ -1590,8 +1596,9 @@ out too small. The points go to a file of WinPLOTR with their h k l, 0 0 0 if no
 
 `hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other
 samples. The sizes, strains and own widths of the phases belong to the sample and are left out. For times of flight it is a
-file for Res = 5 with the calibration and a list of σ², γ, α and β at 100 d-spacings over the range of the data; `difB` has no
-place in it, nor have other pulses than `back_to_back`. In the window it is "Widths of …" under Export, over MCP `export` with
+file for Res = 5 with the calibration and a list of σ² and γ at 100 d-spacings over the range of the data, with α and β in the list
+for `back_to_back` and as constants for `ikeda_carpenter`; `difB` has no place in it. With the pulse `crossover` it is for Res = 6,
+where `difA` has none. In the window it is "Widths of …" under Export, over MCP `export` with
 `widths`.
 
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.

@@ -5,6 +5,9 @@ use std::f64::consts::{FRAC_1_PI, LN_2, PI};
 use std::ops::{Add, Mul, Sub};
 use std::sync::LazyLock;
 
+use crate::shapes::pseudo_voigt;
+use crate::tof::PulseShape;
+
 /// The most moments anything here asks for.
 const MOMENTS: usize = 14;
 /// Euler's constant.
@@ -250,7 +253,9 @@ pub(crate) fn scaled_erfc(y: f64) -> f64 {
     1.0 / (PI.sqrt() * tail)
 }
 
-pub(crate) fn erfc(x: f64) -> f64 {
+/// Complementary error function.
+#[must_use]
+pub fn erfc(x: f64) -> f64 {
     let positive = (-x * x).exp() * scaled_erfc(x.abs());
     if x < 0.0 { 2.0 - positive } else { positive }
 }
@@ -447,6 +452,18 @@ pub fn back_to_back(x: f64, widths: [f64; 2], [rise, fall]: [f64; 2]) -> [f64; 6
     let [value, position, fwhm, eta, rise, fall, _] =
         pulse(Pulse::BackToBack, x, widths, [rise, fall, 0.0]);
     [value, position, fwhm, eta, rise, fall]
+}
+
+/// A peak of area 1 with this pulse under a pseudo-Voigt, at `x` from the time 0 of the pulse, with
+/// the rates of rise and fall, which are above zero, and the slow share. The value, and its slopes
+/// by position, FWHM, η, rise, fall and share; the last three are 0 for a pulse without them.
+#[must_use]
+pub fn pulsed(shape: PulseShape, x: f64, widths: [f64; 2], tails: [f64; 3]) -> [f64; 7] {
+    if let Some(kind) = shape.exponentials() {
+        return pulse(kind, x, widths, tails);
+    }
+    let [value, by_x, by_fwhm, by_eta] = pseudo_voigt(x, widths[0], widths[1]);
+    [value, -by_x, by_fwhm, by_eta, 0.0, 0.0, 0.0]
 }
 
 #[cfg(test)]
