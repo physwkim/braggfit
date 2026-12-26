@@ -143,7 +143,7 @@ pub fn load_list(screen: &mut Screen, format: &str, phase: Option<&str>, file: &
     loads(screen, "Choose the list…", file);
 }
 
-fn body(screen: &mut Screen) {
+pub fn body(screen: &mut Screen) {
     for (field, text) in [
         ("name", "so"),
         ("atoms", "S1 O1"),

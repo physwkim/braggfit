@@ -8,7 +8,7 @@ use hrpd_project::Command;
 use serde_json::json;
 
 use crate::common::{folder, project, save, times, two_patterns};
-use crate::reach::{changes, chooses, enters, magnetic};
+use crate::reach::{body, changes, chooses, enters, magnetic};
 use crate::screen::{SIZES, Screen};
 
 const SIZE: [f32; 2] = SIZES[0];
@@ -403,4 +403,34 @@ fn a_plate_with_a_rough_surface_has_a_mu_r() {
         "μR first: correction 2/capillary/mu_r",
         "settings-rough",
     );
+}
+
+#[test]
+fn atoms_of_a_moving_body_get_a_u_of_their_own() {
+    let mut screen = opened("settings-body");
+    let whole = "moves as a whole (T, L and S)";
+    screen.reach(whole);
+    screen.click(whole);
+    body(&mut screen);
+    let field = "own U (Å²) body g/so";
+    let u = |s: &Screen| {
+        let snapshot = s.session().view().snapshot.clone();
+        let own = snapshot.experiment.bodies[0].tls.clone().unwrap().uiso;
+        let now = |label: &String| snapshot.params[&format!("g/so/{label}/uiso")].value;
+        own.iter()
+            .map(|(label, u)| (label.clone(), *u, now(label)))
+            .collect::<Vec<_>>()
+    };
+    enters(&mut screen, field, "O1: 0.005");
+    assert_eq!(u(&screen), [("O1".to_owned(), 0.005, 0.005)]);
+    enters(&mut screen, field, "O1: 0.007");
+    assert_eq!(u(&screen), [("O1".to_owned(), 0.007, 0.007)]);
+    // One that the body has not is refused.
+    let before = screen.session().view().snapshot.revision;
+    screen.enter(field, "Pb1: 0.01");
+    screen.until("refusal", |s| s.sees("is not in it"));
+    assert_eq!(screen.session().view().snapshot.revision, before);
+    pictured(&mut screen, field, "settings-body");
+    enters(&mut screen, field, "");
+    assert_eq!(u(&screen), []);
 }
