@@ -697,8 +697,10 @@ components along a, b and c, for a structure given by its atoms the share of one
 occupancies and the cell. A wave with another period leaves nothing over the crystal and is not listed.
 
 Result and `get_result` also have the Bragg R of each phase, the unweighted misfit of its reflection intensities where the
-data of overlapping lines are shared as the model has them; there is none for Le Bail. Beside it stand the same of F, that
-of the magnetic reflections alone and the share of the phase in the observed intensity. "More statistics" in the window and
+data of overlapping lines are shared as the model has them; there is none for Le Bail. Beside it stand the same of F, those
+of the nuclear and of the magnetic reflections, that of the magnetic ones without a nuclear one at their place, and the share
+of the phase in the observed intensity. The reflection list tells by `magnetic` and `mixed` which is which. A list of
+intensities has R(F²), wR(F²) and R(F) for its nuclear, magnetic and mixed observations instead. "More statistics" in the window and
 `statistics` of `get_result` have R values without background and of the points that a reflection reaches, Durbin-Watson d with
 the range that noise allows, for counts the deviance with the Akaike and Schwarz criteria (the latter with ln n of the n
 points), and the effective number of reflections, where those that overlap count as one. A problem leads to what it names:

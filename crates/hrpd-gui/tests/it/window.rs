@@ -1659,6 +1659,7 @@ fn the_result_has_the_net_moment_of_a_ferromagnet() {
     screen.click("Refine");
     screen.drawer("Result");
     screen.until("net moment", |s| s.sees("Net moment"));
+    assert!(screen.sees("nuclear R %") && screen.sees("magnetic R %"));
     screen.settle();
     screen.picture("net-moment");
 }

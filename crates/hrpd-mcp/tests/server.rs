@@ -3739,6 +3739,15 @@ fn a_fit_result_has_the_net_moment_of_a_ferromagnet() {
         );
         let own = net["per_asymmetric_unit"].as_f64().unwrap();
         assert!((own - 2.0).abs() < 1.0e-6, "{net}");
+        // The magnetic group has 0 k 0 of odd k, which the space group extinguishes.
+        let own = &found["patterns"][0]["bragg_r"][0];
+        for name in [
+            "nuclear_percent",
+            "magnetic_percent",
+            "purely_magnetic_percent",
+        ] {
+            assert!(own[name].is_number(), "{name}: {own}");
+        }
     }
 }
 
@@ -4957,6 +4966,31 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     let params = shared.snapshot().params.clone();
     let values = ["difA", "difB"].map(|name| params[&format!("pattern/{name}")].value);
     assert_eq!(values, [-3.0, 5.0]);
+}
+
+#[test]
+fn the_nuclear_magnetic_and_mixed_reflections_of_a_list_have_r_values() {
+    let setup = project(60, 20).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    let shared = list::of_kinds(setup);
+    let place = Place::new("kinds", Some(shared.clone()));
+    let client = place.client();
+    client.refine(shared.snapshot().revision);
+    let result = client.call("get_result", json!({})).unwrap();
+    let kinds = result["patterns"][0]["kinds"].as_array().unwrap();
+    let expected = [
+        ("nuclear", 2, 0.0),
+        ("magnetic", 2, 20.0),
+        ("mixed", 1, 50.0),
+    ];
+    assert_eq!(kinds.len(), expected.len(), "{result}");
+    for (own, (kind, observations, percent)) in kinds.iter().zip(expected) {
+        assert_eq!(own["kind"], kind);
+        assert_eq!(own["observations"], observations);
+        let found = own["r_of_f2_percent"].as_f64().unwrap();
+        assert!((found - percent).abs() < 1.0e-3, "{own}");
+    }
 }
 
 #[test]

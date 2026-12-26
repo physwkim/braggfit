@@ -321,6 +321,7 @@ fn overlapping_reflections_count_as_one() {
         hkl: [1.0, 0.0, 0.0],
         multiplicity: 1,
         magnetic: false,
+        mixed: false,
         d: 1.0,
         position,
         width: Some(0.1),

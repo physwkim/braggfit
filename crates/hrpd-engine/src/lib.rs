@@ -72,8 +72,8 @@ pub use background::{
 };
 pub use becker_coppens::{BeckerCoppens, BeckerCoppensForm, ExtinctionPart, MosaicSpread};
 pub use bragg::{
-    Observed, PairPeak, PhaseFit, Reflection, density, effective_reflections, measured_shares,
-    observed_intensities, pair_peaks,
+    Kind, KindFit, Observed, PairPeak, PhaseFit, Reflection, density, effective_reflections,
+    measured_shares, observed_intensities, pair_peaks,
 };
 pub use cif::{CifRead, read_cif, read_filled};
 pub use density::{

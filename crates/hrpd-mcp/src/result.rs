@@ -1,8 +1,8 @@
 use std::fmt::Write as _;
 
 use hrpd_engine::{
-    Experiment, IntensityList, Observed, Params, ProfileR, RFactors, SerialCorrelation, State,
-    Statistics, Status, Weighting, effective_reflections,
+    Experiment, IntensityList, Kind, Observed, Params, ProfileR, RFactors, SerialCorrelation,
+    State, Statistics, Status, Weighting, effective_reflections,
 };
 use hrpd_project::groups::{ParameterCounts, parameter_counts};
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
@@ -206,9 +206,22 @@ pub struct PatternResult {
     /// Of the phases that have their intensities from a structure.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bragg_r: Vec<BraggR>,
+    /// Of a list of intensities that has nuclear and magnetic ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<KindR>,
     /// Not of a list of intensities.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub statistics: Option<PatternStatistics>,
+}
+
+/// The observations of a list that are nuclear, magnetic or both; `None` where nothing was observed.
+#[derive(Debug, Serialize)]
+pub struct KindR {
+    pub kind: &'static str,
+    pub observations: usize,
+    pub r_of_f2_percent: Option<f64>,
+    pub wr_of_f2_percent: Option<f64>,
+    pub r_of_f_percent: Option<f64>,
 }
 
 /// `None` where nothing was observed.
@@ -218,9 +231,15 @@ pub struct BraggR {
     pub percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub r_of_f_percent: Option<f64>,
+    /// Of the nuclear reflections alone, where there are magnetic ones too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nuclear_percent: Option<f64>,
     /// Of the magnetic reflections alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub magnetic_percent: Option<f64>,
+    /// Of the magnetic reflections at whose place the phase has no nuclear one, if others have one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purely_magnetic_percent: Option<f64>,
     /// Of the observed intensity of the pattern.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share_percent: Option<f64>,
@@ -392,7 +411,9 @@ impl PatternResult {
             let mut line = format!("Bragg R of {} {:.3}%", own.phase, own.percent?);
             for (name, value) in [
                 ("R(F)", own.r_of_f_percent),
+                ("nuclear R", own.nuclear_percent),
                 ("magnetic R", own.magnetic_percent),
+                ("purely magnetic R", own.purely_magnetic_percent),
                 ("share of the intensity", own.share_percent),
             ] {
                 if let Some(value) = value {
@@ -401,9 +422,22 @@ impl PatternResult {
             }
             Some(line)
         });
+        let kinds = self.kinds.iter().map(|own| {
+            let mut line = format!("{} {} reflections:", own.observations, own.kind);
+            for (name, value) in [
+                ("R(F²)", own.r_of_f2_percent),
+                ("wR(F²)", own.wr_of_f2_percent),
+                ("R(F)", own.r_of_f_percent),
+            ] {
+                if let Some(value) = value {
+                    let _ = write!(line, "  {name} {value:.3}%");
+                }
+            }
+            line
+        });
         let statistics = self.statistics.iter().flat_map(PatternStatistics::lines);
         let statistics = statistics.map(|(name, value)| format!("{name}: {value}"));
-        phases.chain(statistics).collect()
+        phases.chain(kinds).chain(statistics).collect()
     }
 }
 
@@ -420,6 +454,7 @@ impl From<&PatternReport> for PatternResult {
             r_of_f_percent: None,
             weight_fractions: fractions.collect(),
             bragg_r: Vec::new(),
+            kinds: Vec::new(),
             statistics: None,
         }
     }
@@ -608,14 +643,29 @@ impl Judged {
                         statistics.effective_reflections = effective.collect();
                     }
                     let percent = |part: Option<f64>| part.map(|part| 100.0 * part);
+                    let kinds = own.kinds;
                     let own = own.phases.into_iter().map(|own| BraggR {
                         phase: own.phase,
                         percent: percent(own.bragg),
                         r_of_f_percent: percent(own.structure_factor),
+                        nuclear_percent: percent(own.nuclear),
                         magnetic_percent: percent(own.magnetic),
+                        purely_magnetic_percent: percent(own.purely_magnetic),
                         share_percent: percent(own.share),
                     });
                     pattern.bragg_r = own.collect();
+                    let kinds = kinds.into_iter().map(|own| KindR {
+                        kind: match own.kind {
+                            Kind::Nuclear => "nuclear",
+                            Kind::Magnetic => "magnetic",
+                            Kind::Mixed => "mixed",
+                        },
+                        observations: own.observations,
+                        r_of_f2_percent: percent(own.squares),
+                        wr_of_f2_percent: percent(own.weighted),
+                        r_of_f_percent: percent(own.amplitudes),
+                    });
+                    pattern.kinds = kinds.collect();
                 }
             }
             Err(reason) => self.remark(&format!("no Bragg R: {reason}")),
