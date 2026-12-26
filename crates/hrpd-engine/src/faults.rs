@@ -652,6 +652,23 @@ impl Rods {
         powder
     }
 
+    /// Square of the distance (Å⁻²) of a rod from the normal of the layers through the origin, and
+    /// its slopes by the wanted parameters.
+    #[must_use]
+    pub fn aside(&self, rod: usize) -> (f64, Vec<f64>) {
+        let [h, k] = self.indices[rod];
+        let hkl = [f64::from(h), f64::from(k), 0.0];
+        let place = self.metric.place(hkl);
+        let slopes = self.wanted.iter().map(|which| match *which {
+            Which::Cell(by) => {
+                let moved = self.metric.moved(hkl, by);
+                moved.square - moved.normal
+            }
+            _ => 0.0,
+        });
+        ((place.square - place.normal).max(0.0), slopes.collect())
+    }
+
     /// `None` for a rod without a width.
     fn flank(&self, [h, k]: [i32; 2]) -> Option<Flank> {
         let widths = self.stacking.width?;

@@ -482,6 +482,7 @@ pub fn example_faults() -> Value {
                 { "from": "B", "to": "A", "shift": [0.0, 0.5, 1.0] },
             ],
             "count": { "mean": 40.0 },
+            "texture": { "axis": "scattering_vector", "march": 0.8 },
         },
     ])
 }

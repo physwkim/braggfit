@@ -10,6 +10,7 @@ use crate::faults::{Atom, Count, Stacking, Thermal, Transition, Which};
 use crate::magnetic::AXES;
 use crate::pattern::Model;
 use crate::terms::Condition;
+use crate::texture::TextureAxis;
 use crate::{EngineError, Params, Phase, unsupported};
 
 mod structure;
@@ -21,6 +22,7 @@ const MOST_DRAWN: usize = 5000;
 
 /// Å, of a layer.
 const LEAST_WIDTH: f64 = 1.0;
+const MARCH: [f64; 2] = [0.1, 10.0];
 
 /// Takes the place of the order of the layers in a phase. The cell of the phase is that of one
 /// layer: a and b lie in it, and c goes from a layer to the next where a transition has no shift
@@ -39,6 +41,24 @@ pub struct Stacked {
     /// it. Without them the layers have no end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<[f64; 2]>,
+    /// Layers that lie flat, or upright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<StackTexture>,
+}
+
+/// March-Dollase density of the normals of the layers: Dollase, J. Appl. Cryst. 19 (1986) 267.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StackTexture {
+    /// The scattering vector or the spindle.
+    #[serde(default = "of_a_plate")]
+    pub axis: TextureAxis,
+    /// 1 is a powder without texture; below 1 the normals gather at the axis.
+    pub march: f64,
+}
+
+fn of_a_plate() -> TextureAxis {
+    TextureAxis::ScatteringVector
 }
 
 /// A crystal near to the stack. The intensities do not depend on it.
@@ -125,6 +145,7 @@ enum Kind {
     Spread(usize, usize),
     Count,
     Width(usize),
+    March,
 }
 
 struct Image {
@@ -173,6 +194,7 @@ impl Stacked {
         if self.width.is_some() {
             kinds.extend((0..2).map(Kind::Width));
         }
+        kinds.extend(self.texture.map(|_| Kind::March));
         kinds
     }
 
@@ -209,6 +231,11 @@ impl Stacked {
                     self.width.map_or(f64::INFINITY, |width| width[i]),
                     [LEAST_WIDTH, f64::INFINITY],
                 ),
+                Kind::March => (
+                    "layer_march".into(),
+                    self.texture.map_or(1.0, |texture| texture.march),
+                    MARCH,
+                ),
             })
             .collect()
     }
@@ -237,6 +264,11 @@ impl Stacked {
                 Kind::Width(i) => {
                     if let Some(width) = &mut self.width {
                         width[i] = value;
+                    }
+                }
+                Kind::March => {
+                    if let Some(texture) = &mut self.texture {
+                        texture.march = value;
                     }
                 }
             }
@@ -274,6 +306,7 @@ impl Stacked {
         self.layers == other.layers
             && self.transitions.len() == other.transitions.len()
             && self.width.is_some() == other.width.is_some()
+            && self.texture.map(|own| own.axis) == other.texture.map(|own| own.axis)
             && pairs.all(|(own, other)| {
                 (&own.from, &own.to, own.probability.is_some())
                     == (&other.from, &other.to, other.probability.is_some())
@@ -284,6 +317,12 @@ impl Stacked {
                     std::mem::discriminant(&self.count) == std::mem::discriminant(&other.count)
                 }
             }
+    }
+
+    /// Index in [`Self::parameters`].
+    pub(crate) fn march(&self) -> Option<usize> {
+        let mut kinds = self.kinds().into_iter();
+        kinds.position(|kind| matches!(kind, Kind::March))
     }
 
     fn layer(&self, name: &str) -> Option<usize> {
@@ -593,6 +632,20 @@ impl StackModel {
         if let Err(why) = own.order() {
             return refuse(why);
         }
+        if let Some(texture) = own.texture {
+            if texture.axis == TextureAxis::Beam {
+                return refuse(
+                    "the texture of the layers is about the scattering vector or the spindle"
+                        .into(),
+                );
+            }
+            if !(MARCH[0]..=MARCH[1]).contains(&texture.march) {
+                return refuse(format!(
+                    "a texture of the layers with march = {}; it goes from {} to {}",
+                    texture.march, MARCH[0], MARCH[1]
+                ));
+            }
+        }
         let sites = phase.atoms();
         let loose = sites.iter().find(|site| {
             let mut layers = own.layers.iter();
@@ -748,6 +801,8 @@ impl StackModel {
                         Kind::Spread(t, way) => Which::Spread(t, way),
                         Kind::Count => Which::Count,
                         Kind::Width(i) => Which::Width(i),
+                        // Of the powder, not of the stack.
+                        Kind::March => continue,
                     };
                     add(which, k, 1.0);
                 }
@@ -847,6 +902,7 @@ mod tests {
             count: StackCount::Infinite,
             average: None,
             width: None,
+            texture: None,
         }
     }
 

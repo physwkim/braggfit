@@ -996,7 +996,7 @@ the probabilities; where more than one transition leads from a layer to the next
 numbers instead. The time of such an order grows as the square of its length: with a cell of one atom and six threads a step of a fit takes
 1 s for 400 layers, 3 s for 800 and 15 s for 1600; one of more than a minute is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
-reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
+reflections, so what acts by reflection (texture of other planes, extinction, size or strain by direction, extraction) is refused beside it.
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
 marks the reflections of the crystal of transitions that repeat for ever, whose cell follows the refined one, and
 `average = { cell = [2.5, 2.5, 6.1, 90, 90, 120], group = "R -3 m" }` those of any other. The intensities do not depend on it.
@@ -1005,6 +1005,10 @@ widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` 
 The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between
 theirs. The picture of a plane below has the widths; the list along a rod has the intensity integrated across it, which they do not change. From a pattern made by the sum over the pairs of
 atoms, with widths of 45 and 80 Å, they come back within 2 %.
+`texture = { axis = "spindle", march = 0.8 }` in `faults` is for layers that lie flat (`march` below 1) or stand upright (above 1), as
+the plates of a clay do: a March-Dollase density of the normals of the layers about the `"scattering_vector"`, that of a flat plate and
+the one without an `axis`, or about the `"spindle"` of a capillary. Every point of a rod has the density of its own angle to the normal,
+and `<phase>/layer_march` can be refined. Neither FullProf nor its FAULTS has this.
 
 `hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
 seed, and prints the `count` that puts it into the input; a held piece keeps its order, and the layers around it follow the

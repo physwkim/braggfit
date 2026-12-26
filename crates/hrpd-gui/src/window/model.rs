@@ -1847,7 +1847,8 @@ fn faults(ui: &mut Ui, desk: &mut Desk<'_>, phase: &Phase) {
          takes what the others from the same layer leave. Transition 1 has the parameters {}/stacking_1_…. \
          \"average\": {{\"cycle\": [1, 1, 1], \"group\": \"R -3 m\"}}, or with a \"cell\" of six numbers in \
          place of the cycle, marks the reflections of that crystal under the pattern. \"width\": [120, 80] gives the \
-         layers mean widths in Å, along a and normal to it.",
+         layers mean widths in Å, along a and normal to it. \"texture\": {{\"axis\": \"spindle\", \"march\": 0.8}} is for \
+         layers that lie flat in a capillary, \"scattering_vector\" for those of a flat plate.",
         phase.name
     );
     ui.label(colored(words, desk.colors.muted));
@@ -1875,6 +1876,7 @@ fn perfect(phase: &Phase) -> Stacked {
         count: StackCount::Infinite,
         average: None,
         width: None,
+        texture: None,
     }
 }
 

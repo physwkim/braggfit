@@ -603,6 +603,22 @@ fn slopes_of_the_powder_are_those_of_differences() {
     compare_slopes(&stacking, &wanted);
 }
 
+#[test]
+fn a_rod_moves_aside_with_the_cell() {
+    let wanted: Vec<Which> = (0..6).map(Which::Cell).collect();
+    let stacking = mixed(Count::Infinite);
+    let rods = general(&stacking, &wanted);
+    let step = 1.0e-5;
+    for (at, &which) in wanted.iter().enumerate() {
+        let [up, down] = [step, -step].map(|by| general(&moved(&stacking, which, by), &[]));
+        for rod in 0..12 {
+            let slope = (up.aside(rod).0 - down.aside(rod).0) / (2.0 * step);
+            let (aside, slopes) = rods.aside(rod);
+            assert!((slope - slopes[at]).abs() < 1.0e-6 * (aside + 1.0e-3));
+        }
+    }
+}
+
 fn compare_slopes(stacking: &Stacking, wanted: &[Which]) {
     let wide = |strength: &[f64]| -> Vec<f64> {
         let centers = (40..660).step_by(10);

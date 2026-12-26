@@ -17,9 +17,9 @@ use hrpd_engine::{
     ModulatedAtom, ModulatedMoment, Moments, MosaicSpread, Multipole, OrbitalCoefficient,
     OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
     RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, Sides, SizeShape, SlaterDensity,
-    SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount, StackLayer, StackTransition,
-    Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Weighting,
+    SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount, StackLayer, StackTexture,
+    StackTransition, Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -1553,6 +1553,10 @@ fn a_stack_with_faults_survives_with_its_values() {
             group: "P 1".into(),
         }),
         width: Some([150.0, 90.0]),
+        texture: Some(StackTexture {
+            axis: TextureAxis::Spindle,
+            march: 0.7,
+        }),
     };
     let project = Project::new(setup).unwrap();
     let alone = Command::SetSymmetry {

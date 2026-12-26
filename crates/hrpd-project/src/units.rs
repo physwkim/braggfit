@@ -235,7 +235,8 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let Some((_, of_atom)) = name.rsplit_once('/') else {
         return Some(match name {
             _ if is_scale(name) => "",
-            "mu_t" | "muR" | "inner" | "march" | "S_L" | "H_L" | "kx" | "ky" | "kz" => "",
+            "mu_t" | "muR" | "inner" | "march" | "layer_march" | "S_L" | "H_L" | "kx" | "ky"
+            | "kz" => "",
             _ if ["asymmetry_", "pole", "texture_"]
                 .iter()
                 .any(|s| name.starts_with(s)) =>

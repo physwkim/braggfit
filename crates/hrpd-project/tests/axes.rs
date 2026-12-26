@@ -853,6 +853,7 @@ fn faults_go_along_while_the_stacking_axis_stays() {
             group: "P 1".into(),
         }),
         width: None,
+        texture: None,
     };
     let with = |faults: Stacked| {
         let project = xray(LAYER);
@@ -865,6 +866,7 @@ fn faults_go_along_while_the_stacking_axis_stays() {
     };
     let wide = with(Stacked {
         width: Some([80.0, 120.0]),
+        texture: None,
         ..faults.clone()
     });
     let project = with(faults);

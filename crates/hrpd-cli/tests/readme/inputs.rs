@@ -773,6 +773,11 @@ const PIECES: &[Entry] = &[
     ),
     ("width = [120, 80]", &[], "FAULTS \"infinite\", @ }"),
     (
+        "texture = { axis = \"spindle\", march = 0.8 }",
+        &[],
+        "FAULTS \"infinite\", @ }",
+    ),
+    (
         "average = { cycle = [1, 1, 1], group = \"R -3 m\" }",
         &[],
         "FAULTS \"infinite\", @ }",

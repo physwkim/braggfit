@@ -703,7 +703,9 @@ struct SetModel {
     /// c, α, β, γ], "group": "R -3 m"} or {"cycle": [1, 2], "group": …} with transitions that
     /// repeat, is the crystal whose reflections are marked; it does not change the pattern.
     /// `width`, [120, 80], gives the layers mean widths (Å) along a and in their plane normal to
-    /// it, <phase>/layer_width_a and _b; pictures and rods of `layers` leave it out.
+    /// it, <phase>/layer_width_a and _b; pictures and rods of `layers` leave it out. `texture`,
+    /// {"axis": "scattering_vector" of a flat plate or "spindle" of a capillary, "march": 0.8}, is
+    /// for layers that lie flat (below 1) or upright, <phase>/layer_march; those leave it out too.
     faults: Option<Value>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
