@@ -1351,6 +1351,7 @@ impl Instrument {
 struct Model {
     background_terms: usize,
     max_iterations: usize,
+    restraints_by_chi2: bool,
 }
 
 impl Default for Model {
@@ -1358,6 +1359,7 @@ impl Default for Model {
         Self {
             background_terms: 6,
             max_iterations: 100,
+            restraints_by_chi2: false,
         }
     }
 }
@@ -2730,6 +2732,7 @@ impl Input {
         Ok(Experiment {
             patterns: members.collect::<Result<_, Error>>()?,
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies,
         })
     }
@@ -2936,6 +2939,9 @@ impl Input {
         }
         if !restraints.is_empty() {
             project.execute(Command::SetRestraints(restraints))?;
+        }
+        if self.model.restraints_by_chi2 {
+            project.execute(Command::SetRestraintsByChi2(true))?;
         }
         project.begin();
         Ok(project)

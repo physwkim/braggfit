@@ -486,6 +486,44 @@ fn weighted(
     Ok(outcome)
 }
 
+/// The least χ² that restraints are weighted by: data without noise would leave them no weight.
+const LEAST_PULL: f64 = 1.0e-6;
+const PULLS: usize = 30;
+
+/// Repeats a fit until the restraints that go by the reduced χ² of the patterns have its weight.
+fn pulled(
+    patterns: &Patterns,
+    params: &Params,
+    control: &Control,
+    fit: impl Fn(&Patterns, &Params, &Control) -> Result<Outcome, EngineError>,
+) -> Result<Outcome, EngineError> {
+    let mut outcome = weighted(patterns, params, control, &fit)?;
+    let Some(mut pull) = patterns.pull else {
+        return Ok(outcome);
+    };
+    if outcome.restraints.is_empty() {
+        return Ok(outcome);
+    }
+    for _ in 0..PULLS {
+        if outcome.status != Status::Converged {
+            return Ok(outcome);
+        }
+        let chi2 = outcome.factors.chi2.max(LEAST_PULL);
+        if !chi2.is_finite() || (chi2 / pull - 1.0).abs() < 1.0e-3 {
+            outcome.warnings.push(format!(
+                "the restraints count {pull:.4} times, the reduced χ² of the patterns"
+            ));
+            return Ok(outcome);
+        }
+        pull = chi2;
+        let control = control.following(&outcome);
+        outcome = weighted(&patterns.pulled(pull), &outcome.params, &control, &fit)?;
+    }
+    let reason = "the weight of the restraints by χ² does not settle";
+    outcome.status = Status::NotConverged(reason.into());
+    Ok(outcome)
+}
+
 /// Refine the free parameters. The inputs are not modified.
 pub fn rietveld<'a>(
     patterns: impl Into<Patterns<'a>>,
@@ -499,7 +537,7 @@ pub fn rietveld<'a>(
         Held::Released(params, control) => (params, control),
         Held::Cancelled(outcome) => return Ok(*outcome),
     };
-    weighted(&patterns, &params, &control, rietveld_once)
+    pulled(&patterns, &params, &control, rietveld_once)
 }
 
 fn rietveld_once(
@@ -658,7 +696,7 @@ pub fn lebail<'a>(
         Held::Released(params, control) => (params, control),
         Held::Cancelled(outcome) => return Ok(*outcome),
     };
-    weighted(&patterns, &params, &control, lebail_once)
+    pulled(&patterns, &params, &control, lebail_once)
 }
 
 fn lebail_once(
@@ -971,16 +1009,19 @@ fn refine_with(
         sigma.extend(own.iter().map(|sigma| sigma / part.weight.sqrt()));
     }
     let points = observed.len();
-    let restraints = stack.known.restraints;
-    if relative && !(restraints.is_empty() && alike.is_empty()) {
+    let restraints = &stack.known.restraints;
+    let is_scaled = restraints.is_empty() || stack.pull.is_some();
+    if relative && !(is_scaled && alike.is_empty()) {
         return Err(EngineError::Unsupported(
             "unit weights do not say how much a restraint counts against the pattern: give it σ \
-             or another weighting"
+             or another weighting, or weight the restraints by χ²"
                 .into(),
         ));
     }
     observed.extend(restraints.iter().map(|restraint| restraint.target));
-    sigma.extend(restraints.iter().map(|restraint| restraint.sigma));
+    let pull = stack.pull.unwrap_or(1.0);
+    sigma.extend((restraints.iter()).map(|restraint| restraint.sigma / pull.sqrt()));
+    let restrained = points..sigma.len();
     observed.extend(alike.iter().map(|_| 0.0));
     sigma.extend(alike.iter().map(|alike| alike.sigma));
     let Resolved { free, slopes, .. } = stack.known.resolve(params)?;
@@ -1213,11 +1254,17 @@ fn refine_with(
         false => None,
     };
     let mut fit = problem.minimize(&unknowns, loose.collect(), known, evaluate)?;
-    if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {
+    let uneven = stack.parts.iter().any(|part| part.weight != 1.0) || pull != 1.0 && !relative;
+    if uneven && !fit.covariance.is_empty() {
         let parts = stack.parts.iter();
         let scale: Vec<f64> = parts
             .flat_map(|part| part.range().map(|i| sigma[i] / part.weight.sqrt()))
-            .chain(sigma[points..].iter().copied())
+            .chain(
+                sigma[restrained.clone()]
+                    .iter()
+                    .map(|own| own / pull.sqrt()),
+            )
+            .chain(sigma[restrained.end..].iter().copied())
             .collect();
         fit.covariance = problem.sandwich(&fit, &unknowns, &scale);
     }
@@ -1572,6 +1619,7 @@ mod tests {
         let experiment = Experiment {
             patterns: vec![held("a", 2), held("b", 5)],
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies: Vec::new(),
         };
         let patterns = Patterns::from(&experiment);

@@ -767,6 +767,13 @@ fn files(
     }
     toml.push_str(&tables);
     toml.push_str(&sums::restraints(&settings, &links, log));
+    if toml.contains("\n[[restraint]]\n") {
+        const BY_CHI2: &str = "restraints_by_chi2 = true\n";
+        match toml.find("\n[model]\n") {
+            Some(at) => toml.insert_str(at + "\n[model]\n".len(), BY_CHI2),
+            None => write!(toml, "\n[model]\n{BY_CHI2}").ok()?,
+        }
+    }
     toml.push_str(&search::search(pcr, &settings, &mut files, &links, log));
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));

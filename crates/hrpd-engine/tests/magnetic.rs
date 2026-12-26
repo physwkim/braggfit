@@ -769,6 +769,7 @@ fn a_smallest_spacing_is_for_one_pattern_and_for_satellites_too() {
     let experiment = Experiment {
         patterns: vec![member("all", setup(phase.clone())), member("short", short)],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     let mut params = initial_parameters(&experiment).unwrap();

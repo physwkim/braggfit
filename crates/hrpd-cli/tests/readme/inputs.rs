@@ -906,6 +906,7 @@ const PIECES: &[Entry] = &[
          twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]]\n\
          [[phase]]\nname = \"g\"\n[parameters]\n@",
     ),
+    ("restraints_by_chi2 = true", &[], "[model]\n@"),
     (
         "moment = \"Fe1\"",
         &[("Fe1", "Mn")],

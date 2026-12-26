@@ -6,7 +6,7 @@ use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
 use crate::pattern::{Column, Evaluation, Floor, Intensities, Memory, Model};
-use crate::restraints::Restraint;
+use crate::restraints::{Quantity, Restraint};
 use crate::rigid::Body;
 use crate::terms::Condition;
 use crate::tie::Resolved;
@@ -30,8 +30,11 @@ pub struct Member {
 pub struct Experiment {
     pub patterns: Vec<Member>,
     /// Observations beside the patterns. A distance or angle in a phase whose every pattern has
-    /// its own parameters is that of the first of them. A Le Bail fit has no use for them.
+    /// its own parameters is that of the first of them. A Le Bail fit has a use only for sums of
+    /// parameters that it can refine.
     pub restraints: Vec<Restraint>,
+    /// Their part of χ² is multiplied by the reduced χ² of all patterns, as FullProf does.
+    pub restraints_by_chi2: bool,
     /// They give the coordinates of their atoms, which stay fixed parameters. A pattern with
     /// coordinates of its own keeps these.
     pub bodies: Vec<Body>,
@@ -46,6 +49,7 @@ impl From<Setup> for Experiment {
                 setup,
             }],
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies: Vec::new(),
         }
     }
@@ -56,6 +60,8 @@ impl From<Setup> for Experiment {
 pub struct Patterns<'a> {
     members: Vec<(&'a str, f64, &'a Setup)>,
     pub(crate) restraints: &'a [Restraint],
+    /// What multiplies their part of χ², where it follows that of the patterns.
+    pub(crate) pull: Option<f64>,
     pub(crate) bodies: &'a [Body],
 }
 
@@ -64,6 +70,7 @@ impl<'a> From<&'a Setup> for Patterns<'a> {
         Self {
             members: vec![("pattern", 1.0, setup)],
             restraints: &[],
+            pull: None,
             bodies: &[],
         }
     }
@@ -75,6 +82,7 @@ impl<'a> From<&'a Experiment> for Patterns<'a> {
         Self {
             members: members.map(|m| (&*m.name, m.weight, &m.setup)).collect(),
             restraints: &experiment.restraints,
+            pull: experiment.restraints_by_chi2.then_some(1.0),
             bodies: &experiment.bodies,
         }
     }
@@ -100,7 +108,15 @@ impl<'a> Patterns<'a> {
                 .map(|(&(name, weight, _), setup)| (name, weight, setup))
                 .collect(),
             restraints: self.restraints,
+            pull: self.pull,
             bodies: self.bodies,
+        }
+    }
+
+    pub(crate) fn pulled(&self, pull: f64) -> Self {
+        Self {
+            pull: Some(pull),
+            ..self.clone()
         }
     }
 
@@ -253,6 +269,8 @@ fn explained(pattern: &str, error: EngineError) -> EngineError {
 pub(crate) struct Stack<'a> {
     pub parts: Vec<Part<'a>>,
     pub known: Known<'a>,
+    /// Of [`Patterns::pull`].
+    pub pull: Option<f64>,
 }
 
 impl<'a> Stack<'a> {
@@ -309,11 +327,22 @@ impl<'a> Stack<'a> {
             parts.push(part);
         }
         let known = Known::new(patterns)?;
-        let known = match parts.iter().all(|part| part.model.is_extraction()) {
-            true => known.without_atoms(),
-            false => known,
+        let mut stack = Self {
+            parts,
+            known,
+            pull: patterns.pull,
         };
-        Ok(Self { parts, known })
+        if stack.parts.iter().all(|part| part.model.is_extraction()) {
+            let mut idle = BTreeSet::new();
+            for restraint in &stack.known.restraints {
+                if let Quantity::Sum(terms) = &restraint.quantity {
+                    let names = terms.iter().map(|(_, name)| name.as_str());
+                    idle.extend(names.filter(|name| stack.no_lebail(name).is_some()));
+                }
+            }
+            stack.known.without_atoms(|name| idle.contains(name));
+        }
+        Ok(stack)
     }
 
     pub fn defaults(&self) -> Params {

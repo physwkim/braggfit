@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Covariance, EngineError, Experiment, Extracted, Formula, IntensityList, Member, Outcome,
-    Params, State, parameters, resolve,
+    Params, Quantity, Restraint, State, parameters, resolve,
 };
 
 use crate::axis::Axis;
@@ -66,12 +66,13 @@ impl Apart {
                 names: names.map(|name| (name.clone(), name.clone())).collect(),
             });
         }
-        let experiment = Experiment {
+        let mut experiment = Experiment {
             patterns: (members.iter())
                 .map(|i| start.experiment.patterns[*i].clone())
                 .collect(),
-            // Neither has a say in a Le Bail fit.
+            // Those with a say in a Le Bail fit need the names here.
             restraints: Vec::new(),
+            restraints_by_chi2: start.experiment.restraints_by_chi2,
             bodies: Vec::new(),
         };
         let known = parameters(&experiment)?;
@@ -105,6 +106,9 @@ impl Apart {
             }
             params.insert(now.clone(), own);
         }
+        experiment.restraints = (start.experiment.restraints.iter())
+            .filter_map(|own| summed(own, |name| new_name(name, &names).cloned()))
+            .collect();
         let mut snapshot = start.clone();
         snapshot.experiment = Arc::new(experiment);
         snapshot.params = params;
@@ -179,6 +183,11 @@ impl Apart {
             let names = own.names().iter().map(|name| self.name(name)).collect();
             outcome.covariance = Some(Covariance::new(names, own.matrix().to_vec())?);
         }
+        for own in &mut outcome.restraints {
+            if let Some(named) = summed(&own.restraint, |now| Some(self.name(now))) {
+                own.restraint = named;
+            }
+        }
         for (a, b) in &mut outcome.unresolved {
             (*a, *b) = (self.name(a), self.name(b));
         }
@@ -244,15 +253,29 @@ impl Apart {
 /// Between the name of a pattern and the reason.
 pub(crate) const LEFT_OUT: &str = " is left out of the Le Bail fit: ";
 
+fn new_name<'a>(name: &str, names: &'a [(String, String)]) -> Option<&'a String> {
+    let own = names.iter().find(|(old, _)| old == name);
+    own.map(|(_, now)| now)
+}
+
+/// The restraint of a sum with other names, `None` where one has none or it is of no sum.
+fn summed(restraint: &Restraint, new: impl Fn(&str) -> Option<String>) -> Option<Restraint> {
+    let Quantity::Sum(terms) = &restraint.quantity else {
+        return None;
+    };
+    let terms = terms
+        .iter()
+        .map(|(factor, name)| new(name).map(|name| (*factor, name)));
+    Some(Restraint {
+        quantity: Quantity::Sum(terms.collect::<Option<_>>()?),
+        ..restraint.clone()
+    })
+}
+
 /// `formula` by the new names, `None` where it needs a parameter that is not among them.
 fn tied(formula: &Formula, names: &[(String, String)]) -> Result<Option<Formula>, EngineError> {
     let text = formula.to_string();
-    let new = |name: &str| {
-        names
-            .iter()
-            .find(|(old, _)| old == name)
-            .map(|(_, now)| now)
-    };
+    let new = |name: &str| new_name(name, names);
     if !text.contains('{') {
         return new(&text).map(|now| Formula::parse(now)).transpose();
     }

@@ -933,6 +933,7 @@ fn two_crystals(input: &Path) -> Project {
     let project = Project::new(Experiment {
         patterns: [("small", 0.1), ("large", 0.5)].map(of).into(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();

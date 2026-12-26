@@ -814,6 +814,9 @@ struct SetModel {
     /// "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01" for parameters. An atom takes a symmetry
     /// operation, as the tool geometry writes them.
     restraints: Option<Vec<String>>,
+    /// Whether the restraints count by the reduced χ² of the patterns, as in FullProf, so that they
+    /// hold as tightly against data whose misfit is larger than their σ says.
+    restraints_by_chi2: Option<bool>,
     /// Replaces all rigid bodies of the project, each as list_models shows it. With `along` and
     /// `beside` the body is made from its atoms where they stand now. One given back unchanged
     /// keeps its parameters; those of a new or changed one start from its numbers.
@@ -3631,6 +3634,7 @@ impl Server {
                 let read = texts.iter().map(|text| restraints::parse(text));
                 commands.push(Command::SetRestraints(read.collect::<Result<_, _>>()?));
             }
+            commands.extend(asked.restraints_by_chi2.map(Command::SetRestraintsByChi2));
             if let Some(asked) = asked.bodies {
                 commands.push(Command::SetBodies(bodies(&snapshot, asked)?));
             }

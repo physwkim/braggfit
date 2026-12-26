@@ -2601,7 +2601,9 @@ fn linear_restraints_in_the_units_of_a_project() {
     let biso = &restraint(&p, 1)["sum"][1];
     assert_eq!(biso[1].as_str(), Some("Hexagonal/Zn/uiso"));
     near(biso[0].as_float().unwrap(), 2.0 / B_TO_U);
-    assert!(p.notes().contains("divide sigma by √χ²"), "{}", p.notes());
+    let by_chi2 = |p: &Project| p.toml["model"]["restraints_by_chi2"].as_bool();
+    assert_eq!(by_chi2(&p), Some(true));
+    assert!(!p.notes().contains("of the cell away"), "{}", p.notes());
 
     let row = "Shift 1 1000012 0.004\n 2.0 13\n";
     let follows = project(&with_sums(SINGLE, row));

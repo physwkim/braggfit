@@ -1207,8 +1207,11 @@ With more than one phase, `phase = "A"` says whose atoms they are. `moment = "Fe
 atom, in place of a distance holds the size of its moment (μ_B). With a propagation
 vector other than zeros and halves the size may change from cell to cell, and the root of its mean square over the cells is held: the
 moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there. With basis vectors it is the size at the first image. The R
-factors leave restraints out; the report prints each with its own χ². They need weights with a scale, so not
-`weighting = "unit"`, and a Le Bail fit ignores them.
+factors leave restraints out; the report prints each with its own χ². A Le Bail fit follows sums alone,
+of the cell, the widths and what else it can refine. `restraints_by_chi2 = true` in `[model]` multiplies the weight of all
+restraints by the reduced χ² of the patterns, as FullProf does and a converted `.pcr` asks for: in a fit with χ² = 9 they
+hold three times as tightly. The fit is repeated until χ² and that weight agree. Without it they need weights with a scale, so
+not `weighting = "unit"`.
 `hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit; over MCP it is `export` of `cif`, in
 the window Export. A phase that differs between the patterns needs `--pattern`. The file has the number of the space group, the volume
 of the cell, the radiation, the wavelength and the R factors, with a block of its own for each of several patterns; Z and

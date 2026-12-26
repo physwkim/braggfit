@@ -605,6 +605,7 @@ fn a_plain_list_needs_no_pattern() {
     let angle = |d: f64| 2.0 * (0.5 * WAVELENGTH / d).asin().to_degrees();
     let empty = hrpd_engine::Experiment {
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
         patterns: Vec::new(),
     };

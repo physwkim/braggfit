@@ -76,6 +76,7 @@ fn exact(second: Radiation) -> (Experiment, Params) {
     let mut both = Experiment {
         patterns: vec![member("one", 0.9, XRAY), member("two", 1.4, second)],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     let mut params = initial_parameters(&both).unwrap();
@@ -131,6 +132,7 @@ fn one_pattern_gives_what_its_setup_gives() {
     let wrapped = Experiment {
         patterns: vec![one],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     let member = rietveld(&wrapped, &params, &Control::default()).unwrap();

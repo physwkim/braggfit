@@ -232,6 +232,7 @@ fn the_weight_of_a_pattern_leaves_the_esds_alone() {
         let experiment = Experiment {
             patterns: vec![member("one", 1.0), member("two", weight)],
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies: Vec::new(),
         };
         let mut start = initial_parameters(&experiment).unwrap();

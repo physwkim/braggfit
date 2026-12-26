@@ -398,6 +398,7 @@ fn patterns_share_the_atoms_after_it() {
     let own = Project::new(Experiment {
         patterns,
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::links::{LAST, Links};
-use super::{Log, Setting, is_extracted};
+use super::{Log, Setting};
 use crate::model::RestrainedSum;
 
 /// `[[restraint]]` for each that a project can hold.
@@ -21,15 +21,6 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
         log.note(first.line, WHAT, reason);
         return tables;
     }
-    let mut members = settings.iter().flat_map(|setting| &setting.phases);
-    if members.all(|member| is_extracted(member.phase)) {
-        log.drop(first.line, WHAT, "a Le Bail fit has no restraints");
-        return tables;
-    }
-    let reason = "hold less tightly here than in the program when χ² is above 1, since it \
-                  multiplies their weight by χ²; to hold as there, divide sigma by √χ²";
-    log.note(first.line, WHAT, reason);
-
     if !pcr.search.is_empty() {
         let reason = "pull in a refinement alone; the search does not follow them, as the random \
                       one of the program does not";
@@ -42,14 +33,19 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
             continue;
         }
         match restraint(&sum.item, links) {
-            Ok((table, scaled)) => {
+            Ok(table) => {
                 if sum.item.target.get() > f64::from(LAST) {
                     let reason = "its value is that of another parameter, which it pulls too; in \
                                   the program it pulls only those of its list";
                     log.note(sum.line, &what, reason);
                 }
-                tables.push_str(&table);
-                for (number, multiplier) in scaled {
+                if table.names_cell {
+                    let reason = "holds the cell at its value; the program pulls a length of the \
+                                  cell away from it";
+                    log.note(sum.line, &what, reason);
+                }
+                tables.push_str(&table.toml);
+                for (number, multiplier) in table.scaled {
                     let reason = format!(
                         "number {number} has the multiplier {multiplier}, for which the program \
                          misjudges the pull of a restraint; here it pulls as its sigma says"
@@ -63,8 +59,14 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
     tables
 }
 
-/// The table, and the numbers whose multiplier is not 1.
-fn restraint(sum: &RestrainedSum, links: &Links) -> Result<(String, Vec<(i32, f64)>), String> {
+struct Table {
+    toml: String,
+    names_cell: bool,
+    /// The numbers whose multiplier is not 1.
+    scaled: Vec<(i32, f64)>,
+}
+
+fn restraint(sum: &RestrainedSum, links: &Links) -> Result<Table, String> {
     let (mut target, sigma) = (sum.target.get(), sum.sigma.get());
     let mut given: Vec<(f64, i32)> = (sum.terms.iter())
         .map(|(factor, number)| (factor.get(), *number))
@@ -113,10 +115,17 @@ fn restraint(sum: &RestrainedSum, links: &Links) -> Result<(String, Vec<(i32, f6
     let terms: Vec<String> = (factors.iter())
         .map(|(name, factor)| format!("[{factor:?}, {name:?}]"))
         .collect();
-    let table = format!(
+    let toml = format!(
         "\n[[restraint]]\nsum = [{}]\ntarget = {:?}\nsigma = {sigma:?}\n",
         terms.join(", "),
         target - constant
     );
-    Ok((table, scaled))
+    let names_cell = (factors.keys())
+        .filter_map(|name| name.rsplit_once('/'))
+        .any(|(_, last)| ["a", "b", "c"].contains(&last));
+    Ok(Table {
+        toml,
+        names_cell,
+        scaled,
+    })
 }

@@ -532,6 +532,7 @@ pub fn composed(command: &Command) -> bool {
             | Command::SetAnomalous { .. }
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
+            | Command::SetRestraintsByChi2(_)
             | Command::SetBodies(_)
             | Command::TakeSolution(_)
     )

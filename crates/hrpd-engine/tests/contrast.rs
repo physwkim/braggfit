@@ -67,6 +67,7 @@ fn experiment(near: [f64; 2], far: [f64; 2]) -> (Experiment, Params) {
             member("near", NEAR, near, 0.5),
         ],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     let mut params = initial_parameters(&experiment).unwrap();

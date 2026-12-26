@@ -323,6 +323,7 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
     let project = Project::new(Experiment {
         patterns,
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -861,6 +862,7 @@ fn a_pattern_gets_its_own_cell_and_gives_it_back() {
     let project = Project::new(Experiment {
         patterns: vec![member("one"), member("two")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -971,6 +973,7 @@ fn a_term_that_goes_takes_the_values_of_single_patterns_along() {
     let project = Project::new(Experiment {
         patterns,
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -1135,6 +1138,7 @@ fn waves_of_a_phase_go_to_every_pattern_that_has_it() {
     let project = Project::new(Experiment {
         patterns: patterns.into(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();

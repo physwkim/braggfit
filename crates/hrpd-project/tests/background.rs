@@ -145,6 +145,7 @@ fn a_pattern_among_others_has_its_own_points() {
     let project = Project::new(Experiment {
         patterns: vec![member("first"), member("second")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();

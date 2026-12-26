@@ -1243,6 +1243,7 @@ fn alone(experiment: &Experiment, at: usize) -> Result<Params, EngineError> {
     let own = Experiment {
         patterns: vec![experiment.patterns[at].clone()],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     hrpd_engine::parameters(&own)

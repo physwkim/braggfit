@@ -584,6 +584,11 @@ fn every_command_has_a_widget() {
     magnetic(&mut screen);
     let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
     enters(&mut screen, "add restraint", sum);
+    changes(&mut screen, "restraints by χ²", |s| {
+        let words = "weighted by the reduced χ² of the patterns, as FullProf does";
+        s.reach(words);
+        s.click(words);
+    });
     body(&mut screen);
     screen.reach("Calculate distances and angles");
     screen.click("Calculate distances and angles");

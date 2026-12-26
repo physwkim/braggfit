@@ -6,8 +6,8 @@ use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, Formula, IntensityFormat, Least,
     Line, ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape,
-    Radiation, Restraint, Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition,
-    Stacked, State, Tie, TimeOfFlight, Weighting,
+    Radiation, Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition, Stacked,
+    State, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::change::Layout;
@@ -793,7 +793,7 @@ impl Model {
             }
             Part::Restraints => {
                 let snapshot = Arc::clone(&desk.view.snapshot);
-                restraints(ui, desk, &snapshot.experiment.restraints);
+                restraints(ui, desk, &snapshot.experiment);
             }
             Part::Bodies => self.atoms.bodies(ui, desk, requests),
             Part::Geometry => self.atoms.geometry(ui, desk, requests),
@@ -1778,7 +1778,8 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
     ui.label(colored(text, desk.colors.muted));
 }
 
-fn restraints(ui: &mut Ui, desk: &mut Desk<'_>, all: &[Restraint]) {
+fn restraints(ui: &mut Ui, desk: &mut Desk<'_>, experiment: &Experiment) {
+    let all = &experiment.restraints;
     let set = |all| vec![Command::SetRestraints(all)];
     for (index, restraint) in all.iter().enumerate() {
         ui.horizontal(|ui| {
@@ -1802,6 +1803,11 @@ fn restraints(ui: &mut Ui, desk: &mut Desk<'_>, all: &[Restraint]) {
         Ok(set(more))
     });
     ui.label(colored(hrpd_mcp::restraints::EXAMPLE, desk.colors.muted));
+    let mut by_chi2 = experiment.restraints_by_chi2;
+    let words = "weighted by the reduced χ² of the patterns, as FullProf does";
+    if ui.checkbox(&mut by_chi2, words).changed() {
+        desk.change(vec![Command::SetRestraintsByChi2(by_chi2)]);
+    }
 }
 
 /// Each with its fields and a way to take it out. The kinds of [`crate::forms::PARTS`] and the

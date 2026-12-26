@@ -10,6 +10,7 @@ fn started(files: Vec<PathBuf>) -> (Project, Result<Arc<Job>, String>) {
     let project = Project::new(Experiment {
         patterns: Vec::new(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     });
     let project = project.unwrap();

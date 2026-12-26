@@ -680,6 +680,8 @@ pub enum Command {
     },
     /// Every restraint, in place of those there are.
     SetRestraints(Vec<Restraint>),
+    /// Whether the restraints count by the reduced χ² of the patterns.
+    SetRestraintsByChi2(bool),
     /// Every rigid body, in place of those there are. The parameters of one that is new or not as
     /// it was start with its own numbers; atoms no body has any more stay where they are.
     SetBodies(Vec<Body>),
@@ -1428,6 +1430,7 @@ impl Project {
             | Command::SetExtraction { .. }
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
+            | Command::SetRestraintsByChi2(_)
             | Command::SetBodies(_)
             | Command::TakeSolution(_)
             | Command::FindPeaks { .. }
@@ -2290,6 +2293,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             Arc::make_mut(&mut next.experiment)
                 .restraints
                 .clone_from(restraints);
+        }
+        Command::SetRestraintsByChi2(by_chi2) => {
+            Arc::make_mut(&mut next.experiment).restraints_by_chi2 = *by_chi2;
         }
         Command::SetBodies(bodies) => {
             set_bodies(&mut next, current, bodies)?;
