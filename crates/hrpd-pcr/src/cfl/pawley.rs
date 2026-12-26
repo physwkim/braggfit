@@ -1931,8 +1931,19 @@ impl Maker<'_> {
 
     /// The number the file has for a variable; those that nothing refers to have none.
     fn numbered(&mut self) {
+        // A codeword has room for factors below 10 alone; what counts is how they compare.
+        let mut largest: BTreeMap<usize, f64> = BTreeMap::new();
+        for (number, factor) in self.model.codes.values() {
+            let own = largest.entry(*number).or_insert(*factor);
+            if factor.abs() > own.abs() {
+                *own = *factor;
+            }
+        }
         let mut order = BTreeMap::new();
-        for (number, _) in self.model.codes.values_mut() {
+        for (number, factor) in self.model.codes.values_mut() {
+            if largest[number].abs() >= 10.0 {
+                *factor /= largest[number];
+            }
             let next = order.len() + 1;
             *number = *order.entry(*number).or_insert(next);
         }

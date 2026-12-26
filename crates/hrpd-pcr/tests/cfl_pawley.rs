@@ -917,6 +917,23 @@ fn the_ratio_of_two_wavelengths_is_refined() {
 }
 
 #[test]
+fn a_factor_beyond_those_of_a_codeword_keeps_its_relation() {
+    let two = with(FILE, "LAMBDA 1.5 1.5 0.0", "LAMBDA 1.5 1.504 0.5");
+    let steep = "VARY ZERO\nCONSTRAIN RATIO = 50.0 * ZERO + 0.3\nLIMITS ZERO 0.01 0.03";
+    let project = Project::of(&ordered(&two, steep, ""));
+    project.is("pattern/ratio2", 1.3);
+    let [free, tied] = ["pattern/ratio2", "pattern/zero"].map(|name| project.entry(name));
+    assert_eq!(free.get("refine"), Some(&true.into()), "{free}");
+    let by = tied.get("factor").and_then(toml::Value::as_float).unwrap();
+    assert!((by - 0.02).abs() < 1e-12, "{tied}");
+    let ends = ["min", "max"].map(|end| free.get(end).and_then(toml::Value::as_float).unwrap());
+    assert!(
+        (ends[0] - 0.8).abs() < 1e-9 && (ends[1] - 1.8).abs() < 1e-9,
+        "{ends:?}"
+    );
+}
+
+#[test]
 fn a_last_number_without_use_is_left_out_over_times() {
     let text = with(&timed(""), "ALPHA 0 1.0", "ALPHA 0 1.0 0.5");
     let text = with(&text, "BETA 0.03 0.02", "BETA 0.03 0.02 0.1");
