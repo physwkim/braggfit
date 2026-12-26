@@ -2153,31 +2153,43 @@ fn a_phase_gets_two_wave_vectors_and_their_sum() {
     let path = folder("waves-two").join("p.json");
     let setup = crate::common::setup(800, 1.0);
     save(&hrpd_project::Project::new(setup).unwrap(), &path);
-    let mut screen = Screen::opened("", &path, SIZES[1]);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
     screen.click("1 Data");
     screen.settle();
     screen.reach("Modulation of g");
     let k = "wave vector k of the waves of g";
     screen.reach(k);
-    screen.typed(k, "0 0 0.31; 0 0.23 0");
+    screen.typed(k, "0 0 0.31");
     screen.reach("From the space group g");
     screen.click("From the space group g");
     screen.reach("Add wave g");
     takes(&mut screen, |s| s.click("Add wave g"));
+    let before = waves(&screen);
+    let further = "another wave vector of g";
+    screen.reach(further);
+    screen.typed(further, "0 0.23 0");
+    takes(&mut screen, |s| s.click("Add wave vector g"));
     assert_eq!(waves(&screen).further_waves, [[0.0, 0.23, 0.0]]);
+    let remove = "Remove wave vector k2 g";
+    screen.reach(remove);
+    takes(&mut screen, |s| s.click(remove));
+    assert_eq!(waves(&screen), before);
+    screen.reach(further);
+    screen.typed(further, "0 0.23 0");
+    takes(&mut screen, |s| s.click("Add wave vector g"));
     let field = "harmonics g: harmonics";
     screen.reach(field);
-    takes(&mut screen, |s| s.enter(field, "1 0; 0 1; 1 1; 1 -1"));
+    takes(&mut screen, |s| s.enter(field, "k1; k2; k1 + k2; k1 - k2"));
     assert_eq!(waves(&screen).harmonics, [[1, 0], [0, 1], [1, 1], [1, -1]]);
     let field = "satellites g: satellites";
     screen.reach(field);
-    takes(&mut screen, |s| s.enter(field, "0 1"));
+    takes(&mut screen, |s| s.enter(field, "k2"));
     assert_eq!(waves(&screen).satellites, [[0, 1]]);
     takes(&mut screen, |s| s.enter(field, ""));
     assert!(waves(&screen).satellites.is_empty());
-    let field = "wave vectors g: modulation k";
+    let field = "wave vector k2 g: modulation k2";
     screen.reach(field);
-    takes(&mut screen, |s| s.enter(field, "0 0 0.31; 0 0.24 0"));
+    takes(&mut screen, |s| s.enter(field, "0 0.24 0"));
     let params = &screen.session().view().snapshot.params;
     assert_eq!(params["g/ky_2"].value, 0.24);
     let now = &screen.session().view().snapshot;
@@ -2201,6 +2213,23 @@ fn a_phase_gets_two_wave_vectors_and_their_sum() {
     screen.settle();
     screen.reach(field);
     screen.picture("waves-two");
+    for _ in 0..2 {
+        screen.reach("Add wave g");
+        takes(&mut screen, |s| s.click("Add wave g"));
+    }
+    let size = "g/Pb1: occupancy 3";
+    let size = format!("cosine, sine {size}");
+    screen.reach(&size);
+    takes(&mut screen, |s| s.enter(&size, "0.1 0.0"));
+    assert!(screen.sees("occupancy, wave 3, k1 + k2"));
+    assert!(screen.sees("the wave k1 + k2 are of order 2 and are left out"));
+    screen.picture("waves-two-atom");
+    screen.reach("Reflections of g in pattern");
+    screen.click("Reflections of g in pattern");
+    screen.settle();
+    screen.reach("Remove the modulation of g");
+    assert!(screen.sees(") + k1") && screen.sees(") + k2"));
+    screen.picture("waves-two-reflections");
 }
 
 #[test]

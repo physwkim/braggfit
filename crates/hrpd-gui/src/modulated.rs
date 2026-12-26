@@ -3,6 +3,7 @@
 use hrpd_engine::{
     Crenel, DisplacementWave, Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period, Phase,
 };
+use hrpd_mcp::modulated::vectors;
 use hrpd_mcp::view::operation_text;
 use hrpd_project::Command;
 
@@ -74,6 +75,24 @@ pub fn with_wave(
     site: &str,
     of: Of,
 ) -> Result<Modulated, String> {
+    let own = modulated.atoms.iter().find(|own| own.site == site);
+    let count = own.map_or(0, |own| match of {
+        Of::Occupancy => own.occupancy.len(),
+        Of::Position => own.position.len(),
+        Of::Displacement => own.displacement.len(),
+        Of::Moment => own.moment.as_ref().map_or(0, |own| own.waves.len()),
+        Of::Crenel | Of::PositionInCrenel | Of::DisplacementInCrenel => 0,
+    });
+    let is_listed = !modulated.harmonics.is_empty() || !modulated.further_waves.is_empty();
+    let known = vectors::harmonics(&modulated);
+    if is_listed && count >= known.len() {
+        let known: Vec<String> = known.iter().map(|own| vectors::combination(own)).collect();
+        return Err(format!(
+            "{site} has a {} wave of every harmonic ({}): write another one to the harmonics first",
+            of.name(),
+            known.join("; ")
+        ));
+    }
     let one = with_one(modulated, phase, site, of)?;
     let mut all = one.clone();
     for _ in 0..together(&one) {
@@ -253,50 +272,15 @@ pub fn operations(text: &str) -> Vec<String> {
 /// shift along x4, which diffraction has to tell. For several wave vectors x5 and x6 as well, each
 /// of which may become a sum or a difference of them.
 pub fn suggested(phase: &Phase, waves: &[[f64; 3]]) -> Result<String, String> {
-    let group = phase.space_group();
-    let count = waves.len();
-    let digits = (0..3_usize.pow(count as u32)).map(|n| {
-        let digit = |place: usize| [0, 1, -1][n / 3_usize.pow(place as u32) % 3];
-        (0..count).map(digit).collect::<Vec<i32>>()
-    });
-    let mut sums: Vec<Vec<i32>> = digits.collect();
-    sums.sort_by_key(|own| own.iter().map(|c| c.abs()).sum::<i32>());
-    sums.remove(0);
-    let all = group.operations().iter().map(|operation| {
-        let rotation = operation.rotation();
-        let mut text = operation_text(*operation);
-        for k in waves {
-            let turned: [f64; 3] = std::array::from_fn(|j| {
-                (0..3)
-                    .map(|i| k[i] * f64::from(rotation[i][j]))
-                    .sum::<f64>()
-            });
-            let met = sums.iter().find_map(|sum| {
-                let left: [f64; 3] = std::array::from_fn(|j| {
-                    let there = sum.iter().zip(waves).map(|(n, k)| f64::from(*n) * k[j]);
-                    turned[j] - there.sum::<f64>()
-                });
-                // But for a vector of the reciprocal lattice.
-                let is_met = left.iter().all(|c| (c - c.round()).abs() < 1.0e-6);
-                is_met.then_some((sum, left))
-            });
-            let Some((sum, left)) = met else {
-                return Err(format!(
-                    "{text} of the space group turns k into another direction: give the phase the \
-                     symmetry of its average structure that keeps k, or the other wave vectors too"
-                ));
-            };
-            let terms = sum.iter().zip(["x4", "x5", "x6"]);
-            let terms = terms.map(|(n, axis)| (f64::from(*n), axis));
-            let own = terms.chain(left.into_iter().zip(["x", "y", "z"]));
-            let own = own.map(|(c, axis)| {
-                let term = if c < 0.0 { "-" } else { "+" };
-                format!("{term}{axis}").repeat(c.round().abs() as usize)
-            });
-            let own = own.collect::<String>();
-            text = format!("{text},{}", own.trim_start_matches('+'));
+    let all = phase.space_group().operations().iter().map(|operation| {
+        let text = operation_text(*operation);
+        match vectors::images(operation.rotation(), waves, 0) {
+            Some(images) => Ok(format!("{text},{}", images.join(","))),
+            None => Err(format!(
+                "{text} of the space group turns k into another direction: give the phase the \
+                 symmetry of its average structure that keeps k, or the other wave vectors too"
+            )),
         }
-        Ok(text)
     });
     let all: Vec<String> = all.collect::<Result<_, _>>()?;
     Ok(all.join("; "))
