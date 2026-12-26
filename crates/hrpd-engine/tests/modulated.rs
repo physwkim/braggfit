@@ -672,8 +672,10 @@ fn symmetry_leaves_a_crenel_its_centres() {
     let centres = with(0.0).crenel_centres(&phase, "Fe1").unwrap().unwrap();
     assert_eq!(with(0.0).crenel_centres(&phase, "O1").unwrap(), None);
     phase.modulated = Some(with(0.0));
-    let words = format!("the centres {:.4} and {:.4} alone", centres[0], centres[1]);
-    assert!(error(&phase).contains(&words), "{}", error(&phase));
+    // Off them the inversion makes a second one, and all that is in the first is free.
+    let names = own_names(&setup(phase.clone(), &X_RAYS));
+    let iron = names.iter().filter(|n| n.starts_with("g/Fe1/"));
+    assert_eq!(iron.count(), 2 + 1 + 6 + 2);
 
     phase.modulated = Some(with(centres[1]));
     let names = own_names(&setup(phase.clone(), &X_RAYS));

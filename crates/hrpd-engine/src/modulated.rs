@@ -114,6 +114,7 @@ pub struct DisplacementWave {
 /// Petříček, van der Lee & Evain, Acta Cryst. A51 (1995) 529: the atom is there for x₄ from `centre`
 /// − `width`/2 to `centre` + `width`/2 alone, and its occupancy is that inside. From one end to the
 /// other t goes from −1 to 1, and the Legendre polynomial Pₙ(t) is at n − 1 of each list.
+/// Where the symmetry of the site moves it, the site is the mean over what its operations make.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Crenel {
@@ -236,7 +237,8 @@ impl Modulated {
         model.built(phase.cell(), &phase.nuclear()?.sites, &own)
     }
 
-    /// Where in 0 to 1 the symmetry lets a crenel of an atom have its centre; `None`: anywhere.
+    /// Where in 0 to 1 a crenel of an atom has its centre when the symmetry of the site leaves it in
+    /// its place; `None`: anywhere.
     pub fn crenel_centres(
         &self,
         phase: &Phase,
@@ -425,16 +427,19 @@ fn orbits(
     Ok(all)
 }
 
-/// Where in 0 to 1 the operations that keep a site let a crenel have its centre; `None`: anywhere.
+/// Whether an operation that keeps the site leaves a crenel in its place.
+fn is_still(member: &Member, position: [f64; 3], centre: f64) -> bool {
+    let moved = member.delay(position)[0] + f64::from(member.waves[0][0]) * centre;
+    from_integer(moved - centre) < 1.0e-3
+}
+
+/// Where in 0 to 1 every operation that keeps a site leaves a crenel in its place; `None`: anywhere.
 fn centres(keepers: &[&Member], position: [f64; 3]) -> Option<Vec<f64>> {
-    let shift = |member: &Member| member.delay(position)[0];
-    let still = |centre: &f64| {
-        let left = |m: &Member| shift(m) + f64::from(m.waves[0][0]) * centre - centre;
-        keepers.iter().all(|m| from_integer(left(m)) < 1.0e-3)
-    };
+    let still = |centre: &f64| keepers.iter().all(|m| is_still(m, position, *centre));
     match keepers.iter().find(|m| m.waves[0][0] < 0) {
         Some(turned) => {
-            let both = [0.0, 0.5].map(|half| (0.5 * shift(turned) + half).rem_euclid(1.0));
+            let both =
+                [0.0, 0.5].map(|half| (0.5 * turned.delay(position)[0] + half).rem_euclid(1.0));
             Some(both.into_iter().filter(still).collect())
         }
         None if still(&0.0) => None,
@@ -656,7 +661,10 @@ impl ModulatedModel {
         let polar = |m: &Member, i: usize, j: usize| f64::from(m.rotation[i][j]);
         let axial = |m: &Member, i: usize, j: usize| m.moment_sign() * polar(m, i, j);
         if let Some(crenel) = &atom.crenel {
-            self.add_window(crenel, site, position, keepers, &prefix)?;
+            let is_fixed = keepers
+                .iter()
+                .any(|m| m.waves[0][0] < 0 && is_still(m, position, crenel.centre));
+            self.add_window(crenel, site, is_fixed, &prefix)?;
         }
         let mut add = |parts: Vec<(ModulatedPart, String)>,
                        given: &[f64],
@@ -757,6 +765,11 @@ impl ModulatedModel {
             add(parts.collect(), &given, rows, true)?;
         }
         if let Some(crenel) = &atom.crenel {
+            // What moves the crenel makes the inside of another one from this.
+            let still = keepers.iter().copied();
+            let still: Vec<_> = still
+                .filter(|m| is_still(m, position, crenel.centre))
+                .collect();
             // Order n of the polynomials goes with (−1)ⁿ where x₄ is turned round.
             let sign = |m: &Member, order: usize| match m.waves[0][0] < 0 && order.is_multiple_of(2)
             {
@@ -768,7 +781,7 @@ impl ModulatedModel {
                     let name = format!("{prefix}/{}_l{}", AXES[axis], order + 1);
                     (ModulatedPart::WindowShift { order, axis }, name)
                 });
-                let rows = still_rows(keepers, 3, |m, i, j| sign(m, order) * polar(m, i, j));
+                let rows = still_rows(&still, 3, |m, i, j| sign(m, order) * polar(m, i, j));
                 add(parts.collect(), given, rows, true)?;
             }
             for (order, given) in crenel.displacement.iter().enumerate() {
@@ -778,8 +791,8 @@ impl ModulatedModel {
                     (part, format!("{prefix}/{name}_l{}", order + 1))
                 });
                 let rows = match names.len() {
-                    1 => still_rows(keepers, 1, |m, _, _| sign(m, order)),
-                    _ => still_rows(keepers, 6, |m, i, j| sign(m, order) * tensor(m, i, j)),
+                    1 => still_rows(&still, 1, |m, _, _| sign(m, order)),
+                    _ => still_rows(&still, 6, |m, i, j| sign(m, order) * tensor(m, i, j)),
                 };
                 add(parts.collect(), given, rows, true)?;
             }
@@ -813,13 +826,13 @@ impl ModulatedModel {
         Ok(())
     }
 
-    /// The ends of the window of a commensurate structure stay: it changes by jumps with them.
+    /// The ends of the window of a commensurate structure stay: it changes by jumps with them. A
+    /// centre on which the symmetry turns x₄ round is fixed: a step to either side gives the same.
     fn add_window(
         &mut self,
         crenel: &Crenel,
         site: usize,
-        position: [f64; 3],
-        keepers: &[&Member],
+        is_fixed: bool,
         prefix: &str,
     ) -> Result<(), EngineError> {
         let Crenel { centre, width, .. } = *crenel;
@@ -828,34 +841,11 @@ impl ModulatedModel {
                 "modulated atom {prefix}: a crenel needs a centre and a width from {NARROWEST} to 1"
             )));
         }
-        let allowed = centres(keepers, position);
-        if let Some(all) = &allowed
-            && !all.iter().any(|own| from_integer(own - centre) < 1.0e-3)
-        {
-            let words: Vec<String> = all.iter().map(|own| format!("{own:.4}")).collect();
-            return Err(unsupported(match all.is_empty() {
-                true => format!(
-                    "modulated atom {prefix}: an operation that keeps its site moves x4, and no \
-                     crenel is the same after it"
-                ),
-                false => format!(
-                    "modulated atom {prefix}: the symmetry of its site leaves a crenel the centres \
-                     {} alone",
-                    words.join(" and ")
-                ),
-            }));
-        }
         if matches!(self.template.period, magnetic::Period::Commensurate { .. }) {
             return Ok(());
         }
         let ends = [
-            (
-                ModulatedPart::Centre,
-                "centre",
-                centre,
-                UNBOUNDED,
-                allowed.is_some(),
-            ),
+            (ModulatedPart::Centre, "centre", centre, UNBOUNDED, is_fixed),
             (
                 ModulatedPart::Width,
                 "width",

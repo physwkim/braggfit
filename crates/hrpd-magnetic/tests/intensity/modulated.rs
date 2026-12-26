@@ -690,6 +690,63 @@ fn a_window_with_everything_in_it_gives_its_integral() {
     }
 }
 
+/// On the inversion centre, with a window that it moves.
+fn moved_window() -> ModulatedAtom {
+    let mut atom = special_windowed();
+    let general = windowed(1.0).window.unwrap();
+    atom.window = Some(Window {
+        centre: 0.2,
+        ..general
+    });
+    atom
+}
+
+#[test]
+fn a_window_that_its_site_moves_is_two_atoms_of_half_the_occupancy() {
+    let wave = [0.0, 0.2137, 0.0];
+    let whole = moved_window();
+    let mut one = whole.clone();
+    one.occupancy *= 0.5;
+    one.fillings.iter_mut().flatten().for_each(|f| *f *= 0.5);
+    let mut other = one.clone();
+    let window = other.window.as_mut().unwrap();
+    window.centre = -0.2;
+    // x₄ and the shift change their signs, and Pₙ has that of (−1)ⁿ.
+    window
+        .shifts
+        .iter_mut()
+        .skip(1)
+        .step_by(2)
+        .for_each(|s| *s = s.map(|x| -x));
+    window
+        .vibrations
+        .iter_mut()
+        .step_by(2)
+        .for_each(|u| *u = u.map(|x| -x));
+    let period = Period::Incommensurate { order: 3 };
+    let build = |ops: &[Op], atoms| {
+        ModulatedStructure::new(model(MONOCLINIC, ops, wave, period, atoms)).unwrap()
+    };
+    let (together, apart) = (
+        build(&inversion(), vec![whole]),
+        build(&[], vec![one, other]),
+    );
+    let same = |_: usize, square: f64| lengths(0, square);
+    let list = together.reflections(1.4).unwrap();
+    let found: Vec<f64> = list
+        .iter()
+        .map(|r| together.evaluate(r, same).intensity)
+        .collect();
+    let strongest = found.iter().copied().fold(0.0, f64::max);
+    for (r, found) in list.iter().zip(found) {
+        let expected = apart.evaluate(r, same).intensity;
+        assert!(
+            (found - expected).abs() < 1.0e-9 * strongest,
+            "{r:?}: {found} {expected}"
+        );
+    }
+}
+
 #[test]
 fn equal_reflections_have_equal_intensity_and_the_rest_none() {
     let along = [0.0, 0.2137, 0.0];
@@ -886,11 +943,6 @@ fn what_symmetry_forbids_is_refused() {
     atom.vibrations[0].sine[0] = 0.001;
     let u = refused("displacement parameters");
     assert_eq!(build(atom, wave, period), u);
-    // A site that half a period takes to itself has no window.
-    let mut atom = special();
-    atom.window = special_windowed().window;
-    atom.window.as_mut().unwrap().vibrations.clear();
-    assert_eq!(build(atom, wave, period), refused("window"));
     let change = |change: fn(&mut Window)| {
         let mut atom = special_windowed();
         change(atom.window.as_mut().unwrap());
@@ -898,9 +950,6 @@ fn what_symmetry_forbids_is_refused() {
         ModulatedStructure::new(model).err()
     };
     assert_eq!(change(|_| ()), None);
-    assert_eq!(change(|w| w.vibrations[0][0] = 0.001), u);
-    assert_eq!(change(|w| w.shifts[1][0] = 0.001), refused("displacement"));
-    assert_eq!(change(|w| w.centre = 0.1), refused("window"));
     let width = |width| Some(Error::Window { atom: 0, width });
     assert_eq!(change(|w| w.width = 0.0), width(0.0));
     assert_eq!(change(|w| w.width = 1.1), width(1.1));
@@ -1056,6 +1105,21 @@ fn derivatives_of_an_incommensurate_structure_with_a_window() {
     let wave = [0.0, 0.2137, 0.5];
     let atoms = vec![windowed(1.0)];
     check_derivatives(&model(ORTHORHOMBIC, &mirror(), wave, period, atoms));
+}
+
+#[test]
+fn derivatives_with_a_window_that_its_site_moves() {
+    let period = Period::Incommensurate { order: 2 };
+    let wave = [0.0, 0.2137, 0.0];
+    // The inversion leaves only some of the waves, but all that is in the window.
+    let atoms = vec![ModulatedAtom {
+        fillings: Vec::new(),
+        shifts: Vec::new(),
+        vibrations: Vec::new(),
+        magnetism: None,
+        ..moved_window()
+    }];
+    check_derivatives(&model(MONOCLINIC, &inversion(), wave, period, atoms));
 }
 
 #[test]
