@@ -282,10 +282,20 @@ fn a_multiplier_from_ten_holds_as_written() {
     assert!(p.notes().contains("as written"));
     let p = project(&hexagonal("MVARY Biso_O_ph1 25.0"));
     assert_eq!(p.free(""), ["Cubic/O/uiso"]);
-    let reasons = refusal(&hexagonal(
-        "EQUAL Biso_O_ph1 Biso_O_ph2 1.0\nEQUAL Biso_O_ph1 Biso_Zn_ph2 12.0",
-    ));
-    assert!(reasons.contains("is not below 10"), "{reasons}");
+    for (first, second) in [("Biso_O_ph2", "Biso_Zn_ph2"), ("Biso_Zn_ph2", "Biso_O_ph2")] {
+        let p = project(&hexagonal(&format!(
+            "EQUAL Biso_O_ph1 {first} 1.0\nEQUAL {first} {second} 120.0"
+        )));
+        let label = |name: &str| match name {
+            "Biso_O_ph2" => "Hexagonal/O/uiso",
+            _ => "Hexagonal/Zn/uiso",
+        };
+        for (name, by) in [(first, 1.0), (second, 120.0)] {
+            let (master, factor) = p.tie(label(name));
+            assert_eq!(master, "Cubic/O/uiso");
+            assert!((factor - by).abs() < 1.0e-9, "{name}: {factor}");
+        }
+    }
 }
 
 #[test]
