@@ -1,4 +1,5 @@
 mod made;
+mod made_moments;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -14,10 +15,8 @@ use hrpd_search::{
     domain_shares, moments, search_moments, search_several_moments,
 };
 
-use made::{
-    ABOUT_B, EXACT, OVERLAP, Values, areas, free, in_the_cell, known, over_a_list, right_angled,
-    truth, turning, with_domains,
-};
+use made::{EXACT, OVERLAP, Values, areas, free, in_the_cell, known, truth};
+use made_moments::{ABOUT_B, over_a_list, right_angled, turning, with_domains};
 
 /// Forgets the moments, so that nothing can come from them.
 fn bare(all: &mut Params) {

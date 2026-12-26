@@ -18,6 +18,7 @@ mod several;
 mod shares;
 mod target;
 mod walk;
+mod waves;
 
 pub use anneal::{Options, Report, Run, Solution, Start, search};
 pub use contacts::{Contact, Weights};
@@ -32,6 +33,7 @@ pub use problem::{Around, Problem, positions};
 pub use random::Random;
 pub use several::{search_several, search_several_joint, search_several_moments};
 pub use target::Cost;
+pub use waves::{WaveProblem, search_waves, waves};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
