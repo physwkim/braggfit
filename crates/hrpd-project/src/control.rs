@@ -384,7 +384,7 @@ fn rewritten(
         held_background: made.held_background,
         folded: made.folded[index],
         split_over_times: made.split_over_times[index],
-        ratio: made.ratios[index],
+        ratio_code: made.ratio_codes[index],
         magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
     })

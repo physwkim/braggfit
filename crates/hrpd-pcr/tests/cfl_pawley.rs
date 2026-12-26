@@ -71,7 +71,7 @@ fn converted(made: &Rewritten) -> Conversion {
         split_over_times: made.split_over_times[0],
         least_background: made.least_background,
         held_background: made.held_background,
-        ratio: made.ratios[0],
+        ratio_code: made.ratio_codes[0],
         magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
     };
@@ -902,6 +902,16 @@ fn the_ratio_of_two_wavelengths_is_refined() {
     let entry = Project::of(&limited).entry("pattern/ratio2").clone();
     assert_eq!(entry.get("min").unwrap().as_float(), Some(0.4));
     assert_eq!(entry.get("max").unwrap().as_float(), Some(0.6));
+
+    let tied = "VARY ZERO\nCONSTRAIN RATIO = -5.0 * ZERO + 0.3";
+    let project = Project::of(&ordered(&two, tied, ""));
+    let zero = project.entry("pattern/zero").get("value").unwrap();
+    project.is("pattern/ratio2", 0.3 - 5.0 * zero.as_float().unwrap());
+    let link = project.entry("pattern/ratio2").to_string();
+    assert!(link.contains("pattern/zero"), "{link}");
+    let gone = "VARY ZERO\nCONSTRAIN RATIO = -50.0 * ZERO + 0.3";
+    let told = rewritten(&ordered(&two, gone, "")).unwrap_err();
+    assert!(told.contains("no positive ratio"), "{told}");
     let told = rewritten(&ordered(FILE, "VARY RATIO", "")).unwrap_err();
     assert!(told.contains("no such parameter"), "{told}");
 }

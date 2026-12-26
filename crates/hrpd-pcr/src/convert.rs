@@ -142,8 +142,8 @@ pub struct Input {
     /// the split function are on the left Sigma-2 to Sigma-0, Gamma-2 and Gamma-1, and on the right
     /// alph0, beta0, alph1, beta1 and alphQ.
     pub split_over_times: bool,
-    /// Of the two wavelengths, in place of what the control file says of it.
-    pub ratio: Ratio,
+    /// The codeword of the ratio of the two wavelengths, for which the control file has no place.
+    pub ratio_code: Number,
     /// The magnetic group of a phase whose intensities are extracted, by its number from 1, for a
     /// program that takes one there.
     pub magnetic_operations: BTreeMap<usize, MagneticOperations>,
@@ -169,16 +169,6 @@ impl MagneticOperations {
             self.operators
         )
     }
-}
-
-/// Whether the control file decides on the refinement of the ratio of two wavelengths.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Ratio {
-    #[default]
-    AsWritten,
-    Refined {
-        limits: Option<[f64; 2]>,
-    },
 }
 
 /// What crystallites alike in all directions add to the widths of a phase.
@@ -1594,18 +1584,15 @@ fn optics(
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
-        if let Ratio::Refined { limits } = setting.input.ratio {
-            toml.push_str("own_ratio = true\n");
-            let ratio = ("pattern/ratio2".to_owned(), second_weight);
-            links.free_within(
-                vec![ratio],
-                limits.map(|ends| ends.map(|end| end * thicker)),
-            );
-        } else if links.refines(pattern.ratio) {
+        let mut coded = pattern.ratio;
+        if setting.input.ratio_code.get() != 0.0 {
+            coded.item.code = setting.input.ratio_code;
+        }
+        if links.refines(coded) {
             toml.push_str("own_ratio = true\n");
             links.set("pattern/ratio2", second_weight);
             let unit = Unit::scale(ratio.signum() * thicker);
-            links.refine("pattern/ratio2", pattern.ratio, unit, log);
+            links.refine("pattern/ratio2", coded, unit, log);
         }
         if setting.has_second_widths() && !peaks::own_line_widths(setting) {
             toml.push_str("own_widths = true\n");
