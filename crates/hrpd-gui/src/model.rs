@@ -154,6 +154,22 @@ pub fn narrow_sample(snapshot: &Snapshot, member: &Member) -> Vec<Command> {
     sets.collect()
 }
 
+/// `next` in the place of `now`, with the numbers of `now` if only an asymmetry, an axial divergence
+/// or an instrument comes or goes.
+pub fn shape_after(now: &Value, next: &Value) -> Value {
+    let mut after = next.clone();
+    if now["name"] != next["name"] {
+        return after;
+    }
+    let fields = after.as_object_mut().into_iter().flatten();
+    for (name, value) in fields.filter(|(name, _)| !matches!(&***name, "axial" | "instrument")) {
+        if let Some(own) = now.get(name).filter(|own| !own.is_null()) {
+            *value = own.clone();
+        }
+    }
+    after
+}
+
 pub fn shape_name(shape: &Value) -> String {
     let name = shape["name"].as_str().unwrap_or_default().replace('_', " ");
     let asymmetric = shape.get("asymmetry").is_some_and(|own| !own.is_null());

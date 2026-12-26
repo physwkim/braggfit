@@ -284,7 +284,11 @@ impl Desk<'_> {
             if last == "name" || shape || own("/resolution_file/text") || own("/measured/") {
                 continue;
             }
-            let shown_kind = kind.replace('_', " ");
+            // The fields of a shape stand side by side, without a kind before them.
+            let shown_kind = match spec.as_object().map_or(0, |fields| fields.len()) {
+                1 => kind.replace('_', " "),
+                _ => String::new(),
+            };
             let label = leaf
                 .label
                 .strip_prefix(&shown_kind)

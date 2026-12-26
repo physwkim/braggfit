@@ -1227,7 +1227,7 @@ impl Model {
             if index == 0 {
                 return set(Value::Null);
             }
-            let next = &examples[index - 1];
+            let next = &model::shape_after(&shape, &examples[index - 1]);
             let mut commands = set(next.clone())?;
             if phase.is_none() && measured[index - 1] {
                 commands.extend(model::narrow_sample(&snapshot, member));

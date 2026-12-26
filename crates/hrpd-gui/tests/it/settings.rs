@@ -5,6 +5,7 @@ use hrpd_engine::{
     TermSpec, TimeOfFlight, Weighting,
 };
 use hrpd_project::Command;
+use serde_json::json;
 
 use crate::common::{folder, project, save, times, two_patterns};
 use crate::reach::{changes, chooses, enters, magnetic};
@@ -267,4 +268,32 @@ fn a_shift_by_a_listed_form_is_added() {
         shifts(&screen)[count],
         HklShift::ListedForm([0, 0, 1, 0, 0, 2])
     );
+}
+
+#[test]
+fn an_asymmetry_leaves_the_numbers_of_a_shape() {
+    let mut screen = opened("settings-asymmetry");
+    let shape = "shape first: shape";
+    for (name, field, text) in [
+        ("triple pseudo voigt", "offset first: shape/offset", "0.004"),
+        ("numerical", "angles first: shape/angles", "20 100"),
+    ] {
+        chooses(&mut screen, shape, name);
+        enters(&mut screen, field, text);
+        let before = json!(setup(&screen).shape);
+        chooses(&mut screen, shape, &format!("{name}, asymmetric"));
+        enters(
+            &mut screen,
+            "asymmetry below first: shape/asymmetry_below",
+            "50",
+        );
+        let mut after = json!(setup(&screen).shape);
+        assert_eq!(after["asymmetry_below"], 50.0);
+        assert!(after["asymmetry"].is_array());
+        pictured(&mut screen, shape, &format!("asymmetry-{}", &name[..3]));
+        for field in ["asymmetry", "asymmetry_below"] {
+            after.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(after, before);
+    }
 }
