@@ -253,7 +253,8 @@ and a FWHM of 0.11°, by 19 % at 20 cm⁻¹, and by less than 0.1 % only above s
 beam at the lowest angle. `roughness = [0.4, 0.1]` adds `pattern/roughness_p` and `pattern/roughness_q`, the loss at
 low angles by Suortti (1972); `roughness = { c = 0.8, tau = 0.02 }` adds `pattern/roughness_c` and `pattern/roughness_tau`,
 the loss c (τ/sin θ)(1 − τ/sin θ) by Pitschke, Hermann and Mattern (1993), whose constant P₀ goes into the scale
-(times 1 − P₀) and c (divided by it). Without either the surface is smooth.
+(times 1 − P₀) and c (divided by it). Without either the surface is smooth. `mu_r = 0.4` there multiplies the intensities of the
+plate by the absorption of a capillary, `pattern/muR`, as FullProf does with `muR`: no property of a plate, but a file from there can have it.
 
 A flat specimen can also be one of these, each the whole absorption of its pattern:
 

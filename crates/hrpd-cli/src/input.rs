@@ -1048,6 +1048,8 @@ enum Specimen {
         /// Adds `pattern/thickness`; opaque without it.
         thickness_mm: Option<f64>,
         roughness: Option<RoughnessEntry>,
+        /// The factor of a capillary as well, `pattern/muR`.
+        mu_r: Option<f64>,
     },
     /// An opaque plate under a beam that is fixed at `incidence` (degrees) to its surface.
     FixedIncidence {
@@ -1153,7 +1155,11 @@ impl Specimen {
                 mu_per_cm,
                 thickness_mm,
                 roughness,
+                mu_r,
             } => {
+                if let Some(mu_r) = mu_r {
+                    terms.push(Arc::new(Capillary::new(mu_r)));
+                }
                 match (mu_per_cm, thickness_mm) {
                     (Some(mu), _) => {
                         terms.push(Arc::new(Plate::by_line(
@@ -3879,6 +3885,14 @@ mod tests {
         assert_eq!(
             names("roughness = { c = 0.8, tau = 0.02 }").unwrap(),
             ["pattern/roughness_c", "pattern/roughness_tau"]
+        );
+        assert_eq!(
+            names("mu_r = 0.4\nroughness = { c = 0.8, tau = 0.02 }").unwrap(),
+            [
+                "pattern/muR",
+                "pattern/roughness_c",
+                "pattern/roughness_tau"
+            ]
         );
         assert!(names("roughness = { c = 0.8, tau = 0.02, p = 1 }").is_err());
         assert!(names("mu_per_cm = 50.0").is_err());
