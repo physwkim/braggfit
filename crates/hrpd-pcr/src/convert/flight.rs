@@ -353,7 +353,9 @@ fn absorption(
         5 if is_used(&slopes) => {
             let inner = value(constants[0]);
             if !(0.0..1.0).contains(&inner) || constants.iter().any(|c| value(*c) != inner) {
-                let reason = "the ratio of the radii of an annulus has to be one number below 1";
+                let reason = "the ratio of the radii of an annulus has to be one number below 1: the \
+                              program takes one for each phase, the project one for the specimen, \
+                              whose hollow all phases share";
                 log.drop(constants[0].line, "ABS2", reason);
                 return Some(());
             }

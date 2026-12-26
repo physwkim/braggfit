@@ -203,7 +203,7 @@ fn a_bank_has_the_absorption_of_its_kind() {
     refined.is("p1/inner", 0.02);
     assert!(refined.is_free("p1/inner") && refined.notes().contains("the program cannot do"));
     let text = with(&text, "0.02000    0.00", "1.20000    0.00");
-    assert!(refusal(&text).contains("ratio of the radii"));
+    assert!(refusal(&text).contains("whose hollow all phases share"));
 }
 
 #[test]
