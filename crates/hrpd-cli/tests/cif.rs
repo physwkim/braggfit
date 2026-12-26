@@ -256,3 +256,120 @@ fn a_magnetic_cif_is_written_and_read_with_its_form_factors() {
     let phase = &bare.experiment.patterns[0].setup.phases[0];
     assert!(phase.magnetic.is_none());
 }
+
+const SQUARE: &str = "data_square
+_cell_length_a 4.1\n_cell_length_b 4.1\n_cell_length_c HEIGHT
+_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90
+SYMMETRY
+loop_\n_atom_site_label\n_atom_site_type_symbol
+_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_U_iso_or_equiv
+_atom_site_occupancy
+Mn1 Mn 0 0 MN 0.005 1\nO1 O 0.5 0.5 OX 0.005 1
+";
+
+/// The project of `tiny.toml` with neutrons and `file` as its structure.
+fn of_neutrons(folder: &Path, file: &str, further: &str) -> std::path::PathBuf {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let start = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
+    let text = start
+        .replace("tiny.xye", data.join("tiny.xye").to_str().unwrap())
+        .replace("polarization = 0.5", "radiation = \"neutron\"")
+        .replace("../../../hrpd-engine/tests/data/general.cif", file);
+    let input = folder.join(format!("{file}.toml"));
+    std::fs::write(&input, format!("{text}\n{further}")).unwrap();
+    input
+}
+
+#[test]
+fn a_structure_is_the_same_in_the_og_setting_and_in_its_magnetic_cell() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("og-setting");
+    std::fs::create_dir_all(&folder).unwrap();
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/made_up_ions.txt");
+    let factor = format!(
+        "magnetic_form_factors = {{ Mn1 = {{ table = \"{}\", ion = \"MX2\" }} }}\n",
+        table.display()
+    );
+    let operations = "loop_\n_space_group_symop_magn_operation.id
+_space_group_symop_magn_operation.xyz\n1 x,y,z,+1\n2 -y,x,z,+1\n3 -x,-y,z,+1\n4 y,-x,z,+1\n";
+    let moment = "loop_\n_atom_site_moment.label\n_atom_site_moment.crystalaxis_x
+_atom_site_moment.crystalaxis_y\n_atom_site_moment.crystalaxis_z\nMn1 0 0 MOMENT\n";
+    let own = "_space_group_magn.OG_wavevector_kxkykz [0 0 1/2]\nloop_
+_space_group_symop_magn_OG_centering.id\n_space_group_symop_magn_OG_centering.xyz
+1 x,y,z\n2 x,y,z+1";
+    let doubled = "loop_\n_space_group_symop_magn_centering.id
+_space_group_symop_magn_centering.xyz\n1 x,y,z,+1\n2 x,y,z+1/2,-1";
+    let curve = |file: &str, setting: &str, repeats: f64, moment_of: &str| {
+        let text = (SQUARE.replace("SYMMETRY", &format!("{operations}{setting}")) + moment)
+            .replace("HEIGHT", &(5.3 * repeats).to_string())
+            .replace("MOMENT", moment_of)
+            .replace("MN", &(0.1 / repeats).to_string())
+            .replace("OX", &(0.4 / repeats).to_string());
+        std::fs::write(folder.join(file), text).unwrap();
+        let input = of_neutrons(&folder, file, &factor);
+        let out = folder.join(format!("{file}.xy"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        let done = (command.arg("calc").arg(&input).arg("--out").arg(&out)).output();
+        let done = done.unwrap();
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{said}");
+        let printed = std::fs::read_to_string(out).unwrap();
+        let numbers = printed.lines().filter_map(|line| {
+            let row: Result<Vec<f64>, _> = line.split_whitespace().map(str::parse).collect();
+            row.ok().filter(|row| row.len() == 5)
+        });
+        // The strength of the unit cell, for the square of its volume.
+        let one: Vec<f64> = numbers
+            .map(|row| (row[2] - row[3]) / repeats.powi(2))
+            .collect();
+        one
+    };
+    let [one, two] = [
+        curve("og.mcif", own, 1.0, "3"),
+        curve("bns.mcif", doubled, 2.0, "3"),
+    ];
+    let without = curve("none.mcif", own, 1.0, "0.001");
+    let highest = one.iter().copied().fold(0.0, f64::max);
+    let apart = |a: &[f64], b: &[f64]| {
+        let apart = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        apart.fold(0.0, f64::max) / highest
+    };
+    assert_eq!(one.len(), two.len());
+    assert!(apart(&one, &two) < 1e-6, "{}", apart(&one, &two));
+    assert!(apart(&one, &without) > 0.01, "{}", apart(&one, &without));
+}
+
+#[test]
+fn the_moments_of_a_superspace_cif_take_the_form_factors_of_the_phase() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("superspace-cif");
+    std::fs::create_dir_all(&folder).unwrap();
+    let helix = "_cell_wave_vector.x 0\n_cell_wave_vector.y 0\n_cell_wave_vector.z 0.21
+loop_\n_space_group_symop_magn_ssg_operation.id\n_space_group_symop_magn_ssg_operation.algebraic
+1 x1,x2,x3,x4,+1\n2 -x2,x1,x3,x4+1/4,+1\n3 -x1,-x2,x3,x4+1/2,+1\n4 x2,-x1,x3,x4+3/4,+1";
+    let waves = "_atom_site_Fourier_wave_vector.seq_id 1\n_atom_site_Fourier_wave_vector.q1_coeff 1
+loop_\n_atom_site_moment_Fourier.atom_site_label\n_atom_site_moment_Fourier.axis
+_atom_site_moment_Fourier.wave_vector_seq_id
+_atom_site_moment_Fourier_param.cos\n_atom_site_moment_Fourier_param.sin
+Mn1 x 1 3 0\nMn1 y 1 0 3\n";
+    let text = SQUARE.replace("SYMMETRY", helix).replace("HEIGHT", "5.3");
+    let text = text.replace("MN", "0").replace("OX", "0.5") + waves;
+    std::fs::write(folder.join("helix.mcif"), text).unwrap();
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/made_up_ions.txt");
+    let open = |label: &str| {
+        let table = table.display();
+        let given = format!(
+            "magnetic_form_factors = {{ {label} = {{ table = \"{table}\", ion = \"MX2\" }} }}\n"
+        );
+        hrpd_cli::open(&of_neutrons(&folder, "helix.mcif", &given))
+    };
+    let project = open("Mn1").unwrap().1.snapshot();
+    let phase = &project.experiment.patterns[0].setup.phases[0];
+    assert!(phase.magnetic.is_none());
+    let moment = phase.modulated.as_ref().unwrap().atoms[0].moment.as_ref();
+    let sine = moment.unwrap().waves[0].sine;
+    assert!(
+        sine[0].abs() < 1e-12 && (sine[1] - 3.0).abs() < 1e-12,
+        "{sine:?}"
+    );
+    let error = open("O1").err().unwrap().to_string();
+    assert!(error.contains("no moment at an atom O1"), "{error}");
+}

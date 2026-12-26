@@ -71,7 +71,7 @@ fn converted(made: &Rewritten) -> Conversion {
         split_over_times: made.split_over_times[0],
         least_background: made.least_background,
         held_background: made.held_background,
-        ratio: made.ratios[0],
+        ratio_code: made.ratio_codes[0],
         magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
     };
@@ -902,8 +902,35 @@ fn the_ratio_of_two_wavelengths_is_refined() {
     let entry = Project::of(&limited).entry("pattern/ratio2").clone();
     assert_eq!(entry.get("min").unwrap().as_float(), Some(0.4));
     assert_eq!(entry.get("max").unwrap().as_float(), Some(0.6));
+
+    let tied = "VARY ZERO\nCONSTRAIN RATIO = -5.0 * ZERO + 0.3";
+    let project = Project::of(&ordered(&two, tied, ""));
+    let zero = project.entry("pattern/zero").get("value").unwrap();
+    project.is("pattern/ratio2", 0.3 - 5.0 * zero.as_float().unwrap());
+    let link = project.entry("pattern/ratio2").to_string();
+    assert!(link.contains("pattern/zero"), "{link}");
+    let gone = "VARY ZERO\nCONSTRAIN RATIO = -50.0 * ZERO + 0.3";
+    let told = rewritten(&ordered(&two, gone, "")).unwrap_err();
+    assert!(told.contains("no positive ratio"), "{told}");
     let told = rewritten(&ordered(FILE, "VARY RATIO", "")).unwrap_err();
     assert!(told.contains("no such parameter"), "{told}");
+}
+
+#[test]
+fn a_factor_beyond_those_of_a_codeword_keeps_its_relation() {
+    let two = with(FILE, "LAMBDA 1.5 1.5 0.0", "LAMBDA 1.5 1.504 0.5");
+    let steep = "VARY ZERO\nCONSTRAIN RATIO = 50.0 * ZERO + 0.3\nLIMITS ZERO 0.01 0.03";
+    let project = Project::of(&ordered(&two, steep, ""));
+    project.is("pattern/ratio2", 1.3);
+    let [free, tied] = ["pattern/ratio2", "pattern/zero"].map(|name| project.entry(name));
+    assert_eq!(free.get("refine"), Some(&true.into()), "{free}");
+    let by = tied.get("factor").and_then(toml::Value::as_float).unwrap();
+    assert!((by - 0.02).abs() < 1e-12, "{tied}");
+    let ends = ["min", "max"].map(|end| free.get(end).and_then(toml::Value::as_float).unwrap());
+    assert!(
+        (ends[0] - 0.8).abs() < 1e-9 && (ends[1] - 1.8).abs() < 1e-9,
+        "{ends:?}"
+    );
 }
 
 #[test]

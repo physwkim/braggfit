@@ -56,8 +56,12 @@ fn ratios(across: impl Fn([i32; 3]) -> f64) -> String {
 }
 
 fn convert(text: &str, list: &str) -> Result<Conversion, String> {
+    convert_from(text, Some(list))
+}
+
+fn convert_from(text: &str, list: Option<&str>) -> Result<Conversion, String> {
     let input = Input {
-        list: Some(list.to_owned()),
+        list: list.map(str::to_owned),
         magnetic_form_factors: Some(TABLE.to_owned()),
         ..Input::default()
     };
@@ -266,4 +270,39 @@ fn ratios_of_x_rays_and_impossible_beams_are_refused() {
     let rays = text.replacen("   1   0   1   0", "   0   0   1   0", 1);
     assert!(refusal(&rays, &list).contains("X-rays"));
     assert!(refusal(&text, &list.replace("0.95 0.931", "1.95 0.931")).contains("polarizations"));
+}
+
+#[test]
+fn ratios_to_calculate_need_the_matrix_and_a_density() {
+    let simulated = |tail: &str| {
+        crystal("P 1", "MULT", MULTIPOLES)
+            .replace(
+                "   0   0   0   0   1   0   0   0   0\n",
+                "   0   0   0   0   4   0   0   0   0\n",
+            )
+            .replace(" 5.0 120.0 1\n", &format!("{tail} 5.0 120.0 1\n"))
+    };
+    let matrix = " 0.2 0.0 0.0\n 0.0 0.0 -0.133333\n 0.0 0.166667 0.0\n";
+    let done = convert_from(&simulated(&format!(" 0.9 2 0 0.95 0.76 1\n{matrix}")), None);
+    let done = done.unwrap_or_else(|reasons| panic!("{reasons}"));
+    let notes: String = done.notes.iter().map(|note| format!("{note}\n")).collect();
+    let told = "--from 5.0 --to 120.0 --orientation=0.2,0.0,0.0,0.0,0.0,-0.133333,0.0,0.166667,0.0 \
+                --polarization 0.95 --flipper 0.8";
+    assert!(notes.contains(told), "{notes}");
+    let p: toml::Table = done.files[0].1.parse().unwrap();
+    assert!(p.get("data").is_none());
+    let mode = &p["phase"][0]["magnetic"]["moments"]["modes"][0]["modes"][0];
+    let along = &mode["amplitudes"][0];
+    let along: Vec<f64> = (0..3).map(|i| along[i][0].as_float().unwrap()).collect();
+    assert!(along[0].abs() < 1.0e-5 && along[2].abs() < 1.0e-5);
+    near(along[1], 1.0);
+
+    let refusal = |tail: &str| {
+        convert_from(&simulated(tail), None)
+            .map(|_| ())
+            .unwrap_err()
+    };
+    assert!(refusal(" 0.9 2 0 0.95 0.76 0\n").contains("without UB"));
+    let wrong = refusal(&format!(" 0.9 2 0 0.7 0.8 1\n{matrix}"));
+    assert!(wrong.contains("only 0 to 1"), "{wrong}");
 }

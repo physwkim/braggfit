@@ -772,6 +772,21 @@ pub struct ListScale {
     pub model: At<i32>,
     /// `x-Lambda/2`, and up to four values without a meaning.
     pub half_wavelength: Vec<Param>,
+    /// There when `Cry` is 4.
+    pub simulated: Option<At<SimulatedList>>,
+}
+
+/// The list that the program calculates in place of reading one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimulatedList {
+    pub wavelength: Number,
+    /// `itypd`: 2 for flipping ratios.
+    pub kind: i32,
+    pub power: i32,
+    /// `Polarp` and `Polarm`.
+    pub polarizations: [Number; 2],
+    /// The rows of UB (Å⁻¹, without 2π), there when `UB_mat` is 1.
+    pub orientation: Option<[[Number; 3]; 3]>,
 }
 
 /// A line of numbers, or one of values and one of their codewords.

@@ -95,6 +95,18 @@ fn a_command_limits_the_spacing_of_what_the_moments_scatter() {
     assert!(p.notes.contains("purely magnetic phases whole"));
 }
 
+#[test]
+fn shares_of_domains_change_nothing_in_a_pattern() {
+    let block = "\nMoments\nCOMMANDS\nmagdom u,v,w, 0.0 : 0.4 11.0\nmagdom u,-v,w, 0.0 : 0.6 0.0\n\
+                 END COMMANDS\n";
+    let own = project(&with(MOMENTS, &[("\nMoments\n", block)]));
+    assert_eq!(own.toml, project(MOMENTS).toml);
+    assert!(
+        own.notes
+            .contains("change nothing in the pattern of a powder")
+    );
+}
+
 fn project(text: &str) -> Project {
     convert(text, Some(TABLE)).unwrap_or_else(|reasons| panic!("{reasons}"))
 }

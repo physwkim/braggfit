@@ -1786,16 +1786,27 @@ fn with_form_factors(
     given: &BTreeMap<String, toml::Value>,
     directory: &Path,
 ) -> Result<(), Error> {
-    let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments) else {
+    let mut own: Vec<(&str, &mut hrpd_engine::MagneticFormFactor)> = Vec::new();
+    if let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments) {
+        own.extend((atoms.iter_mut()).map(|atom| (&*atom.site, &mut atom.form_factor)));
+    }
+    for atom in phase.modulated.iter_mut().flat_map(|own| &mut own.atoms) {
+        if let Some(moment) = &mut atom.moment {
+            own.push((&atom.site, &mut moment.form_factor));
+        }
+    }
+    if own.is_empty() {
         return Err("only for the moments that a magnetic CIF gives by atom".into());
-    };
+    }
     for (label, value) in given {
         let found = form_factor(serde_json::to_value(value)?, read_table(directory))?;
-        let mut own = atoms.iter_mut().filter(|atom| atom.site == *label);
-        let first = own.next();
-        let first = first.ok_or_else(|| format!("no moment at an atom {label}"))?;
-        for atom in std::iter::once(first).chain(own) {
-            atom.form_factor = found.clone();
+        let mut is_known = false;
+        for (_, factor) in own.iter_mut().filter(|(site, _)| site == label) {
+            **factor = found.clone();
+            is_known = true;
+        }
+        if !is_known {
+            return Err(format!("no moment at an atom {label}").into());
         }
     }
     Ok(())

@@ -619,7 +619,56 @@ impl Covariance {
     }
 }
 
+/// The variance of 1/d² of Str 2 with a strain model, by calculations with the program: Str1 to
+/// Str3 are independent deviations of a, b, c (10⁻⁴ Å) at fixed angles, whatever the model. β
+/// alone counts among the angles. With one threefold or sixfold axis they are those of a and c, and
+/// the sine of Str3 (degrees) is their correlation.
+fn of_lengths(crystal: &Crystal, str3: f64) -> Covariance {
+    let [a, b, c, _, beta, _] = crystal.cell;
+    let form =
+        |parts: &[(&str, f64)]| -> Form { parts.iter().map(|&(p, x)| (powers(p), x)).collect() };
+    if crystal.has_one_threefold_axis() {
+        let x = 8.0 / (3.0 * a.powi(3));
+        return Covariance {
+            forms: vec![
+                form(&[("200", x), ("110", x), ("020", x)]),
+                form(&[("002", 2.0 / c.powi(3))]),
+            ],
+            correlations: vec![(0, 1, By::Number(str3.to_radians().sin()))],
+        };
+    }
+    let forms = {
+        let (sin, cos) = beta.to_radians().sin_cos();
+        // The cosine of a right angle is not quite 0.
+        let cos = if beta == 90.0 { 0.0 } else { cos };
+        let own = |x: f64| 2.0 / (x.powi(3) * sin * sin);
+        let cross = |x: f64, z: f64| -2.0 * cos / (x * x * z * sin * sin);
+        let with = |p, x: f64, z: f64| {
+            let mut parts = vec![(p, own(x))];
+            if cos != 0.0 {
+                parts.push(("101", cross(x, z)));
+            }
+            form(&parts)
+        };
+        vec![
+            with("200", a, c),
+            form(&[("020", 2.0 / b.powi(3))]),
+            with("002", c, a),
+        ]
+    };
+    Covariance {
+        forms,
+        correlations: Vec::new(),
+    }
+}
+
 impl Crystal {
+    /// Threefold rotations and their negatives have the trace 0.
+    fn has_one_threefold_axis(&self) -> bool {
+        let trace = |r: &&Rotation| r[0][0] + r[1][1] + r[2][2] == 0;
+        self.rotations.iter().filter(trace).count() == 4
+    }
+
     /// Of the Laue class.
     pub fn rotations(&self) -> &[Rotation] {
         &self.rotations
@@ -1145,7 +1194,7 @@ fn shifts(
             }
             if rules.len() > 1 {
                 let reason = "each rule holds for its reflections; the program looks at no rule \
-                              behind one whose sum of indices is below its n5";
+                              behind one whose sum of indices is 0";
                 log.note(line, "hkl-dependent shifts", reason);
             }
             let mut written: Vec<String> = (rules.iter())
@@ -1354,9 +1403,13 @@ fn general_size(
     let first = active(&params)?;
     let owner = &member.name;
     let model = member.contribution.size_model.item;
-    let reason = if kind == -1 && member.size_share.is_none() {
-        "the program makes no use of the generalised size beside a strain model"
-    } else if model != 0 {
+    if kind == -1 && (member.size_share.is_none() || member.contribution.flight.is_some()) {
+        let reason = "the program makes no use of the generalised size beside this strain model; \
+                      it is left out";
+        log.note(first.line, SIZE, reason);
+        return None;
+    }
+    let reason = if model != 0 {
         "a generalised size beside a size model"
     } else {
         let (gain, mixing) = shapes(member);
@@ -1401,6 +1454,9 @@ fn share(reader: &mut Reader, owner: &str, links: &mut Links, log: &mut Log) {
 /// The units of 10⁻⁴ of the rms Δd/d in one of the program's.
 const HARMONIC_STRAIN: f64 = 0.5;
 
+/// Those of Str 3, and of Str 1 without a model.
+const GENERAL_STRAINS: usize = 12;
+
 fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -1409,10 +1465,9 @@ fn strain(
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
-    let (gain, dif_c) = match axis {
-        Some(Axis::Energy(gain)) => (gain, None),
-        Some(Axis::Time(dif_c)) => (1.0, Some(dif_c)),
-        _ => (1.0, None),
+    let gain = match axis {
+        Some(Axis::Energy(gain)) => gain,
+        _ => 1.0,
     };
     let owner = &member.name;
     let contribution = member.contribution;
@@ -1428,13 +1483,43 @@ fn strain(
     let forms = |list, params: &[Param], links: &mut Links, log: &mut Log| {
         crystal.forms(&format!("{owner}/s"), list, params, gain, links, log)
     };
+    let correlated = |own: &Covariance, params: &[Param], links: &mut Links, log: &mut Log| {
+        let entry = match crystal.correlated(owner, own, params, gain, links, log) {
+            Some(own) => own,
+            None => {
+                let (name, terms) = (format!("{owner}/s"), own.products());
+                if let Err(reason) = crystal.products(&name, &terms, params, gain, links, log) {
+                    return refuse(reason, log);
+                }
+                "strain = { start = 1e-3, mixing = 0 }".to_owned()
+            }
+        };
+        Some(entry)
+    };
     if kind == 2 && model != 0 {
         active(&three)?;
-        let reason = "Str 2 with a strain model: the manual does not give the law of the program";
-        return refuse(reason, log);
+        let own = of_lengths(crystal, value(sample.str3));
+        if own.forms.len() < three.len() && links.refines(sample.str3) {
+            let reason = "the correlation of the deviations of a and c stays at the value";
+            log.drop(sample.str3.line, "code of Str3", reason);
+        }
+        let entry = correlated(&own, &three, links, log)?;
+        share(reader, owner, links, log);
+        return Some(entry);
     }
     if kind != 0 {
         idle(&three, STRAINS, log);
+    }
+    if kind == 3 || kind == 1 && model == 0 {
+        let given = reader.coded(GENERAL_STRAINS);
+        if let Some(param) = active(&given) {
+            let reason = "has no effect in the program and is left out";
+            log.note(param.line, "generalised strain", reason);
+        }
+        if let Some(Block::Pairs(_)) = reader.blocks.clone().next() {
+            reader.blocks.next();
+        }
+        return None;
     }
     if kind == 4 && model != 0 {
         if matches!(model, 11 | 12) {
@@ -1500,19 +1585,16 @@ fn strain(
             return None;
         }
         let mut params = three.to_vec();
-        let mut axis = [0.0; 3];
+        let mut stretched = [0.0; 3];
         if model == 7 {
             let given = reader.plain(1)[0];
-            axis = std::array::from_fn(|i| given.item[i].get());
+            stretched = std::array::from_fn(|i| given.item[i].get());
         } else if model > 8 {
             params.extend(reader.coded(5));
         }
         if model == 9 {
             idle(&params[4..], "Str5 to Str8", log);
-            if gain != 1.0 {
-                return refuse("strain model 9 in a pattern of energies", log);
-            }
-            let entry = after_thompson(crystal, owner, &params[..4], dif_c, links, log)?;
+            let entry = after_thompson(crystal, owner, &params[..4], axis, links, log)?;
             share(reader, owner, links, log);
             return Some(entry);
         }
@@ -1522,22 +1604,12 @@ fn strain(
             10 => idle(&params[6..], "Str7 and Str8", log),
             _ => {}
         }
-        let Some(correlated) = covariance(model, crystal, axis) else {
+        let Some(own) = covariance(model, crystal, stretched) else {
             return refuse(&format!("strain model {model}"), log);
         };
-        let own = crystal.correlated(owner, &correlated, &params, gain, links, log);
-        if own.is_some() {
-            share(reader, owner, links, log);
-            return own;
-        }
-        let terms = correlated.products();
-        if let Err(reason) =
-            crystal.products(&format!("{owner}/s"), &terms, &params, gain, links, log)
-        {
-            return refuse(reason, log);
-        }
+        let entry = correlated(&own, &params, links, log)?;
         share(reader, owner, links, log);
-        return entry;
+        return Some(entry);
     }
     None
 }
@@ -1559,21 +1631,23 @@ fn is_kept(law: &str, rotation: &Rotation) -> bool {
 }
 
 /// Strain model 9. The parameters are squares of the width (degrees of 2θ) over tan² θ, over times
-/// of flight variances (µs²) over d². By calculations with the program, the denominators of the manual are squares, and that of the third
+/// of flight variances (µs²) over d², over energies squares of the width over the energy. By
+/// calculations with the program, the denominators of the manual are squares, and that of the third
 /// law stands under its second part alone.
 fn after_thompson(
     crystal: &Crystal,
     owner: &str,
     params: &[Param],
-    dif_c: Option<f64>,
+    axis: Option<Axis>,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
     let laws = ["uniform", "l4", "h2k2_plus_k2l2_over_n2", "h2k2"];
     let gain = 1.0e8
-        * match dif_c {
-            Some(dif_c) => 1.0 / dif_c.powi(2),
-            None => VARIANCE / (4.0 * 1.0_f64.to_degrees().powi(2)),
+        * match axis {
+            Some(Axis::Time(dif_c)) => 1.0 / dif_c.powi(2),
+            Some(Axis::Energy(_)) => VARIANCE,
+            _ => VARIANCE / (4.0 * 1.0_f64.to_degrees().powi(2)),
         };
     let mut parts = Vec::new();
     for (&param, law) in params.iter().zip(laws) {

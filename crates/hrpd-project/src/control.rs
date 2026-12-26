@@ -292,8 +292,9 @@ impl Source<'_> {
                 Some(made) => rewritten(made, &pcr, index, path, data),
                 None => input(&pcr, index, path, data),
             };
-            // A crystal file names its data itself.
-            let seek = beside.seek && given.is_none() && made.is_none();
+            // A crystal file names its data itself, and a list that `Cry` 4 has calculated is none.
+            let is_calculated = pcr.control.item.cry == 4;
+            let seek = beside.seek && given.is_none() && made.is_none() && !is_calculated;
             let found = seek.then(|| sought(path, &text, &pcr, index)).flatten();
             let own = match &found {
                 None => of(given)?,
@@ -384,7 +385,7 @@ fn rewritten(
         held_background: made.held_background,
         folded: made.folded[index],
         split_over_times: made.split_over_times[index],
-        ratio: made.ratios[index],
+        ratio_code: made.ratio_codes[index],
         magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
     })

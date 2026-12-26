@@ -145,8 +145,14 @@ pub fn domains(
         return Some(own);
     };
     let last = last.share;
+    if !setting.pattern.is_list {
+        let text = "the shares of the domains change nothing in the pattern of a powder; the \
+                    moments are those of the phase as written";
+        log.note(last.line, ITEM, text);
+        return Some(Vec::new());
+    }
     if !list::is_of_crystal(setting) {
-        let reason = "domains of a pattern that is not a list of a crystal without flipping ratios";
+        let reason = "domains of a list of powder lines or of flipping ratios";
         log.drop(last.line, ITEM, reason);
         return Some(Vec::new());
     }
