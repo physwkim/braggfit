@@ -1302,3 +1302,28 @@ fn settings_that_say_nothing_are_refused() {
     });
     assert!(twice.contains("is in `moments`"), "{twice}");
 }
+
+#[test]
+fn a_coordinate_that_a_pattern_has_of_its_own_is_refused() {
+    let member = |name: &str| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: setup(1),
+    };
+    let project = Project::new(Experiment {
+        patterns: vec![member("one"), member("two")],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    set(&project, "two/g/O1/x", 0.3);
+    let of = |pattern: &str| Search {
+        pattern: Some(pattern.into()),
+        ..Search::default()
+    };
+    let error = start(&project, of("two")).unwrap_err().to_string();
+    assert!(error.contains("share two/g/O1/x first"), "{error}");
+    let job = start(&project, of("one")).unwrap();
+    job.cancel();
+    job.wait();
+}

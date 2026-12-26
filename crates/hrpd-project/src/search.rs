@@ -466,12 +466,22 @@ impl Search {
     pub fn variables(&self, snapshot: &Snapshot) -> Result<Params, String> {
         let start = self.start(snapshot)?;
         let member = self.member(&start)?;
-        let phase = self.phase(&start.experiment.patterns[member].setup)?;
-        match &self.moments {
+        let Member { name, setup, .. } = &start.experiment.patterns[member];
+        let phase = self.phase(setup)?;
+        let params = match &self.moments {
             Some(moments) if moments.atoms => moments.all(self, &start, member, phase),
             Some(moments) => moments.params(self, &start, member, phase),
             None => self.params(&start, phase),
+        }?;
+        // The solution would go to the shared one, which this pattern does not follow.
+        let of_its_own = |key: &&String| start.params.contains_key(&format!("{name}/{key}"));
+        if let Some(own) = params.keys().find(of_its_own) {
+            return refuse(format!(
+                "{name} has {own} of its own, but a search moves what the patterns share: share \
+                 {name}/{own} first"
+            ));
         }
+        Ok(params)
     }
 
     fn params(&self, start: &Snapshot, phase: &Phase) -> Result<Params, String> {
