@@ -53,6 +53,7 @@ pub fn show(
             &mut |ui| {
                 for pattern in &judged.patterns {
                     phases(ui, desk, pattern, judged.patterns.len() > 1);
+                    kinds(ui, desk, pattern);
                 }
                 net_moments(ui, desk, judged);
                 misfit(ui, shown, judged, &mut region);
@@ -189,9 +190,11 @@ fn phases(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult, several: bool) 
             names.push(&part.phase);
         }
     }
-    let further: [(&str, Column); 3] = [
+    let further: [(&str, Column); 5] = [
         ("R(F) %", |own| own.r_of_f_percent),
+        ("nuclear R %", |own| own.nuclear_percent),
         ("magnetic R %", |own| own.magnetic_percent),
+        ("purely magnetic %", |own| own.purely_magnetic_percent),
         ("intensity %", |own| own.share_percent),
     ];
     let grid = Grid::new(("phases", &pattern.name)).striped(true);
@@ -231,6 +234,33 @@ fn phases(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult, several: bool) 
                     ),
                     None => cells::number(part.percent),
                 });
+            }
+            ui.end_row();
+        }
+    });
+}
+
+/// The R values of the nuclear, magnetic and mixed reflections of a list.
+fn kinds(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult) {
+    if pattern.kinds.is_empty() {
+        return;
+    }
+    heading(ui, &format!("Reflections of {}", pattern.name));
+    let grid = Grid::new(("kinds", &pattern.name)).striped(true);
+    wide(ui, ("wide kinds", &pattern.name), grid, |ui| {
+        for name in ["kind", "number", "R(F²) %", "wR(F²) %", "R(F) %"] {
+            ui.label(colored(name, desk.colors.muted));
+        }
+        ui.end_row();
+        for own in &pattern.kinds {
+            ui.label(own.kind);
+            ui.label(own.observations.to_string());
+            for percent in [
+                own.r_of_f2_percent,
+                own.wr_of_f2_percent,
+                own.r_of_f_percent,
+            ] {
+                ui.label(percent.map_or("–".into(), |percent| format!("{percent:.2}")));
             }
             ui.end_row();
         }

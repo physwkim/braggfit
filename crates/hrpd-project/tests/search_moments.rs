@@ -4,8 +4,8 @@ use std::sync::Arc;
 use hrpd_engine::{
     Component, Extinction, ExtinctionModel, Flipping, Formula, FourierMoment, IntensityList, Line,
     ListKind, Magnetic, MagneticAtom, MagneticDomain, MagneticDomains, MagneticFormFactor, March,
-    Member, Moments, Phase, RadialTerm, Radiation, Sampling, ScatteringLength, Setup, State,
-    TermSpec, TextureAxis, Weighting, calculate, parameters,
+    Member, MomentForm, Moments, Phase, RadialTerm, Radiation, Sampling, ScatteringLength, Setup,
+    State, TermSpec, TextureAxis, Weighting, calculate, parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_project::search::{Beside, Found, SearchMoments};
@@ -40,7 +40,7 @@ fn setup(wave: [f64; 3], [one, two]: [Six; 2]) -> Setup {
             constant: 0.0,
         }]),
         moments: vec![FourierMoment { real, imaginary }],
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     };
     phase.magnetic = Some(Magnetic {
         nuclear: wave == [0.0; 3],
@@ -227,7 +227,7 @@ fn moments_alone_are_as_large_as_the_scale_of_the_project_makes_them() {
 fn moments_by_size_and_angles_come_back_so_and_what_has_no_meaning_is_refused() {
     let mut own = setup([0.0; 3], IN_THE_CELL);
     if let Moments::Atoms(atoms) = &mut own.phases[0].magnetic.as_mut().unwrap().moments {
-        atoms[0].spherical = true;
+        atoms[0].form = hrpd_engine::MomentForm::Spherical;
     }
     let project = Project::new(own).unwrap();
     let with = |change: &dyn Fn(&mut Search)| {
@@ -332,8 +332,10 @@ fn joint_with_extinction(spherical: bool) {
     let data = Arc::make_mut(&mut own.data);
     data.sigma = Some(made.iter().map(|v| 0.01 * v + 0.01).collect());
     data.intensity = made;
-    if let Moments::Atoms(atoms) = &mut own.phases[0].magnetic.as_mut().unwrap().moments {
-        atoms[0].spherical = spherical;
+    if spherical
+        && let Moments::Atoms(atoms) = &mut own.phases[0].magnetic.as_mut().unwrap().moments
+    {
+        atoms[0].form = MomentForm::Spherical;
     }
     let patterns = ["n", "m"].map(|name| Member {
         name: name.into(),
@@ -520,6 +522,7 @@ fn flipping_ratios_give_the_moments_of_the_project() {
         half_wavelength: false,
         domain_scales: false,
         flipping: Some(Flipping {
+            listed_nuclei: false,
             field: [0.3, 1.0, 0.2],
             polarization: 0.93,
             flipper: 0.97,

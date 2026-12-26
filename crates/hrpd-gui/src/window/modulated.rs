@@ -11,7 +11,7 @@ use hrpd_project::Snapshot;
 use super::Request;
 use super::desk::{Desk, caption, colored, fact, heading, name};
 use super::form_factor::{self, Whose};
-use super::magnetic::{allowed, ion, kept, kept_number, numbers, pick, table_choice};
+use super::magnetic::{RandomStart, allowed, ion, kept, kept_number, numbers, pick, table_choice};
 use crate::cells;
 use crate::magnetic as typed;
 use crate::modulated::{self, Of, set};
@@ -40,6 +40,7 @@ struct State {
     period: usize,
     site: usize,
     of: usize,
+    random: RandomStart,
     /// The structure at a revision.
     now: Option<(u64, Result<Option<Modulated>, String>)>,
 }
@@ -69,6 +70,7 @@ impl Waves {
                 convention(ui, &now);
                 if now.atoms.iter().any(|atom| atom.moment.is_some()) {
                     table_choice(ui, desk, &phase.name, table, requests);
+                    state.random.show(ui, desk, &phase.name);
                 }
                 for index in 0..now.atoms.len() {
                     atom(ui, desk, &phase.name, &now, index, table);

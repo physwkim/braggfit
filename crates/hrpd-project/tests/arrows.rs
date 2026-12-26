@@ -64,7 +64,7 @@ fn atoms() -> Phase {
             form_factor: curve(),
             multipoles: Vec::new(),
             moments: vec![moment],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         });
     phase(Moments::Atoms(each.collect()))
 }

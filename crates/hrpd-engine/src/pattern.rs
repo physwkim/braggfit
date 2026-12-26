@@ -61,7 +61,7 @@ use crate::tails::Pulse;
 use crate::terms::{
     AXIAL, Broadening, Condition, Divergence, Effect, FixedAngle, Parameter, Peaks as ShapePeaks,
     Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails,
-    Term, TermSpec, Terms, Widths, beyond, nothing_of_a_crystal,
+    Term, TermSpec, Terms, Widths, beyond, nothing_of_a_list,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -3262,7 +3262,7 @@ impl<'a> Model<'a> {
         if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
             && self.phases[p].waves.is_some()
         {
-            return self.polarized(p, d, params, flipping.field);
+            return self.polarized(p, d, params, &flipping);
         }
         self.check_tables_of_moments(p, d, params)?;
         self.calculated(p, d, params)
@@ -4615,7 +4615,7 @@ impl<'a> Model<'a> {
         wanted: &[String],
     ) -> Result<Evaluation, EngineError> {
         // Not when the model is made: a crystal can be simulated from one without its list.
-        nothing_of_a_crystal(self.setup)?;
+        nothing_of_a_list(self.setup)?;
         let is_ratio = self
             .terms
             .list()
@@ -7114,7 +7114,7 @@ mod tests {
                     },
                 })
                 .collect(),
-            spherical: false,
+            form: crate::MomentForm::Components,
         };
         crate::Magnetic {
             nuclear,
@@ -7165,7 +7165,9 @@ mod tests {
         let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
             unreachable!()
         };
-        atoms.iter_mut().for_each(|atom| atom.spherical = true);
+        atoms
+            .iter_mut()
+            .for_each(|atom| atom.form = crate::MomentForm::Spherical);
     }
 
     #[test]

@@ -79,6 +79,7 @@ impl Polarized {
             field,
             polarization: self.polarization,
             flipper: self.flipper,
+            listed_nuclei: false,
         })
     }
 }

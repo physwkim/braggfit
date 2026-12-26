@@ -1,4 +1,4 @@
-//! Magnetic domains in the list of a crystal.
+//! Magnetic domains in a list of intensities.
 
 use crate::magnetic::refusal;
 use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};

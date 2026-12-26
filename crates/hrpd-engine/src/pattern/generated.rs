@@ -490,6 +490,7 @@ mod tests {
             field: [0.0, 0.0, 1.0],
             polarization: 0.95,
             flipper: 0.98,
+            listed_nuclei: false,
         };
         let plain = generated(&setup, &ASKED);
         let ratios = generated(

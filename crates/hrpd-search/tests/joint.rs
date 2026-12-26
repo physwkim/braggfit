@@ -389,6 +389,7 @@ fn what_the_joint_search_cannot_do_is_said() {
         field: [0.0, 0.0, 1.0],
         polarization: 0.9,
         flipper: 1.0,
+        listed_nuclei: false,
     });
     assert!(reason(tried(ratios)).contains("flipping ratios"));
 

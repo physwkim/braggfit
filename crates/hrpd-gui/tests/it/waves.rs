@@ -224,6 +224,11 @@ fn a_supercell_is_found_as_a_client_finds_it() {
     screen.settle();
     assert!(screen.sees("⚠ times up to: one number, or one for each edge"));
     screen.typed("vector times up to", "3");
+    screen.typed("vector cell within", "0.02 0.1 1");
+    screen.click("Look for the supercell");
+    screen.settle();
+    assert!(screen.sees("or six"));
+    screen.typed("vector cell within", "0.02");
     screen.click("Look for the supercell");
     screen.until("supercells", |s| s.session().view().vectors().is_some());
     screen.settle();
@@ -231,13 +236,18 @@ fn a_supercell_is_found_as_a_client_finds_it() {
     screen.picture("supercell");
     let view = screen.session().view().clone();
     let own = view.vectors().unwrap().supercells.as_ref().unwrap()[0].clone();
-    let theirs = asked(&path, json!({ "supercell": [3, 3, 3] }), "supercells");
+    let theirs = asked(
+        &path,
+        json!({ "supercell": [3, 3, 3], "cell_within": [0.02] }),
+        "supercells",
+    );
     let first = &theirs["supercells"][0];
     let missed = own.lines.iter().filter(|near| !near.explained).count();
     assert_eq!(missed, own.lines.len() - own.explained);
     assert!(missed == 0 || screen.sees("not explained"));
     assert_eq!(first["times"], json!(own.times));
     assert_eq!(first["merit"], json!(own.merit));
+    assert_eq!(first["cell"], json!(own.cell));
 }
 
 #[test]

@@ -548,7 +548,7 @@ fn absorbed(extinction: Option<Weak>) -> Case {
                 real: moment,
                 imaginary: [0.0; 3],
             }],
-            spherical: true,
+            form: hrpd_engine::MomentForm::Spherical,
         }]),
     });
     let structure = [
@@ -613,7 +613,7 @@ fn low() -> (Phase, Cell, Vec<Atom>) {
             real: moment,
             imaginary: [0.0; 3],
         }],
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     };
     phase.magnetic = Some(Magnetic {
         nuclear: true,

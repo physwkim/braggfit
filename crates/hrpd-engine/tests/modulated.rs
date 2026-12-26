@@ -306,7 +306,7 @@ fn is_a_supercell(
                             real: std::array::from_fn(|i| moment.mean[i] + wave[i]),
                             imaginary: [0.0; 3],
                         }],
-                        spherical: false,
+                        form: hrpd_engine::MomentForm::Components,
                     });
                 }
             }
@@ -474,7 +474,7 @@ fn a_wave_of_moments_alone_is_that_of_a_magnetic_phase() {
                 real: std::array::from_fn(|i| moment.cosine[i] * cos + moment.sine[i] * sin),
                 imaginary: std::array::from_fn(|i| moment.sine[i] * cos - moment.cosine[i] * sin),
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     });
     compare(
@@ -530,7 +530,7 @@ fn a_wave_of_moments_has_the_symmetry_of_a_magnetic_phase() {
                         moment.sine[i] * cos - moment.cosine[i] * sin
                     }),
                 }],
-                spherical: false,
+                form: hrpd_engine::MomentForm::Components,
             }]),
         });
         [modulated, magnetic].map(|phase| pattern_of(phase, &Radiation::Neutron, 1.0, uneven))

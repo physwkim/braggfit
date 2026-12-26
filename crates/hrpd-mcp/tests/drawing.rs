@@ -111,7 +111,7 @@ fn helix() -> Phase {
                 real: [2.0, 0.0, 0.0],
                 imaginary: [0.0, 2.0, 0.0],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     });
     phase

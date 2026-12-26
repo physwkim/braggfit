@@ -478,7 +478,7 @@ fn extracted_magnetic_intensities_are_not_in_the_map() {
                     real: [1.0, 2.0, 3.0],
                     imaginary: [0.0; 3],
                 }],
-                spherical: false,
+                form: hrpd_engine::MomentForm::Components,
             }]),
         });
         let (mut setup, params) = made(magnetic, 1.54);

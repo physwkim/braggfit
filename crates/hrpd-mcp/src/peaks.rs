@@ -1,5 +1,8 @@
 //! The tools for the peaks of a pattern.
 
+use std::path::Path;
+
+use hrpd_io::{IndexingLine, IndexingList, IndexingProgram};
 use hrpd_project::axis::{Axis, Places};
 use hrpd_project::emission;
 use hrpd_project::peaks::{self, PeakEdit};
@@ -217,7 +220,48 @@ pub fn other_lines(
     }))
 }
 
-/// The list of a pattern as a file; `used` is 1 or 0.
+/// The list of a pattern as the file `path`: by its ending the input of a program that looks for a
+/// cell, with the peaks that are in use and the shifts taken off, or else a table.
+pub fn file(snapshot: &Snapshot, asked: Option<&str>, path: &Path) -> Result<String, String> {
+    let Some(program) = IndexingProgram::of(path) else {
+        return text(snapshot, asked);
+    };
+    let pattern = pattern_name(snapshot, asked)?;
+    let peaks = snapshot.peaks(&pattern);
+    if peaks.is_empty() {
+        return Err(format!("{pattern} has no list of peaks"));
+    }
+    let places = peaks::places(snapshot, &pattern)?;
+    let wavelength = match places {
+        Places::Angle { wavelength, .. } => Some(wavelength),
+        Places::Detector { .. } => None,
+    };
+    let axis = axis(snapshot, &pattern);
+    let line = |own: &peaks::Listed| {
+        let spacing = |at: f64| places.spacing(places.unshifted(at));
+        let d = spacing(own.peak.at)?;
+        let within = own.tolerance(axis);
+        let error = match wavelength {
+            Some(_) => within,
+            None => (spacing(own.peak.at + within)? - d).abs(),
+        };
+        let intensity = own.peak.area;
+        Some(IndexingLine {
+            d,
+            error,
+            intensity,
+        })
+    };
+    let lines = peaks.iter().filter(|own| own.used);
+    let lines = lines.filter_map(line).collect();
+    program.input(&IndexingList {
+        name: pattern,
+        wavelength,
+        lines,
+    })
+}
+
+/// The list of a pattern as a table; `used` is 1 or 0.
 pub fn text(snapshot: &Snapshot, asked: Option<&str>) -> Result<String, String> {
     let pattern = pattern_name(snapshot, asked)?;
     let peaks = snapshot.peaks(&pattern);

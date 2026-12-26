@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use hrpd_io::{Indexed, Intensities, IntensityFormat, Pattern};
+use hrpd_io::{Indexed, Intensities, IntensityFormat, Pattern, Ratios};
 use serde::{Deserialize, Serialize};
 
-use super::{Component, Flipping, IntensityList, ListKind, MOST_DOMAINS, OwnBeam};
-use crate::model::Phase;
+use super::{Component, Flipping, IntensityList, ListKind, MOST_DOMAINS, OwnBeam, field_of};
+use crate::model::{Phase, cell_array};
 use crate::terms::TermSpec;
 use crate::{EngineError, Radiation, unsupported};
 
@@ -40,14 +40,15 @@ pub struct ListFile {
     /// [`IntensityList::domain_scales`]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub domain_scales: bool,
-    /// [`IntensityList::flipping`]
+    /// [`IntensityList::flipping`]; without it that of the file, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flipping: Option<Flipping>,
     /// Leaves out what is below this many σ. The others keep their numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_over_sigma: Option<f64>,
     /// Takes the partial structure factors of the file, times this, for [`Component::partial`]: 1
-    /// for electrons, 10 for the 10⁻¹² cm of neutron lengths.
+    /// for electrons, 10 for the 10⁻¹² cm of neutron lengths. In flipping ratios they stand for the
+    /// whole amplitude of the nuclei in the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<f64>,
     /// Multiplies the calculated intensities by the absorption column of a file in the format
@@ -250,11 +251,18 @@ impl ListFile {
                 "domain_scales needs a list with reflections of more than one domain".into(),
             ));
         }
+        let flipping = match (self.flipping, &file.ratios) {
+            (None, Some(ratios)) => Some(beam(ratios, phase)?),
+            (given, _) => given,
+        };
         let list = IntensityList {
             kind,
             half_wavelength: self.half_wavelength,
             domain_scales: self.domain_scales,
-            flipping: self.flipping,
+            flipping: flipping.map(|own| Flipping {
+                listed_nuclei: self.partial.is_some(),
+                ..own
+            }),
             observations: Arc::new(observations),
         };
         Ok((list, data))
@@ -292,6 +300,24 @@ impl ListFile {
         };
         Err(unsupported(format!("{name}: {what}")))
     }
+}
+
+fn beam(ratios: &Ratios, phase: &Phase) -> Result<Flipping, EngineError> {
+    let refuse = |what: String| unsupported(format!("{}: {what}", phase.name));
+    let [up, down] = ratios.polarizations;
+    if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= 1.0) {
+        return Err(refuse(format!(
+            "the polarizations {up} and {down} of the file are not above 0 and up to 1; \
+             give those of the beam with flipping"
+        )));
+    }
+    let (field, _) = field_of(ratios, cell_array(&phase.structure.cell)).map_err(refuse)?;
+    Ok(Flipping {
+        field,
+        polarization: up,
+        flipper: down / up,
+        listed_nuclei: false,
+    })
 }
 
 fn determinant(m: &[[f64; 3]; 3]) -> f64 {

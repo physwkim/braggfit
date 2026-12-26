@@ -1767,6 +1767,7 @@ fn the_result_has_the_net_moment_of_a_ferromagnet() {
     screen.click("Refine");
     screen.drawer("Result");
     screen.until("net moment", |s| s.sees("Net moment"));
+    assert!(screen.sees("nuclear R %") && screen.sees("magnetic R %"));
     screen.settle();
     screen.picture("net-moment");
 }
@@ -2197,7 +2198,7 @@ fn a_moment_along_an_axis_of_symmetry_has_a_size_alone() {
     let mut made = made.unwrap();
     made.operations = vec!["-x,-y,z,1".into()];
     if let hrpd_engine::Moments::Atoms(atoms) = &mut made.moments {
-        atoms[0].spherical = true;
+        atoms[0].form = hrpd_engine::MomentForm::Spherical;
     }
     phase.magnetic = Some(made);
     setup.phases = vec![phase];
@@ -2214,6 +2215,82 @@ fn a_moment_along_an_axis_of_symmetry_has_a_size_alone() {
     };
     let [x, y, z] = atoms[0].moments[0].real;
     assert!(x.abs() + y.abs() + (z + 3.0).abs() < 1.0e-6, "{x} {y} {z}");
+}
+
+#[test]
+fn a_moment_is_given_as_a_helix() {
+    let mut setup = crate::common::setup(800, 1.0);
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let k = [0.0, 0.0, 0.31];
+    let made =
+        hrpd_mcp::magnetic::with_atom(&setup.phases[0], None, k, "Pb1", [2.0, 0.0, 0.0], None);
+    let mut made = made.unwrap();
+    if let hrpd_engine::Moments::Atoms(atoms) = &mut made.moments {
+        atoms[0].moments[0].imaginary = [0.0, 1.5, 0.0];
+    }
+    setup.phases[0].magnetic = Some(made);
+    let path = folder("helix").join("p.json");
+    save(&hrpd_project::Project::new(setup).unwrap(), &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    screen.click("1 Data");
+    let choice = "given by g/Pb1: given by";
+    screen.reach(choice);
+    chooses(&mut screen, choice, "helix");
+    let label = "size cos (μB), sin (μB), θ (°), φ (°), χ (°)";
+    let field = format!("{label} g/Pb1: {label}");
+    screen.reach(&field);
+    takes(&mut screen, |s| s.enter(&field, "2 -1 0 0 0"));
+    let hrpd_engine::Moments::Atoms(atoms) = structure(&screen).moments else {
+        panic!("moments by atom");
+    };
+    assert_eq!(atoms[0].form, hrpd_engine::MomentForm::Helix);
+    let [x, y, z] = atoms[0].moments[0].imaginary;
+    assert!(x.abs() + (y + 1.0).abs() + z.abs() < 1.0e-6, "{x} {y} {z}");
+}
+
+#[test]
+fn the_moments_of_a_phase_start_at_random() {
+    let mut setup = crate::common::setup(800, 1.0);
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let made = hrpd_mcp::magnetic::with_atom(
+        &setup.phases[0],
+        None,
+        [0.0; 3],
+        "Pb1",
+        [2.0, 0.0, 0.0],
+        None,
+    );
+    setup.phases[0].magnetic = Some(made.unwrap());
+    let path = folder("random-moments").join("p.json");
+    save(&hrpd_project::Project::new(setup).unwrap(), &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    screen.click("1 Data");
+    let (field, button) = ("largest random moment g", "Random moments g");
+    screen.reach(button);
+    screen.typed(field, "much");
+    screen.click(button);
+    screen.until("a refusal", |screen| screen.sees("\"much\" is no size"));
+    let mut sizes = Vec::new();
+    for _ in 0..2 {
+        screen.typed(field, "5");
+        takes(&mut screen, |s| s.click(button));
+        let hrpd_engine::Moments::Atoms(atoms) = structure(&screen).moments else {
+            panic!("moments by atom");
+        };
+        sizes.push(
+            atoms[0].moments[0]
+                .real
+                .map(|m| m * m)
+                .iter()
+                .sum::<f64>()
+                .sqrt(),
+        );
+    }
+    assert!(
+        sizes.iter().all(|size| (2.499..=5.001).contains(size)),
+        "{sizes:?}"
+    );
+    assert_ne!(sizes[0], sizes[1]);
 }
 
 #[test]
@@ -2339,6 +2416,21 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         assert_eq!(value(&screen, "orbital_i_1+"), 0.1);
         types(&mut screen, &field("s mixed in", "s"), "0.2");
         assert_eq!(value(&screen, "orbital_s"), 0.2);
+        let label = {
+            let snapshot = &screen.session().view().snapshot;
+            snapshot.experiment.patterns[0].setup.phases[0].sites()[0]
+                .label
+                .clone()
+        };
+        let named = format!("{label} x,y,z+1; {label} x+1,y,z");
+        types(&mut screen, &field("axes z, x", "axes"), &named);
+        screen.settle();
+        assert!(!screen.sees("the moment has gone"));
+        let written = {
+            let snapshot = &screen.session().view().snapshot;
+            serde_json::to_value(&snapshot.experiment.patterns[0].setup.phases[0].magnetic).unwrap()
+        };
+        assert!(written.to_string().contains("\"axes\":[["), "{written}");
         screen.settle();
         screen.picture("density-orbitals");
         picks(&mut screen, &field("density", "density"), "p orbitals");

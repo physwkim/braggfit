@@ -11,11 +11,13 @@ mod crystal;
 mod distances;
 mod gsas;
 mod gsas_instrument;
+mod indexing;
 mod instprm;
 mod intensities;
 mod irf;
 mod measurement;
 pub mod panalytical;
+mod ratios;
 mod unreadable;
 mod uxd;
 mod volume;
@@ -27,10 +29,12 @@ pub use distances::Distances;
 pub use gsas_instrument::{
     GsasBank, GsasIncident, GsasInstrument, GsasProfile, is_gsas_instrument, read_gsas_instrument,
 };
+pub use indexing::{IndexingLine, IndexingList, IndexingProgram};
 pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Beam, Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TangentLaw, TimeOfFlight};
 pub use measurement::Measurement;
+pub use ratios::{Ratio, Ratios};
 pub use unreadable::Unreadable;
 pub use uxd::Uxd;
 pub use volume::{Grid, Volume, volume};

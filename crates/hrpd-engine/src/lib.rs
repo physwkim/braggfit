@@ -73,8 +73,8 @@ pub use background::{
 };
 pub use becker_coppens::{BeckerCoppens, BeckerCoppensForm, ExtinctionPart, MosaicSpread};
 pub use bragg::{
-    Observed, PairPeak, PhaseFit, Reflection, density, effective_reflections, measured_shares,
-    observed_intensities, pair_peaks,
+    Kind, KindFit, Observed, PairPeak, PhaseFit, Reflection, density, effective_reflections,
+    measured_shares, observed_intensities, pair_peaks,
 };
 pub use cif::{CifRead, read_cif, read_filled};
 pub use density::{
@@ -109,11 +109,11 @@ pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
 pub use list::{
     Component, Flipping, Integrated, IntensityList, ListFile, ListKind, Mean, Merged, OwnBeam,
-    Spread, average,
+    Spread, average, cell_axes, field_of,
 };
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
-    MagneticSite, Moments, RadialTerm,
+    MagneticSite, MomentForm, Moments, RadialTerm,
 };
 pub use model::{
     Control, DEFAULT_U_ISO, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation,

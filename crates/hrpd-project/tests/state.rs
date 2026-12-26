@@ -299,7 +299,7 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
                 real: [x, 0.0, 0.0],
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     };
     let set = |magnetic| Command::SetMagnetic {
@@ -381,7 +381,7 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
     let Moments::Atoms(atoms) = &mut two.moments else {
         unreachable!()
     };
-    atoms[0].spherical = true;
+    atoms[0].form = hrpd_engine::MomentForm::Spherical;
     project.execute(set(Some(two))).unwrap();
     let after = project.snapshot();
     assert_eq!(after.params["g/n/mx"].state, State::Fixed);
