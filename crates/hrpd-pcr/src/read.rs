@@ -364,7 +364,10 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
 
     let (common, heads) = if let Some(flags) = &flags {
         let common = row(lines, "line of Nph", LINE_4_COMMON, 2)?;
-        job(&common)?;
+        if job(&common)? == SIMULATED {
+            let reason = "4: the program calculates no list for several patterns";
+            return Err(common.issue("Cry", reason));
+        }
         let heads = repeat(flags.len(), || {
             let row = row(lines, "line of Job", LINE_4_PATTERN, 2)?;
             head(&row, false)
@@ -586,7 +589,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         });
     }
 
-    let phases = repeat(nph, || phase(lines, layout, &patterns))?;
+    let phases = repeat(nph, || phase(lines, layout, &patterns, job(&common)?))?;
     let limits = repeat(nre, || limit(lines))?;
     let search = match job(&common)? {
         2 => &SEARCH[..1],
@@ -630,10 +633,13 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
 
 fn job(row: &Row) -> Result<i32> {
     match row.int("Cry").unwrap_or(0) {
-        cry @ 0..=3 => Ok(cry),
+        cry @ 0..=SIMULATED => Ok(cry),
         cry => Err(row.issue("Cry", format!("{cry}: this kind of job is not supported"))),
     }
 }
+
+/// `Cry` of a list that the program calculates.
+const SIMULATED: i32 = 4;
 
 /// The line of a Monte Carlo search, and the three of simulated annealing.
 const SEARCH: [(&str, &[&str], usize); 4] = [
@@ -851,7 +857,7 @@ fn background(lines: &mut Lines, nba: i32, points: Vec<Point>) -> Result<Backgro
     })
 }
 
-fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phase> {
+fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern], cry: i32) -> Result<Phase> {
     let name = text(lines, "name of the phase")?;
     let mut commands = Vec::new();
     if lines.peek().is_some_and(|l| l.first_word() == "COMMANDS") {
@@ -1003,6 +1009,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
                 pattern,
                 &control,
                 extra.map(|extra| extra.item),
+                cry,
             )?),
             None => None,
         });
@@ -1986,6 +1993,7 @@ fn contribution(
     pattern: &Pattern,
     phase: &PhaseControl,
     extra: Option<PhaseExtra>,
+    cry: i32,
 ) -> Result<Contribution> {
     if let Some(line) = lines.peek()
         && line.first_word().contains("MODES")
@@ -1999,7 +2007,7 @@ fn contribution(
     };
     if pattern.is_list {
         let domains = extra.map_or(0, |extra| extra.domains);
-        return list_contribution(lines, control, orientation, domains);
+        return list_contribution(lines, control, orientation, domains, cry);
     }
     let sol = extra.map_or(0, |extra| extra.sol);
     if pattern.flight.is_some() {
@@ -2130,6 +2138,7 @@ fn list_contribution(
     control: At<ContributionControl>,
     orientation: At<Orientation>,
     domains: i32,
+    cry: i32,
 ) -> Result<Contribution> {
     let domains = domain_scales(lines, domains)?;
     let own = ListExtinction::LABELS;
@@ -2143,6 +2152,11 @@ fn list_contribution(
         "x-Lambda/2",
         &names[..values.item.len()],
     )?;
+    let half_wavelength = join(values, codes, lines);
+    let simulated = match cry {
+        SIMULATED => Some(simulated_list(lines)?),
+        _ => None,
+    };
     Ok(Contribution {
         control,
         orientation,
@@ -2166,9 +2180,33 @@ fn list_contribution(
             domains,
             extinction: ListExtinction::find(lookup(own, extinction)),
             model,
-            half_wavelength: join(values, codes, lines),
+            half_wavelength,
+            simulated,
         }),
     })
+}
+
+fn simulated_list(lines: &mut Lines) -> Result<At<SimulatedList>> {
+    let names = ["Lambda", "itypd", "ipow", "Polarp", "Polarm", "UB_mat"];
+    let read = lines.numbers("line of Lambda", &names, 0)?;
+    let count = |i: usize| whole(read.line, names[i], read.item[i]);
+    let orientation = match count(5)? {
+        1 => {
+            let mut row = || -> Result<[Number; 3]> {
+                let read = lines.numbers("row of UB", &["UB 1", "UB 2", "UB 3"], 0)?;
+                Ok(std::array::from_fn(|i| read.item[i]))
+            };
+            Some([row()?, row()?, row()?])
+        }
+        _ => None,
+    };
+    Ok(read.at(SimulatedList {
+        wavelength: read.item[0],
+        kind: count(1)?,
+        power: count(2)?,
+        polarizations: [read.item[3], read.item[4]],
+        orientation,
+    }))
 }
 
 fn poles(lines: &mut Lines, nor: i32) -> Result<Option<Poles>> {

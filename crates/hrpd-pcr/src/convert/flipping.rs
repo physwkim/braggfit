@@ -1,6 +1,8 @@
 //! Lists of flipping ratios.
 
 use super::rigid::axes;
+use crate::model::SimulatedList;
+use crate::text::Number;
 
 /// A list as the program reads it: the wavelength's line has 2 for its kind of data.
 pub struct Flipping {
@@ -24,6 +26,16 @@ pub struct Ratio {
 const TOLERANCE: f64 = 0.005;
 
 impl Flipping {
+    /// The field of a list to calculate, vertical in the laboratory.
+    pub fn simulated(own: &SimulatedList) -> Option<Self> {
+        Some(Self {
+            polarizations: own.polarizations.map(Number::get),
+            along: Some(own.orientation?[2].map(Number::get)),
+            has_factors: false,
+            reflections: Vec::new(),
+        })
+    }
+
     pub fn read(text: &str) -> Option<Self> {
         let mut lines = text.lines().skip(1);
         let format = fields(lines.next()?)?;

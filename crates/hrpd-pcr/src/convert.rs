@@ -26,6 +26,7 @@ mod restraints;
 mod rigid;
 mod search;
 mod shubnikov;
+mod simulation;
 mod specimen;
 mod spline;
 mod sums;
@@ -48,7 +49,7 @@ use phasesmith_workflows::SiteCoordinateModel;
 use crate::data::Data;
 use crate::model::{
     Atom, Background, Beta, Coded, Contribution, Crenel, ELECTRONS, Form, Microabsorption, Param,
-    Pattern, Pcr, Phase, Point, Symmetry, WHITE,
+    Pattern, Pcr, Phase, Point, SimulatedList, Symmetry, WHITE,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, anisotropy};
@@ -430,13 +431,20 @@ impl Setting<'_> {
     }
 
     fn wavelength(&self) -> Option<f64> {
-        if !self.pattern.is_list {
+        if let Some(own) = self.simulated() {
+            Some(own.item.wavelength.get())
+        } else if !self.pattern.is_list {
             Some(self.pattern.optics.item.lambda1.get())
         } else if self.is_white() {
             None
         } else {
             list::wavelength(self.input)
         }
+    }
+
+    /// The list to calculate; the program does so for the first phase alone.
+    fn simulated(&self) -> Option<At<SimulatedList>> {
+        self.phases.first()?.contribution.list.as_ref()?.simulated
     }
 
     fn is_neutron(&self) -> bool {
@@ -449,7 +457,7 @@ impl Setting<'_> {
 
     /// Whether each reflection of the list has a wavelength of its own.
     fn is_white(&self) -> bool {
-        is_white(self.pattern)
+        is_white(self.pattern) && self.simulated().is_none()
     }
 }
 

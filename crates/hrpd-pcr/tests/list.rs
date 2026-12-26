@@ -724,3 +724,45 @@ fn weights_follow_the_misfit_of_a_list() {
     let p = project(&sigma, TWINNED);
     assert_eq!(p["data"]["weighting"].as_str(), Some("chi2"));
 }
+
+#[test]
+fn a_list_to_calculate_is_a_project_without_data() {
+    let last = "       61.00        0.00        0.00        0.00        0.00\n";
+    let asked = "  0.7100       0       0   0.90000   0.80000    1\n 0.0 0.243902 0.0\n \
+                 0.243902 0.0 0.0\n 0.0 0.0 0.192308\n";
+    let text = with(CRYSTAL, last, &format!("{last}{asked}"));
+    assert!(convert(&text, None, false).is_err());
+    let text = with(
+        &text,
+        "0   0   1   0   0   0   0\nWGHT",
+        "0   0   4   0   0   0   0\nWGHT",
+    );
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let own = pcr.phases[0].contributions[0].as_ref().unwrap();
+    let own = own.list.as_ref().unwrap().simulated.unwrap().item;
+    assert_eq!(own.orientation.unwrap()[2][2].get(), 0.192308);
+    let again = Pcr::parse(&pcr.to_string()).unwrap().pcr;
+    assert_eq!(again.to_string(), pcr.to_string());
+
+    let done = convert(&text, None, false).unwrap_or_else(|reasons| panic!("{reasons}"));
+    let p: toml::Table = done.files[0].1.parse().unwrap();
+    assert!(p.get("data").is_none() && p["phase"][0].get("extinction").is_none());
+    near(p["instrument"]["wavelength"].as_float().unwrap(), 0.71);
+    near(value(&p, "Oxide/scale"), 1.0);
+    let notes: String = done.notes.iter().map(|note| format!("{note}\n")).collect();
+    for told in [
+        "simulate-crystal with --from 5.0 --to 120.0",
+        "x-Lambda/2",
+        "Ext1",
+    ] {
+        assert!(notes.contains(told), "{told}: {notes}");
+    }
+    assert!(p["instrument"].get("polarization").is_none());
+
+    let job = "Opt Aut\n   ";
+    let rays = with(&text, &format!("{job}1"), &format!("{job}0"));
+    let rays = with(&rays, "0.0000    1 ", "0.0000    0 ");
+    let done = convert(&rays, None, false).unwrap_or_else(|reasons| panic!("{reasons}"));
+    let p: toml::Table = done.files[0].1.parse().unwrap();
+    assert!(p["instrument"].get("polarization").is_some());
+}

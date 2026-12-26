@@ -70,8 +70,19 @@ pub fn entry(
     } = *place;
     let density = atom.density.as_ref()?;
     let line = atom.numbers.line;
-    let Some(field) = setting.input.list.as_deref().and_then(Flipping::read) else {
-        let reason = "a density along the field in anything but flipping ratios";
+    let simulated = setting.simulated().map(|own| own.item);
+    let field = match &simulated {
+        Some(own) => Flipping::simulated(own),
+        None => setting.input.list.as_deref().and_then(Flipping::read),
+    };
+    let Some(field) = field else {
+        let reason = match simulated {
+            Some(_) => {
+                "a density along the field without UB, where the program takes the field at right \
+                 angles to every scattering vector, which no one field is"
+            }
+            None => "a density along the field in anything but flipping ratios",
+        };
         log.fatal(line, label, reason);
         return None;
     };

@@ -224,7 +224,7 @@ pub fn search(
     log: &mut Log,
 ) -> String {
     let kind = pcr.control.item.cry;
-    if kind < 2 {
+    if !matches!(kind, 2 | 3) {
         return String::new();
     }
     let line = pcr.control.line;

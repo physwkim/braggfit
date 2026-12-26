@@ -200,6 +200,9 @@ too: what has a codeword moves within the limits of the file, the rest stays, wi
 annealing. Random trials become an annealing within the same limits. With `Ipr` −1 or −2 the points of the profile come
 along from the `.spr` file beside it. `hrpd rietveld` refines the same file from its values.
 
+A PCR file that calculates the list of a crystal (`Cry` 4) becomes a project without data. A note has the command of
+`hrpd simulate-crystal` with the range of angles and, for flipping ratios, the orientation and the beam.
+
 A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
 occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
 has two origins, the first is taken and named.
