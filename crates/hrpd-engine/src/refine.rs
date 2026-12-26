@@ -11,7 +11,8 @@ use crate::fit::{Constraint, End, Hold, Loose, Point, Problem, Unknown, nearest}
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{
-    Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value, Watched,
+    Control, Fitted, Measured, Outcome, Param, Params, Setup, State, Status, Texture, Value,
+    Watched,
 };
 use crate::pattern::{Areas, Column, Extracted, Floor, Intensities, Model, Pair, excess};
 use crate::quantity::Quantities;
@@ -1205,7 +1206,11 @@ fn refine_with(
             apart_from: others.iter().filter_map(numbered).collect(),
         })
     });
-    let mut fit = problem.minimize(&unknowns, loose.collect(), evaluate)?;
+    let known = match unknowns.len() == named {
+        true => control.measured(&free),
+        false => None,
+    };
+    let mut fit = problem.minimize(&unknowns, loose.collect(), known, evaluate)?;
     if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {
         let parts = stack.parts.iter();
         let scale: Vec<f64> = parts
@@ -1494,6 +1499,12 @@ fn refine_with(
         covariance: covariance.transpose()?,
         params: now.params,
         patterns,
+        measured: (unknowns.len() == named).then(|| {
+            Arc::new(Measured {
+                free: free.clone(),
+                curvature: fit.curvature,
+            })
+        }),
     })
 }
 
