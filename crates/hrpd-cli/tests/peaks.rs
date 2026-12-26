@@ -86,6 +86,43 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
         assert!(!done.status.success(), "{wrong:?}");
     }
 
+    let law = ["--refine", "W,V", "--hold", "U=0,X=0,Y=0"];
+    let to = [
+        "--widths",
+        "widths.irf",
+        "--to-pattern",
+        "--save",
+        "widths.h5",
+    ];
+    let said = ok(&[&["peaks", "found.h5", "--keep"][..], &law, &to].concat());
+    assert!(said.contains("widths of the instrument"), "{said}");
+    // exp(−(x/0.06)²) has a variance of 0.06²/2 at every place.
+    let shown = said
+        .lines()
+        .find(|line| line.trim_start().starts_with("W "));
+    let shown = shown.unwrap().split_whitespace().nth(1).unwrap();
+    let variance: f64 = shown.split('(').next().unwrap().parse().unwrap();
+    assert!((variance - 0.0018).abs() < 2.0e-5, "{said}");
+    let text = std::fs::read_to_string(folder.join("widths.irf")).unwrap();
+    assert!(text.contains("fitted to 4 peaks"), "{text}");
+    let params = ok(&["params", "widths.h5"]);
+    let own = params
+        .lines()
+        .find(|line| line.contains("/W ") || line.starts_with("W "));
+    assert!(own.unwrap().contains("0.0018"), "{params}");
+    for (wrong, why) in [
+        (&["--refine", "W"][..], "--widths"),
+        (&["--widths", "w.irf", "--refine", "Q"], "Q is none of"),
+        (&["--widths", "w.irf", "--hold", "U"], "as V=0"),
+        (&["--widths", "w.irf", "--each", "sigma"], "times of flight"),
+        (&["--widths", "w.txt", "--refine", "W"], ".irf or .json"),
+        (&["--widths", "w.irf", "--to-pattern"], "--save"),
+    ] {
+        let done = hrpd(&folder, &[&["peaks", "found.h5", "--keep"], wrong].concat());
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(!done.status.success() && said.contains(why), "{said}");
+    }
+
     let change = [
         "--unused", "4", "--within", "3=0.004", "--remove", "1,2", "--add", "21.4",
     ];

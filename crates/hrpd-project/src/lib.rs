@@ -40,6 +40,7 @@ pub mod numbers;
 pub mod pairs;
 pub mod peaks;
 mod placed;
+mod places;
 pub mod reflections;
 pub mod resolution;
 mod results;
@@ -1658,8 +1659,12 @@ impl Project {
 
     fn start(&self, caller: Caller, task: job::Task) -> Result<Reply, ProjectError> {
         let mut owned = self.owned_by(caller)?;
-        let of_files = matches!(task, job::Task::Survey(_));
-        if !of_files && owned.current().experiment.patterns.is_empty() {
+        let of_model = match &task {
+            job::Task::Survey(_) => false,
+            job::Task::Index(index) => index.places.is_none(),
+            _ => true,
+        };
+        if of_model && owned.current().experiment.patterns.is_empty() {
             let reason = "the project is empty: there is nothing to refine";
             return Err(ProjectError::Refused(reason.into()));
         }

@@ -1,6 +1,6 @@
 use hrpd_engine::AreaSquares;
 
-use crate::{Observed, SearchError, input};
+use crate::{Observed, ProfilePoint, SearchError, input};
 
 /// Below this part of its own element a pivot is rounding: the pattern says nothing of the
 /// reflection that those before it do not say.
@@ -25,6 +25,40 @@ impl Target {
         let observed: Vec<f64> = pairs.map(|(own, root)| own.value * root[0]).collect();
         let total = observed.iter().map(|v| v * v).sum();
         Self::over(total, factor, observed, 0.0)
+    }
+
+    /// Of points that are sums over some of `count` values.
+    pub fn of_points(points: &[ProfilePoint], count: usize) -> Result<Self, SearchError> {
+        if (points.iter()).any(|own| own.first + own.factors.len() > count) {
+            return Err(input("a point has reflections that the list does not have"));
+        }
+        let mut first: Vec<usize> = (0..count).collect();
+        for own in points {
+            for place in own.first..own.first + own.factors.len() {
+                first[place] = first[place].min(own.first);
+            }
+        }
+        let empty = |(i, first): (usize, &usize)| vec![0.0; i + 1 - first];
+        let mut normal: Vec<Vec<f64>> = first.iter().enumerate().map(empty).collect();
+        let mut right = vec![0.0; count];
+        let mut rest = 0.0;
+        for own in points {
+            let weight = own.sigma.powi(-2);
+            rest += weight * own.value * own.value;
+            for (i, by) in own.factors.iter().enumerate() {
+                let row = own.first + i;
+                right[row] += weight * by * own.value;
+                for (j, other) in own.factors[..=i].iter().enumerate() {
+                    normal[row][own.first + j - first[row]] += weight * by * other;
+                }
+            }
+        }
+        Self::of_profile(&AreaSquares {
+            reflections: Vec::new(),
+            normal,
+            right,
+            rest,
+        })
     }
 
     /// Of the areas of a phase in a pattern. L Lᵀ is the normal matrix, and L o the right side.

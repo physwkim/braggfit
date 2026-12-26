@@ -150,3 +150,49 @@ fn a_typed_cell_needs_no_project() {
     assert!(!screen.sees("Le Bail fit"));
     screen.picture("lattice-typed");
 }
+
+#[test]
+fn a_phase_goes_to_the_standard_setting_and_back() {
+    let path = folder("lattice-standard").join("p.json");
+    let odd = project(2500);
+    let there = odd.snapshot();
+    odd.execute(Command::ChangeAxes(Box::new(ChangeAxes {
+        phase: "g".into(),
+        axes: [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+        origin: [0.25, 0.0, 0.0],
+    })))
+    .unwrap();
+    save(&odd, &path);
+    let mut screen = Screen::opened("lattice-standard", &path, SIZES[0]);
+    screen.tool("Conventional cell");
+    screen.settle();
+    screen.click("source of the lattice");
+    screen.settle();
+    screen.take("g");
+    screen.settle();
+    screen.click("g to its standard setting");
+    let before = screen.session().view().snapshot.revision;
+    screen.until("the standard setting", |s| {
+        s.session().view().snapshot.revision > before
+    });
+    let now = screen.session().view().snapshot.clone();
+    // The cell is that of before, and the pattern has not changed at all.
+    for name in ["g/a", "g/b", "g/c"] {
+        let [own, first] = [&now.params, &there.params].map(|all| all[name].value);
+        assert!((own - first).abs() < 1.0e-9, "{name}: {own}");
+    }
+    let [own, first] = [&now, &there].map(|own| {
+        let setup = &own.experiment.patterns[0].setup;
+        hrpd_engine::calculate(setup, &own.params)
+            .unwrap()
+            .calculated
+    });
+    let highest = first.iter().copied().fold(0.0, f64::max);
+    for (own, first) in own.iter().zip(&first) {
+        assert!((own - first).abs() < 1.0e-9 * highest, "{own} {first}");
+    }
+    screen.settle();
+    screen.click("g to its standard setting");
+    screen.until("the refusal", |s| s.sees("in the standard setting already"));
+    screen.picture("lattice-standard");
+}

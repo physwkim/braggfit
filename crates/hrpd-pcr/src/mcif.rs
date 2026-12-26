@@ -1,7 +1,10 @@
-//! Magnetic CIF, by the magnetic dictionary of the IUCr (`cif_mag.dic`): a cell that holds the
-//! whole magnetic structure, its operations with time reversal, and moments in μ_B along unit
-//! vectors parallel to the axes.
+//! Magnetic CIF, by the magnetic dictionary of the IUCr (`cif_mag.dic`): operations with time
+//! reversal, and moments in μ_B along unit vectors parallel to the axes, in a cell that holds the
+//! whole magnetic structure, in the cell of the OG setting, or modulated.
 
+mod superspace;
+
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use hrpd_engine::{
@@ -9,7 +12,7 @@ use hrpd_engine::{
     RadialTerm, operation, space_group,
 };
 use hrpd_io::cif::{Table, Word, name, tables, with_esd, words};
-use hrpd_magnetic::Operation;
+use hrpd_magnetic::{Fourth, Operation};
 
 use crate::shelx::{Refusal, Structure, cif_head};
 
@@ -29,15 +32,13 @@ const COMPONENTS: [&str; 3] = [
     "_atom_site_moment_crystalaxis_y",
     "_atom_site_moment_crystalaxis_z",
 ];
-const REFUSED: [(&str, &str); 5] = [
-    ("_space_group_symop_magn_ssg_", "a superspace group"),
-    ("_cell_wave_vector_", "a modulation"),
-    ("_atom_site_moment_fourier_", "a modulation"),
-    ("_atom_site_fourier_wave_vector_", "a modulation"),
-    (
-        "_space_group_symop_magn_og_",
-        "operations in the cell of the parent (the OG setting)",
-    ),
+const OG_CENTRING: &str = "_space_group_symop_magn_og_centering_xyz";
+const OG_WAVE: &str = "_space_group_magn_og_wavevector_kxkykz";
+const MODULATED: [&str; 4] = [
+    "_space_group_symop_magn_ssg_",
+    "_cell_wave_vector_",
+    "_atom_site_moment_fourier_",
+    "_atom_site_fourier_wave_vector_",
 ];
 /// Fraction of a cell within which an operation keeps an atom in its place: a third may be 0.333.
 const NEAR: f64 = 2.0e-3;
@@ -93,8 +94,8 @@ impl<'w, 'a> Block<'w, 'a> {
         number(item, word)
     }
 
-    /// The tables of the atoms as they are.
-    fn atoms(&self) -> String {
+    /// The tables of the atoms as they are but for the `occupancies`.
+    fn atoms(&self, occupancies: &BTreeMap<String, f64>) -> String {
         let mut text = String::new();
         for table in &self.tables {
             let own = |item: &str| table.names.iter().any(|name| name == item);
@@ -106,11 +107,18 @@ impl<'w, 'a> Block<'w, 'a> {
                 let _ = writeln!(text, "{name}");
             }
             for row in table.body.chunks(table.names.len()) {
-                let row = row.iter().map(|(is_quoted, word)| match is_quoted {
-                    false => (*word).to_owned(),
-                    true if word.contains(['\n', '\'']) => format!("\n;{word}\n;\n"),
-                    true => format!("'{word}'"),
-                });
+                let label = row.iter().zip(&table.names);
+                let label = label.clone().find(|(_, name)| *name == "_atom_site_label");
+                let occupancy = label.and_then(|(word, _)| occupancies.get(word.1));
+                let row = row
+                    .iter()
+                    .zip(&table.names)
+                    .map(|((is_quoted, word), name)| match (occupancy, is_quoted) {
+                        (Some(own), _) if name == "_atom_site_occupancy" => own.to_string(),
+                        (_, false) => (*word).to_owned(),
+                        (_, true) if word.contains(['\n', '\'']) => format!("\n;{word}\n;\n"),
+                        (_, true) => format!("'{word}'"),
+                    });
                 let _ = writeln!(text, "{}", row.collect::<Vec<_>>().join(" "));
             }
         }
@@ -136,16 +144,30 @@ fn blocks<'w, 'a>(words: &'w [Word<'a>]) -> Vec<Block<'w, 'a>> {
         .collect()
 }
 
-fn after(second: &Operation, first: &Operation) -> Operation {
-    let [r, s] = [&second.rotation, &first.rotation];
+fn along(row: [i32; 3], v: [f64; 3]) -> f64 {
+    (0..3).map(|j| f64::from(row[j]) * v[j]).sum()
+}
+
+pub(crate) fn after(second: &Operation, first: &Operation) -> Operation {
+    let turned = |row: [i32; 3]| -> [i32; 3] {
+        [0, 1, 2].map(|j| (0..3).map(|k| row[k] * first.rotation[k][j]).sum())
+    };
+    let fourth = |(a, b): (&Fourth, &Fourth)| {
+        let index = turned(a.index);
+        Fourth {
+            index: [0, 1, 2].map(|j| index[j] + a.sign * b.index[j]),
+            sign: a.sign * b.sign,
+            translation: along(a.index, first.translation)
+                + f64::from(a.sign) * b.translation
+                + a.translation,
+        }
+    };
     Operation {
-        rotation: [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| r[i][k] * s[k][j]).sum())),
-        translation: [0, 1, 2].map(|i| {
-            let turned = (0..3).map(|k| f64::from(r[i][k]) * first.translation[k]);
-            turned.sum::<f64>() + second.translation[i]
-        }),
+        rotation: second.rotation.map(turned),
+        translation: [0, 1, 2]
+            .map(|i| along(second.rotation[i], first.translation) + second.translation[i]),
         reverses_time: first.reverses_time != second.reverses_time,
-        extra: Vec::new(),
+        extra: second.extra.iter().zip(&first.extra).map(fourth).collect(),
     }
 }
 
@@ -155,29 +177,56 @@ fn determinant(m: &[[i32; 3]; 3]) -> i32 {
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
 
+fn is_identity(own: &Operation) -> bool {
+    own.rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        && own.translation.iter().all(|t| is_near(*t, NEAR))
+        && !own.reverses_time
+        && (own.extra.iter())
+            .all(|own| own.index == [0; 3] && own.sign == 1 && is_near(own.translation, NEAR))
+}
+
 fn is_near(between: f64, tolerance: f64) -> bool {
     (between - between.round()).abs() < tolerance
 }
 
-/// The mean of what the operations that keep the atom at `xyz` make of its moment.
-fn kept(all: &[Operation], lengths: [f64; 3], xyz: [f64; 3], moment: [f64; 3]) -> [f64; 3] {
+/// Whether an operation puts the atom at `xyz` on itself or on its like in another cell.
+fn keeps(own: &Operation, xyz: [f64; 3]) -> bool {
+    landing(own, xyz).iter().all(|n| is_near(*n, NEAR))
+}
+
+/// From the atom to where the operation puts it, in cells.
+fn landing(own: &Operation, xyz: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| along(own.rotation[i], xyz) + own.translation[i] - xyz[i])
+}
+
+/// The mean of what the operations that keep the atom at `xyz` make of its moment, which goes with
+/// cos(2π`wave`·n) from cell to cell.
+fn kept(
+    all: &[Operation],
+    wave: [f64; 3],
+    lengths: [f64; 3],
+    xyz: [f64; 3],
+    moment: [f64; 3],
+) -> [f64; 3] {
     let (mut sum, mut count) = ([0.0; 3], 0.0);
-    for own in all {
-        let turned = |v: [f64; 3], i: usize| -> f64 {
-            (0..3).map(|j| f64::from(own.rotation[i][j]) * v[j]).sum()
-        };
-        if !(0..3).all(|i| is_near(turned(xyz, i) + own.translation[i] - xyz[i], NEAR)) {
-            continue;
-        }
-        let sign =
-            f64::from(determinant(&own.rotation)) * if own.reverses_time { -1.0 } else { 1.0 };
+    for own in all.iter().filter(|own| keeps(own, xyz)) {
+        let cells = landing(own, xyz).map(f64::round);
+        let sign = f64::from(determinant(&own.rotation))
+            * if own.reverses_time { -1.0 } else { 1.0 }
+            * turn(wave, cells);
         let part = [0, 1, 2].map(|i| moment[i] / lengths[i]);
         for (i, sum) in sum.iter_mut().enumerate() {
-            *sum += sign * turned(part, i) * lengths[i];
+            *sum += sign * along(own.rotation[i], part) * lengths[i];
         }
         count += 1.0;
     }
     sum.map(|sum| sum / count)
+}
+
+/// cos(2πk·t).
+fn turn(wave: [f64; 3], translation: [f64; 3]) -> f64 {
+    let phase: f64 = (0..3).map(|i| wave[i] * translation[i]).sum();
+    (std::f64::consts::TAU * phase).cos()
 }
 
 fn size(m: [f64; 3]) -> f64 {
@@ -226,18 +275,18 @@ pub(crate) fn read(phase: &str, text: &str) -> Result<Structure, Refusal> {
     if own.next().is_some() {
         notes.push("several magnetic structures: the first is read".to_owned());
     }
-    let (mut made, moments) = structure(phase, block)?;
-    notes.extend_from_slice(made.cif_notes());
-    if moments.is_empty() {
-        notes.push("every moment is zero: there is no magnetic structure".to_owned());
+    let made = if superspace::is_modulated(block) {
+        let (made, own) = superspace::read(phase, block)?;
+        notes.extend(own);
+        made
     } else {
-        made.magnetic = Some(Magnetic {
-            nuclear: true,
-            waves: vec![[0.0; 3]],
-            operations: generators(block).map_err(refuse)?,
-            moments: Moments::Atoms(moments),
-        });
-    }
+        let made = structure(phase, block)?;
+        if made.magnetic.is_none() {
+            notes.push("every moment is zero: there is no magnetic structure".to_owned());
+        }
+        made
+    };
+    notes.extend_from_slice(made.cif_notes());
     Ok(Structure {
         phase: made,
         ties: Vec::new(),
@@ -251,34 +300,118 @@ fn refuse(words: String) -> EngineError {
     EngineError::Unsupported(words)
 }
 
-/// Operations and centring translations, as the file has them.
-fn generators(block: &Block<'_, '_>) -> Result<Vec<String>, String> {
-    let mut all = block.values(OPERATION)?;
-    all.extend(block.values(CENTRING)?);
-    Ok(all.into_iter().map(str::to_owned).collect())
+/// Operations and centring translations, as the engine takes them, and the wave vector by which the
+/// translations of the OG setting turn the moments.
+struct Group {
+    generators: Vec<String>,
+    all: Vec<Operation>,
+    wave: [f64; 3],
 }
 
-fn operations(block: &Block<'_, '_>) -> Result<Vec<Operation>, String> {
-    let read = |item: &str| -> Result<Vec<Operation>, String> {
-        let parse = |text: &&str| Operation::parse(text).map_err(|error| error.to_string());
-        block.values(item)?.iter().map(parse).collect()
+fn parsed(all: &[String]) -> Result<Vec<Operation>, String> {
+    let parse = |text: &String| match Operation::parse(text) {
+        Ok(own) if own.extra.is_empty() => Ok(own),
+        Ok(_) => Err(format!("{text}: more than three coordinates")),
+        Err(error) => Err(error.to_string()),
     };
-    let (own, mut centrings) = (read(OPERATION)?, read(CENTRING)?);
-    if own.is_empty() {
+    all.iter().map(parse).collect()
+}
+
+fn group(block: &Block<'_, '_>) -> Result<Group, String> {
+    let list = |item: &str| -> Result<Vec<String>, String> {
+        let own = block.values(item)?;
+        Ok(own.into_iter().map(str::to_owned).collect())
+    };
+    let (mut generators, mut centrings) = (list(OPERATION)?, list(CENTRING)?);
+    let mut wave = [0.0; 3];
+    let is_og = !block.values(OG_CENTRING)?.is_empty();
+    if is_og || (centrings.is_empty() && block.has(OG_WAVE)) {
+        if !is_og {
+            return Err(format!(
+                "{OG_WAVE} without the centring translations of the OG setting ({OG_CENTRING})"
+            ));
+        }
+        if !centrings.is_empty() {
+            return Err("centring translations of the BNS and of the OG setting".to_owned());
+        }
+        wave = og_wave(block)?;
+        for text in list(OG_CENTRING)? {
+            let own = parsed(std::slice::from_ref(&text))?.remove(0);
+            let cosine = turn(wave, own.translation);
+            if cosine.abs() < 1.0 - NEAR {
+                return Err(format!(
+                    "the translation {text} neither keeps nor reverses the moments by the wave \
+                     vector {wave:?}"
+                ));
+            }
+            let sign = if cosine < 0.0 { "-1" } else { "+1" };
+            let plain = text.trim_end_matches(",+1").trim_end_matches(",1");
+            centrings.push(format!("{plain},{sign}"));
+        }
+    }
+    let all = products(OPERATION, parsed(&generators)?, parsed(&centrings)?)?;
+    generators.extend(centrings);
+    Ok(Group {
+        generators,
+        all,
+        wave,
+    })
+}
+
+/// "[0 0 1/2]", in quotes or not.
+fn og_wave(block: &Block<'_, '_>) -> Result<[f64; 3], String> {
+    let at = (block.words.iter()).position(|word| name(word).as_deref() == Some(OG_WAVE));
+    let at = at.ok_or_else(|| {
+        format!(
+            "the OG setting needs its wave vector ({OG_WAVE}): it tells which translations \
+                 reverse the moments"
+        )
+    })?;
+    let mut text = String::new();
+    for word in &block.words[at + 1..] {
+        text += word.1;
+        text.push(' ');
+        if word.0 || !text.starts_with('[') || text.contains(']') {
+            break;
+        }
+    }
+    let parts = text.split(|c: char| c.is_whitespace() || "[](),;".contains(c));
+    let number = |part: &str| -> Option<f64> {
+        let (top, bottom) = part.split_once('/').unwrap_or((part, "1"));
+        let value = with_esd(top)?[0] / bottom.parse::<f64>().ok()?;
+        value.is_finite().then_some(value)
+    };
+    let found: Option<Vec<f64>> = parts.filter(|part| !part.is_empty()).map(number).collect();
+    let wave = found.and_then(|own| <[f64; 3]>::try_from(own).ok());
+    let wave = wave.ok_or_else(|| format!("{OG_WAVE} is {}, not three numbers", text.trim()))?;
+    if wave.iter().any(|k| !is_near(2.0 * k, NEAR)) {
         return Err(format!(
-            "the operations of the magnetic group are needed ({OPERATION}): its name alone does \
-             not say them"
+            "{OG_WAVE} is {}: a cell neither keeps nor reverses the moments",
+            text.trim()
         ));
     }
-    if own
-        .iter()
-        .chain(&centrings)
-        .any(|own| !own.extra.is_empty())
-    {
-        return Err("operations of a superspace group are not read".to_owned());
+    Ok(wave.map(|k| (2.0 * k).round() / 2.0))
+}
+
+/// Every operation with every centring translation.
+fn products(
+    item: &str,
+    own: Vec<Operation>,
+    centrings: Vec<Operation>,
+) -> Result<Vec<Operation>, String> {
+    if own.is_empty() {
+        return Err(format!(
+            "the operations of the magnetic group are needed ({item}): its name alone does not \
+             say them"
+        ));
+    }
+    if !own.iter().any(is_identity) {
+        return Err(format!(
+            "{item} lists no identity without time reversal, so it is not the whole group"
+        ));
     }
     if centrings.is_empty() {
-        centrings.push(Operation::parse("x,y,z,+1").map_err(|error| error.to_string())?);
+        return Ok(own);
     }
     let pairs = centrings
         .iter()
@@ -286,14 +419,14 @@ fn operations(block: &Block<'_, '_>) -> Result<Vec<Operation>, String> {
     Ok(pairs.collect())
 }
 
-fn structure(
+/// The atoms in the space group of the operations, and the cell. Of `occupancies` those of the file
+/// are replaced.
+fn phase_of(
     phase: &str,
     block: &Block<'_, '_>,
-) -> Result<(Phase, Vec<MagneticAtom>), EngineError> {
-    if let Some((_, what)) = REFUSED.iter().find(|(start, _)| block.has(start)) {
-        return Err(refuse(format!("{what} in a magnetic CIF is not read")));
-    }
-    let all = operations(block).map_err(refuse)?;
+    all: &[Operation],
+    occupancies: &BTreeMap<String, f64>,
+) -> Result<(Phase, [f64; 6]), EngineError> {
     let alone = all
         .iter()
         .map(|own| operation(own.rotation, own.translation));
@@ -310,51 +443,71 @@ fn structure(
     {
         let _ = writeln!(text, "_cell_formula_units_Z {units}");
     }
-    text += &block.atoms();
-    let made = Phase::from_cif_text(phase, text.into())?;
+    text += &block.atoms(occupancies);
+    Ok((Phase::from_cif_text(phase, text.into())?, cell))
+}
 
-    let labels = block.values(LABEL).map_err(refuse)?;
+/// By atom, along the axes of the crystal.
+fn moments(block: &Block<'_, '_>) -> Result<Vec<(String, [f64; 3])>, String> {
+    let labels = block.values(LABEL)?;
     let mut columns = Vec::new();
     for item in COMPONENTS {
-        let column = block.values(item).map_err(refuse)?;
+        let column = block.values(item)?;
         if column.len() != labels.len() {
-            return Err(refuse(format!(
+            return Err(format!(
                 "the moments are needed along the axes of the crystal ({item}); Cartesian and \
                  spherical components are not read"
-            )));
+            ));
         }
         columns.push(column);
     }
-    let sites = made.sites();
-    let mut moments: Vec<MagneticAtom> = Vec::new();
+    let mut found: Vec<(String, [f64; 3])> = Vec::new();
     for (row, label) in labels.iter().enumerate() {
         let mut moment = [0.0; 3];
         for (i, value) in moment.iter_mut().enumerate() {
-            *value = number(&format!("{} of {label}", COMPONENTS[i]), columns[i][row])
-                .map_err(refuse)?;
+            *value = number(&format!("{} of {label}", COMPONENTS[i]), columns[i][row])?;
         }
         if size(moment) == 0.0 {
             continue;
         }
-        let site = (sites.iter().find(|site| site.label == *label)).ok_or_else(|| {
+        if found.iter().any(|(own, _)| own == label) {
+            return Err(format!("{label} has two moments"));
+        }
+        found.push(((*label).to_owned(), moment));
+    }
+    Ok(found)
+}
+
+fn structure(phase: &str, block: &Block<'_, '_>) -> Result<Phase, EngineError> {
+    if let Some(start) = MODULATED.iter().find(|start| block.has(start)) {
+        return Err(refuse(format!(
+            "a modulation ({start}…) without the operations of its superspace group"
+        )));
+    }
+    let Group {
+        generators,
+        all,
+        wave,
+    } = group(block).map_err(refuse)?;
+    let (mut made, [a, b, c, ..]) = phase_of(phase, block, &all, &BTreeMap::new())?;
+    let sites = made.sites();
+    let mut atoms: Vec<MagneticAtom> = Vec::new();
+    for (label, moment) in moments(block).map_err(refuse)? {
+        let site = (sites.iter().find(|site| site.label == label)).ok_or_else(|| {
             refuse(format!(
                 "{label} has a moment and is no atom of the structure"
             ))
         })?;
-        if moments.iter().any(|own| own.site == *label) {
-            return Err(refuse(format!("{label} has two moments")));
-        }
-        let [a, b, c, ..] = cell;
-        let allowed = kept(&all, [a, b, c], site.xyz, moment);
+        let allowed = kept(&all, wave, [a, b, c], site.xyz, moment);
         let off = [0, 1, 2].map(|i| allowed[i] - moment[i]);
         if size(off) > ASTRAY * size(moment) {
             return Err(refuse(format!(
                 "the operations that keep {label} in its place do not keep its moment"
             )));
         }
-        moments.push(MagneticAtom {
-            name: free_name(label, &moments),
-            site: (*label).to_owned(),
+        atoms.push(MagneticAtom {
+            name: free_name(&label, &atoms),
+            site: label,
             image: "x,y,z".to_owned(),
             form_factor: constant(),
             multipoles: Vec::new(),
@@ -365,7 +518,15 @@ fn structure(
             spherical: false,
         });
     }
-    Ok((made, moments))
+    if !atoms.is_empty() {
+        made.magnetic = Some(Magnetic {
+            nuclear: true,
+            waves: vec![wave],
+            operations: generators,
+            moments: Moments::Atoms(atoms),
+        });
+    }
+    Ok(made)
 }
 
 #[cfg(test)]
@@ -444,6 +605,55 @@ F1 0 0 0 .
         assert!((y - 2.0 * x).abs() < 1e-12 && (y - 2.31).abs() < 0.01 && z == 0.0);
     }
 
+    /// Layers of parallel moments, up and down in turn, in a cell of one layer.
+    fn og() -> String {
+        TWO.replace(
+            "3 -y+1/2,x+1/2,z+1/2,-1\n4 y+1/2,-x+1/2,z+1/2,-1",
+            "3 -y,x,z,+1\n4 y,-x,z,+1\n_space_group_magn.OG_wavevector_kxkykz [0 0 1/2]\nloop_
+_space_group_symop_magn_OG_centering.id\n_space_group_symop_magn_OG_centering.xyz
+1 x,y,z\n2 x,y,z+1",
+        )
+    }
+
+    #[test]
+    fn the_translations_of_the_og_setting_reverse_moments_by_its_wave_vector() {
+        let quoted = og().replace("[0 0 1/2]", "'[0.0, 0.0, 0.5]'");
+        for text in [og(), quoted] {
+            let magnetic = made(&text).phase.magnetic.unwrap();
+            assert_eq!(magnetic.waves, [[0.0, 0.0, 0.5]]);
+            assert_eq!(magnetic.operations[4..], ["x,y,z,+1", "x,y,z+1,-1"]);
+            let Moments::Atoms(atoms) = &magnetic.moments else {
+                panic!()
+            };
+            assert!((atoms[0].moments[0].real[2] - 4.6).abs() < 1e-12);
+        }
+        // An operation that puts an atom into the next cell keeps its moment only if it reverses it.
+        let halfway = og().replace("Mn1 Mn 0 0 0", "Mn1 Mn 0 0 0.5");
+        let turned = |item: &str| halfway.replace("4 y,-x,z,+1", &format!("4 y,-x,z,+1\n{item}"));
+        let mirror = "5 x,y,-z,+1\n6 -x,-y,-z,+1\n7 -y,x,-z,+1\n8 y,-x,-z,+1";
+        assert!(told(&turned(mirror)).contains("do not keep its moment"));
+        let reversed = mirror.replace("+1", "-1");
+        assert!(made(&turned(&reversed)).phase.magnetic.is_some());
+    }
+
+    #[test]
+    fn an_og_setting_that_does_not_say_all_is_refused() {
+        for (from, to, words) in [
+            (
+                "_space_group_magn.OG_wavevector_kxkykz [0 0 1/2]\n",
+                "",
+                "needs its wave vector",
+            ),
+            ("[0 0 1/2]", "[0 0 1/3]", "neither keeps nor reverses"),
+            ("[0 0 1/2]", "[0 1/2]", "not three numbers"),
+            ("2 x,y,z+1", "2 x,y,z+1/2", "neither keeps nor reverses"),
+            ("OG_centering", "other", "without the centring translations"),
+        ] {
+            let said = told(&og().replace(from, to));
+            assert!(said.contains(words), "{to}: {said}");
+        }
+    }
+
     #[test]
     fn a_structure_without_moments_has_no_magnetic_model() {
         let found = made(&TWO.replace("4.6(1)", "0.0"));
@@ -468,7 +678,17 @@ F1 0 0 0 .
                 "magn_operation.other",
                 "its name alone",
             ),
-            ("magn_operation.", "magn_ssg_operation.", "superspace"),
+            (
+                "magn_operation.xyz",
+                "magn_ssg_operation.algebraic",
+                "coordinates beyond the third",
+            ),
+            (
+                "_cell_length_c",
+                "_cell_wave_vector.x 0.2\n_cell_length_c",
+                "without the operations of its superspace group",
+            ),
+            ("1 x,y,z,+1\n2 -x,-y,z,+1\n", "", "not the whole group"),
         ] {
             let said = told(&TWO.replace(from, to));
             assert!(said.contains(words), "{to}: {said}");

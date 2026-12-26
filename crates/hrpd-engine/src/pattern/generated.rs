@@ -175,6 +175,14 @@ fn alone(setup: &Setup, phase: usize) -> Result<Setup, EngineError> {
     (phase_alone.shape, phase_alone.extraction) = (None, Extraction::default());
     let phases = vec![phase_alone];
     let kept = setup.terms.iter().filter_map(|term| match term.spec()? {
+        mut own @ TermSpec::BeckerCoppens { .. } => {
+            let TermSpec::BeckerCoppens { phase: of, .. } = &mut own else {
+                return None;
+            };
+            let is_own = *of == phase;
+            *of = 0;
+            is_own.then_some(own)
+        }
         TermSpec::OverallDisplacement { phase: of, b } if of == phase => {
             Some(TermSpec::OverallDisplacement { phase: 0, b })
         }

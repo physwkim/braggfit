@@ -7,17 +7,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    AreaSquares, Component, Control, Extracted, IntensityList, Moments, Param, Params, Phase,
-    Sampling, Setup, State, calculate, observed_intensities, parameters, phases_at,
+    AreaSquares, Component, Control, Extracted, IntensityList, ListKind, Moments, Param, Params,
+    Phase, Sampling, Setup, State, TermSpec, calculate, is_scale, observed_intensities, parameters,
+    phases_at,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
 use crate::anneal::{Move, Options, Report, Run, Searched, Walk, runs};
-use crate::data::{Observed, Overlap, Sum, together};
+use crate::data::{Observed, Overlap, ProfilePoint, Sum, together};
+use crate::knobs::{Knobs, Settings};
 use crate::random::Random;
 use crate::target::Target;
-use crate::walk::folded;
 use crate::{SearchError, input};
 
 /// Below this part of the largest ones a coefficient is rounding.
@@ -44,12 +45,13 @@ pub enum Intensities<'a> {
     Areas(&'a [Extracted], Overlap),
     /// Every point of the pattern of that fit.
     Profile(&'a [Extracted], &'a AreaSquares),
-    /// The list that the pattern is, with an error that is this part of each value. Its
-    /// extinction is left out.
-    List(f64),
+    /// The list that the pattern is, whose reflections do not overlap. Its extinction is left out.
+    List(Overlap),
+    /// Points of a profile over the reflections of that list, one after the other.
+    Points(&'a [ProfilePoint]),
 }
 
-fn is_moment(phase: &str, name: &str) -> bool {
+pub(crate) fn is_moment(phase: &str, name: &str) -> bool {
     let Some(own) = name.strip_prefix(phase).and_then(|v| v.strip_prefix('/')) else {
         return false;
     };
@@ -66,14 +68,14 @@ fn is_moment(phase: &str, name: &str) -> bool {
     (axis && wave) || (mode && !last.contains('_'))
 }
 
-fn find<'a>(setup: &'a mut Setup, name: &str) -> Result<&'a mut Phase, SearchError> {
+pub(crate) fn find<'a>(setup: &'a mut Setup, name: &str) -> Result<&'a mut Phase, SearchError> {
     let mut phases = setup.phases.iter_mut();
     let found = phases.find(|own| own.name == name);
     found.ok_or_else(|| input(format!("no phase is named {name}")))
 }
 
 /// Whether some of the moments have a size and angles; they are set to `to`.
-fn spherical(phase: &mut Phase, to: &[bool]) -> Vec<bool> {
+pub(crate) fn spherical(phase: &mut Phase, to: &[bool]) -> Vec<bool> {
     let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments) else {
         return Vec::new();
     };
@@ -86,7 +88,7 @@ fn spherical(phase: &mut Phase, to: &[bool]) -> Vec<bool> {
 
 /// `setup` where `values`, those of its parameters that are known, put it, with every moment by its
 /// components.
-fn placed(
+pub(crate) fn placed(
     setup: &Setup,
     phase: &str,
     values: &Params,
@@ -118,6 +120,68 @@ pub fn moments(setup: &Setup, phase: &str, values: &Params) -> Result<Params, Se
     Ok(all)
 }
 
+/// Puts the values and ties of `chosen` into `all`, and gives the names and limits of those that
+/// are free.
+pub(crate) fn searched(
+    all: &mut Params,
+    phase: &str,
+    chosen: &Params,
+) -> Result<(Vec<String>, Vec<[f64; 2]>), SearchError> {
+    let (mut names, mut limits) = (Vec::new(), Vec::new());
+    for (name, own) in chosen {
+        let Some(param) = all.get_mut(name) else {
+            return Err(input(format!("{phase} has no parameter {name}")));
+        };
+        *param = own.clone();
+        match &own.state {
+            State::Fixed => {}
+            State::Free {
+                min: Some(low),
+                max: Some(high),
+            } if low < high => {
+                names.push(name.clone());
+                limits.push([*low, *high]);
+            }
+            State::Free { .. } => {
+                return Err(input(format!(
+                    "{name} needs two limits, the lower one first"
+                )));
+            }
+            State::Tied(formula) if formula.limits() != [None; 2] => {
+                return Err(input(format!(
+                    "{name}: the search does not keep the limits of a tie"
+                )));
+            }
+            State::Tied(_) => {}
+        }
+    }
+    Ok((names, limits))
+}
+
+/// The scale of the phase, which becomes 1; those of its domains are then relative to it.
+pub(crate) fn unscaled(all: &mut Params, phase: &str) -> f64 {
+    let known = all.get(&format!("{phase}/scale")).map_or(1.0, |v| v.value);
+    for (name, own) in all.iter_mut() {
+        let last = name.strip_prefix(phase).and_then(|v| v.strip_prefix('/'));
+        match last {
+            Some("scale") => own.value = 1.0,
+            Some(last) if is_scale(last) && known > 0.0 => own.value /= known,
+            _ => {}
+        }
+    }
+    known
+}
+
+/// Its extinction becomes zero.
+pub(crate) fn unextinguished(all: &mut Params, phase: &str) {
+    for (name, param) in all {
+        let own = name.strip_prefix(phase).and_then(|v| v.strip_prefix('/'));
+        if own.is_some_and(|last| last.starts_with("extinction")) {
+            param.value = 0.0;
+        }
+    }
+}
+
 /// The values at each of the points, found on every processor.
 fn each(
     points: &[Vec<f64>],
@@ -139,7 +203,6 @@ fn each(
 struct Form {
     /// Of values.
     rows: usize,
-    names: Vec<String>,
     constant: Vec<f64>,
     /// By name.
     linear: Vec<Vec<f64>>,
@@ -149,10 +212,9 @@ struct Form {
 
 impl Form {
     fn new(
-        names: Vec<String>,
+        count: usize,
         of: impl Fn(&[f64]) -> Result<Vec<f64>, SearchError> + Sync,
     ) -> Result<Self, SearchError> {
-        let count = names.len();
         let with = |some: &[(usize, f64)]| {
             let mut point = vec![0.0; count];
             some.iter().for_each(|&(i, value)| point[i] = value);
@@ -189,7 +251,6 @@ impl Form {
         }
         let form = Self {
             rows,
-            names,
             constant,
             linear,
             square,
@@ -229,29 +290,11 @@ impl Form {
     /// The largest coefficients of the second degree of each parameter.
     fn effects(&self) -> Vec<f64> {
         let own = |(i, square): (usize, &Vec<f64>)| {
-            let rows = square.chunks_exact(self.names.len());
+            let rows = square.chunks_exact(self.square.len());
             rows.map(|row| row[i]).fold(0.0, f64::max)
         };
         self.square.iter().enumerate().map(own).collect()
     }
-}
-
-struct Range {
-    low: f64,
-    high: f64,
-    repeats: bool,
-}
-
-/// One parameter, or two of which one is zero.
-struct Moving {
-    at: [usize; 2],
-}
-
-#[derive(Clone)]
-pub(crate) struct Point {
-    values: Vec<f64>,
-    /// Which of the two of each [`Moving`] is not zero.
-    side: Vec<usize>,
 }
 
 /// The moments of one phase to search. Data, cell and scale stay as they are.
@@ -263,10 +306,7 @@ pub struct MomentProblem {
     spherical: Vec<bool>,
     form: Form,
     target: Target,
-    ranges: Vec<Range>,
-    variables: Vec<Moving>,
-    /// Of `variables`, those that have two sides.
-    pairs: Vec<usize>,
+    knobs: Knobs,
     /// All moments turned round give the same intensities.
     even: bool,
     scale: Scale,
@@ -286,52 +326,12 @@ impl MomentProblem {
         scale: Option<Scale>,
     ) -> Result<Self, SearchError> {
         let (mut setup, mut all, spherical) = placed(setup, phase, values)?;
-        let mut ranges = Vec::new();
-        let mut names = Vec::new();
-        for (name, own) in moments {
-            let Some(param) = all.get_mut(name) else {
-                return Err(input(format!("{phase} has no parameter {name}")));
-            };
-            *param = own.clone();
-            match &own.state {
-                State::Fixed => {}
-                State::Free {
-                    min: Some(low),
-                    max: Some(high),
-                } if low < high => {
-                    names.push(name.clone());
-                    ranges.push(Range {
-                        low: *low,
-                        high: *high,
-                        repeats: false,
-                    });
-                }
-                State::Free { .. } => {
-                    return Err(input(format!(
-                        "{name} needs two limits, the lower one first"
-                    )));
-                }
-                State::Tied(formula) if formula.limits() != [None; 2] => {
-                    return Err(input(format!(
-                        "{name}: the search does not keep the limits of a tie"
-                    )));
-                }
-                State::Tied(_) => {}
-            }
-        }
+        let (names, limits) = searched(&mut all, phase, moments)?;
         if names.is_empty() {
             return Err(input(format!("no moment of {phase} is left to search")));
         }
-        for (name, param) in &mut all {
-            let own = name.strip_prefix(phase).and_then(|v| v.strip_prefix('/'));
-            if own.is_some_and(|last| last.starts_with("extinction")) {
-                param.value = 0.0;
-            }
-        }
-        let known = match all.get_mut(&format!("{phase}/scale")) {
-            Some(own) => std::mem::replace(&mut own.value, 1.0),
-            None => 1.0,
-        };
+        unextinguished(&mut all, phase);
+        let known = unscaled(&mut all, phase);
         let own = |names: &[String], point: &[f64]| {
             let mut all = all.clone();
             for (name, value) in names.iter().zip(point) {
@@ -345,35 +345,57 @@ impl MomentProblem {
             }
             all
         };
-        let searched = names.clone();
         let (form, observed) = match intensities {
             Intensities::Areas(list, overlap) => {
                 let observed = together(list, phase, overlap)?;
                 let sums: Vec<&[usize]> = observed.iter().map(|own| &*own.members).collect();
                 extracting(&mut setup, phase);
                 let of =
-                    |point: &[f64]| areas(&setup, phase, &own(&searched, point), list, list, &sums);
+                    |point: &[f64]| areas(&setup, phase, &own(&names, point), list, list, &sums);
                 let target =
                     Target::of_sums(&of_list(observed.iter().map(|own| (own.value, own.sigma))));
-                (Form::new(names, of)?, target)
+                (Form::new(names.len(), of)?, target)
             }
             Intensities::Profile(list, squares) => {
                 let each: Vec<usize> = (0..squares.reflections.len()).collect();
                 let sums: Vec<&[usize]> = each.chunks(1).collect();
                 extracting(&mut setup, phase);
                 let of = |point: &[f64]| {
-                    let all = own(&searched, point);
+                    let all = own(&names, point);
                     areas(&setup, phase, &all, list, &squares.reflections, &sums)
                 };
-                (Form::new(names, of)?, Target::of_profile(squares)?)
+                (Form::new(names.len(), of)?, Target::of_profile(squares)?)
             }
-            Intensities::List(error) => {
-                let (places, observed) = listed(&setup, phase, error)?;
+            Intensities::List(overlap) => {
+                let (places, observed) = listed(&setup, phase, overlap)?;
                 let of = |point: &[f64]| {
-                    let all = calculate(&setup, &own(&searched, point))?.calculated;
+                    let all = calculate(&setup, &own(&names, point))?.calculated;
                     Ok(places.iter().map(|&i| all[i]).collect())
                 };
-                (Form::new(names, of)?, Target::of_sums(&observed))
+                (Form::new(names.len(), of)?, Target::of_sums(&observed))
+            }
+            Intensities::Points(points) => {
+                let setup = singled(&setup, phase)?;
+                let count = setup.data.two_theta.len() / 2;
+                if points
+                    .iter()
+                    .any(|own| own.first + own.factors.len() > count)
+                {
+                    return Err(input("a point has reflections that the list does not have"));
+                }
+                let of = |point: &[f64]| {
+                    let all = calculate(&setup, &own(&names, point))?.calculated;
+                    // Twice the mean of the two mates, as the factors have half the Lorentz factor
+                    // that goes with the scale.
+                    let mates: Vec<f64> = all.chunks(2).map(|own| own.iter().sum()).collect();
+                    let value = |own: &ProfilePoint| {
+                        let mates = mates[own.first..].iter().zip(&own.factors);
+                        mates.map(|(square, factor)| square * factor).sum()
+                    };
+                    Ok(points.iter().map(value).collect())
+                };
+                let observed = of_list(points.iter().map(|own| (own.value, own.sigma)));
+                (Form::new(names.len(), of)?, Target::of_sums(&observed))
             }
         };
         let largest = |list: &[f64]| list.iter().fold(0.0, |all: f64, v| all.max(v.abs()));
@@ -410,18 +432,17 @@ impl MomentProblem {
                 "the size of the moments is that at {phase}/scale = {known}"
             ));
         }
-        let mut variables = Vec::new();
-        for (i, effect) in effects.iter().enumerate() {
-            if *effect > ROUNDED * most {
-                variables.push(Moving { at: [i; 2] });
-            } else {
+        let mut knobs = Knobs::new(names, &limits);
+        let has_effect = |i: usize| effects[i] > ROUNDED * most;
+        knobs.retain(has_effect);
+        for (i, name) in knobs.names.iter().enumerate() {
+            if !has_effect(i) {
                 warnings.push(format!(
-                    "{} changes none of the intensities and is left out",
-                    form.names[i]
+                    "{name} changes none of the intensities and is left out"
                 ));
             }
         }
-        if variables.is_empty() {
+        if knobs.moves()[0] == 0 {
             return Err(input(format!(
                 "no moment of {phase} changes any of the intensities"
             )));
@@ -433,56 +454,26 @@ impl MomentProblem {
             spherical,
             form,
             target,
-            ranges,
-            variables,
-            pairs: Vec::new(),
+            knobs,
             even,
             scale,
             warnings,
         })
     }
 
-    fn place(&self, name: &str) -> Result<usize, SearchError> {
-        let found = self.form.names.iter().position(|own| own == name);
-        found.ok_or_else(|| input(format!("{name} is no moment that is searched")))
-    }
-
     /// The limits of these are one place, see [`crate::Problem::joined`].
     pub fn joined(mut self, names: &[String]) -> Result<Self, SearchError> {
         for name in names {
-            let at = self.place(name)?;
-            self.ranges[at].repeats = true;
+            let at = self.knobs.place(name);
+            let at = at.ok_or_else(|| input(format!("{name} is no moment that is searched")))?;
+            self.knobs.join(at);
         }
         Ok(self)
     }
 
     /// Of each two parameters one is zero, and moves try which.
     pub fn switched(mut self, pairs: &[[String; 2]]) -> Result<Self, SearchError> {
-        for [first, second] in pairs {
-            let at = [self.place(first)?, self.place(second)?];
-            let own = |i: usize| self.variables.iter().position(|own| own.at == [i; 2]);
-            let (Some(a), Some(b)) = (own(at[0]), own(at[1])) else {
-                return Err(input(format!(
-                    "{first} and {second} cannot be switched: one of them has no effect or is in \
-                     another pair"
-                )));
-            };
-            if a == b {
-                return Err(input(format!("{first} cannot be switched with itself")));
-            }
-            for i in at {
-                if self.ranges[i].low > 0.0 || self.ranges[i].high < 0.0 {
-                    return Err(input(format!(
-                        "{} has to be zero at times, which is not within its limits",
-                        self.form.names[i]
-                    )));
-                }
-            }
-            self.variables[a].at = at;
-            self.variables.remove(b);
-        }
-        let two = |(i, own): (usize, &Moving)| (own.at[0] != own.at[1]).then_some(i);
-        self.pairs = self.variables.iter().enumerate().filter_map(two).collect();
+        self.knobs.switched(pairs)?;
         Ok(self)
     }
 
@@ -504,18 +495,12 @@ impl MomentProblem {
 
     /// The phase with the moments of a run.
     pub fn phase(&self, values: &BTreeMap<String, f64>) -> Result<Phase, SearchError> {
-        let mut all = self.all.clone();
-        for (name, value) in values {
-            if let Some(param) = all.get_mut(name) {
-                param.value = *value;
-            }
-        }
-        let phases = phases_at(&self.setup, &all)?;
-        let mut phases = phases.into_iter().flatten();
-        let mut phase = (phases.find(|own| own.name == self.phase))
-            .ok_or_else(|| input(format!("no phase is named {}", self.phase)))?;
-        spherical(&mut phase, &self.spherical);
-        Ok(phase)
+        phase_at(
+            &self.setup,
+            &self.phase,
+            &self.with(values),
+            &self.spherical,
+        )
     }
 
     /// The values of a run under the names that the parameters of the phase have, where some of
@@ -524,30 +509,65 @@ impl MomentProblem {
         &self,
         values: &BTreeMap<String, f64>,
     ) -> Result<BTreeMap<String, f64>, SearchError> {
-        if !self.spherical.contains(&true) {
-            return Ok(values.clone());
-        }
-        let mut setup = self.setup.clone();
-        *find(&mut setup, &self.phase)? = self.phase(values)?;
-        let all = parameters(&setup)?;
-        let angular = |name: &str| {
-            let last = name.rsplit('/').next().unwrap_or(name);
-            let kind = last.split('_').next().unwrap_or(last);
-            let kind = kind.strip_prefix('i').unwrap_or(kind);
-            name.starts_with(&format!("{}/", self.phase))
-                && ["size", "theta", "phi"].contains(&kind)
-        };
-        let own = |name: &str| angular(name) || values.contains_key(name);
-        Ok((all.into_iter())
-            .filter(|(name, _)| own(name))
-            .map(|(name, param)| (name, param.value))
-            .collect())
+        let all = self.with(values);
+        named(&self.setup, &self.phase, &all, &self.spherical, values)
     }
+
+    fn with(&self, values: &BTreeMap<String, f64>) -> Params {
+        let mut all = self.all.clone();
+        for (name, value) in values {
+            if let Some(param) = all.get_mut(name) {
+                param.value = *value;
+            }
+        }
+        all
+    }
+}
+
+/// The phase where `all` puts it, with those of its moments by size and angles that `angular` says.
+pub(crate) fn phase_at(
+    setup: &Setup,
+    phase: &str,
+    all: &Params,
+    angular: &[bool],
+) -> Result<Phase, SearchError> {
+    let phases = phases_at(setup, all)?;
+    let mut phases = phases.into_iter().flatten();
+    let mut own = (phases.find(|own| own.name == phase))
+        .ok_or_else(|| input(format!("no phase is named {phase}")))?;
+    spherical(&mut own, angular);
+    Ok(own)
+}
+
+/// `values`, those of moments in `all`, under the names that they have there.
+pub(crate) fn named(
+    setup: &Setup,
+    phase: &str,
+    all: &Params,
+    by_angles: &[bool],
+    values: &BTreeMap<String, f64>,
+) -> Result<BTreeMap<String, f64>, SearchError> {
+    if !by_angles.contains(&true) {
+        return Ok(values.clone());
+    }
+    let mut setup = setup.clone();
+    *find(&mut setup, phase)? = phase_at(&setup, phase, all, by_angles)?;
+    let angular = |name: &str| {
+        let last = name.rsplit('/').next().unwrap_or(name);
+        let kind = last.split('_').next().unwrap_or(last);
+        let kind = kind.strip_prefix('i').unwrap_or(kind);
+        name.starts_with(&format!("{phase}/")) && ["size", "theta", "phi"].contains(&kind)
+    };
+    let own = |name: &str| angular(name) || values.contains_key(name);
+    Ok((parameters(&setup)?.into_iter())
+        .filter(|(name, _)| own(name))
+        .map(|(name, param)| (name, param.value))
+        .collect())
 }
 
 /// The phase with the intensities of its structure, the others with those of the fit. The areas of
 /// the peaks do not depend on the points, of which some are left to keep the range.
-fn extracting(setup: &mut Setup, phase: &str) {
+pub(crate) fn extracting(setup: &mut Setup, phase: &str) {
     let data = &setup.data;
     let last = data.two_theta.len().saturating_sub(1);
     let kept: Vec<usize> = match last {
@@ -567,7 +587,7 @@ fn extracting(setup: &mut Setup, phase: &str) {
     }
 }
 
-fn of_list(values: impl Iterator<Item = (f64, f64)>) -> Vec<Observed> {
+pub(crate) fn of_list(values: impl Iterator<Item = (f64, f64)>) -> Vec<Observed> {
     let one = |(value, sigma)| Observed {
         reflections: Vec::new(),
         sum: Sum::Intensities,
@@ -577,8 +597,19 @@ fn of_list(values: impl Iterator<Item = (f64, f64)>) -> Vec<Observed> {
     values.map(one).collect()
 }
 
+/// One for all that the Laue class puts at one place: a fit has the sum of a nuclear and a magnetic
+/// reflection there.
+pub(crate) fn place(rotations: &[[[i32; 3]; 3]], hkl: [f64; 3]) -> Option<[i64; 3]> {
+    let images = rotations.iter().flat_map(|by| {
+        let turned: [f64; 3] =
+            std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(by[i][j])).sum());
+        [1.0, -1.0].map(|sign| turned.map(|h| (sign * h * 1.0e6).round() as i64))
+    });
+    images.max()
+}
+
 /// What the structure gives for each of `sums` of `members`.
-fn areas(
+pub(crate) fn areas(
     setup: &Setup,
     phase: &str,
     all: &Params,
@@ -592,16 +623,7 @@ fn areas(
     let own = setup.phases.iter().find(|own| own.name == phase);
     let own = own.ok_or_else(|| input(format!("no phase is named {phase}")))?;
     let rotations = own.space_group().rotations();
-    // One for all that the Laue class puts at one place: the fit has the sum of a nuclear and a
-    // magnetic reflection there.
-    let place = |hkl: [f64; 3]| {
-        let images = rotations.iter().flat_map(|by| {
-            let turned: [f64; 3] =
-                std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(by[i][j])).sum());
-            [1.0, -1.0].map(|sign| turned.map(|h| (sign * h * 1.0e6).round() as i64))
-        });
-        images.max()
-    };
+    let place = |hkl| place(rotations, hkl);
     let mut found: BTreeMap<_, f64> = BTreeMap::new();
     for own in all.iter().flat_map(|own| &own.reflections) {
         if own.phase == phase {
@@ -620,18 +642,14 @@ fn areas(
 }
 
 /// The observations of the phase alone in the list that the pattern is, by their places in it.
-fn listed(
+pub(crate) fn listed(
     setup: &Setup,
     phase: &str,
-    error: f64,
+    overlap: Overlap,
 ) -> Result<(Vec<usize>, Vec<Observed>), SearchError> {
     let list =
         IntensityList::of(setup).ok_or_else(|| input("the pattern is no list of intensities"))?;
-    if !(error >= 0.0 && error.is_finite()) {
-        return Err(input(
-            "the error of the intensities must be a number from zero on",
-        ));
-    }
+    overlap.check()?;
     if list.flipping.is_some() {
         return Err(input("flipping ratios are no intensities"));
     }
@@ -648,7 +666,7 @@ fn listed(
                 .iter()
                 .all(of_phase)
         })
-        .map(|(i, ((_, value), sigma))| (i, (*value, sigma.hypot(error * value))))
+        .map(|(i, ((_, value), sigma))| (i, (*value, overlap.sigma(*value, sigma))))
         .unzip();
     match values[..] {
         [] => Err(input(format!(
@@ -658,9 +676,52 @@ fn listed(
     }
 }
 
+/// Every reflection of the list that the pattern is by itself, each followed by its Friedel mate, with
+/// the scale and |F|² alone.
+pub(crate) fn singled(setup: &Setup, phase: &str) -> Result<Setup, SearchError> {
+    let list =
+        IntensityList::of(setup).ok_or_else(|| input("the pattern is no list of intensities"))?;
+    if list.flipping.is_some() {
+        return Err(input("flipping ratios are no intensities"));
+    }
+    let own: Vec<&Component> = list.observations.iter().flatten().collect();
+    if (own.iter()).any(|own| setup.phases[own.phase].name != phase) {
+        return Err(input(format!(
+            "the points of a profile need a list that is of {phase} alone"
+        )));
+    }
+    let mates = own.iter().flat_map(|own| {
+        [1, -1].map(|sign| {
+            vec![Component {
+                hkl: own.hkl.map(|h| sign * h),
+                satellite: sign * own.satellite,
+                multiplicity: None,
+                ..**own
+            }]
+        })
+    });
+    let list = IntensityList {
+        kind: ListKind::Crystal,
+        observations: Arc::new(mates.collect()),
+        ..list.clone()
+    };
+    let count = list.observations.len();
+    let mut setup = setup.clone();
+    setup.data = Arc::new(Pattern {
+        two_theta: (1..=count).map(|n| n as f64).collect(),
+        intensity: vec![0.0; count],
+        sigma: Some(vec![1.0; count]),
+    });
+    let place = (setup.terms.iter())
+        .position(|term| matches!(term.spec(), Some(TermSpec::Intensities(_))))
+        .expect("the list is a term");
+    setup.terms[place] = TermSpec::Intensities(list).build(&setup.phases)?;
+    Ok(setup)
+}
+
 pub(crate) struct Now<'a> {
     problem: &'a MomentProblem,
-    point: Point,
+    point: Settings,
     values: Vec<f64>,
     cost: f64,
     /// Of the last attempt.
@@ -675,25 +736,20 @@ impl Now<'_> {
         self.work.clone_from(&self.next);
         self.problem.target.misfit(&mut self.work)
     }
-
-    fn within(&self, at: usize, value: f64) -> f64 {
-        let own = &self.problem.ranges[at];
-        folded([own.low, own.high], own.repeats, value)
-    }
 }
 
 impl Walk for Now<'_> {
-    type Point = Point;
+    type Point = Settings;
 
     fn moves(&self) -> [usize; 2] {
-        [self.problem.variables.len(), self.problem.pairs.len()]
+        self.problem.knobs.moves()
     }
 
     fn exchanges(&self) -> usize {
-        self.problem.pairs.len()
+        self.problem.knobs.moves()[1]
     }
 
-    fn point(&self) -> &Point {
+    fn point(&self) -> &Settings {
         &self.point
     }
 
@@ -701,35 +757,14 @@ impl Walk for Now<'_> {
         self.cost
     }
 
-    fn moved(&self, by: Move, step: f64, random: &mut Random) -> Point {
-        let mut point = self.point.clone();
-        match by {
-            Move::Variable(i) => {
-                let at = self.problem.variables[i].at[point.side[i]];
-                let own = &self.problem.ranges[at];
-                let by = step * 0.5 * (own.high - own.low) * random.signed();
-                point.values[at] = self.within(at, point.values[at] + by);
-            }
-            Move::Exchange(pair) => {
-                let i = self.problem.pairs[pair];
-                let [from, to] =
-                    [point.side[i], 1 - point.side[i]].map(|s| self.problem.variables[i].at[s]);
-                point.side[i] = 1 - point.side[i];
-                point.values[to] = self.within(to, point.values[from]);
-                point.values[from] = 0.0;
-            }
-        }
-        point
+    fn moved(&self, by: Move, step: f64, random: &mut Random) -> Settings {
+        self.problem.knobs.moved(&self.point, by, step, random)
     }
 
-    fn attempt(&mut self, point: &Point, by: Move) -> Result<f64, SearchError> {
-        let i = match by {
-            Move::Variable(i) => i,
-            Move::Exchange(pair) => self.problem.pairs[pair],
-        };
+    fn attempt(&mut self, point: &Settings, by: Move) -> Result<f64, SearchError> {
         self.next.clone_from(&self.values);
         let mut from = self.point.values.clone();
-        for at in self.problem.variables[i].at {
+        for at in self.problem.knobs.changed(by) {
             let by = point.values[at] - from[at];
             if by != 0.0 {
                 self.problem.form.shift(&mut from, at, by, &mut self.next);
@@ -739,13 +774,13 @@ impl Walk for Now<'_> {
         Ok(self.next_cost)
     }
 
-    fn accept(&mut self, point: Point) {
+    fn accept(&mut self, point: Settings) {
         self.point = point;
         std::mem::swap(&mut self.values, &mut self.next);
         self.cost = self.next_cost;
     }
 
-    fn place(&mut self, point: Point) -> Result<(), SearchError> {
+    fn place(&mut self, point: Settings) -> Result<(), SearchError> {
         self.next = self.problem.form.at(&point.values);
         self.next_cost = self.misfit();
         self.accept(point);
@@ -753,21 +788,11 @@ impl Walk for Now<'_> {
     }
 
     fn freedom(&self) -> usize {
-        self.problem.variables.len()
+        self.problem.knobs.moves()[0]
     }
 
-    fn shifted(&self, point: &Point, by: &[f64]) -> Point {
-        let mut point = point.clone();
-        for (i, (own, by)) in self.problem.variables.iter().zip(by).enumerate() {
-            let at = own.at[point.side[i]];
-            let Range { low, high, repeats } = self.problem.ranges[at];
-            let value = point.values[at] + by * (high - low);
-            point.values[at] = match repeats {
-                true => self.within(at, value),
-                false => value.clamp(low, high),
-            };
-        }
-        point
+    fn shifted(&self, point: &Settings, by: &[f64]) -> Settings {
+        self.problem.knobs.shifted(point, by)
     }
 
     fn residuals(&mut self) -> Vec<f64> {
@@ -781,19 +806,8 @@ impl Searched for MomentProblem {
 
     fn start<'a>(&'a self, random: &mut Random, _: &Options) -> Result<Now<'a>, SearchError> {
         let of_all = |name: &String| self.all[name].value;
-        let mut point = Point {
-            values: self.form.names.iter().map(of_all).collect(),
-            side: vec![0; self.variables.len()],
-        };
-        for (i, own) in self.variables.iter().enumerate() {
-            own.at.iter().for_each(|&at| point.values[at] = 0.0);
-            if own.at[0] != own.at[1] {
-                point.side[i] = usize::from(random.unit() >= 0.5);
-            }
-            let at = own.at[point.side[i]];
-            let Range { low, high, .. } = self.ranges[at];
-            point.values[at] = low + (high - low) * random.unit();
-        }
+        let values = self.knobs.names.iter().map(of_all).collect();
+        let point = self.knobs.anywhere(values, random);
         let mut now = Now {
             problem: self,
             point: point.clone(),
@@ -808,15 +822,13 @@ impl Searched for MomentProblem {
     }
 
     fn ended(&self, now: &Now<'_>, number: usize, temperatures: usize) -> Run {
-        let all = self.variables.iter().flat_map(|own| own.at);
-        let name = |at: usize| (self.form.names[at].clone(), now.point.values[at]);
         Run {
             number,
             misfit: now.cost,
             contacts: 0.0,
             cost: now.cost,
             temperatures,
-            values: all.map(name).collect(),
+            values: self.knobs.values(&now.point).collect(),
         }
     }
 

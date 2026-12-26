@@ -461,8 +461,9 @@ fn turned(
     for hkl in &mut new.extraction.listed {
         *hkl = turn.hkl(*hkl);
     }
-    for held in &mut new.extraction.held {
-        held.hkl = turn.hkl(held.hkl);
+    let extraction = &mut new.extraction;
+    for own in extraction.held.iter_mut().chain(&mut extraction.start) {
+        own.hkl = turn.hkl(own.hkl);
     }
     new.magnetic = (own.magnetic.as_ref())
         .map(|own| magnetic(turn, own))

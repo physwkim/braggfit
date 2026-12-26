@@ -107,7 +107,7 @@ fn of_symbol(symbol: &At<String>, group: &MagneticGroup) -> Result<Vec<(usize, E
         let reason = format!(
             "{name} has no operators in the file and is not a symbol of Belov, Neronova and \
              Smirnova in the standard setting; for one of Opechowski and Guccione write theirs, \
-             or the operators"
+             or the operators, both of which `hrpd magnetic-group` finds by the OG number"
         );
         refuse(symbol.line, reason)
     })?;

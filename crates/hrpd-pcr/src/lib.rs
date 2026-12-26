@@ -8,7 +8,6 @@ mod data;
 mod elements;
 mod mcif;
 mod model;
-mod panalytical;
 mod read;
 mod representations;
 mod shelx;

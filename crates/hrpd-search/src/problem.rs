@@ -491,7 +491,7 @@ impl Problem {
 
     /// `observed` are the values that `target` is for, and the sums of those that nothing tells
     /// apart.
-    fn with(
+    pub(crate) fn with(
         setup: &Setup,
         phase: &str,
         bodies: &[Body],
@@ -770,7 +770,7 @@ impl Problem {
     }
 
     /// The other way round. What `values` lacks is an error.
-    fn point(&self, values: &BTreeMap<String, f64>) -> Result<Point, SearchError> {
+    pub(crate) fn point(&self, values: &BTreeMap<String, f64>) -> Result<Point, SearchError> {
         let value = |name: &String| {
             let found = values.get(name).copied();
             found.ok_or_else(|| input(format!("no value of {name}")))
@@ -844,6 +844,21 @@ fn follow(phase: &Phase, list: &mut [Position], mut all: Params) -> Result<Vec<F
             free.push((own.name.clone(), [min, max]));
         }
     }
+    // What positions are tied to, as the amplitudes of displacement modes.
+    let ties: Vec<String> = (all.values())
+        .filter_map(|param| match &param.state {
+            State::Tied(formula) => Some(formula.to_string()),
+            _ => None,
+        })
+        .collect();
+    let others = (all.iter())
+        .filter(|(name, _)| !list.iter().any(|own| own.name == **name))
+        .filter(|(name, _)| ties.iter().any(|tie| tie.contains(&format!("{{{name}}}"))))
+        .filter_map(|(name, param)| match param.state {
+            State::Free { min, max } => Some((name.clone(), [min, max])),
+            _ => None,
+        });
+    free.extend(others);
     let phases = std::slice::from_ref(phase);
     let measure = |all: &Params, name: &str| {
         let sum = Quantity::Sum(vec![(1.0, name.to_owned())]);

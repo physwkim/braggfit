@@ -180,11 +180,6 @@ impl Choice {
         }
         Ok(())
     }
-
-    fn leaves_out(&self, one: &str, two: &str) -> bool {
-        let same = |[a, b]: &[String; 2]| a == one && b == two || a == two && b == one;
-        self.without.iter().any(same)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -315,6 +310,8 @@ pub struct Structure {
     /// The atoms of one cell.
     once: Vec<drawing::Atom>,
     rule: Rule,
+    /// Pairs of elements whose bonds count for nothing.
+    without: Vec<[String; 2]>,
     /// Whether the atoms are where their waves put them.
     moved: bool,
 }
@@ -466,6 +463,11 @@ pub(crate) struct Rule {
     metals_alone: bool,
 }
 
+fn leaves_out(without: &[[String; 2]], one: &str, two: &str) -> bool {
+    let same = |[a, b]: &[String; 2]| a == one && b == two || a == two && b == one;
+    without.iter().any(same)
+}
+
 impl Rule {
     pub fn of<'a>(elements: impl Iterator<Item = &'a str>, longest: Option<f64>) -> Self {
         let atoms: Vec<_> = elements.map(|own| (covalent(own), is_metal(own))).collect();
@@ -542,6 +544,7 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
         surface: None,
         moved: !choice.displacements,
         rule: rule.clone(),
+        without: choice.without.clone(),
         once,
     };
     let once = made.once.clone();
@@ -701,7 +704,7 @@ impl Structure {
             }
             let mut between = ends.map(|ball| ball.element.clone());
             between.sort_by_key(|name| place(name));
-            let drawn = !choice.leaves_out(&between[0], &between[1]);
+            let drawn = !leaves_out(&choice.without, &between[0], &between[1]);
             match pairs.iter_mut().find(|own| own.between == between) {
                 Some(own) => {
                     own.shortest = own.shortest.min(bond.length);

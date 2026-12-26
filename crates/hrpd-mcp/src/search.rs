@@ -29,8 +29,8 @@ pub struct Search {
     /// value and σ, a line with the wavelength, 0 for F² or 1 for F, and 0 for a crystal or 2 for
     /// a powder, then one reflection on each line. A relative path starts from the project folder.
     intensities: Option<PathBuf>,
-    /// The points of a profile as sums over the reflections of `intensities`, compared in place of
-    /// its values: the .spr file that FullProf writes with that list.
+    /// The points of a profile as sums over the reflections of `intensities`, or for moments over
+    /// those of the list that the pattern is, compared in place of its values: the .spr file that FullProf writes with that list.
     points: Option<PathBuf>,
     /// All rigid bodies of the search, as `bodies` of set_model takes them; left out, those of the
     /// project. A group of known shape is worth making one: it is six unknowns.
@@ -79,19 +79,28 @@ pub struct Search {
     overlap_within: Option<f64>,
     /// Added to the standard uncertainty of an intensity, relative to it, 0.03 if left out.
     overlap_error: Option<f64>,
+    /// true lets every intensity count alike, whatever its standard uncertainty: for a list whose
+    /// weak reflections have uncertainties too small for a model that is still rough.
+    equal_weights: Option<bool>,
     /// true compares the structures with every point of the pattern, in place of the intensities
     /// of the Le Bail fit: slower, but nothing is lost where reflections overlap. Not with a list
     /// or an overlap.
     profile: Option<bool>,
-    /// Searches the magnetic moments of the phase, whose atoms stay where they are, in place of
-    /// the positions. The phase needs its `magnetic` first. `limits`, `periodic` and `fixed` are
-    /// then of its moment parameters, as "phase/atom/mx", and `same_within` is in μB.
+    /// Searches the magnetic moments of the phase, whose atoms stay where they are unless `atoms`
+    /// is true. The phase needs its `magnetic` first. `limits`, `periodic` and `fixed` are then of
+    /// its moment parameters, as "phase/atom/mx", and `same_within` is in μB.
     moments: Option<Moments>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Moments {
+    /// true moves the atoms and rigid bodies together with the moments: `limits`, `periodic` and
+    /// `fixed` may then name positions as well, `bodies`, `around` and `contacts` may be given,
+    /// and `same_within` is in Å. The extinction of a single crystal is searched where it has
+    /// `limits`, except that of Sabine. Not for flipping ratios, which are refined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    atoms: Option<bool>,
     /// Components and amplitudes without limits are searched up to this on either side of 0, in
     /// μB; 10 if left out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -418,8 +427,10 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
         same_within: unusual(options.same_within, usual.options.same_within),
         overlap_within: unusual(overlap.within, usual.overlap.within),
         overlap_error: unusual(overlap.error, usual.overlap.error),
+        equal_weights: overlap.equal.then_some(true),
         profile: search.profile.then_some(true),
         moments: search.moments.map(|own| Moments {
+            atoms: own.atoms.then_some(true),
             largest: unusual(own.largest, SearchMoments::default().largest),
             scale: own.scale.map(|scale| match scale {
                 hrpd_search::Scale::Fitted => Scale::Fitted,
@@ -490,8 +501,10 @@ impl Search {
         put(&mut options.same_within, self.same_within);
         put(&mut search.overlap.within, self.overlap_within);
         put(&mut search.overlap.error, self.overlap_error);
+        put(&mut search.overlap.equal, self.equal_weights);
         put(&mut search.profile, self.profile);
         search.moments = self.moments.map(|own| SearchMoments {
+            atoms: own.atoms.unwrap_or_default(),
             largest: own.largest.unwrap_or(SearchMoments::default().largest),
             scale: own.scale.map(|scale| match scale {
                 Scale::Fitted => hrpd_search::Scale::Fitted,
@@ -540,11 +553,13 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
             "runs": one.runs.len(),
             "cost": one.cost,
         });
-        if one.moments.is_empty() {
+        if one.atoms.is_empty() {
+            shown["spread_bohr_magnetons"] = json!(one.spread);
+        } else {
             shown["spread_angstrom"] = json!(one.spread);
             shown["atoms"] = json!(one.atoms);
-        } else {
-            shown["spread_bohr_magnetons"] = json!(one.spread);
+        }
+        if !one.moments.is_empty() {
             let moment = |own: &FoundMoment| {
                 let values: BTreeMap<_, _> = own.values.iter().cloned().collect();
                 json!({
@@ -584,8 +599,8 @@ pub fn positions_of(phase: &Phase, bodies: &[Body]) -> Result<Params, String> {
     guarded(|| hrpd_search::positions(phase, bodies).map_err(|error| error.to_string()))
 }
 
-/// The phase a solution is of, and its positions or moments: besides them it has the cell and the
-/// zero of the Le Bail fit.
+/// The phase a solution is of, and its positions, moments and extinction: besides them it has the
+/// cell and the zero of the Le Bail fit.
 pub fn positions(experiment: &Experiment, solved: &Solved) -> Option<(String, Vec<String>)> {
     let bodies = solved.bodies.as_ref().unwrap_or(&experiment.bodies);
     let phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
@@ -595,6 +610,10 @@ pub fn positions(experiment: &Experiment, solved: &Solved) -> Option<(String, Ve
             .into_keys()
             .chain(moment_names(phase))
             .filter(|name| solved.values.contains_key(name));
+        let extinction = format!("{}/extinction", phase.name);
+        let inner = format!("/{extinction}");
+        let weakens = |name: &&String| name.starts_with(&extinction) || name.contains(&inner);
+        let own = own.chain(solved.values.keys().filter(weakens).cloned());
         let own: Vec<_> = own.collect();
         (!own.is_empty()).then(|| (phase.name.clone(), own))
     })

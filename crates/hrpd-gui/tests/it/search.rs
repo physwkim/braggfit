@@ -28,7 +28,7 @@ pub fn quick(screen: &mut Screen, list: &Path) {
     screen.click("Choose a list…");
     let file = list.file_name().unwrap().to_string_lossy().into_owned();
     screen.until("list", |s| s.sees(&file));
-    for (field, text) in [("runs", "1"), ("moves", "1"), ("temperatures", "2")] {
+    for (field, text) in [("runs", "1"), ("cycles", "1"), ("temperatures", "2")] {
         let field = format!("{field} of the search");
         screen.reach(&field);
         screen.typed(&field, text);
@@ -309,6 +309,41 @@ fn the_moments_of_the_example_are_searched_in_the_window() {
 }
 
 #[test]
+fn atoms_and_moments_are_searched_together_in_the_window() {
+    let input = example("search-both").with_file_name("moments.toml");
+    let mut screen = Screen::opened("", &input, SIZES[0]);
+    screen.click("method");
+    screen.click("Le Bail");
+    refines(&mut screen, |s| {
+        s.click("Stages");
+        s.click_part("1: ");
+    });
+    screen.tool("Search for a structure");
+    screen.settle();
+    screen.click("both together");
+    screen.click("More about the search");
+    screen.until("the rest of the form", |s| {
+        s.sees("largest moment of the search")
+    });
+    screen.harness.run_steps(20);
+    assert!(!screen.sees("Choose a list…") && screen.sees("Add an angle"));
+    pictures(&mut screen, "search-both");
+    screen.reach("runs of the search");
+    screen.typed("runs of the search", "1");
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        unreachable!();
+    };
+    let one = &found.candidates[0];
+    assert!(!one.moments.is_empty() && !one.atoms.is_empty());
+    assert!(screen.sees("spread Å") && screen.sees("largest μB"));
+    pictures(&mut screen, "search-both-found");
+    click(&mut screen, "Take over solution 1");
+    assert!(screen.sees("positions and components of the moments"));
+    pictures(&mut screen, "search-both-taken");
+}
+
+#[test]
 fn a_search_says_what_is_wrong_with_it() {
     let folder = folder("few");
     let path = folder.join("p.json");
@@ -478,7 +513,7 @@ fn every_kind_of_known_geometry_is_typed_and_searched_with() {
         ("angles of the search", "2"),
         ("first temperature of the search", "0.3"),
         ("runs of the search", "1"),
-        ("moves of the search", "2"),
+        ("cycles of the search", "2"),
         ("temperatures of the search", "2"),
     ] {
         screen.reach(field);

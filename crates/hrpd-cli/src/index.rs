@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
-use hrpd_engine::State;
+use hrpd_engine::{Experiment, State};
 use hrpd_mcp::cells::{FIRST, constants, method, rows, stage, system};
 use hrpd_project::compare::{Compared, Trial, Tried};
-use hrpd_project::index::{Cell, Content, Found, Index, Known, Limits, Method, Options, System};
+use hrpd_project::index::{
+    Cell, Content, Found, Index, Known, Limits, Method, Options, PlaceKind, Places, System,
+};
 use hrpd_project::peaks::{PeakEdit, Search};
 use hrpd_project::{
     AddCell, Command as Request, Compare, End, JobStatus, Method as Fit, Project, Reply,
@@ -19,7 +21,21 @@ use hrpd_project::{
 pub struct Args {
     /// A saved project with a list of peaks gives this list. In any other input the peaks are
     /// found first, as by `hrpd peaks`.
+    /// With --as it is a plain list of places instead.
     input: PathBuf,
+    /// The input is a text file with a place on each line, of a table or another program: "d" in Å,
+    /// "q" = 2π/d in Å⁻¹ or "2theta" in degrees. A second number on a line is the error of the
+    /// place, not an intensity.
+    #[arg(long = "as", value_name = "KIND", value_parser = named(PlaceKind::ALL, PlaceKind::word),
+        conflicts_with_all = ["pattern", "phases", "lebail"])]
+    kind: Option<PlaceKind>,
+    /// Of the angles of a list, in Å.
+    #[arg(long, requires = "kind")]
+    wavelength: Option<f64>,
+    /// How far a cell may put its reflection from a place of the list that has no error of its own,
+    /// in the unit of the list. Without it 0.02° of 2θ, and 0.0015 Å⁻¹ of q for the others.
+    #[arg(long, requires = "kind")]
+    error: Option<f64>,
     /// Name of the pattern, if there are several.
     #[arg(long)]
     pattern: Option<String>,
@@ -292,7 +308,7 @@ fn limits(args: &Args) -> Result<Limits, Error> {
 /// The cell to go on with and its group, if any cell was found.
 fn round(
     project: &Project,
-    pattern: &str,
+    (pattern, places): (Option<&str>, Option<Places>),
     args: &Args,
     wanted: Option<usize>,
 ) -> Result<Option<(Trial, Option<String>)>, Error> {
@@ -318,7 +334,8 @@ fn round(
         merit: args.merit,
     };
     let index = Index {
-        pattern: Some(pattern.to_owned()),
+        pattern: pattern.map(str::to_owned),
+        places,
         options,
         cells: args.given.clone(),
         threads: args.threads,
@@ -364,9 +381,9 @@ fn round(
     if found.cells.is_empty() {
         return Ok(None);
     }
-    let comparison = match args.compare {
-        0 => None,
-        count => {
+    let comparison = match (pattern, args.compare) {
+        (None, _) | (_, 0) => None,
+        (Some(pattern), count) => {
             let cells = found.cells.iter().take(count);
             let compare = Compare {
                 pattern: Some(pattern.to_owned()),
@@ -394,7 +411,29 @@ fn round(
     ))
 }
 
+fn listed(args: &Args, kind: PlaceKind) -> Result<ExitCode, Error> {
+    let text = std::fs::read_to_string(&args.input)
+        .map_err(|error| format!("{}: {error}", args.input.display()))?;
+    let mut places = Places::parse(kind, args.wavelength, &text)?;
+    if places.errors.is_empty() {
+        places.errors.extend(args.error);
+    }
+    let project = Project::new(Experiment {
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+        patterns: Vec::new(),
+    })?;
+    let found = round(&project, (None, Some(places)), args, args.cell)?;
+    Ok(match found {
+        Some(_) => ExitCode::SUCCESS,
+        None => ExitCode::from(2),
+    })
+}
+
 pub fn run(args: &Args) -> Result<ExitCode, Error> {
+    if let Some(kind) = args.kind {
+        return listed(args, kind);
+    }
     let project = open(&args.input)?.1;
     let pattern = hrpd_mcp::view::pattern_name(&project.snapshot(), args.pattern.as_deref())?;
     if project.snapshot().peaks(&pattern).is_empty() {
@@ -412,7 +451,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
             println!("== phase {phase}, from the peaks that are left");
         }
         let wanted = args.cell.filter(|_| first);
-        let Some((cell, group)) = round(&project, &pattern, args, wanted)? else {
+        let Some((cell, group)) = round(&project, (Some(&pattern), None), args, wanted)? else {
             return Ok(ExitCode::from(2));
         };
         if phase < args.phases {

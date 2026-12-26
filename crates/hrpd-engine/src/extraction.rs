@@ -24,6 +24,10 @@ pub struct Extraction {
     /// These are held wherever they are. What is held without being here has no intensity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<Held>,
+    /// What the partition of the data starts from, in any one unit: reflections at the same place
+    /// keep the ratio of their areas here. Those that are not here start from the mean of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start: Vec<Held>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlap: Option<Overlap>,
 }
@@ -158,11 +162,14 @@ impl Extraction {
                 return refuse(format!("{h} {k} {l} is no reflection"));
             }
         }
-        for Held { hkl, area } in &self.held {
+        for Held { hkl, area } in self.held.iter().chain(&self.start) {
             let [h, k, l] = hkl;
             if !(area.is_finite() && *area >= 0.0) || hkl.iter().any(|v| !v.is_finite()) {
                 return refuse(format!("{h} {k} {l} cannot have the intensity {area}"));
             }
+        }
+        if !self.start.is_empty() && self.start.iter().all(|own| own.area == 0.0) {
+            return refuse("every starting area is zero".into());
         }
         Ok(())
     }

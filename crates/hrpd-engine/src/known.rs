@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +12,8 @@ use crate::pattern::density::given;
 use crate::pattern::{Coefficients, Density, Synthesis};
 use crate::restraints::polyhedra::{Coordination, Polyhedra};
 use crate::restraints::{
-    Covariance, Estimate, Quantity, Restrained, Restraint, Soft, around, volume,
+    Covariance, Estimate, Quantity, Restrained, Restraint, Soft, around, as_given, given_esds,
+    volume,
 };
 use crate::rigid::Body;
 use crate::terms::Parameter;
@@ -47,6 +49,30 @@ impl Shared<'_> {
         names
             .map(|(name, slope)| (self.renamed.get(&name).cloned().unwrap_or(name), slope))
             .collect()
+    }
+}
+
+/// What esds come from: a fit, or the CIF of each phase that still is as its CIF says.
+struct Uncertain<'c> {
+    covariance: Cow<'c, Covariance>,
+    /// The parameters that vary in `covariance`.
+    now: Resolved,
+    /// Phases without an esd.
+    unknown: BTreeSet<String>,
+}
+
+impl Uncertain<'_> {
+    fn esd(
+        &self,
+        phase: &str,
+        shared: &Shared,
+        by: BTreeMap<String, f64>,
+    ) -> Result<Option<f64>, EngineError> {
+        if self.unknown.contains(phase) {
+            return Ok(None);
+        }
+        let slopes = self.now.gradient(&shared.original(by))?;
+        Ok(Some(self.covariance.esd(&self.now.free, &slopes)))
     }
 }
 
@@ -183,6 +209,56 @@ impl<'a> Known<'a> {
         Ok((now, taken))
     }
 
+    /// Without the `covariance` of a fit, the esds that the CIFs give, taken as independent.
+    fn uncertain<'c>(
+        &self,
+        now: Resolved,
+        shared: &Shared,
+        covariance: Option<&'c Covariance>,
+    ) -> Result<Uncertain<'c>, EngineError> {
+        if let Some(own) = covariance {
+            return Ok(Uncertain {
+                covariance: Cow::Borrowed(own),
+                now,
+                unknown: BTreeSet::new(),
+            });
+        }
+        let mut params = now.params;
+        let mut variances = BTreeMap::new();
+        let mut unknown = BTreeSet::new();
+        for phase in &self.phases {
+            let mut read = Phase::from_cif_text(&phase.name, Arc::clone(phase.cif()))?;
+            read.structure.space_group = phase.structure.space_group.clone();
+            let esds = given_esds(&read);
+            let same = as_given(&read)?.iter().all(|(name, given)| {
+                (shared.params.get(name)).is_some_and(|own| own.value == given.value)
+            });
+            if esds.is_empty() || !same {
+                unknown.insert(phase.name.clone());
+                continue;
+            }
+            for (name, esd) in esds {
+                let name = shared.renamed.get(&name).unwrap_or(&name);
+                // One that symmetry gives has no entry, and a tied one follows its sources.
+                let Some(param) = params.get_mut(name) else {
+                    continue;
+                };
+                if !matches!(param.state, State::Tied(_)) {
+                    param.state = State::Free {
+                        min: None,
+                        max: None,
+                    };
+                    variances.insert(name.clone(), esd * esd);
+                }
+            }
+        }
+        Ok(Uncertain {
+            covariance: Cow::Owned(Covariance::independent(variances)),
+            now: Resolved::new(&params)?,
+            unknown,
+        })
+    }
+
     /// The value with its derivatives by the free parameters.
     fn measure(
         &self,
@@ -271,7 +347,8 @@ fn check_reach(reach: f64) -> Result<(), EngineError> {
 }
 
 /// The distances up to `reach` (Å) from every atom of every phase, and the angles between them.
-/// With the covariance of the fit that ended at `params` they have esds.
+/// Their esds are by the covariance of the fit that ended at `params`. Without one they are by the
+/// esds of the CIF, as long as cell, coordinates and occupancies of the phase are those of the CIF.
 pub fn geometry<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
@@ -283,17 +360,17 @@ pub fn geometry<'a>(
     let mut known = Known::new(&patterns)?;
     let now = known.resolve(params)?;
     known.include_phases(&patterns);
-    let shared = known.shared(&now.params);
+    let params = now.params.clone();
+    let shared = known.shared(&params);
+    let uncertain = known.uncertain(now, &shared, covariance)?;
     let mut found = Vec::new();
     for phase in (known.phases.iter()).filter(|phase| !phase.atoms().is_empty()) {
         let list = around(phase, &shared.params, reach)?;
         for (quantity, Estimate { value, by }) in list.into_iter().flatten() {
-            let slopes = now.gradient(&shared.original(by))?;
-            let esd = covariance.map(|own| own.esd(&now.free, &slopes));
             found.push(Found {
                 quantity,
                 value,
-                esd,
+                esd: uncertain.esd(&phase.name, &shared, by)?,
             });
         }
     }
@@ -409,13 +486,12 @@ pub fn polyhedra<'a>(
     let mut known = Known::new(&patterns)?;
     let now = known.resolve(params)?;
     known.include_phases(&patterns);
-    let shared = known.shared(&now.params);
+    let params = now.params.clone();
+    let shared = known.shared(&params);
+    let uncertain = known.uncertain(now, &shared, covariance)?;
     let own = known.with_atoms(phase)?;
     let (mut found, slopes) = asked.find(own, &shared.params)?;
-    let esd = |by| -> Result<Option<f64>, EngineError> {
-        let slopes = now.gradient(&shared.original(by))?;
-        Ok(covariance.map(|own| own.esd(&now.free, &slopes)))
-    };
+    let esd = |by| uncertain.esd(phase, &shared, by);
     for (atom, (mean, volume)) in found.atoms.iter_mut().zip(slopes) {
         atom.esd = esd(mean.by)?;
         if let (Some(hull), Some(volume)) = (&mut atom.hull, volume) {
@@ -437,12 +513,13 @@ pub fn valences<'a>(
     let mut known = Known::new(&patterns)?;
     let now = known.resolve(params)?;
     known.include_phases(&patterns);
-    let shared = known.shared(&now.params);
+    let params = now.params.clone();
+    let shared = known.shared(&params);
+    let uncertain = known.uncertain(now, &shared, covariance)?;
     let own = known.with_atoms(phase)?;
     let (mut found, sums) = asked.sums(own, &shared.params)?;
     for (atom, sum) in found.atoms.iter_mut().zip(sums) {
-        let slopes = now.gradient(&shared.original(sum.by))?;
-        atom.esd = covariance.map(|own| own.esd(&now.free, &slopes));
+        atom.esd = uncertain.esd(phase, &shared, sum.by)?;
     }
     Ok(found)
 }

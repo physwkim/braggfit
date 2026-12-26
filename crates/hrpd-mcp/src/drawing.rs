@@ -8,7 +8,7 @@ mod struplo;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use hrpd_engine::{Coordination, FourierMoment, Image, Phase};
+use hrpd_engine::{Coordination, FourierMoment, Image, MagneticDomain, Phase};
 use hrpd_project::Project;
 use hrpd_project::arrows::{self, Arrow};
 use hrpd_project::numbers::number;
@@ -64,6 +64,8 @@ pub struct Look {
     pub map: Option<String>,
     /// For FullProf Studio: ellipses that the moments of single waves go round.
     pub envelopes: bool,
+    /// The magnetic domain whose moments are drawn, from 1; the first if left out.
+    pub domain: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -769,7 +771,9 @@ pub fn drawing(
 ) -> Result<Drawing, String> {
     let snapshot = shown(project, revision)?;
     let phase = magnetic::phase(&snapshot, phase)?;
-    let (text, about) = drawn(&phase, look, path, |asked| {
+    let domain = (look.domain).map(|number| arrows::domain(&snapshot, &phase.name, number));
+    let domain = domain.transpose()?;
+    let (text, about) = drawn(&phase, look, domain.as_ref(), path, |asked| {
         polyhedra::polyhedra(project, revision, Some(&phase.name), asked, None)
     })?;
     Ok(Drawing {
@@ -779,10 +783,11 @@ pub fn drawing(
     })
 }
 
-/// The text of the file, and what it shows. `coordination` finds the bonds that are asked for.
+/// The text of the file, and what it shows. `domain` is that of `look`; `coordination` finds the bonds that are asked for.
 pub(crate) fn drawn(
     phase: &Phase,
     look: &Look,
+    domain: Option<&MagneticDomain>,
     path: &Path,
     coordination: impl Fn(Coordination) -> Result<polyhedra::Shown, String>,
 ) -> Result<(String, String), String> {
@@ -796,7 +801,7 @@ pub(crate) fn drawn(
     {
         return Err("the length of the arrows must be above 0".into());
     }
-    let moments = arrows::moments(phase)?;
+    let moments = arrows::moments_in(phase, domain.unwrap_or(&MagneticDomain::FIRST))?;
     let shifts = arrows::displacements(phase)?;
     let wanted = match look.arrows {
         Some(_) if !kind.has_arrows() => {
@@ -815,6 +820,9 @@ pub(crate) fn drawn(
         }
         given => given,
     };
+    if domain.is_some() && wanted != Some(Arrows::Moments) {
+        return Err("a magnetic domain is seen in a drawing of moments alone".into());
+    }
     if look.envelopes {
         if kind != Kind::Studio || wanted != Some(Arrows::Moments) {
             return Err(
@@ -897,6 +905,9 @@ pub(crate) fn drawn(
             Arrows::Displacements => ("displacements", "Å"),
         };
         let _ = write!(about, ", {what} up to {longest:.3} {unit}");
+    }
+    if let Some(number) = look.domain {
+        let _ = write!(about, ", magnetic domain {number}");
     }
     if !kind.has_arrows() && !moments.is_empty() {
         about += ", without its moments, which the file cannot hold";

@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use common::{project, refine, setup, sqrt};
 use hrpd_engine::{
-    Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, FilmLayer,
-    Formula, Internal, Interpolation, Line, Member, Numerical, PeakShape, Phase, PlateLine,
-    PoleDensity, PoleShare, Poles, PulseShape, Radiation, Setup, SizeShape, Split, State,
-    StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Triple,
+    Asymmetry, BackgroundSpec, BeamAbsorption, BeckerCoppensForm, Body, Experiment,
+    ExtinctionModel, ExtinctionPart, FilmLayer, Formula, Internal, Interpolation, Line, Member,
+    MosaicSpread, Numerical, PeakShape, Phase, PlateLine, PoleDensity, PoleShare, Poles,
+    PulseShape, Radiation, Setup, SizeShape, Split, State, StrainComponent, Symmetric, TermSpec,
+    TextureAxis, TimeOfFlight, Triple,
 };
 use hrpd_project::{Command, Method, Project, Snapshot, mirror};
 
@@ -346,6 +347,25 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         &terms(vec![plate, march, overall, sabine]),
         &["/mu", "/thickness", "/march", "/b_overall", "/extinction"],
     );
+    let extinction = |part| TermSpec::BeckerCoppens {
+        phase: 0,
+        solution: BeckerCoppensForm::Revised,
+        distribution: MosaicSpread::Lorentzian,
+        part,
+        radius: 2.0,
+        mosaic: 300.0,
+        path: 1.5,
+    };
+    for (part, names) in [
+        (
+            ExtinctionPart::Both,
+            &["/extinction_radius", "/extinction_mosaic"][..],
+        ),
+        (ExtinctionPart::TypeOne, &["/extinction_mosaic"]),
+        (ExtinctionPart::TypeTwo, &["/extinction_radius"]),
+    ] {
+        owned(&terms(vec![extinction(part)]), names);
+    }
     let capillary = TermSpec::Capillary { mu_r: 0.3 };
     let size = TermSpec::Size {
         phase: 0,

@@ -2,8 +2,8 @@
 
 use phasesmith_crystallography::SpaceGroup;
 
-use super::{Log, Structure};
-use crate::model::Phase;
+use super::{Log, Setting, Structure};
+use crate::model::{Phase, Temperature};
 use crate::text::{At, split};
 
 /// The manual's numbering of rotations, from 1: 24 on orthogonal axes, then 12 on hexagonal ones.
@@ -128,6 +128,7 @@ pub fn restraints(
 
 /// `[[restraint]]` for the size of each moment that is the same in every cell.
 pub fn restraints_of_moments(
+    setting: &Setting,
     phase: &Phase,
     name: &str,
     structure: &Structure,
@@ -135,19 +136,30 @@ pub fn restraints_of_moments(
 ) -> Vec<String> {
     let mut tables = Vec::new();
     for restraint in &phase.sizes {
-        match restraint_of_moment(&restraint.item, phase, structure) {
+        let words: Vec<&str> = restraint.item.split_whitespace().collect();
+        let when = words.iter().find_map(|word| Temperature::parse(word));
+        const WHAT: &str = "restraint of a moment";
+        if !setting.acts(when, restraint.line, WHAT, log) {
+            continue;
+        }
+        match restraint_of_moment(&words, phase, structure) {
             Ok(body) => tables.push(format!("\n[[restraint]]\nphase = \"{name}\"\n{body}\n")),
-            Err(reason) => log.drop(restraint.line, "restraint of a moment", reason),
+            Err(reason) => log.drop(restraint.line, WHAT, reason),
         }
     }
     tables
 }
 
-fn restraint_of_moment(text: &str, phase: &Phase, structure: &Structure) -> Result<String, String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
+fn restraint_of_moment(
+    words: &[&str],
+    phase: &Phase,
+    structure: &Structure,
+) -> Result<String, String> {
     let numbers = words.get(1..).map(split).unwrap_or_default();
-    let numbers: Option<Vec<f64>> = numbers.iter().map(|word| word.parse().ok()).collect();
-    let Some(&[target, sigma, ..]) = numbers.as_deref() else {
+    let numbers = numbers.iter().map_while(|word| word.parse().ok());
+    let numbers: Vec<f64> = numbers.take(2).collect();
+    let [target, sigma] = numbers[..] else {
+        let text = words.join(" ");
         return Err(format!("{text:?} is not an atom, a moment and its sigma"));
     };
     if target < 0.0 || sigma <= 0.0 {

@@ -70,7 +70,7 @@ impl Domain {
     };
 
     /// Of the arrangement, and of the coefficients in it.
-    fn turns(&self) -> (Rotation, Rotation) {
+    pub(crate) fn turns(&self) -> (Rotation, Rotation) {
         match self.turns_atoms {
             true => (self.rotation, UNTURNED),
             false => (UNTURNED, self.rotation),
@@ -378,7 +378,7 @@ impl Structure {
 }
 
 /// −k has half of a wave whose opposite is another reflection.
-fn half(k: [f64; 3]) -> f64 {
+pub(crate) fn half(k: [f64; 3]) -> f64 {
     if is_self_opposite(k) { 1.0 } else { 0.5 }
 }
 

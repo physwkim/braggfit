@@ -75,6 +75,16 @@ pub fn open(path: &Path) -> Result<(Option<Input>, Project), Error> {
     Ok((Some(input), project))
 }
 
+/// The project of [`open`], of an input without data, or of a CIF: for work on the structure alone.
+pub fn open_structure(path: &Path) -> Result<Project, Error> {
+    if is_project(path) {
+        return Ok(Project::open(path)?);
+    }
+    Input::read_or_structure(path)?
+        .without_data()
+        .project(folder(path))
+}
+
 /// The input at `path` and its project for `search`, which needs no `[data]` if it has its own list.
 pub fn open_to_search(path: &Path, search: Option<&Search>) -> Result<(Input, Project), Error> {
     let mut input = Input::read(path)?;
@@ -91,7 +101,7 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
     let read = || -> Result<Opened, Error> {
         let (path, input) = match source {
             Source::File(path) if is_project(path) => (path, None),
-            Source::File(path) => (path, Some(Input::read(path)?)),
+            Source::File(path) => (path, Some(Input::read_or_structure(path)?)),
             Source::Input(input) => (Path::new(""), Some(serde_json::from_value(input)?)),
         };
         let (input, project) = match input {
@@ -107,6 +117,12 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
         let mut notes = Vec::new();
         if let Some(input) = input {
             notes = input.notes(folder(path), &project);
+            if Input::is_structure(path) {
+                notes.push(
+                    "a CIF has no instrument: neutrons of 1 Å are taken until you set another"
+                        .into(),
+                );
+            }
             let scratch = input.project(folder(path))?;
             for stage in &input.stages {
                 let before = scratch.snapshot().revision;

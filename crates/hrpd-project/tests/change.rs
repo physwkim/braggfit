@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use hrpd_io::Pattern;
-use hrpd_project::change::{Change, Changed, Scale, Source};
+use hrpd_project::change::{Adjust, Change, Changed, Ground, Layout, Scale, Source};
 use hrpd_project::peaks::{Filter, Smoothing};
 
 fn source(name: &str, text: &str) -> Source {
@@ -221,4 +221,167 @@ fn the_efficiency_of_a_flat_sample_corrects_what_the_same_detector_counts() {
     let own = 0.05_f64.hypot(0.1);
     let expected = 2.0_f64.hypot(20.0 * own / 1.5);
     assert!((made.pattern.sigma.unwrap()[0] - expected).abs() < 1.0e-12);
+}
+
+fn adjusted(source: &Source, asked: Adjust) -> Changed {
+    Change::Adjust(asked).run(source).unwrap()
+}
+
+fn close(found: &[f64], expected: &[f64]) {
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (own, other) in found.iter().zip(expected) {
+        assert!((own - other).abs() < 1.0e-9, "{found:?} {expected:?}");
+    }
+}
+
+#[test]
+fn points_are_moved_cut_scaled_and_brought_to_other_steps() {
+    let source = source("four.xye", &points([10.0, 11.0, 12.0, 13.0], |x| 10.0 * x));
+    let made = adjusted(
+        &source,
+        Adjust {
+            stretch: 2.0,
+            shift: [1.0, 0.0, 0.0],
+            from: Some(22.0),
+            to: Some(27.0),
+            factor: 0.5,
+            offset: 3.0,
+            ..Adjust::default()
+        },
+    );
+    close(&made.pattern.two_theta, &[23.0, 25.0, 27.0]);
+    close(&made.pattern.intensity, &[58.0, 63.0, 68.0]);
+    close(&made.pattern.sigma.unwrap(), &[1.0; 3]);
+    assert_eq!(
+        made.title,
+        "four.xye: places × 2, places + 1, from 23 to 27, × 0.5, + 3"
+    );
+
+    let steps = |step| Adjust {
+        step: Some(step),
+        ..Adjust::default()
+    };
+    let same = adjusted(&source, steps(1.0)).pattern;
+    assert_eq!(same, source.pattern);
+    // The step around 12 takes half of the points at 11 and 13 and the whole of 12.
+    let wide = adjusted(&source, steps(2.0)).pattern;
+    close(&wide.two_theta, &[10.0, 12.0]);
+    close(&wide.intensity, &[155.0 / 1.5, 120.0]);
+    close(&wide.sigma.unwrap()[1..], &[2.0 * 0.375f64.sqrt()]);
+
+    let turned = Adjust {
+        shift: [0.0, 1.0, 2.0],
+        ..Adjust::default()
+    };
+    let theta = 5f64.to_radians();
+    let first = 10.0 + theta.cos() + 2.0 * theta.sin();
+    let found = adjusted(&source, turned).pattern;
+    assert!((found.two_theta[0] - first).abs() < 1.0e-12);
+}
+
+#[test]
+fn equal_steps_keep_the_area_and_leave_gaps_open() {
+    let x = (0..400u32).filter(|i| !(150..250).contains(i));
+    let x = x.map(|i| 10.0 + 0.013 * f64::from(i));
+    let peak = |x: f64| 1000.0 * (-(x - 11.0) * (x - 11.0) / 0.02).exp();
+    let source = source("gapped.xye", &points(x, peak));
+    let step = Some(0.02);
+    let made = adjusted(
+        &source,
+        Adjust {
+            step,
+            ..Adjust::default()
+        },
+    )
+    .pattern;
+    let whole: f64 = made.intensity.iter().sum::<f64>() * 0.02;
+    assert!(
+        (whole - 1000.0 * (0.02 * std::f64::consts::PI).sqrt()).abs() < 1.0e-3,
+        "{whole}"
+    );
+    assert!(!made.two_theta.iter().any(|x| (11.98..13.2).contains(x)));
+}
+
+#[test]
+fn the_share_above_the_background_is_said() {
+    // A level of 50 and a triangle of area 100 above it, over 20 of the axis.
+    let triangle = |x: f64| 50.0 + (100.0 - 100.0 * (x - 20.0).abs()).max(0.0);
+    let x = (0..=2000).map(|i| 10.0 + 0.01 * f64::from(i));
+    let source = source("triangle.xye", &points(x, triangle));
+    let asked = Adjust {
+        background: Some(Ground::Found(10)),
+        ..Adjust::default()
+    };
+    let made = adjusted(&source, asked);
+    assert!(made.pattern.intensity[0].abs() < 1.0e-9);
+    let note = made.notes.iter().find(|own| own.contains("% of the area"));
+    assert!(note.unwrap().starts_with("9.09 %"), "{:?}", made.notes);
+}
+
+#[test]
+fn a_smoothed_level_has_the_errors_of_a_mean() {
+    let x = (0..41).map(|i| 10.0 + 0.1 * f64::from(i));
+    let source = source("level.xye", &points(x, |_| 80.0));
+    let smoothing = Some(Smoothing {
+        by: Filter::Polynomial,
+        points: 5,
+    });
+    let made = adjusted(
+        &source,
+        Adjust {
+            smoothing,
+            ..Adjust::default()
+        },
+    )
+    .pattern;
+    assert!((made.intensity[20] - 80.0).abs() < 1.0e-9);
+    // The weights (-3, 12, 17, 12, -3) / 35 have the sum of squares 17 / 35.
+    let expected = 2.0 * (17f64 / 35.0).sqrt();
+    assert!((made.sigma.unwrap()[20] - expected).abs() < 1.0e-12);
+}
+
+#[test]
+fn a_file_is_read_in_the_layout_that_is_named() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("change");
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str, text: &str| {
+        let path = folder.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let many = write("many.dat", "x a b s\n10 1 5 2\n11 2 6 3\n12 3 7 4\n");
+    let read = |path: &PathBuf, layout: &str| Source::laid_out(path, layout.parse().unwrap());
+    let own = read(&many, "columns:1,3,4").unwrap();
+    close(&own.pattern.intensity, &[5.0, 6.0, 7.0]);
+    close(&own.pattern.sigma.unwrap(), &[2.0, 3.0, 4.0]);
+    assert_eq!(own.name, "many.dat (columns:1,3,4)");
+    let told = read(&many, "columns:1,5").unwrap_err();
+    assert!(told.contains("fewer columns"), "{told}");
+
+    let fields = |values: [u32; 5]| values.map(|own| format!("{own:>8}{:>8}", 2)).concat();
+    let bank = |bank: u32, values| {
+        format!(
+            "BANK {bank} 5 1 CONST 1000 50 0 0 ESD\n{}\n",
+            fields(values)
+        )
+    };
+    let times = format!(
+        "a title\n{}{}",
+        bank(1, [1, 2, 3, 4, 5]),
+        bank(2, [6, 7, 8, 9, 10])
+    );
+    let times = write("times.gsa", &times);
+    let own = read(&times, "gsas-times:2").unwrap();
+    close(
+        &own.pattern.two_theta,
+        &[1000.0, 1050.0, 1100.0, 1150.0, 1200.0],
+    );
+    close(&own.pattern.intensity, &[6.0, 7.0, 8.0, 9.0, 10.0]);
+    assert!(read(&times, "gsas-times:3").is_err());
+    assert!("fullprof".parse::<Layout>().is_err());
+    assert!("columns:0,1".parse::<Layout>().is_err());
+    assert_eq!(
+        "fullprof:14, 2".parse::<Layout>().unwrap().to_string(),
+        "fullprof:14,2"
+    );
 }

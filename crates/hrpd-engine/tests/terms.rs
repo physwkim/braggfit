@@ -296,6 +296,15 @@ fn a_term_gives_back_what_it_was_made_from() {
             model: ExtinctionModel::Sabine,
             start: 0.5,
         },
+        TermSpec::BeckerCoppens {
+            phase: 0,
+            solution: BeckerCoppensForm::Published,
+            distribution: MosaicSpread::Fresnel,
+            part: ExtinctionPart::Both,
+            radius: 12.5,
+            mosaic: 3000.0,
+            path: 1.5,
+        },
         TermSpec::ResolutionFile {
             text: "One line\n0.02 -0.01 0.01 0.01 0.02 0\n0.02 -0.01 0.01 0.01 0.02 0\n".into(),
             res: 1,

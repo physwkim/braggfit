@@ -9,7 +9,7 @@ use hrpd_engine::{Line, Radiation, Sampling, Setup, Weighting};
 use hrpd_index::{Search, same_lattice};
 use hrpd_io::Pattern;
 use hrpd_project::compare::{Compared, Trial};
-use hrpd_project::index::{Found, Index, Lattice, Method, Options, System};
+use hrpd_project::index::{Found, Index, Lattice, Method, Options, PlaceKind, Places, System};
 use hrpd_project::peaks::PeakEdit;
 use hrpd_project::{AddCell, Command, Compare, End, Job, Kind, Method as Fit, Project, Reply};
 
@@ -75,6 +75,7 @@ fn found(project: &Project, index: Index) -> Arc<Found> {
 fn two_threads() -> Index {
     Index {
         pattern: None,
+        places: None,
         options: Options::default(),
         cells: Vec::new(),
         threads: 2,
@@ -564,4 +565,102 @@ fn a_line_is_explained_within_its_own_error() {
         within: Some(0.2),
     });
     assert!(hkl(&found(&project, cubic())).is_some());
+}
+
+/// The first d of an orthorhombic cell, each once.
+fn spacings([a, b, c]: [f64; 3], count: usize) -> Vec<f64> {
+    let mut all = Vec::new();
+    for h in 0..8 {
+        for k in 0..8 {
+            for l in 0..8 {
+                let [h, k, l] = [h, k, l].map(f64::from);
+                all.push((h / a).powi(2) + (k / b).powi(2) + (l / c).powi(2));
+            }
+        }
+    }
+    all.sort_by(f64::total_cmp);
+    all.dedup_by(|a, b| (*a - *b).abs() < 1.0e-4);
+    let all = all[1..=count].iter();
+    all.map(|q| q.sqrt().recip()).collect()
+}
+
+#[test]
+fn a_plain_list_needs_no_pattern() {
+    const WAVELENGTH: f64 = 1.5406;
+    let edges = [5.21, 7.13, 9.38];
+    let angle = |d: f64| 2.0 * (0.5 * WAVELENGTH / d).asin().to_degrees();
+    let empty = hrpd_engine::Experiment {
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+        patterns: Vec::new(),
+    };
+    let project = Project::new(empty).unwrap();
+    for kind in PlaceKind::ALL {
+        let (shift, wavelength) = match kind {
+            PlaceKind::TwoTheta => (0.03, Some(WAVELENGTH)),
+            _ => (0.0, None),
+        };
+        let place = |d: f64| match kind {
+            PlaceKind::D => d,
+            PlaceKind::Q => std::f64::consts::TAU / d,
+            PlaceKind::TwoTheta => angle(d) + shift,
+        };
+        let lines = spacings(edges, 20);
+        let text: Vec<String> = (lines.iter())
+            .map(|d| format!("{:.4} ! a remark", place(*d)))
+            .collect();
+        let places = Places::parse(kind, wavelength, &text.join("\n")).unwrap();
+        let asked = Index {
+            places: Some(places),
+            ..two_threads()
+        };
+        let found = found(&project, asked);
+        assert_eq!(found.pattern, None);
+        let best = &found.cells[0];
+        let cell = ([edges[0], edges[1], edges[2], 90.0, 90.0, 90.0], Lattice::P);
+        let said = (kind, best.cell, best.lattice, best.zero);
+        assert!(
+            same_lattice((best.cell, best.lattice), cell, 1.0e-3),
+            "{said:?}"
+        );
+        assert!((best.zero - shift).abs() < 0.003, "{said:?}");
+        assert_eq!(best.explained, 20, "{said:?}");
+    }
+}
+
+#[test]
+fn a_list_that_says_too_little_is_refused() {
+    let project = unknown(([4.0, 4.0, 4.0, 90.0, 90.0, 90.0], Lattice::P), &[]);
+    let list = |kind, wavelength, text: &str| Index {
+        places: Some(Places::parse(kind, wavelength, text).unwrap()),
+        ..two_threads()
+    };
+    let five = "10\n20\n30\n40\n50";
+    let why = |index: Index| start(&project, index).err().unwrap();
+    let angles = why(list(PlaceKind::TwoTheta, None, five));
+    assert!(angles.contains("need a wavelength"), "{angles}");
+    let spacings = why(list(PlaceKind::D, Some(1.5), five));
+    assert!(spacings.contains("only angles"), "{spacings}");
+    let beyond = why(list(PlaceKind::TwoTheta, Some(1.5), "10\n20\n30\n40\n190"));
+    assert!(beyond.contains("190 is no place"), "{beyond}");
+    let intensities = why(list(PlaceKind::D, None, "5 100\n4 80\n3 60\n2 9\n1 7"));
+    assert!(intensities.contains("not its intensity"), "{intensities}");
+    let few = why(list(PlaceKind::D, None, "5\n4\n3"));
+    assert!(few.contains("has 3 in use"), "{few}");
+    let both = why(Index {
+        pattern: Some("pattern".into()),
+        ..list(PlaceKind::D, None, five)
+    });
+    assert!(both.contains("not both"), "{both}");
+    let shifted = why(Index {
+        options: Options {
+            zero: Some(0.1),
+            ..Options::default()
+        },
+        ..list(PlaceKind::Q, None, five)
+    });
+    assert!(shifted.contains("only angles"), "{shifted}");
+    for text in ["5 0.1\n4", "5 1 2", "five"] {
+        assert!(Places::parse(PlaceKind::D, None, text).is_err(), "{text}");
+    }
 }

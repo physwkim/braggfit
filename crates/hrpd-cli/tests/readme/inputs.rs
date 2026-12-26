@@ -200,6 +200,14 @@ const BLOCKS: &[Entry] = &[
          form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n@",
     ),
     (
+        "moments = { atoms = true }",
+        &[],
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0.25]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [1, 0, 1], imaginary = [1, 0, 1] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n@",
+    ),
+    (
         "[[search.contacts]]",
         &[(r#""C1", "C2", "C3", "C4""#, r#""Pb", "O1", "S", "O2""#)],
         "[[phase]]\nname = \"A\"\ncif = \"alone.cif\"\n[[body]]\nname = \"so4\"\n\
@@ -499,6 +507,16 @@ const PIECES: &[Entry] = &[
     ("{ cosine = [0, 0, 1] }", &[], DIRECTED),
     ("single = [[1, 0, 1], [2, 0, -1]]", &[], PHASE),
     (
+        "solution = \"1974\"",
+        &[],
+        "[[phase]]\nbecker_coppens = { @, part = \"both\", radius = 2, mosaic = 500, path = 1.5 }",
+    ),
+    (
+        "solution = \"2026\"",
+        &[],
+        "[[phase]]\nbecker_coppens = { @, part = \"primary\", radius = 2 }",
+    ),
+    (
         "model = \"empirical\"",
         &[],
         "[[phase]]\nextinction = { @, start = 0.01 }",
@@ -612,6 +630,8 @@ const PIECES: &[Entry] = &[
     ),
     ("listed = \"take.hkl\"", &[], EXTRACTION),
     ("listed = [[1, 0, 0]]", &[], EXTRACTION),
+    ("start = \"start.hkl\"", &[], EXTRACTION),
+    ("start = [[3, 3, 3, 1.0], [5, 1, 1, 3.0]]", &[], EXTRACTION),
     ("overlap = { within = 0.1, weight = 1.0 }", &[], EXTRACTION),
     (
         "form_factor = { table = [[0, 1], [0.05, 0.99], …], ion = \"Mn3+\" }",
@@ -853,6 +873,16 @@ const PIECES: &[Entry] = &[
         HOLLOW,
     ),
     ("profile = true", &[], "[search]\n@"),
+    ("equal = true", &[], "[search]\noverlap = { @ }"),
+    (
+        "atoms = true",
+        &[],
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0.25]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [1, 0, 1], imaginary = [1, 0, 1] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n\
+         [search]\nlimits = { \"A/Mn/mz\" = [0, 5] }\n[search.moments]\n@",
+    ),
     (
         "weights = { valences = 0.5 }",
         &[],
@@ -1038,6 +1068,7 @@ pub fn fill(folder: &Path) {
     );
     write("h.int", "1 0 1 4 50\n0 1 1 4 30\n2 0 0 2 80\n");
     write("take.hkl", "1 0 1\n0 1 1\n");
+    write("start.hkl", "1 0 1 2\n0 1 1 3\n");
     let standard = "[instrument]\nwavelength = 0.8265\npolarization = 0.95\n[model]\nbackground_terms = 1\n\
                     [[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n[parameters]\n\
                     \"pattern/background/0\" = 0.1\n";

@@ -272,6 +272,12 @@ impl Desk<'_> {
                 let index = leaf.value.as_u64().unwrap_or_default() as usize;
                 let now = phases.get(index).cloned().unwrap_or_default();
                 self.choice(ui, &field, label, &now, phases, |index| with(index.into()));
+            } else if leaf.value.is_boolean() {
+                let words = ["false", "true"].map(String::from);
+                let now = leaf.value.to_string();
+                self.explained_choice(ui, &field, named, &now, &words, |index| {
+                    with((index == 1).into())
+                });
             } else if !words.is_empty() {
                 let words: Vec<String> = words.iter().map(|w| w.replace('_', " ")).collect();
                 let now = forms::show(&leaf.value).replace('_', " ");

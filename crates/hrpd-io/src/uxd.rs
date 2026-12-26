@@ -2,26 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Pattern, PatternError};
-
-/// Why a line cannot be read.
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
-#[error("line {line}: {item}: {reason}")]
-pub struct UxdError {
-    pub line: usize,
-    pub item: String,
-    pub reason: String,
-}
-
-impl UxdError {
-    fn new(line: usize, item: impl Into<String>, reason: impl Into<String>) -> Self {
-        Self {
-            line,
-            item: item.into(),
-            reason: reason.into(),
-        }
-    }
-}
+use crate::unreadable::numbers;
+use crate::{Pattern, Unreadable};
 
 /// All scans of a file as one.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,17 +13,11 @@ pub struct Uxd {
     pub remark: Option<String>,
 }
 
-fn numbers(text: &str) -> Vec<f64> {
-    (text.split([' ', '\t', ',']).filter(|word| !word.is_empty()))
-        .map_while(|word| word.parse().ok().filter(|v: &f64| v.is_finite()))
-        .collect()
-}
-
-struct Point {
-    two_theta: f64,
-    counts: f64,
+pub(crate) struct Point {
+    pub two_theta: f64,
+    pub counts: f64,
     /// Seconds.
-    time: Option<f64>,
+    pub time: Option<f64>,
 }
 
 struct Scan {
@@ -61,7 +37,7 @@ struct Header {
 }
 
 impl Header {
-    fn take(&mut self, line: usize, key: &str, value: &str) -> Result<(), UxdError> {
+    fn take(&mut self, line: usize, key: &str, value: &str) -> Result<(), Unreadable> {
         let place = match key {
             "_START" | "_2THETA" => &mut self.start,
             "_STEPSIZE" => &mut self.step,
@@ -73,7 +49,7 @@ impl Header {
             _ => return Ok(()),
         };
         let Some(number) = numbers(value).first().copied() else {
-            return Err(UxdError::new(
+            return Err(Unreadable::new(
                 line,
                 key,
                 format!("{value:?} is not a number"),
@@ -87,14 +63,14 @@ impl Header {
         self.time.filter(|time| *time > 0.0)
     }
 
-    fn scan(&self, line: usize, kind: &str, values: &[f64]) -> Result<Scan, UxdError> {
-        let missing = |key: &str| UxdError::new(line, kind, format!("needs {key} before it"));
+    fn scan(&self, line: usize, kind: &str, values: &[f64]) -> Result<Scan, Unreadable> {
+        let missing = |key: &str| Unreadable::new(line, kind, format!("needs {key} before it"));
         let width = match kind {
             "_COUNTS" | "_CPS" => 1,
             "_2THETACOUNTS" | "_2THETACPS" => 2,
             "_2THETACOUNTSTIME" => 3,
             _ => {
-                return Err(UxdError::new(
+                return Err(Unreadable::new(
                     line,
                     kind,
                     "this kind of data is not supported",
@@ -103,7 +79,7 @@ impl Header {
         };
         if values.is_empty() || !values.len().is_multiple_of(width) {
             let reason = format!("{} numbers do not make points of {width}", values.len());
-            return Err(UxdError::new(line, kind, reason));
+            return Err(Unreadable::new(line, kind, reason));
         }
         let is_rate = kind.ends_with("CPS");
         let rows = values.chunks_exact(width);
@@ -154,7 +130,7 @@ impl Scan {
     }
 }
 
-fn scans(text: &str) -> Result<Vec<Scan>, UxdError> {
+fn scans(text: &str) -> Result<Vec<Scan>, Unreadable> {
     let mut header = Header::default();
     let mut scans = Vec::new();
     let mut open: Option<(usize, String, Vec<f64>)> = None;
@@ -166,7 +142,7 @@ fn scans(text: &str) -> Result<Vec<Scan>, UxdError> {
         if !line.starts_with('_') {
             let Some((_, _, values)) = &mut open else {
                 let reason = "is neither a comment nor a keyword, and no data have begun";
-                return Err(UxdError::new(number, "line", reason));
+                return Err(Unreadable::new(number, "line", reason));
             };
             let found = numbers(line);
             if found.len()
@@ -175,7 +151,7 @@ fn scans(text: &str) -> Result<Vec<Scan>, UxdError> {
                     .filter(|w| !w.is_empty())
                     .count()
             {
-                return Err(UxdError::new(
+                return Err(Unreadable::new(
                     number,
                     "data",
                     "has something else than numbers",
@@ -210,15 +186,15 @@ pub(crate) fn is_uxd(text: &str) -> bool {
 
 impl Uxd {
     /// Each scan isbrought from its counting time to the mean of all points.
-    pub fn parse(text: &str) -> Result<Self, UxdError> {
+    pub fn parse(text: &str) -> Result<Self, Unreadable> {
         let mut scans = scans(text)?;
         let Some(first) = scans.first() else {
-            return Err(UxdError::new(1, "data", "the file has no scan"));
+            return Err(Unreadable::new(1, "data", "the file has no scan"));
         };
         if let Some(other) = scans.iter().find(|scan| scan.drive != first.drive) {
             let name = |scan: &Scan| scan.drive.clone().unwrap_or("nothing".into());
             let reason = format!("{} was driven, and {} before", name(other), name(first));
-            return Err(UxdError::new(other.line, "_DRIVE", reason));
+            return Err(Unreadable::new(other.line, "_DRIVE", reason));
         }
         let count = scans.len();
         let is_constant = |scan: &Scan| scan.points.iter().all(|p| p.time == scan.points[0].time);
@@ -243,25 +219,30 @@ impl Uxd {
                 remark: None,
             });
         }
-        let mut sums: BTreeMap<i64, Point> = BTreeMap::new();
-        let mut times = Vec::new();
         for scan in &mut scans {
             if scan.count().is_none() {
                 let reason =
                     "scans are put together by their counting times, and this one has none";
-                return Err(UxdError::new(scan.line, "_STEPTIME", reason));
+                return Err(Unreadable::new(scan.line, "_STEPTIME", reason));
             }
-            for point in &scan.points {
-                times.extend(point.time);
-                // Angles equal but for the rounding of start + i·step.
-                let sum = (sums.entry((point.two_theta * 1.0e5).round() as i64)).or_insert(Point {
-                    two_theta: point.two_theta,
-                    counts: 0.0,
-                    time: Some(0.0),
-                });
-                sum.counts += point.counts;
-                sum.time = sum.time.zip(point.time).map(|(a, b)| a + b);
-            }
+        }
+        let points = scans.into_iter().flat_map(|scan| scan.points).collect();
+        Ok(Self::together(points, count))
+    }
+
+    /// The points of `count` scans, in counts and all with a time.
+    pub(crate) fn together(points: Vec<Point>, count: usize) -> Self {
+        let times: Vec<f64> = points.iter().filter_map(|point| point.time).collect();
+        let mut sums: BTreeMap<i64, Point> = BTreeMap::new();
+        for point in points {
+            // Angles equal but for the rounding of start + i·step.
+            let sum = (sums.entry((point.two_theta * 1.0e5).round() as i64)).or_insert(Point {
+                two_theta: point.two_theta,
+                counts: 0.0,
+                time: Some(0.0),
+            });
+            sum.counts += point.counts;
+            sum.time = sum.time.zip(point.time).map(|(a, b)| a + b);
         }
         let mean = times.iter().sum::<f64>() / times.len() as f64;
         let remark = format!(
@@ -276,28 +257,14 @@ impl Uxd {
             intensity.push(point.counts * factor);
             sigma.push(point.counts.max(1.0).sqrt() * factor);
         }
-        Ok(Self {
+        Self {
             pattern: Pattern {
                 two_theta,
                 intensity,
                 sigma: Some(sigma),
             },
             remark: Some(remark),
-        })
-    }
-
-    /// For those who need the points in order.
-    pub(crate) fn in_order(text: &str) -> Result<Self, PatternError> {
-        let read = Self::parse(text).map_err(|error| PatternError::Content(error.to_string()))?;
-        let pattern = &read.pattern;
-        if pattern.two_theta.len() < 2 {
-            return Err(PatternError::TooShort);
         }
-        if pattern.two_theta.windows(2).any(|pair| pair[1] <= pair[0]) {
-            let reason = "the angles of the scan are not strictly increasing";
-            return Err(PatternError::Content(reason.into()));
-        }
-        Ok(read)
     }
 }
 

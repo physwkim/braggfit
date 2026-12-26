@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
 use hrpd_project::area::{Area, Limits};
-use hrpd_project::change::{Change, Scale, Source};
+use hrpd_project::change::{Adjust, Change, Ground, Layout, Scale, Source};
 use hrpd_project::is_project;
 use hrpd_project::peaks::Smoothing;
 
@@ -59,6 +59,43 @@ pub enum Asked {
         #[command(flatten)]
         to: To,
     },
+    /// The points moved, cut to a range, smoothed, freed of a background, scaled and brought to
+    /// equal steps: what is asked for, in this order
+    Adjust {
+        #[command(flatten)]
+        of: Of,
+        /// Places times this
+        #[arg(long, default_value_t = 1.0)]
+        stretch: f64,
+        /// Added to the places: Z1[,Z2[,Z3]] for z1 + z2 cos θ + z3 sin θ
+        #[arg(long, allow_hyphen_values = true, value_parser = shift, default_value = "0")]
+        shift: Shift,
+        /// The range that is kept, on the moved axis
+        #[arg(long, allow_hyphen_values = true)]
+        from: Option<f64>,
+        #[arg(long)]
+        to: Option<f64>,
+        /// polynomial or fourier, with a number of points
+        #[arg(long, value_parser = crate::peaks::smoothing)]
+        smooth: Option<Smoothing>,
+        /// Take off the background found in so many parts of the range
+        #[arg(long, value_name = "PARTS")]
+        background: Option<usize>,
+        /// Take off the lines between the points of this data file
+        #[arg(long, value_name = "FILE", conflicts_with = "background")]
+        background_file: Option<PathBuf>,
+        /// Values times this
+        #[arg(long, default_value_t = 1.0)]
+        factor: f64,
+        /// Added to the values
+        #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
+        offset: f64,
+        /// Bring the points to equal steps, each the mean over its step
+        #[arg(long)]
+        step: Option<f64>,
+        #[command(flatten)]
+        to_file: To,
+    },
     /// The area between two places, above a straight background, with its place and width
     Integrate {
         #[command(flatten)]
@@ -85,6 +122,23 @@ pub struct Of {
     /// Of an input file or a project with several patterns
     #[arg(long, conflicts_with = "frame")]
     pattern: Option<String>,
+    /// How a data file is laid out, if it does not say it: fullprof:INS[,BANK] with FullProf's
+    /// number of the format, gsas-times:BANK, or columns:X,Y[,SIGMA] counted from 1
+    #[arg(long = "as", value_name = "LAYOUT", conflicts_with_all = ["frame", "pattern"])]
+    layout: Option<Layout>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Shift([f64; 3]);
+
+fn shift(text: &str) -> Result<Shift, String> {
+    let numbers = text.split(',').map(|own| own.trim().parse::<f64>());
+    let numbers = numbers.collect::<Result<Vec<_>, _>>();
+    let numbers = numbers.ok().filter(|own| own.len() < 4);
+    let numbers = numbers.ok_or("a shift is Z1[,Z2[,Z3]]")?;
+    let mut shift = [0.0; 3];
+    shift[..numbers.len()].copy_from_slice(&numbers);
+    Ok(Shift(shift))
 }
 
 #[derive(clap::Args)]
@@ -101,7 +155,13 @@ impl Of {
             if self.pattern.is_some() {
                 return Err("a data file has one pattern, without a name".into());
             }
-            return Ok(Source::read(&self.file, self.frame)?);
+            return Ok(match self.layout {
+                Some(layout) => Source::laid_out(&self.file, layout)?,
+                None => Source::read(&self.file, self.frame)?,
+            });
+        }
+        if self.layout.is_some() {
+            return Err("only a data file is laid out in a way of its own".into());
         }
         let snapshot = open(&self.file)?.1.snapshot();
         let name = hrpd_mcp::view::pattern_name(&snapshot, self.pattern.as_deref())?;
@@ -128,6 +188,34 @@ pub fn run(asked: &Asked) -> Result<(), Error> {
         Asked::Correct { of, efficiency, to } => {
             let by = efficiency.clone();
             (Change::Correct { by }, of, to)
+        }
+        Asked::Adjust {
+            of,
+            stretch,
+            shift,
+            from,
+            to,
+            smooth,
+            background,
+            background_file,
+            factor,
+            offset,
+            step,
+            to_file,
+        } => {
+            let found = background.map(Ground::Found);
+            let asked = Adjust {
+                stretch: *stretch,
+                shift: shift.0,
+                from: *from,
+                to: *to,
+                smoothing: *smooth,
+                background: found.or_else(|| background_file.clone().map(Ground::File)),
+                factor: *factor,
+                offset: *offset,
+                step: *step,
+            };
+            (Change::Adjust(asked), of, to_file)
         }
         Asked::Integrate { of, from, to, ends } => {
             let (from, to, ends) = (*from, *to, *ends);

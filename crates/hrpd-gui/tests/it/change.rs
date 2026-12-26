@@ -149,3 +149,43 @@ fn a_file_is_divided_by_the_efficiency_made_of_another() {
         "{made}"
     );
 }
+
+#[test]
+fn a_column_of_a_file_is_moved_and_brought_to_steps() {
+    let folder = folder("adjust-files");
+    let file = folder.join("many.dat");
+    let lines = hill().replace(" 5\n", " 5 7\n");
+    std::fs::write(&file, lines).unwrap();
+    let mut screen = Screen::sized("adjust", None, SIZES[0]);
+    screen.tool("Pattern operations");
+    screen.settle();
+    screen.picks.lock().unwrap().push(vec![file]);
+    screen.click("a file…");
+    screen.until("the refusal", |s| s.sees("expected 2 or 3 columns"));
+    screen.enter("read as of the file", "columns:1,2,4");
+    screen.click("Shift, scale, steps");
+    screen.enter("places + of the result", "0.5");
+    screen.enter("step of the result", "0.1");
+    screen.enter("parts of the background", "10");
+    screen.until("the points", |s| s.sees("the background counts as exact"));
+    no_clash(&screen);
+    screen.picture("change-adjust");
+    let made = folder.join("even.xye");
+    screen.picks.lock().unwrap().push(vec![made.clone()]);
+    screen.reach("Write data…");
+    screen.click("Write data…");
+    let written = until("the file", || {
+        screen.settle();
+        let text = std::fs::read_to_string(&made).ok();
+        text.filter(|text| !text.is_empty())
+    });
+    assert!(
+        written.starts_with("# many.dat (columns:1,2,4): places + 0.5, less a background"),
+        "{written}"
+    );
+    let pattern = Pattern::parse(&written).unwrap();
+    assert!((pattern.two_theta[1] - 10.6).abs() < 1.0e-9);
+    screen.enter("step of the result", "x");
+    screen.settle();
+    assert!(screen.sees("step: x is no number"));
+}

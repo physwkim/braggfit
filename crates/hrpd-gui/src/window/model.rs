@@ -1369,7 +1369,8 @@ impl Model {
             let edit = egui::TextEdit::singleline(&mut self.phase_name).desired_width(110.0);
             let response = ui.add(edit);
             name(ui.ctx(), response.id, "name of the new phase");
-            if ui.button("Add from CIF…").clicked() {
+            let add = ui.button("Add from CIF…");
+            if add.on_hover_text(super::STRUCTURES_ARE).clicked() {
                 let name = self.phase_name.trim().to_owned();
                 requests.push(Request::Files(Purpose::Phase { name }));
             }
@@ -1843,7 +1844,7 @@ fn faults(ui: &mut Ui, desk: &mut Desk<'_>, phase: &Phase) {
     });
     let words = format!(
         "More layers and transitions go in under “as text”. A transition without a probability \
-         takes what the others from the same layer leave. Number 0 has the parameters {}/stacking_1_…. \
+         takes what the others from the same layer leave. Transition 1 has the parameters {}/stacking_1_…. \
          \"average\": {{\"cycle\": [1, 1, 1], \"group\": \"R -3 m\"}}, or with a \"cell\" of six numbers in \
          place of the cycle, marks the reflections of that crystal under the pattern. \"width\": [120, 80] gives the \
          layers mean widths in Å, along a and normal to it.",
@@ -1937,6 +1938,14 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
             ..now.clone()
         })
     });
+    let start = model::held(&now.start);
+    let own = key("starting areas");
+    desk.line(ui, &own, "starting areas", &start, |text| {
+        set(Extraction {
+            start: model::held_of(text)?,
+            ..now.clone()
+        })
+    });
     let alike = now.overlap.map(|Overlap { within, tie }| match tie {
         Tie::Spread(spread) => format!("{within} and {spread}"),
         Tie::Weight(weight) => format!("{within} weight {weight}"),
@@ -1949,7 +1958,8 @@ fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
         })
     });
     let words = "Only these, such as 1 0 0; 1 1 0, leaves the others out, and nothing takes all. \
-                 Reflections that are not taken keep the area held for them, or none, such as 1 0 0: 25.5; 1 1 0: 3. Overlaps alike 0.3 and 1.4: neighbours within 0.3 \
+                 Reflections that are not taken keep the area held for them, or none, such as 1 0 0: 25.5; 1 1 0: 3. Starting areas, of the same form, set the ratio of reflections \
+                 at one place, which the data cannot. Overlaps alike 0.3 and 1.4: neighbours within 0.3 \
                  FWHM have |F|² that differ by about 1.4 times their mean. 0.3 weight 1: the \
                  closer they are the more alike, against what the data say of each";
     ui.label(colored(words, desk.colors.muted));

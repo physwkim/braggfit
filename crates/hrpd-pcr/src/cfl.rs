@@ -27,16 +27,12 @@ pub use pawley::{Rewritten, asks_for_pawley, rewrite_pawley};
 pub use search::{asks_for_search, convert_search};
 
 /// Instructions of the crystal that are known and not taken over, by what is said of them.
-const LEFT: [(&str, &[&str]); 4] = [
+const LEFT: [(&str, &[&str]); 7] = [
     (
         "they ask for tables, maps or drawings",
         &[
             "BVELPAR",
             "BVRS",
-            "BVS_MAP",
-            "DISTANCE",
-            "DMAX",
-            "FST_CMD",
             "HKL_LIM",
             "MAP",
             "RESTRAINS",
@@ -45,6 +41,15 @@ const LEFT: [(&str, &[&str]); 4] = [
             "TOL",
         ],
     ),
+    (
+        "a map of bond valences comes from `hrpd valence-map`",
+        &["BVS_MAP"],
+    ),
+    (
+        "distances and angles come from `hrpd geometry`",
+        &["DISTANCE", "DMAX"],
+    ),
+    ("a drawing comes from `hrpd draw`", &["FST_CMD"]),
     ("a torsion cannot be restrained here", &["TFIX"]),
     (
         "they act where the file is converted into a project",
@@ -1084,6 +1089,13 @@ mod tests {
         assert!((u * 8.0 * std::f64::consts::PI.powi(2) - 0.4).abs() < 1.0e-9);
         assert!(told(&made, "the moment or spin of O2"));
         assert!(told(&made, "TITLE"));
+    }
+
+    #[test]
+    fn what_another_command_makes_is_named_with_it() {
+        let made = made("Atom Ni Ni 0 0 0 0.4 0.5\nDMAX 3.0\nBVS_MAP 40 40 40\n");
+        assert!(told(&made, "`hrpd geometry`: DMAX"));
+        assert!(told(&made, "`hrpd valence-map`: BVS_MAP"));
     }
 
     #[test]

@@ -25,6 +25,15 @@ pub struct MagneticDomain {
     pub conjugate: bool,
 }
 
+impl MagneticDomain {
+    pub const FIRST: Self = Self {
+        amplitudes: 0,
+        rotation: hrpd_magnetic::Domain::FIRST.rotation,
+        turns_atoms: false,
+        conjugate: false,
+    };
+}
+
 fn unturned() -> [[i32; 3]; 3] {
     hrpd_magnetic::Domain::FIRST.rotation
 }

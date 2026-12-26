@@ -14,7 +14,8 @@ use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
-use hrpd_project::create::{Monochromator, New, Polarization, Structure};
+use hrpd_project::create::{Beam, Monochromator, New, Polarization, Structure};
+use hrpd_project::emission;
 use hrpd_project::given;
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second, is_of_other_program};
@@ -60,7 +61,7 @@ use crate::modulated;
 use crate::paper::{self, Further};
 use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::planes::{self, AskedPlane};
-use crate::plot::{Format, Plot, contours, picture};
+use crate::plot::{Format, Plot, contours, converted, picture};
 use crate::polyhedra;
 use crate::reflections;
 use crate::resolution::{FitResolution, told};
@@ -116,6 +117,9 @@ struct NewProject {
     resolution_function: Option<i32>,
     /// Of an instrument file with several, from 1.
     bank: Option<usize>,
+    /// The element of the anode of an X-ray tube that sends K-alpha1 and K-alpha2, such as "Cu", in
+    /// place of `wavelength` and `second_line`. The ratio is 0.5.
+    tube: Option<String>,
     /// A second line such as K-alpha2: its wavelength, and its intensity over that of the first.
     second_line: Option<[f64; 2]>,
     /// Keeps the values of the instrument in this new file, with those that are not known empty.
@@ -655,8 +659,8 @@ struct SetModel {
     /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
     /// coefficients have to cover the data. `intensities` is a list, loaded by load_data; here only
-    /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction` as the only
-    /// other correction, whose model `anisotropic` has six coefficients; one of a powder takes
+    /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction`, whose
+    /// model `anisotropic` has six coefficients, or `becker_coppens` as the only other correction; one of a powder takes
     /// absorption in a capillary and texture.
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
@@ -717,7 +721,8 @@ struct SetModel {
     /// data; `only` "main", "satellites" or "magnetic"; `listed` [[1, 0, 0]], only these and their equivalents;
     /// `held`, areas that stay as given, [{"hkl": [1, 0, 0], "area": 25.5}], with those of all
     /// equivalents in one; reflections outside `region`, `only` or `listed` and not among `held`
-    /// have none; `overlap` {"within": 0.3, "spread": 1.4}:
+    /// have none; `start`, areas or multiplicity times |F|² in any unit and of the form of `held`:
+    /// reflections at one place keep this ratio, equal areas without it; `overlap` {"within": 0.3, "spread": 1.4}:
     /// neighbours nearer than 0.3 FWHM have |F|² that are alike within 1.4 times their mean, or
     /// {"within": 0.3, "weight": 1.0}: the closer they are the more alike, against what the data
     /// say of each, as with Restraint_Weight in the Pawley program of FullProf.
@@ -998,7 +1003,7 @@ struct AskedLayers {
     image: Option<layers::Image>,
     /// The atoms of one stack as a structure without symmetry; needs `path`.
     structure: Option<layers::Structure>,
-    /// Writes the rod (.txt, .csv), the picture (.png, or its numbers as .txt) or the structure
+    /// Writes the rod (.txt, .csv), the picture (.png, .bmp, or its numbers as .txt) or the structure
     /// (.cif, .vesta, or .fst for FullProf Studio) to a new file in the project folder or the
     /// export folder.
     path: Option<PathBuf>,
@@ -1552,10 +1557,12 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
+    /// For pairs: the longest distance in Å, as for the tool pairs.
+    reach: Option<f64>,
     /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
     /// same phases at a wavelength away from the absorption edge.
     reference: Option<String>,
-    /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections and pairs, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
@@ -1611,6 +1618,8 @@ struct AskedDrawing {
     /// wave.
     #[serde(default)]
     envelopes: bool,
+    /// Number of the magnetic domain whose moments are drawn, from 1; the first if left out.
+    domain: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1635,6 +1644,7 @@ impl AskedDrawing {
             bonds: self.bonds.map(AskedBonds::read),
             map: self.map,
             envelopes: self.envelopes,
+            domain: self.domain,
         }
     }
 }
@@ -1778,8 +1788,8 @@ enum Kind {
     Widths,
     /// The pairs of atoms of a G(r) as the tool pairs lists them, all of them.
     Pairs,
-    /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
-    /// lines and text.
+    /// The picture that the tool plot shows; the path ends in .png or .bmp, or for a drawing made of
+    /// lines in .svg, .eps or, on a page to print, .ps.
     Plot,
     /// The result, all parameters and the history as text.
     Report,
@@ -1800,8 +1810,8 @@ enum Kind {
     /// in .grd for VESTA, or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
     /// an observed or a difference map for Dysnomia, on a grid of `step` (0.1 Å if left out), and
     /// .prf of the same name its settings. For GFourier, .fou has the coefficients of any map and
-    /// .inp of the same name the input. With `section` it is a plane of the map: .png or .svg for its
-    /// contour lines, .txt for its values.
+    /// .inp of the same name the input. With `section` it is a plane of the map: .png, .bmp, .svg, .eps or .ps for
+    /// its contour lines, .txt for its values.
     Density,
     /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, in
     /// .grd for VESTA, or in .txt for its minima and ways.
@@ -1813,7 +1823,7 @@ enum Kind {
     /// Coordination polyhedra as input of the program SHAPE, which measures how far they are from
     /// ideal ones; the path ends in .dat. `polyhedra` says which.
     Shape,
-    /// The picture that the tool structure shows, as .png; `structure` says what is in it, or
+    /// The picture that the tool structure shows, as .png or .bmp; `structure` says what is in it, or
     /// `zone` for that of brillouin_zone. It needs the window.
     Picture,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
@@ -2103,10 +2113,18 @@ impl Server {
     /// The pattern of a data file, or without one a measured pattern of the project.
     fn source(
         &self,
-        file: Option<&Path>,
+        (file, layout): (Option<&Path>, Option<&str>),
         frame: Option<usize>,
         pattern: Option<&str>,
     ) -> Result<change::Source, String> {
+        if let Some(layout) = layout {
+            return match (file, frame, pattern) {
+                (Some(file), None, None) => {
+                    change::Source::laid_out(&self.folders.input(file), layout.parse()?)
+                }
+                _ => Err("`as` is of a data file, without a frame or the name of a pattern".into()),
+            };
+        }
         match (file, frame, pattern) {
             (Some(file), frame, None) => change::Source::read(&self.folders.input(file), frame),
             (None, None, pattern) => {
@@ -2533,12 +2551,13 @@ impl Server {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say what is in a picture in `structure` or `zone`".into());
             }
-            if !(asked.path.extension()).is_some_and(|end| end.eq_ignore_ascii_case("png")) {
-                return Err("a picture in 3D is written as .png".into());
+            if !matches!(Format::of(&asked.path)?, Format::Png | Format::Bmp) {
+                return Err("a picture in 3D is written as .png or .bmp".into());
             }
             let paint = self.painter.as_ref();
             let paint = paint.ok_or("there is no picture: this server runs without the window")?;
             let write = |file: &[u8]| {
+                let file = converted(file, &asked.path)?;
                 self.folders.write(&asked.path, |path| {
                     std::fs::write(path, file).map_err(|e| format!("{}: {e}", path.display()))
                 })
@@ -2626,7 +2645,7 @@ impl Server {
                     &snapshot,
                     &pattern,
                     asked.phase.as_deref(),
-                    None,
+                    asked.reach,
                 )?)
             }
             Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,
@@ -2646,7 +2665,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Open a saved project (.h5 or .json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. An input without [data] gives a model to simulate data of or to search with a list of intensities. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
+        description = "Open a saved project (.h5 or .json) an input file of hrpd (.toml) or a structure alone (.cif, .mcif), in the place of what is open; refused while that has unsaved changes. An input without [data] gives a model to simulate data of or to search with a list of intensities; a structure alone is for geometry, polyhedra, valences and the like, and its instrument, neutrons of 1 Å, is only a stand-in. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
     )]
     async fn open_project(
         &self,
@@ -2699,19 +2718,33 @@ impl Server {
                 path: folders.input(&own.path),
                 name: own.name,
             });
+            let mut lines = (
+                asked.wavelength,
+                (asked.second_line).map(|[wavelength, ratio]| Second { wavelength, ratio }),
+            );
+            if let Some(tube) = &asked.tube {
+                if lines != (None, None) {
+                    return Err("give `tube` or the wavelengths, not both".into());
+                }
+                let (first, second) = emission::tube(tube)?;
+                lines = (Some(first), Some(second));
+            }
             let mut new = New {
                 patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
                 pairs: Vec::new(),
                 frame: asked.frame,
                 structures: structures.collect(),
                 instrument: given.instrument.clone(),
-                wavelength: asked.wavelength,
-                second: (asked.second_line).map(|[wavelength, ratio]| Second { wavelength, ratio }),
+                wavelength: lines.0,
+                second: lines.1,
                 weighting: asked.weighting.map(Weighting::from),
                 mu_per_cm: asked.mu_per_cm,
                 qmax: asked.qmax,
                 distances: asked.distances.map_or([None; 2], |own| own.map(Some)),
             };
+            if asked.tube.is_some() {
+                new.instrument.radiation.get_or_insert(Beam::Xray);
+            }
             let mut notes = new.fill();
             notes.extend(new.propose(&given));
             notes.extend(given.notes);
@@ -3617,8 +3650,11 @@ impl Server {
         Parameters(asked): Parameters<IntegratePattern>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let source =
-                server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
+            let source = server.source(
+                (asked.file.as_deref(), asked.layout.as_deref()),
+                asked.frame,
+                asked.pattern.as_deref(),
+            )?;
             let limits = Limits {
                 from: asked.from,
                 to: asked.to,
@@ -3647,7 +3683,7 @@ impl Server {
     }
 
     #[tool(
-        description = "One pattern made into other data, written as text (xye) to a new file in the project folder or the export folder, for new_project or load_data. derivative: the slope at every point, from the parabola fitted to the points around it, not over gaps. convert: the same points over 2θ at another wavelength, time of flight, energy, d, Q, 1/d or sin θ/λ. efficiency and correct: how much the detector counts at each point, from a sample that scatters evenly, and a pattern divided by it. The pattern is that of a data file, or a measured one of the project. Uncertainties are carried along; data without them are taken as counts. The source is not changed.",
+        description = "One pattern made into other data, written as text (xye) to a new file in the project folder or the export folder, for new_project or load_data. derivative: the slope at every point, from the parabola fitted to the points around it, not over gaps. convert: the same points over 2θ at another wavelength, time of flight, energy, d, Q, 1/d or sin θ/λ. efficiency and correct: how much the detector counts at each point, from a sample that scatters evenly, and a pattern divided by it. adjust: the points moved, cut, smoothed, freed of a background, scaled and brought to equal steps; it also says what share of the area is above the background. The pattern is that of a data file, or a measured one of the project. Uncertainties are carried along; data without them are taken as counts. The source is not changed.",
         annotations(destructive_hint = false)
     )]
     async fn change_pattern(
@@ -3655,8 +3691,11 @@ impl Server {
         Parameters(asked): Parameters<ChangePattern>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let source =
-                server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
+            let source = server.source(
+                (asked.file.as_deref(), asked.layout.as_deref()),
+                asked.frame,
+                asked.pattern.as_deref(),
+            )?;
             let made = asked
                 .change
                 .of(|file| server.folders.input(file))?
@@ -4330,7 +4369,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by rank, the ln of the odds against so good an agreement by chance, with M(N), F(N) and the indices of the peaks. Below a rank of 10 a cell may be one of chance, whatever its M(N) if many peaks are left over; compare_cells tells the first few apart by the whole pattern. For a mixture allow more lines and more of them left over (lines 40, impurities 30), then edit_peaks with rest and index again for the next phase."
+        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by rank, the ln of the odds against so good an agreement by chance, with M(N), F(N) and the indices of the peaks. Below a rank of 10 a cell may be one of chance, whatever its M(N) if many peaks are left over; compare_cells tells the first few apart by the whole pattern. For a mixture allow more lines and more of them left over (lines 40, impurities 30), then edit_peaks with rest and index again for the next phase. `places` gives a plain list of d, q or 2θ to use instead of the peaks of the pattern."
     )]
     async fn index(
         &self,

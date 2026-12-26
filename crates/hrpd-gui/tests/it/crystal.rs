@@ -1,3 +1,6 @@
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
 use crate::common::folder;
 use crate::screen::{SIZES, Screen};
 
@@ -262,4 +265,88 @@ fn a_plane_of_the_reciprocal_lattice_is_drawn_and_written() {
     screen.until("the list again", |_| file.exists());
     let list = std::fs::read_to_string(&file).unwrap();
     assert!(list.contains("setting"), "{list}");
+}
+
+/// What the line below the picture tells of the place so far from its middle.
+fn told_at(screen: &mut Screen, off: [f32; 2]) -> Option<String> {
+    let area = screen.node("picture of the plane").rect();
+    let at = area.center() + egui::vec2(off[0], off[1]);
+    screen.harness.hover_at(at);
+    screen.harness.run_steps(2);
+    let labels = screen.harness.query_all_by_role(Role::Label);
+    let mut texts = labels.filter_map(|own| own.accesskit_node().value());
+    texts.find(|own| is_node(own))
+}
+
+fn is_node(text: &str) -> bool {
+    let indices = text.split(',').next().unwrap();
+    let whole = |own: &str| own.parse::<i32>().is_ok();
+    indices.split(' ').count() == 3 && indices.split(' ').all(whole)
+}
+
+/// Where the nodes to the right of the middle are first met.
+fn to_the_right(screen: &mut Screen) -> Vec<(f32, String)> {
+    let mut met: Vec<(f32, String)> = Vec::new();
+    for off in (0..200).step_by(3).map(|off| off as f32) {
+        if let Some(text) = told_at(screen, [off, 0.0])
+            && met.last().is_none_or(|(_, last)| *last != text)
+        {
+            met.push((off, text));
+        }
+    }
+    met
+}
+
+#[test]
+fn a_node_is_named_under_the_pointer_and_the_body_turns() {
+    let mut screen = Screen::sized("plane-hover", None, SIZES[0]);
+    screen.tool("Reciprocal planes");
+    screen.typed("cell of the plane", "4 4 4 90 90 90");
+    screen.typed("group of the plane", "F m -3 m");
+    screen.typed("down to d of the plane", "0.9");
+    screen.settle();
+    screen.click("Draw the plane");
+    screen.until("the picture", |s| s.sees("Point at a node"));
+    told_at(&mut screen, [0.0, 0.0]);
+    let met = to_the_right(&mut screen);
+    let texts: Vec<&str> = met.iter().map(|(_, text)| text.as_str()).collect();
+    let row = ["1 0 0, forbidden", "2 0 0", "3 0 0, forbidden", "4 0 0"];
+    assert_eq!(texts, row);
+    let apart = (met[3].0 - met[0].0) / 3.0;
+    for ((off, _), index) in met.iter().zip(0u8..) {
+        let even = met[0].0 + apart * f32::from(index);
+        assert!((off - even).abs() <= 3.0, "{met:?}");
+    }
+    let two = 2.0 * apart;
+    assert_eq!(told_at(&mut screen, [0.0, -two]).unwrap(), "0 2 0");
+    assert_eq!(told_at(&mut screen, [-two, two]).unwrap(), "-2 -2 0");
+    assert_eq!(told_at(&mut screen, [apart / 2.0, apart / 2.0]), None);
+
+    screen.click("all planes, as a body");
+    screen.settle();
+    screen.click("Draw the plane");
+    screen.until("the body", |s| s.sees("Drag to turn"));
+    assert_ne!(told_at(&mut screen, [0.0, 0.0]).as_deref(), Some("0 0 4"));
+    // 0.4° for each point: from 25° and 20° to the view along the axis.
+    let middle = screen.node("picture of the plane").rect().center();
+    screen.harness.drag_at(middle);
+    screen.harness.step();
+    for part in [0.5, 1.0] {
+        let by = egui::vec2(-62.5, -50.0) * part;
+        screen.harness.hover_at(middle + by);
+        screen.harness.step();
+    }
+    screen.harness.drop_at(middle + egui::vec2(-62.5, -50.0));
+    screen.settle();
+    screen.picture("reciprocal-body-turned");
+    // In front stands the highest l with h² + l² below (4 / 0.9)².
+    let met = to_the_right(&mut screen);
+    let texts: Vec<&str> = met.iter().map(|(_, text)| text.as_str()).collect();
+    let front = [
+        "0 0 4",
+        "1 0 4, forbidden",
+        "2 0 3, forbidden",
+        "3 0 3, forbidden",
+    ];
+    assert_eq!(texts[..4], front);
 }

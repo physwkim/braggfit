@@ -168,7 +168,7 @@ const PAIR: &str = "f′ f″ of an atom first/g: f′ f″";
 const WIDTHS: &str = "widths first/g: widths";
 const LE_BAIL: &str = "intensities from first/g: intensities from";
 const PARTICLES: &str = "particles (µm) first: particles";
-const SPHERE: &str = "atom on a sphere or in a body first/g: sphere";
+const SPHERE: &str = "sphere or body first/g: sphere";
 const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
@@ -533,6 +533,11 @@ fn every_command_has_a_widget() {
     );
     enters(
         &mut screen,
+        &own("starting areas", "starting areas"),
+        "1 0 0: 2; 1 1 0: 1",
+    );
+    enters(
+        &mut screen,
         &own("overlaps alike", "overlaps alike"),
         "0.3 and 1.4",
     );
@@ -542,6 +547,7 @@ fn every_command_has_a_widget() {
     assert_eq!(extraction.only, Some(hrpd_engine::Part::Main));
     assert_eq!(extraction.listed, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
     assert_eq!(extraction.held.len(), 2);
+    assert_eq!(extraction.start[0].area, 2.0);
     assert_eq!(
         extraction.overlap.map(|own| own.tie),
         Some(hrpd_engine::Tie::Spread(1.4))
@@ -555,7 +561,7 @@ fn every_command_has_a_widget() {
         s.reach("Layers with faults of g");
         s.click("Layers with faults of g");
     });
-    let shown = "transitions 1 probability g: faults 1/stack_of_layers/transitions/1/probability";
+    let shown = "transitions 2 probability g: faults 1/stack_of_layers/transitions/1/probability";
     enters(&mut screen, shown, "0.1");
     let now = std::sync::Arc::clone(&screen.session().view().snapshot);
     assert_eq!(now.params["g/stacking_2_probability"].value, 0.1);
@@ -886,6 +892,12 @@ fn every_correction_shape_and_background_has_a_widget() {
                 screen.reach(&format!("Remove {}", title(kind)));
                 screen.settle();
                 screen.picture(&format!("correction-{kind}"));
+            }
+            if kind == "hkl_factors" {
+                let field = "only these first: correction 1/hkl_factors/only_listed";
+                chooses(&mut screen, field, "true");
+                note(&screen);
+                screen.picture("correction-hkl_factors");
             }
             removes(&mut screen, kind);
             if let Some(needed) = &needed {

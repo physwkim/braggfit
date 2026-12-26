@@ -203,7 +203,8 @@ impl IntensityList {
                 TermSpec::Intensities(_)
                 | TermSpec::OverallDisplacement { .. }
                 | TermSpec::ModeAmplitudes { .. }
-                | TermSpec::Extinction { .. },
+                | TermSpec::Extinction { .. }
+                | TermSpec::BeckerCoppens { .. },
             ) => true,
             Some(TermSpec::MagneticDomains { .. }) => !powder && self.flipping.is_none(),
             Some(

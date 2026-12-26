@@ -82,25 +82,10 @@ fn is_whole(value: f64) -> bool {
 }
 
 fn after(second: &Operation, first: &Operation) -> Operation {
-    let turned = |row: [i32; 3]| -> [i32; 3] {
-        std::array::from_fn(|j| (0..3).map(|l| row[l] * first.rotation[l][j]).sum())
-    };
-    let [a, b] = [&second.extra[0], &first.extra[0]];
-    let index = turned(a.index);
-    let reduced = |value: f64| value - value.round();
+    let made = crate::mcif::after(second, first);
     Operation {
-        rotation: second.rotation.map(turned),
-        translation: std::array::from_fn(|i| {
-            reduced(along(second.rotation[i], first.translation) + second.translation[i])
-        }),
-        reverses_time: second.reverses_time != first.reverses_time,
-        extra: vec![Fourth {
-            index: std::array::from_fn(|j| index[j] + a.sign * b.index[j]),
-            sign: a.sign * b.sign,
-            translation: along(a.index, first.translation)
-                + f64::from(a.sign) * b.translation
-                + a.translation,
-        }],
+        translation: made.translation.map(|value| value - value.round()),
+        ..made
     }
 }
 

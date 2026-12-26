@@ -144,6 +144,25 @@ fn a_strain_grows_with_the_calibration() {
     assert!(p.is_free("First/s400") && !p.is_free("First/s220"));
 }
 
+#[test]
+fn a_strain_by_laws_is_a_share_of_the_energy() {
+    let text = with(BEAM, "1.0   2   0   0   1 ", "1.0   2   0   0   0 ");
+    let text = with(
+        &text,
+        "0.0 0.0 0.0 0.0 0.0 14\n  0.0 0.0 0.0 0.0",
+        "0.0 0.0 1e-5 0.0 0.0 9\n  0.0 0.0 0.0 81.0",
+    );
+    let text = with(
+        &text,
+        "   0.3000   0.1000\n   81.0     0.0\n",
+        "   0.0 0 0 0 0\n   0 0 0 0 0\n",
+    );
+    let p = project(&text);
+    // The square of the width at half height over the energy, as a variance of 10⁻⁴.
+    p.is("First/strain_variance1", 1.0e3 / (8.0 * LN_2));
+    assert!(p.is_free("First/strain_variance1"));
+}
+
 /// With the file of the detector.
 fn filed(text: &str) -> String {
     let text = with(

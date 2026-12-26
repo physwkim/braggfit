@@ -351,6 +351,13 @@ fn a_file_of_magnetic_structure_factors_is_not_missed() {
     assert!(p.notes().contains("only writes"), "{}", p.notes());
     let p = project(&hexagonal("VARY scale\nMag_Merge"));
     assert!(p.notes().contains("--out merged.int"), "{}", p.notes());
+    for (command, ours) in [
+        ("Generate_New_IRF", "`hrpd resolution RESULT --out own.irf`"),
+        ("Multcell 2 1 1", "`hrpd draw RESULT --out cells.mcif`"),
+    ] {
+        let p = project(&hexagonal(&format!("VARY scale\n{command}")));
+        assert!(p.notes().contains(ours), "{}", p.notes());
+    }
 }
 
 #[test]
