@@ -402,6 +402,7 @@ fn flipping_ratios_give_the_amplitude_of_the_moments() {
         field: [0.0, 1.0, 1.0],
         polarization: 0.93,
         flipper: 0.98,
+        listed_nuclei: false,
     };
     let all = sphere(&[], &[0], 1.0);
     let (mut setup, params) = crystal(phase(&[[0.0; 3]], false), all, Some(flipping));
@@ -431,6 +432,7 @@ fn half_the_wavelength_tells_no_amplitude_of_its_own() {
         field: [0.0, 1.0, 1.0],
         polarization: 0.93,
         flipper: 0.98,
+        listed_nuclei: false,
     };
     let own = phase(&[[0.0; 3]], false);
     let (mut setup, mut params) = crystal(own, sphere(&[], &[0], 1.0), Some(flipping));

@@ -358,14 +358,16 @@ struct ListName {
     domain_scales: bool,
     /// The values are flipping ratios of polarized neutrons, spins along the field over spins
     /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
-    /// a, b, c of the crystal, both shares 1 without them.
+    /// a, b, c of the crystal, both shares 1 without them. A fullprof file of flipping ratios
+    /// brings its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     flipping: Option<Value>,
     /// Leaves out what is below this many σ.
     #[serde(skip_serializing_if = "Option::is_none")]
     min_over_sigma: Option<f64>,
     /// Adds the partial structure factors that a fullprof file has, times this: 1 for electrons,
-    /// 10 for the 10⁻¹² cm of neutron lengths.
+    /// 10 for the 10⁻¹² cm of neutron lengths. In flipping ratios they stand for all the nuclei:
+    /// 10 times the lattice points of the cell, times 2 with a centre of symmetry.
     #[serde(skip_serializing_if = "Option::is_none")]
     partial: Option<f64>,
     /// Multiplies what is calculated by the absorption column of a `white` file, for values that

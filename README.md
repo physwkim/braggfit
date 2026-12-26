@@ -775,7 +775,7 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # domain_scales = true               # a scale for each domain, <phase>/scale2, …3, instead of shares
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
-# partial = 1                        # adds the partial structure factors of a FullProf file, times this
+# partial = 1                        # adds the partial structure factors of a FullProf file, times this; for ratios see below
 # transmission = true                # multiplies the calculated values by the absorption column of a "white" file
 ```
 
@@ -808,6 +808,12 @@ vector never. `conjugate` gives a helix its other sense. Where neither says it, 
 with basis vectors, each basis vector has `domains = […]` beside `amplitudes`, with an entry of the same form for every
 further domain, and `{ amplitudes = 1 }` in `magnetic_domains` takes the first of them; the coefficients are shared.
 What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists of a crystal without flipping ratios.
+FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
+and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
+reflections; a `flipping` of your own goes before them. The structure factors of the nuclei come from the atoms. With `partial`
+those of the list (Nreal and Nimag) stand in their place, as in FullProf, and only the moments follow the model. FullProf means by them the
+sum over a primitive cell, and in a centrosymmetric group half of it, in 10⁻¹² cm: `partial` is 10, times the lattice
+points in the cell, times 2 with a centre of symmetry.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
 which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
 list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is

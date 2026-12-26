@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::PatternError;
+use crate::{PatternError, Ratio, Ratios};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +80,8 @@ pub struct Intensities {
     pub polarization: Option<f64>,
     pub waves: Vec<[f64; 3]>,
     pub observations: Vec<Observation>,
+    /// The list where the values are flipping ratios.
+    pub ratios: Option<Ratios>,
 }
 
 pub(crate) fn fail(line: usize, reason: &'static str) -> PatternError {
@@ -243,6 +245,8 @@ pub(crate) fn fields(format: &str) -> Option<Vec<(Kind, usize)>> {
             "x" => (Kind::Skip, if rest.is_empty() { 1 } else { return None }),
             "i" => (Kind::Whole, rest.parse().ok()?),
             "f" | "e" | "g" => (Kind::Real(digits.parse().ok()?), width.parse().ok()?),
+            // Text, which is a remark behind the numbers.
+            "a" => (Kind::Skip, rest.parse().unwrap_or(1)),
             _ => return None,
         };
         if count > 100 || field.1 > 100 {
@@ -670,6 +674,24 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
     {
         return mixed(text);
     }
+    if let Some(ratios) = Ratios::parse(text)? {
+        let one = |own: &Ratio| Observation {
+            reflections: vec![Indexed {
+                hkl: own.hkl,
+                partial: own.nuclear,
+                ..Indexed::default()
+            }],
+            value: own.ratio,
+            sigma: own.sigma,
+        };
+        return Ok(Intensities {
+            wavelength: Some(ratios.wavelength),
+            powder: Some(false),
+            observations: ratios.reflections.iter().map(one).collect(),
+            ratios: Some(ratios),
+            ..Intensities::default()
+        });
+    }
     let mut lines = (1..).zip(text.lines()).skip(1);
     let mut next = |reason| {
         lines
@@ -713,7 +735,7 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
         _ => {
             return Err(fail(
                 line,
-                "asks for other data than F², F or sums of powder lines",
+                "asks for other data than F², F, sums of powder lines or flipping ratios",
             ));
         }
     };
@@ -816,6 +838,7 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
         polarization,
         waves,
         observations: sums.finish()?,
+        ratios: None,
     })
 }
 
@@ -1056,7 +1079,8 @@ mod tests {
         assert!(of("*", "1.5 0 0").contains("line 2: is not a Fortran format"));
         assert!(of("(2i4,2f8.2)", "1.5 0 0").contains("line 2: is not a format of h, k, l"));
         assert!(of("(3i4,2f8.2,2i4)", "1.5 0 0").contains("more than one code"));
-        assert!(of("(3i4,2f8.2)", "1.5 2 0").contains("line 3: asks for other data"));
+        assert!(of("(3i4,2f8.2)", "1.5 2 0").contains("line 2: has fewer numbers"));
+        assert!(of("(3i4,2f8.2)", "1.5 3 0").contains("line 3: asks for other data"));
         assert!(of("(3i4,2f8.2)", "1.5 0 2 -0.7").contains("line 3: has a μR below"));
         assert!(of("(3i4,2f8.2)", "1.5 0 2\n 0.9 1.5").contains("line 4: is no Cthm"));
         assert!(of("(3i4,2f8.2)", "1.5 0 0").contains("fewer than two"));

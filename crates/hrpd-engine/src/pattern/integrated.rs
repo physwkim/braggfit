@@ -975,6 +975,7 @@ pub(super) mod tests {
             field: [1.0, -2.0, 1.0],
             polarization: 0.93,
             flipper: 0.96,
+            listed_nuclei: false,
         });
         let given = TermSpec::Intensities(given);
         own.terms[0] = given.build(&own.phases).unwrap();

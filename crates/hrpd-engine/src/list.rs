@@ -1,5 +1,6 @@
 //! Integrated intensities, of a crystal or of groups of powder lines, in the place of a pattern.
 
+mod field;
 mod file;
 mod merged;
 
@@ -11,6 +12,7 @@ use crate::model::{Phase, Setup, Weighting};
 use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
 use crate::{EngineError, Radiation, unsupported};
 
+pub use field::{cell_axes, field_of};
 pub use file::ListFile;
 pub use merged::{Mean, Merged, Spread, average};
 
@@ -92,6 +94,10 @@ pub struct Flipping {
     /// What share of the polarization points against the field with the flipper on.
     #[serde(default = "one")]
     pub flipper: f64,
+    /// [`Component::partial`] is the whole amplitude of the nuclei, and that of the atoms does not
+    /// count: the moments alone follow the model.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub listed_nuclei: bool,
 }
 
 fn one() -> f64 {
@@ -117,6 +123,14 @@ impl Flipping {
             (
                 several.count() != 1,
                 "need one phase with moments, in whose axes the field is",
+            ),
+            (
+                self.listed_nuclei
+                    && list.observations.iter().flatten().any(|own| {
+                        let phase = setup.phases.get(own.phase);
+                        phase.is_some_and(|phase| phase.magnetic.is_none())
+                    }),
+                "take the amplitudes of the nuclei from the list for a phase with moments alone",
             ),
             (
                 list.observations
@@ -360,7 +374,7 @@ impl Integrated {
                         "that is no number"
                     } else if list.kind == ListKind::Powder {
                         "and is of a powder"
-                    } else if has_waves {
+                    } else if has_waves && !list.flipping.is_some_and(|own| own.listed_nuclei) {
                         "and is of a phase that is magnetic or modulated"
                     } else if list.half_wavelength {
                         "for λ and none for λ/2, of which the list has a share"
