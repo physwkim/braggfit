@@ -1138,7 +1138,8 @@ background and the shares taken as exact, so it is too small where reflections o
 that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) come from the integral
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
-MCP it is `reflections`, in the window Export ▸ Reflections. The last columns are the FWHM of the Gaussian and the Lorentzian part
+MCP it is `reflections`, in the window Export ▸ Reflections, and Tools ▸ Reflections shows
+them on the screen: a click on one leads to its place in the curves. The last columns are the FWHM of the Gaussian and the Lorentzian part
 of every peak, of its low and its high side, as the `.wid` file of FullProf's Pawley program has them.
 `--out lab6.mstf` writes the reflections from moments with their magnetic structure factor ∫ M(r) exp(2πi q·r) dr of one cell and
 the magnetic interaction vector, its part across q, both complex in μB along unit vectors parallel to a, b and c; those of a

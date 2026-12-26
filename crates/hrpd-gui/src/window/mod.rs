@@ -25,6 +25,7 @@ mod modulated;
 pub mod parameters;
 pub mod peaks;
 mod planes;
+mod reflections;
 mod resolution;
 pub mod result;
 pub mod search;
@@ -214,6 +215,7 @@ pub enum Side {
     /// The intensities of a single crystal.
     Crystal,
     Planes,
+    Reflections,
     Twins,
     Calculator,
     Ai,
@@ -266,6 +268,11 @@ fn tools() -> [Vec<(Side, &'static str, &'static str)>; 6] {
         vec![
             (Side::Peaks, "Peaks of the pattern", "Peaks"),
             same(Side::Index, "Cell from the peaks"),
+            (
+                Side::Reflections,
+                "Reflections",
+                "Reflections of the pattern",
+            ),
             (
                 Side::Waves,
                 "Propagation vector",
@@ -554,6 +561,7 @@ pub struct App {
     change: change::Changing,
     groups: groups::Browser,
     planes: planes::Planes,
+    reflections: reflections::Table,
     twins: crystal::Twins,
     calculator: calculate::Calculator,
     server: server::Server,
@@ -672,6 +680,7 @@ impl App {
             change: change::Changing::new(render),
             groups: groups::Browser::default(),
             planes: planes::Planes::default(),
+            reflections: reflections::Table::default(),
             twins: crystal::Twins::default(),
             calculator: calculate::Calculator::default(),
             server: server::Server::default(),
@@ -2233,6 +2242,7 @@ impl App {
             | Side::Simulate
             | Side::Crystal
             | Side::Planes
+            | Side::Reflections
             | Side::Twins
             | Side::Calculator
             | Side::Ai
@@ -2260,6 +2270,7 @@ impl App {
             found: self.found.as_ref().map(|(name, new)| (&**name, *new)),
         };
         let mut requests = Vec::new();
+        let mut target = None;
         match self.side {
             Side::Step(step) => {
                 let pattern = self.plot.pattern;
@@ -2333,6 +2344,10 @@ impl App {
                     planes.show(ui, &desk, pattern, || reduction.file(), &mut requests);
                 });
             }
+            Side::Reflections => {
+                let seen = (self.plot.pattern, self.plot.range());
+                target = self.reflections.show(ui, &desk, seen, &mut requests);
+            }
             Side::Twins => self.twins.show(ui, &desk, &mut requests),
             Side::Calculator => self.calculator.show(ui, &desk, &mut requests),
             Side::Ai => self.server.show(ui, &desk, place),
@@ -2340,6 +2355,9 @@ impl App {
                 let (pattern, model) = (self.plot.pattern, &mut self.model);
                 steps::part(ui, &mut desk, part, model, pattern, &mut requests);
             }
+        }
+        if let Some(target) = target {
+            self.go_to(ui.ctx(), view, &target, 0.0);
         }
         if let Some((_, new)) = &mut self.found {
             *new = false;
