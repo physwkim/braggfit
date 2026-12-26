@@ -454,7 +454,10 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         writeln!(f, "generators {}", generators.join("; "))?;
         writeln!(f, "N_qc {}\nQ_coeff", superspace.harmonics.len())?;
         for harmonic in &superspace.harmonics {
-            writeln!(f, " {}", harmonic.item)?;
+            for count in &harmonic.item {
+                write!(f, " {count}")?;
+            }
+            writeln!(f)?;
         }
         if superspace.kinds.item != "D" {
             let kinds: String = (superspace.kinds.item.chars())
@@ -539,7 +542,7 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
     for (name, value) in &phase.user {
         writeln!(f, "{name} {} {}", value.item.value, value.item.code)?;
     }
-    for wave in &phase.waves {
+    for (n, wave) in phase.waves.iter().enumerate() {
         let Some(superspace) = &phase.superspace else {
             coded(f, wave)?;
             continue;
@@ -547,8 +550,11 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         for value in wave {
             write!(f, " {:>9}", value.item.value)?;
         }
-        writeln!(f, " {} {}", superspace.orders.item, superspace.limit.item)?;
+        let (order, limit) = (&superspace.orders[n], &superspace.limits[n]);
+        writeln!(f, " {} {}", order.item, limit.item)?;
         line(f, wave.iter().map(|v| v.item.code))?;
+    }
+    if phase.superspace.is_some() {
         for c in contributions().filter(|c| !c.broadening.is_empty()) {
             coded(f, &c.broadening)?;
         }

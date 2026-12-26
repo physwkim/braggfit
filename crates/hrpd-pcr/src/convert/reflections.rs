@@ -52,6 +52,11 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
         }
         return None;
     };
+    if phase.superspace.is_some() && waves.len() > 1 {
+        let reason = "a file of reflections of a phase with several wave vectors in superspace";
+        log.drop(line, "Irf", reason);
+        return None;
+    }
     let own = Lines::read(text, &waves, phase.superspace.as_ref().map(order), irf == 2);
     if let Some(number) = own.swallowed {
         let reason = format!(
@@ -112,7 +117,7 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
 }
 
 fn order(superspace: &Superspace) -> i32 {
-    let own = superspace.harmonics.iter().map(|n| n.item.abs());
+    let own = superspace.harmonics.iter().map(|n| n.item[0].abs());
     own.max().unwrap_or(0)
 }
 

@@ -959,7 +959,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern], cry: i32) -> R
         Some(symmetry(lines, &control)?)
     };
     let mut superspace = if in_superspace {
-        Some(superspace(lines, kinds)?)
+        Some(superspace(lines, kinds, control.nvk as usize)?)
     } else {
         None
     };
@@ -1030,11 +1030,14 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern], cry: i32) -> R
     })?;
     let waves = repeat(control.nvk.unsigned_abs() as usize, || {
         if let Some(superspace) = &mut superspace {
-            return superspace_wave(lines, superspace, &mut contributions);
+            return superspace_wave(lines, superspace);
         }
         let read = coded(lines, "propagation vector", &["kx", "ky", "kz"])?;
         Ok([read[0], read[1], read[2]])
     })?;
+    if let Some(superspace) = &superspace {
+        satellite_sizes(lines, superspace, &mut contributions)?;
+    }
     let restraints = first.count("Dis")? + first.count("Ang")?;
     let restraints = repeat(restraints, || text(lines, "restraint"))?;
     let sizes = second.as_ref().map_or(Ok(0), |row| row.count("Mom"))?;
@@ -1102,8 +1105,8 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
         let reason = format!("{}: a phase in superspace has 2", control.isy);
         return Err(row.issue("Isy", reason));
     }
-    if in_superspace && control.nvk != 1 {
-        let reason = format!("{}: only one wave in superspace is supported", control.nvk);
+    if in_superspace && !(1..=3).contains(&control.nvk) {
+        let reason = format!("{}: a phase in superspace has 1 to 3 waves", control.nvk);
         return Err(row.issue("Nvk", reason));
     }
     if control.isy == 0 && matches!(control.jbt.abs(), 1 | 5) {
@@ -1406,7 +1409,7 @@ fn moment_atom(lines: &mut Lines, spherical: bool, functions: Option<usize>) -> 
 
 /// The operators, on lines `Genr …` after some about settings or all on one after `generators`,
 /// and `N_qc` with the harmonics; `NUC_MOD` can stand before, among or after them.
-fn superspace(lines: &mut Lines, mut kinds: At<String>) -> Result<Superspace> {
+fn superspace(lines: &mut Lines, mut kinds: At<String>, waves: usize) -> Result<Superspace> {
     let mut generators = Vec::new();
     loop {
         nuclear_waves(lines, &mut kinds)?;
@@ -1434,19 +1437,15 @@ fn superspace(lines: &mut Lines, mut kinds: At<String>) -> Result<Superspace> {
                     return Err(Issue::new(heading.number, "Q_coeff", reason));
                 }
                 let harmonics = repeat(count, || {
-                    let read = integers(lines, "Q_coeff", &["n"])?;
-                    Ok(At {
-                        line: read.line,
-                        item: read.item[0],
-                    })
+                    integers(lines, "Q_coeff", &["n1", "n2", "n3"][..waves])
                 })?;
                 nuclear_waves(lines, &mut kinds)?;
                 return Ok(Superspace {
                     generators,
                     kinds,
                     harmonics,
-                    orders: line.at(0),
-                    limit: line.at(Number::default()),
+                    orders: Vec::new(),
+                    limits: Vec::new(),
                 });
             }
             "TRANSFORM" | "PARENT" if generators.is_empty() => {}
@@ -1478,11 +1477,7 @@ fn nuclear_waves(lines: &mut Lines, kinds: &mut At<String>) -> Result<()> {
 }
 
 /// `kx ky kz nharm sintl_lim`, and with size model 8 the widths of the harmonics after the first.
-fn superspace_wave(
-    lines: &mut Lines,
-    superspace: &mut Superspace,
-    contributions: &mut [Option<Contribution>],
-) -> Result<[Param; 3]> {
+fn superspace_wave(lines: &mut Lines, superspace: &mut Superspace) -> Result<[Param; 3]> {
     const NAMES: [&str; 5] = ["kx", "ky", "kz", "nharm", "sintl_lim"];
     let mut read = lines.numbers("propagation vector", &NAMES, 0)?;
     let own = read.item.split_off(3);
@@ -1490,16 +1485,25 @@ fn superspace_wave(
         line: read.line,
         item,
     };
-    superspace.orders = At {
+    superspace.orders.push(At {
         line: read.line,
         item: whole(read.line, NAMES[3], own[0])?,
-    };
-    superspace.limit = at(own[1]);
+    });
+    superspace.limits.push(at(own[1]));
     let codes = codes(lines, read.line, "the propagation vector", &NAMES[..3])?;
     let wave = join(read, codes, lines);
+    Ok([wave[0], wave[1], wave[2]])
+}
+
+/// The sizes of the harmonics after the first, which has that of the phase.
+fn satellite_sizes(
+    lines: &mut Lines,
+    superspace: &Superspace,
+    contributions: &mut [Option<Contribution>],
+) -> Result<()> {
     let more = superspace.harmonics.len() - 1;
     if more == 0 {
-        return Ok([wave[0], wave[1], wave[2]]);
+        return Ok(());
     }
     let own = contributions.iter_mut().flatten();
     let (sized, others): (Vec<_>, Vec<_>) = own.partition(|c| c.size_model.item == 8);
@@ -1511,7 +1515,7 @@ fn superspace_wave(
         let names = vec!["LorSiz"; more];
         contribution.broadening = coded(lines, "LorSiz of the harmonics", &names)?;
     }
-    Ok([wave[0], wave[1], wave[2]])
+    Ok(())
 }
 
 /// Values after a word, and their codewords.

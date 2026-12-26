@@ -459,7 +459,7 @@ fn ratios_read(
 
 fn intensities_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> Option<Read> {
     let control = &setting.pattern.control;
-    let text = with_vectors(text, wave(member), places).unwrap_or_else(|| text.to_owned());
+    let text = numbered(member, text, places, log)?;
     let text = without_zeros(text, places, control.line, log);
     // By calculations the program takes 1 + Cthm·cos² 2θ without Rpolarz, and 1 - K + K·cos² 2θ
     // with it.
@@ -512,7 +512,7 @@ fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> 
         return None;
     }
     let places = white_places;
-    let text = with_vectors(text, wave(member), places).unwrap_or_else(|| text.to_owned());
+    let text = numbered(member, text, places, log)?;
     let text = without_zeros(text, places, control.line, log);
     let read = match Intensities::parse(&text, IntensityFormat::White) {
         Ok(read) => read,
@@ -551,11 +551,95 @@ fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> 
     })
 }
 
-/// The propagation vector whose multiples a superspace list has.
-fn wave(member: &Member) -> Option<[f64; 3]> {
-    member.phase.superspace.as_ref()?;
-    let wave = member.phase.waves.first()?;
-    Some(wave.map(|v| v.item.value.get()))
+/// The text with the number of a propagation vector in the fourth column of every reflection.
+fn numbered(member: &Member, text: &str, places: Places, log: &mut Log) -> Option<String> {
+    let waves: Vec<[f64; 3]> = match member.phase.superspace {
+        Some(_) => (member.phase.waves.iter())
+            .map(|k| k.map(|v| v.item.value.get()))
+            .collect(),
+        None => Vec::new(),
+    };
+    if waves.len() < 2 {
+        let new = with_vectors(text, waves.first().copied(), places);
+        return Some(new.unwrap_or_else(|| text.to_owned()));
+    }
+    let new = with_combinations(text, &waves, places);
+    if new.is_none() {
+        let reason = format!(
+            "the list of a phase with {0} wave vectors in superspace needs h k l and {0} orders, all \
+             in columns of the format, and no propagation vectors of its own",
+            waves.len()
+        );
+        log.fatal(member.phase.control.line, "data", reason);
+    }
+    new
+}
+
+/// A superspace list has one column for the order of each wave vector. They become one, with the
+/// number of their sum in a list of propagation vectors.
+fn with_combinations(text: &str, waves: &[[f64; 3]], places: Places) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let [format, start] = places(&lines)?;
+    let (columns, rest) = integers(&lines[format], 3 + waves.len())?;
+    let cut = |line: &str, (from, width): (usize, usize)| {
+        line.get(from..from + width)?.trim().parse::<i32>().ok()
+    };
+    let mut known: Vec<Vec<i32>> = Vec::new();
+    let mut body = Vec::new();
+    for line in lines.get(start..)?.iter().filter(|l| !l.trim().is_empty()) {
+        let numbers: Option<Vec<i32>> = columns.iter().map(|at| cut(line, *at)).collect();
+        let numbers = numbers?;
+        let (hkl, orders) = numbers.split_at(3);
+        let place = known.iter().position(|own| own == orders);
+        let place = place.unwrap_or_else(|| {
+            known.push(orders.to_vec());
+            known.len() - 1
+        });
+        let &(from, width) = columns.last()?;
+        let [h, k, l] = [hkl[0], hkl[1], hkl[2]];
+        let after = line.get(from + width..)?;
+        body.push(format!("{h:5}{k:5}{l:5}{:5}{after}", place + 1));
+    }
+    lines[format] = format!("(4i5{rest}");
+    lines.truncate(start);
+    lines.push(format!("{:4}", known.len()));
+    lines.extend(known.iter().enumerate().map(|(place, orders)| {
+        let of = |(n, k): (&i32, &[f64; 3]), i: usize| f64::from(*n) * k[i];
+        let [x, y, z] =
+            [0, 1, 2].map(|i| orders.iter().zip(waves).map(|own| of(own, i)).sum::<f64>());
+        format!("{:3} {x:?} {y:?} {z:?}", place + 1)
+    }));
+    lines.extend(body);
+    Some(lines.join("\n") + "\n")
+}
+
+/// The columns of the first integers of a format, and what follows them there.
+fn integers(format: &str, count: usize) -> Option<(Vec<(usize, usize)>, String)> {
+    let mut inner = format.trim_start().strip_prefix('(')?;
+    let mut columns = Vec::new();
+    let mut from = 0;
+    while columns.len() < count {
+        let end = inner.find([',', ')'])?;
+        let item = inner[..end].trim().to_ascii_lowercase();
+        let (times, width) = item.split_once('i')?;
+        let times: u16 = match times.trim() {
+            "" => 1,
+            times => times.parse().ok()?,
+        };
+        let width = usize::from(width.trim().parse::<u16>().ok()?);
+        let own = usize::from(times).min(count - columns.len());
+        columns.extend((0..own).map(|i| (from + i * width, width)));
+        from += own * width;
+        if own < usize::from(times) {
+            let rest = format!(",{}i{width}{}", usize::from(times) - own, &inner[end..]);
+            return Some((columns, rest));
+        }
+        if inner[end..].starts_with(')') {
+            return (columns.len() == count).then(|| (columns, inner[end..].to_owned()));
+        }
+        inner = &inner[end + 1..];
+    }
+    Some((columns, format!(",{inner}")))
 }
 
 /// The wavelength of a list.
@@ -1033,5 +1117,33 @@ fn domains(
         let unit = Unit::scale(intensity);
         links.set(&own, unit.of(value(*param)));
         links.refine(own, *param, unit, log);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orders_of_two_waves_become_one_number() {
+        let waves = [[0.25, 0.0, 0.5], [0.0, 0.5, 0.0]];
+        let list = |format, lines: &str| format!("made up\n{format}\n 1.54 0 0 0.0\n{lines}");
+        let given = "   1   0   0   0   0     10.00      1.00   1\n   \
+                     1   0  -1   1  -1     12.50      0.50   1\n   \
+                     2   0   0  -1   1      3.00      0.50   1\n";
+        for format in ["(5i4,2f10.2,i4)", "(3i4, 2i4, 2f10.2, i4)"] {
+            let new = with_combinations(&list(format, given), &waves, places).unwrap();
+            let read = Intensities::parse(&new, IntensityFormat::Fullprof).unwrap();
+            let own = read.observations.iter().flat_map(|own| &own.reflections);
+            let own: Vec<_> = own.map(|own| (own.hkl, own.wave)).collect();
+            let expected = [([1, 0, 0], 0), ([1, 0, -1], 1), ([2, 0, 0], 2)];
+            assert_eq!(own, expected.map(|(hkl, wave)| (hkl, Some(wave))));
+            assert_eq!(
+                read.waves,
+                [[0.0; 3], [0.25, -0.5, 0.5], [-0.25, 0.5, -0.5]]
+            );
+            assert_eq!(read.observations[1].value, 12.5);
+        }
+        assert!(with_combinations(&list("(4i4,2f10.2,i4)", given), &waves, places).is_none());
     }
 }

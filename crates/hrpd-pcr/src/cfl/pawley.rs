@@ -1324,14 +1324,11 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
             item: String::new(),
         },
         harmonics: Vec::new(),
-        orders: At {
+        orders: vec![At {
             line: first,
             item: 1,
-        },
-        limit: At {
-            line: first,
-            item: Number::default(),
-        },
+        }],
+        limits: Vec::new(),
     };
     let all = members(&group)?;
     let (triclinic, own) = average(&group, "the operators")?;

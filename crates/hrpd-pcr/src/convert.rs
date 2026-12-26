@@ -2953,22 +2953,31 @@ fn refine_cell(
 /// Reduced echelon form of the row-major `N × n` directions values can move in, as the engine
 /// names them by the one each starts at.
 pub(crate) fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
-    let count = basis.len() / N;
-    let mut columns: Vec<[f64; N]> = (0..count)
-        .map(|k| std::array::from_fn(|axis| basis[axis * count + k]))
+    let own = directions_of(N, basis).into_iter();
+    own.map(|(axis, direction)| (axis, std::array::from_fn(|i| direction[i])))
+        .collect()
+}
+
+/// The same for a number of values that is known only at run time.
+fn directions_of(len: usize, basis: &[f64]) -> Vec<(usize, Vec<f64>)> {
+    let count = basis.len() / len;
+    let mut columns: Vec<Vec<f64>> = (0..count)
+        .map(|k| (0..len).map(|axis| basis[axis * count + k]).collect())
         .collect();
     let mut axes = Vec::new();
-    for axis in 0..N {
+    for axis in 0..len {
         let done = axes.len();
         let Some(pivot) = (done..count).find(|&k| columns[k][axis].abs() > 1.0e-9) else {
             continue;
         };
         columns.swap(done, pivot);
         let scale = columns[done][axis];
-        let direction = columns[done].map(|v| v / scale);
+        let direction: Vec<f64> = columns[done].iter().map(|v| v / scale).collect();
         for column in &mut columns {
             let factor = column[axis];
-            *column = std::array::from_fn(|i| column[i] - factor * direction[i]);
+            for (value, along) in column.iter_mut().zip(&direction) {
+                *value -= factor * along;
+            }
         }
         columns[done] = direction;
         axes.push(axis);
@@ -2978,17 +2987,19 @@ pub(crate) fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])
 
 /// Free the values of a site that codewords move, along the directions symmetry leaves, and tell
 /// which of those directions nothing moves.
-fn refine_site<const N: usize>(
-    names: [String; N],
-    params: [Param; N],
-    units: [Unit; N],
-    free: &[(usize, [f64; N])],
+fn refine_site(
+    names: impl AsRef<[String]>,
+    params: impl AsRef<[Param]>,
+    units: impl AsRef<[Unit]>,
+    free: &[(usize, impl AsRef<[f64]>)],
     links: &mut Links,
     log: &mut Log,
 ) -> Vec<usize> {
+    let (names, params, units) = (names.as_ref(), params.as_ref(), units.as_ref());
+    let free: Vec<(usize, &[f64])> = free.iter().map(|(i, d)| (*i, d.as_ref())).collect();
     let mut at_rest = Vec::new();
     let bare = |p: Param| p.item.parameter() == 0;
-    let mut follows = [0.0; N];
+    let mut follows = vec![0.0; params.len()];
     let mut movers: Vec<Param> = Vec::new();
     let (moving, resting): (Vec<_>, Vec<_>) =
         (free.iter()).partition(|(axis, _)| links.refines(params[*axis]));
@@ -3000,7 +3011,7 @@ fn refine_site<const N: usize>(
             let same = |m: &Param| m.item.parameter() == param.item.parameter();
             movers.iter().any(same) && (follows[i] - param.item.multiplier()).abs() < 1.0e-3
         };
-        let mover = (0..N)
+        let mover = (0..params.len())
             .find(|&i| direction[i] != 0.0 && links.refines(params[i]) && !is_met(i, params[i]));
         let mover = if links.refines(own) {
             Some(axis)
@@ -3020,11 +3031,11 @@ fn refine_site<const N: usize>(
         };
         links.refine(&names[axis], moved, unit, log);
         movers.push(moved);
-        for i in 0..N {
+        for i in 0..params.len() {
             follows[i] += direction[i] * slope * moved.item.multiplier();
         }
     }
-    for (i, param) in params.into_iter().enumerate() {
+    for (i, &param) in params.iter().enumerate() {
         let moves = links.refines(param);
         let asked = if moves { param.item.multiplier() } else { 0.0 };
         let is_free = free.iter().any(|(axis, _)| *axis == i);
@@ -3313,7 +3324,7 @@ fn atoms(
                 names.clone(),
                 [site.x, site.y, site.z],
                 units,
-                &directions(model.basis()),
+                &directions::<3>(model.basis()),
                 links,
                 log,
             );

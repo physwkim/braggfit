@@ -1426,7 +1426,9 @@ fn size(
             let widths = own.zip(widths).filter(|(_, width)| is_active(*width));
             let mut any = None;
             for (harmonic, width) in widths {
-                let name = format!("{owner}/satellite_size{}", harmonic.item.unsigned_abs());
+                // What has no number is refused with the harmonics of the phase.
+                let number = super::superspace::number(superspace, &harmonic.item)?;
+                let name = format!("{owner}/satellite_size{number}");
                 links.set(&name, value(width));
                 links.refine(&name, width, Unit::scale(1.0), log);
                 any = Some("satellite_widths = true".to_string());

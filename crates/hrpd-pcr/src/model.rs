@@ -548,12 +548,13 @@ pub struct Superspace {
     /// `NUC_MOD`: the letters of the waves that the program reads of atoms, out of `DOBUC`; those of
     /// the positions, `D`, without the line.
     pub kinds: At<String>,
-    /// `Q_coeff`: the harmonics of k that the amplitudes of the atoms belong to.
-    pub harmonics: Vec<At<i32>>,
-    /// `nharm`.
-    pub orders: At<i32>,
-    /// `sintl_lim`: the largest sinθ/λ of a satellite.
-    pub limit: At<Number>,
+    /// `Q_coeff`: how often each wave vector is in the harmonics that the amplitudes of the atoms
+    /// belong to.
+    pub harmonics: Vec<At<Vec<i32>>>,
+    /// `nharm`, by wave vector.
+    pub orders: Vec<At<i32>>,
+    /// `sintl_lim`, by wave vector. The largest of them is the largest sinθ/λ of every satellite.
+    pub limits: Vec<At<Number>>,
 }
 
 /// What the operators do with the moments, by lines for each operator.
