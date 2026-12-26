@@ -557,6 +557,41 @@ fn a_model_is_changed_by_its_fields() {
 }
 
 #[test]
+fn both_numbers_of_the_axial_divergence_can_be_one() {
+    let mut screen = open(&input(&folder("axial")));
+    screen.click("1 Data");
+    let (field, tie) = ("axial divergence pattern: axial", "H/L = S/L pattern");
+    assert!(!screen.sees(tie));
+    changes(&mut screen, "divergence", |s| {
+        s.reach(field);
+        s.enter(field, "0.02 0.03");
+    });
+    changes(&mut screen, "tie", |s| {
+        s.reach(tie);
+        s.click(tie);
+    });
+    let own = |s: &Screen, name: &str| s.session().view().snapshot.params[name].clone();
+    let one = State::Tied(Formula::parse("pattern/S_L").unwrap());
+    assert_eq!(own(&screen, "pattern/H_L").state, one);
+    changes(&mut screen, "value", |s| {
+        let set = Command::Set {
+            name: "pattern/S_L".into(),
+            value: 0.012_345_678_901_234,
+        };
+        let base = s.session().view().snapshot.revision;
+        (s.session()).send(Action::Change(vec![set]), base, Subject::Window);
+    });
+    screen.settle();
+    let shown = screen.node(field).value().unwrap();
+    let parts: Vec<&str> = shown.split(' ').collect();
+    assert_eq!(parts[0], parts[1], "{shown}");
+    assert!(parts[0].len() < 12, "{shown}");
+    screen.picture("axial");
+    changes(&mut screen, "untied", |s| s.click(tie));
+    assert_eq!(own(&screen, "pattern/H_L").state, State::Fixed);
+}
+
+#[test]
 fn an_unchanged_form_after_a_refinement_changes_nothing() {
     let project = project(300);
     let points = hrpd_engine::BackgroundSpec::Points {
