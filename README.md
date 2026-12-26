@@ -1625,6 +1625,13 @@ name are modulated phases, layers with faults, rigid bodies, moments with anothe
 change, such as a texture or a strain by direction with terms that the subgroup writes otherwise. Over MCP this is `lower_symmetry`, and
 in the window the button Write in it below the subgroups of the phase.
 
+`hrpd random-displacements model.toml phase --box 0.2 --supercell 4,4,4 --seed 1 --save disorder.json` makes a model of disorder: the
+phase becomes a supercell without symmetry, and each atom goes anywhere in a cube with an edge of 0.2 Å round its place. `hrpd simulate`
+then writes the pattern, with the weaker reflections and with the diffuse scattering between them, on a grid that is finer the larger
+the supercell is. The mean square displacement along any direction is a twelfth of the square of the edge, on top of the displacement
+parameters. Phases that `hrpd lower` refuses are refused, and more than 20000 atoms. Over MCP this is `random_displacements`, and in
+the window the button Displace at random of Tools, Conventional cell.
+
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it
 counts those that have a reflection within half their width and names the others. The project stays as it is until the phase takes the

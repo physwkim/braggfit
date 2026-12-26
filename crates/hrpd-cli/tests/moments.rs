@@ -114,6 +114,25 @@ fn a_moment_can_be_given_by_its_size_and_angles() {
 }
 
 #[test]
+fn random_displacements_go_to_a_project() {
+    let path = input("disorder.toml", "[{ real = [0, 0, 3] }]");
+    let to = path.with_file_name("disorder.json");
+    let run = |box_edge: &str, supercell: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        command.arg("random-displacements").arg(&path).arg("g");
+        command.args(["--box", box_edge, "--supercell", supercell]);
+        let done = command.arg("--save").arg(&to).output().unwrap();
+        let [out, error] = [done.stdout, done.stderr].map(|b| String::from_utf8(b).unwrap());
+        (done.status.success(), out, error)
+    };
+    let (done, out, error) = run("0.1", "1,1,2");
+    assert!(done, "{error}");
+    assert!(out.contains("atoms in the cell"), "{out}");
+    let (done, _, error) = run("0.1", "1,2");
+    assert!(!done && error.contains("three numbers"), "{error}");
+}
+
+#[test]
 fn random_moments_go_to_a_project() {
     let path = input("random.toml", "[{ real = [0, 0, 3] }]");
     let to = path.with_file_name("random.json");

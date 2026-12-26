@@ -363,6 +363,7 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "polyhedra",
             "propagation_vector",
+            "random_displacements",
             "random_moments",
             "reciprocal_plane",
             "redo",
@@ -6898,6 +6899,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "lower_symmetry",
             json!({ "phase": "g", "operations": ["-x,-y,-z"] }),
         ),
+        ("random_displacements", json!({ "phase": "g", "edge": 0.1 })),
         ("random_moments", json!({ "phase": "g", "size": 3.0 })),
         (
             "edit_peaks",
@@ -7903,6 +7905,26 @@ fn the_atoms_of_a_phase_get_random_moments() {
     assert_ne!(values(), first);
     client.call("random_moments", ask(1)).unwrap();
     assert_eq!(values(), first);
+}
+
+#[test]
+fn a_phase_becomes_a_supercell_with_displaced_atoms() {
+    let shared = project(500, 20);
+    let place = Place::new("random-displacements", Some(shared.clone()));
+    let client = place.client();
+    let ask = |edge: f64| {
+        let base = shared.snapshot().revision;
+        json!({ "base_revision": base, "phase": "g", "edge": edge, "supercell": [2, 1, 1] })
+    };
+    let refused = client.call("random_displacements", ask(-1.0));
+    assert!(refused.unwrap_err().contains("a box of -1"));
+    let a = shared.snapshot().params["g/a"].value;
+    client.call("random_displacements", ask(0.2)).unwrap();
+    let now = shared.snapshot();
+    assert!((now.params["g/a"].value - 2.0 * a).abs() < 1.0e-9);
+    let places = now.params.keys().filter(|name| name.ends_with("/x"));
+    // Three sites of four atoms each, in two cells.
+    assert_eq!(places.count(), 24);
 }
 
 #[test]

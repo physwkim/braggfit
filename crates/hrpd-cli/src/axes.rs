@@ -1,4 +1,4 @@
-//! `hrpd axes`, `hrpd lower` and `hrpd random-moments`.
+//! `hrpd axes`, `hrpd lower`, `hrpd random-moments` and `hrpd random-displacements`.
 
 use std::path::{Path, PathBuf};
 
@@ -56,6 +56,25 @@ pub struct RandomMoments {
     save: PathBuf,
 }
 
+#[derive(clap::Args)]
+pub struct RandomDisplacements {
+    /// Input or project
+    input: PathBuf,
+    phase: String,
+    /// The edge (Å) of the cube round its place in which each atom goes anywhere
+    #[arg(long = "box", value_name = "EDGE")]
+    edge: f64,
+    /// How many cells the new one has along a, b and c
+    #[arg(long, value_name = "A,B,C", value_delimiter = ',', default_values_t = [1, 1, 1])]
+    supercell: Vec<u32>,
+    /// Another number moves the atoms otherwise
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// The project file to write
+    #[arg(long)]
+    save: PathBuf,
+}
+
 pub fn run(args: &Args) -> Result<(), Error> {
     let (_, project) = open(&args.input)?;
     let snapshot = project.snapshot();
@@ -95,6 +114,26 @@ pub fn random_moments(args: &RandomMoments) -> Result<(), Error> {
         }
     }
     project.change(Caller::default(), changes)?;
+    finish(&project, &args.save)
+}
+
+pub fn random_displacements(args: &RandomDisplacements) -> Result<(), Error> {
+    let supercell = <[u32; 3]>::try_from(args.supercell.as_slice());
+    let supercell = supercell.map_err(|_| "--supercell takes three numbers, as 4,4,4")?;
+    let (_, project) = open(&args.input)?;
+    let asked = hrpd_project::RandomDisplacements {
+        phase: args.phase.clone(),
+        supercell,
+        edge: args.edge,
+        seed: args.seed,
+    };
+    let changes = hrpd_project::random_displacements(&project.snapshot(), &asked)?;
+    project.change(Caller::default(), changes)?;
+    if let Some((_, phase)) = of_name(&project, &args.phase)?.into_iter().next() {
+        let [a, b, c, alpha, beta, gamma] = constants(&phase.cell());
+        println!("{} atoms in the cell", phase.sites().len());
+        println!("a {a}  b {b}  c {c} Å  α {alpha}  β {beta}  γ {gamma} °");
+    }
     finish(&project, &args.save)
 }
 

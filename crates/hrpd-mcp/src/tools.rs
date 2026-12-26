@@ -43,7 +43,8 @@ use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
 use crate::conventional::{
-    ChangeAxes, ConventionalCell, LowerSymmetry, RandomMoments, axes_for, conventional_cell,
+    ChangeAxes, ConventionalCell, LowerSymmetry, RandomDisplacements, RandomMoments, axes_for,
+    conventional_cell,
 };
 use crate::correlation::{self, Correlations};
 use crate::crystal;
@@ -4560,6 +4561,29 @@ impl Server {
             let (size, seed) = (asked.size, asked.seed.unwrap_or(1));
             let commands =
                 hrpd_project::random_moments(&project.snapshot(), &asked.phase, size, seed)?;
+            let base = caller(asked.base_revision);
+            let made = project.change(base, commands).map_err(words)?;
+            answer(&Changed::of(&made))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Write a phase as a cell or supercell without symmetry and move every atom in it by itself, anywhere in a cube with the edge `edge` (Å) round its place: the model of a crystal with that disorder, whose pattern `export` then writes as simulated data. The mean square displacement along any direction is a twelfth of the square of the edge and comes on top of the displacement parameters. The larger the supercell, the finer the diffuse scattering between the reflections; it has as many reflections more, so a few hundred atoms are a good size. The same seed moves the atoms in the same way. Phases that lower_symmetry refuses are refused. One step of the history."
+    )]
+    async fn random_displacements(
+        &self,
+        Parameters(asked): Parameters<RandomDisplacements>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let wanted = hrpd_project::RandomDisplacements {
+                phase: asked.phase,
+                supercell: asked.supercell.unwrap_or([1; 3]),
+                edge: asked.edge,
+                seed: asked.seed.unwrap_or(1),
+            };
+            let commands = hrpd_project::random_displacements(&project.snapshot(), &wanted)?;
             let base = caller(asked.base_revision);
             let made = project.change(base, commands).map_err(words)?;
             answer(&Changed::of(&made))

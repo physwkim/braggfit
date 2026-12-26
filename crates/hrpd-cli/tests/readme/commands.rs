@@ -125,6 +125,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("project.json phase", "pbso4.h5 PbSO4")],
     ),
     (
+        "hrpd random-displacements model.toml phase --box 0.2 --supercell 4,4,4 --seed 1 --save disorder.json",
+        &[("model.toml phase", "pbso4.h5 PbSO4"), ("4,4,4", "2,1,1")],
+    ),
+    (
         "hrpd random-moments fit.h5 phase --size 4 --save start.json",
         &[("fit.h5 phase", "domains.toml A")],
     ),

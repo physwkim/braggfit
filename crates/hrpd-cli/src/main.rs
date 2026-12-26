@@ -581,6 +581,9 @@ enum Action {
     Lower(axes::Lower),
     /// Give the atoms of a magnetic phase random moments to start a refinement from.
     RandomMoments(axes::RandomMoments),
+    /// Write a phase as a supercell without symmetry whose atoms are moved at random, for the
+    /// pattern of such a disorder.
+    RandomDisplacements(axes::RandomDisplacements),
     /// List space groups or magnetic space groups by a part of the symbol, number, system or type.
     Groups(groups::Find),
     /// List the space groups that forbid no reflection seen by a Le Bail or Pawley fit, of a project
@@ -1814,6 +1817,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Axes(args) => axes::run(args)?,
         Action::Lower(args) => axes::lower(args)?,
         Action::RandomMoments(args) => axes::random_moments(args)?,
+        Action::RandomDisplacements(args) => axes::random_displacements(args)?,
         Action::Groups(args) => groups::find(args)?,
         Action::Absences(args) => absences::run(args)?,
         Action::MagneticGroup(args) => groups::magnetic(args)?,

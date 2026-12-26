@@ -9,7 +9,10 @@ use hrpd_engine::{
     Radiation, State,
 };
 use hrpd_project::magnetic::size;
-use hrpd_project::{Caller, Command, End, Method, Project, random_moments, structures};
+use hrpd_project::{
+    Caller, Command, End, Method, Project, RandomDisplacements, random_displacements,
+    random_moments, structures,
+};
 
 const INCOMMENSURATE: [f64; 3] = [0.0, 0.0, 0.31];
 const FREE: State = State::Free {
@@ -164,6 +167,108 @@ fn a_tied_atom_follows() {
         assert!((own[0].real[axis] + own[1].real[axis]).abs() < 1.0e-9);
     }
     assert!(own[0].real[0] != 0.0);
+}
+
+fn displaced(supercell: [u32; 3], edge: f64, seed: u64) -> Project {
+    let project = common::project(20);
+    let asked = RandomDisplacements {
+        phase: "g".into(),
+        supercell,
+        edge,
+        seed,
+    };
+    let changes = random_displacements(&project.snapshot(), &asked).unwrap();
+    project.change(Caller::default(), changes).unwrap();
+    project
+}
+
+fn calculated(project: &Project) -> Vec<f64> {
+    let now = project.snapshot();
+    let setup = &now.experiment.patterns[0].setup;
+    let found = hrpd_engine::calculate(setup, &now.params)
+        .unwrap()
+        .calculated;
+    let background = now.params["pattern/background/0"].value;
+    found.into_iter().map(|own| own - background).collect()
+}
+
+fn off(a: &[f64], b: &[f64]) -> f64 {
+    let squares = |v: &mut dyn Iterator<Item = f64>| v.map(|v| v * v).sum::<f64>().sqrt();
+    squares(&mut a.iter().zip(b).map(|(a, b)| a - b)) / squares(&mut b.iter().copied())
+}
+
+#[test]
+fn a_supercell_at_rest_has_the_same_pattern() {
+    let own = calculated(&common::project(20));
+    let made = displaced([2, 1, 3], 0.0, 1);
+    assert_eq!(made.snapshot().revision, 2);
+    assert!(off(&calculated(&made), &own) < 1.0e-6);
+    project_is_undone(&made, &own);
+}
+
+fn project_is_undone(made: &Project, own: &[f64]) {
+    made.execute(Command::Undo).unwrap();
+    assert!(off(&calculated(made), own) < 1.0e-12);
+}
+
+/// The mean of the structure factor over a cube is that of a displacement parameter of edge²/12,
+/// as long as the edge is small against the spacings.
+#[test]
+fn random_displacements_act_as_a_displacement_parameter() {
+    let edge = 0.3;
+    let u = edge * edge / 12.0;
+    let rest = displaced([4, 3, 3], 0.0, 1);
+    let made = displaced([4, 3, 3], edge, 1);
+    let places = |project: &Project| {
+        let mut patterns = structures(&project.snapshot()).unwrap();
+        let phase = patterns.remove(0).1.remove(0);
+        let cell = phase.cell();
+        let places = phase
+            .sites()
+            .into_iter()
+            .map(move |site| std::array::from_fn::<f64, 3, _>(|i| site.xyz[i] * cell[i]));
+        places.collect::<Vec<_>>()
+    };
+    let moved = places(&made).into_iter().zip(places(&rest));
+    let moved: Vec<f64> = moved
+        .flat_map(|(a, b)| [0, 1, 2].map(|i| a[i] - b[i]))
+        .collect();
+    assert!(moved.iter().all(|own| own.abs() <= 0.5 * edge + 1.0e-9));
+    let mean = moved.iter().map(|own| own * own).sum::<f64>() / moved.len() as f64;
+    assert!((mean / u - 1.0).abs() < 0.15, "{mean} for {u}");
+
+    let still = common::project(20);
+    let own = calculated(&still);
+    let names: Vec<(String, f64)> = (still.snapshot().params.iter())
+        .filter(|(name, _)| name.ends_with("/uiso"))
+        .map(|(name, param)| (name.clone(), param.value + u))
+        .collect();
+    for (name, value) in names {
+        still.execute(Command::Set { name, value }).unwrap();
+    }
+    let damped = calculated(&still);
+    let found = calculated(&made);
+    let (to_damped, to_own) = (off(&found, &damped), off(&found, &own));
+    assert!(to_damped < 0.4 * to_own, "{to_damped} {to_own}");
+    assert_ne!(calculated(&displaced([4, 3, 3], edge, 2)), found);
+}
+
+#[test]
+fn displacements_that_cannot_be_are_refused() {
+    let project = common::project(20);
+    let refused = |phase: &str, supercell, edge| {
+        let asked = RandomDisplacements {
+            phase: phase.into(),
+            supercell,
+            edge,
+            seed: 1,
+        };
+        random_displacements(&project.snapshot(), &asked).unwrap_err()
+    };
+    assert!(refused("other", [1; 3], 0.1).contains("no phase other"));
+    assert!(refused("g", [1, 0, 1], 0.1).contains("at least one cell"));
+    assert!(refused("g", [90, 90, 90], 0.1).contains("too many"));
+    assert!(refused("g", [1; 3], -0.1).contains("a box of"));
 }
 
 #[test]

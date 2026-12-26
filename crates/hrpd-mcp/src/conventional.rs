@@ -77,6 +77,19 @@ pub struct RandomMoments {
     pub seed: Option<u64>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RandomDisplacements {
+    pub base_revision: u64,
+    pub phase: String,
+    /// The edge (Å) of the cube round its place in which each atom goes anywhere.
+    pub edge: f64,
+    /// How many cells the new one has along a, b and c, one each if left out.
+    pub supercell: Option<[u32; 3]>,
+    /// Another number moves the atoms otherwise, 1 if left out.
+    pub seed: Option<u64>,
+}
+
 /// The axes by rows, or the word standard.
 pub fn axes_for(
     snapshot: &Snapshot,

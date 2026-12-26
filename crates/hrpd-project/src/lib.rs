@@ -94,7 +94,7 @@ pub use index::Index;
 pub use job::{End, Job, JobStatus, Kind, Reached};
 pub use moments::read_cif;
 pub use placed::structures;
-pub use random::random_moments;
+pub use random::{RandomDisplacements, random_displacements, random_moments};
 use reflections::Reflections;
 pub use search::{Search, Solved};
 pub use sequence::{

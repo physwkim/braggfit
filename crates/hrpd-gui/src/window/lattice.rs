@@ -11,7 +11,9 @@ use hrpd_mcp::conventional::{
 };
 use hrpd_project::compare::Trial;
 use hrpd_project::index::{Conventional, Lattice};
-use hrpd_project::{AddCell, ChangeAxes, Command, Snapshot};
+use hrpd_project::{
+    AddCell, ChangeAxes, Command, RandomDisplacements, Snapshot, random_displacements,
+};
 
 use super::Request;
 use super::crystal::{Answer, field};
@@ -34,6 +36,15 @@ pub struct Conversion {
     chosen: usize,
     /// Of the new phase.
     phase_name: String,
+    disorder: Disorder,
+}
+
+/// Random displacements of the atoms of a phase.
+struct Disorder {
+    supercell: String,
+    edge: String,
+    /// How many were given.
+    seed: u64,
 }
 
 impl Default for Conversion {
@@ -47,7 +58,69 @@ impl Default for Conversion {
             asked: None,
             chosen: 0,
             phase_name: "conventional".into(),
+            disorder: Disorder {
+                supercell: "2 2 2".into(),
+                edge: "0.1".into(),
+                seed: 0,
+            },
         }
+    }
+}
+
+impl Disorder {
+    fn read(&self, phase: &str) -> Result<RandomDisplacements, String> {
+        let words = self
+            .supercell
+            .split([' ', ','])
+            .filter(|own| !own.is_empty());
+        let cells = words.map(str::parse).collect::<Result<Vec<u32>, _>>();
+        let cells = cells.ok().and_then(|own| <[u32; 3]>::try_from(own).ok());
+        let supercell = cells.ok_or_else(|| {
+            format!(
+                "\"{}\" is no supercell: three numbers, as 2 2 2",
+                self.supercell
+            )
+        })?;
+        let edge =
+            (self.edge.trim().parse()).map_err(|_| format!("\"{}\" is no box", self.edge))?;
+        Ok(RandomDisplacements {
+            phase: phase.to_owned(),
+            supercell,
+            edge,
+            seed: self.seed,
+        })
+    }
+
+    fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &str, requests: &mut Vec<Request>) {
+        let about = "The phase becomes a supercell without symmetry, and each atom goes anywhere \
+                     in a cube with this edge round its place, for the pattern of such a \
+                     disorder. One undo takes it back";
+        ui.horizontal(|ui| {
+            for (words, value) in [
+                ("supercell", &mut self.supercell),
+                ("box (Å)", &mut self.edge),
+            ] {
+                caption(ui, desk.colors, words);
+                let edit = ui.add(TextEdit::singleline(value).desired_width(60.0));
+                name(
+                    ui.ctx(),
+                    edit.id,
+                    &format!("{words} of random displacements"),
+                );
+            }
+            let ready = desk.view.running().is_none();
+            let button = ui.add_enabled(ready, Button::new("Displace at random"));
+            if button.on_hover_text(about).clicked() {
+                self.seed += 1;
+                let asked = self.read(phase);
+                let made =
+                    asked.and_then(|asked| random_displacements(&desk.view.snapshot, &asked));
+                match made {
+                    Ok(changes) => desk.change(changes),
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+        });
     }
 }
 
@@ -169,6 +242,9 @@ impl Conversion {
                     Err(reason) => requests.push(Request::Refuse(reason)),
                 }
             }
+        }
+        if let Some([_, phase]) = &self.phase {
+            self.disorder.show(ui, desk, phase, requests);
         }
         // The axes start from those of the phase, which may have changed since.
         let old = (self.asked).take_if(|(_, of)| !Arc::ptr_eq(of, &desk.view.snapshot));
