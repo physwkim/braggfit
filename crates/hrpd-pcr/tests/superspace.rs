@@ -651,11 +651,9 @@ fn a_centre_leaves_sines_of_positions_and_cosines_of_the_rest() {
 
     let wrong = "Crenel: 0.4 0.6 0 0\n 0.0 0.0 0 0\n";
     let lines = format!("Ocos-Osin-1: 0.1 0.0\n 0.0 0.0\n{wrong}");
-    let refusal = waves("O C", [0.0; 3], 1, &lines).refusal();
-    assert!(
-        refusal.contains("the symmetry of the site moves it"),
-        "{refusal}"
-    );
+    let project = waves("O C", [0.0; 3], 1, &lines).project();
+    let crenel = waving_atom(&project)["crenel"].clone();
+    assert_eq!(crenel["centre"].as_float(), Some(0.4));
 
     let more = "Dcos-Dsin-1: 0.0 0.0 0.0 0.0 0.01 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n".repeat(2);
     let phase = Phase {

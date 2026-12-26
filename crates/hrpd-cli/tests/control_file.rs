@@ -1178,6 +1178,23 @@ fn an_atom_with_more_harmonics_than_the_program_reads_is_refused() {
 }
 
 #[test]
+fn a_crenel_that_the_symmetry_moves_comes_back() {
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let crenel =
+        "crenel = { centre = 0.2, width = 0.6, position = [[0.01, 0, 0], [0, 0.01, 0]] }\n";
+    let free = "\"c/Fe1/crenel_centre\" = { value = 0.21, refine = true }\n\
+                \"c/Fe1/x_l1\" = { value = 0.012, refine = true }\n\
+                \"c/Fe1/y_l2\" = { value = 0.008, refine = true }\n";
+    let phase = format!("{MODULATED}{MOVED}{crenel}");
+    let (ours, back) = modulated("moved-crenel", &neutrons, &phase, free);
+    same_curve(&ours, &back);
+    for name in ["c/Fe1/crenel_centre", "c/Fe1/x_l1", "c/Fe1/y_l2"] {
+        assert!(is_free(&back, name), "{name}");
+        assert!((back.params[name].value - ours.params[name].value).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn waves_and_a_crenel_come_back() {
     let free = "\"c/Fe1/x_c1\" = { value = 0.012, refine = true }\n\
                 \"c/O1/crenel_width\" = { value = 0.65, refine = true }\n";
