@@ -232,6 +232,29 @@ fn tensors_of_a_body_are_in_degrees_and_the_order_of_the_engine() {
 }
 
 #[test]
+fn a_displacement_beside_the_tensors_is_added_to_them() {
+    let atom = |name: &str, b: &str| {
+        format!("{name}     O       0.00000  0.00000  0.00000  {b}  1.00000    0   0   0    0\n")
+    };
+    let codes = "                  0.00     0.00     0.00     0.00     0.00\n";
+    let refined = codes.replacen("0.00     0.00\n", "171.00     0.00\n", 1);
+    let text = with(
+        BODIES,
+        &(atom("Ma2", "0.00000") + codes),
+        &(atom("Ma2", "0.80000") + &refined),
+    );
+    let (plain, p) = (attempt(BODIES).unwrap(), attempt(&text).unwrap());
+    let u = 0.8 / (8.0 * std::f64::consts::PI.powi(2));
+    let alone = p.toml["body"][0]["tls"]["uiso"].as_table().unwrap();
+    assert_eq!(alone.len(), 1);
+    near(alone["Ma2"].as_float().unwrap(), u);
+    let entry = p.entry("Ma/Ma2/uiso");
+    assert!(entry.get("tie").is_some() || entry.get("refine").is_some());
+    let (before, after) = (plain.numbers("Ma2", 1), p.numbers("Ma2", 1));
+    near(after[1] - before[1], u);
+}
+
+#[test]
 fn bodies_that_cannot_be_converted() {
     let text = with(
         BODIES,

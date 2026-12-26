@@ -9,7 +9,10 @@ use phasesmith_crystallography::SpaceGroup;
 use phasesmith_workflows::SiteCoordinateModel;
 
 use super::links::{Links, Unit};
-use super::{COMPONENTS, INDICES, Log, TOLERANCE, directions, plain_name, refine_site};
+use super::{
+    COMPONENTS, DISPLACEMENT, INDICES, Log, TOLERANCE, directions, is_active, plain_name,
+    refine_site,
+};
 use crate::model::{BodyHead, Internal, Param, Phase};
 use crate::read::body_of;
 
@@ -824,7 +827,27 @@ pub fn bodies(
         let has_tls = of_tls == Some(*i);
         if has_tls {
             let (t, l, s) = tls.values();
-            writeln!(toml, "tls = {{ t = {t:?}, l = {l:?}, s = {s:?} }}").ok()?;
+            let mut alone = Vec::new();
+            for (i, label) in labels.iter().enumerate() {
+                let biso = phase.atoms[i].site.biso;
+                if !(shape.labels.contains(label) && is_active(biso)) {
+                    continue;
+                }
+                let own = format!("{name}/{body}/{label}/uiso");
+                if !links.can_move(biso) {
+                    links.rest([own.clone()]);
+                }
+                links.refine(own, biso, Unit::scale(DISPLACEMENT), log);
+                alone.push(format!(
+                    "{label} = {:?}",
+                    biso.item.value.get() * DISPLACEMENT
+                ));
+            }
+            let alone = match alone.is_empty() {
+                true => String::new(),
+                false => format!(", uiso = {{ {} }}", alone.join(", ")),
+            };
+            writeln!(toml, "tls = {{ t = {t:?}, l = {l:?}, s = {s:?}{alone} }}").ok()?;
             let (symmetric, screw) = free(group, origin, (&to, &back));
             for (letter, params, unit) in [("t", tls.t, 1.0), ("l", tls.l, LIBRATION * LIBRATION)] {
                 let names = COMPONENTS.map(|c| format!("{name}/{body}/{}", c.replace('u', letter)));
@@ -849,7 +872,11 @@ pub fn bodies(
             let atom = labels.iter().position(|l| l == label)?;
             let lengths = back.map(|row| dot(row, row).sqrt());
             let tensor = has_tls.then(|| {
-                let u = tls.at(*arm);
+                let mut u = tls.at(*arm);
+                let own = phase.atoms[atom].site.biso.item.value.get() * DISPLACEMENT;
+                for (k, row) in u.iter_mut().enumerate() {
+                    row[k] += own;
+                }
                 INDICES.map(|(i, j)| dot(back[i], apply(&u, back[j])) / (lengths[i] * lengths[j]))
             });
             found.places[atom] = Some(Place {

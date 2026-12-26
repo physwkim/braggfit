@@ -3422,10 +3422,6 @@ fn atoms(
 
         let tensor = place.and_then(|place| place.tensor);
         if let Some(tensor) = tensor {
-            if is_active(site.biso) {
-                let reason = "a displacement next to the TLS of a body";
-                log.drop(site.biso.line, "Biso", reason);
-            }
             tensor_loop.push((label.clone(), tensor));
         }
         let edges: [f64; 3] = std::array::from_fn(|i| reciprocal[i][i].sqrt());
