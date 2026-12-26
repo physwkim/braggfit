@@ -17,11 +17,10 @@ const LARGE: f64 = 25.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtinctionModel {
-    /// Sabine, Acta Cryst. A44 (1988) 368: E = E_L cos²θ + E_B sin²θ with E_B = (1 + x)^-½,
+    /// Sabine, Von Dreele & Jorgensen, Acta Cryst. A44 (1988) 374: E = E_L cos²θ + E_B sin²θ with E_B = (1 + x)^-½,
     /// E_L = e^-x (I₀(x) + I₁(x)) and x = (λ |F| ℓ / V)², F as a length. The parameter is the
     /// square of the mean path ℓ through a crystallite, in µm². For neutrons, or X-rays
-    /// polarised perpendicular to the plane of diffraction.
-    /// Not compared with values of the paper.
+    /// polarised perpendicular to the plane of diffraction. All crystallites have one size.
     Sabine,
     /// (1 + 0.001 X |F|² λ³ / sin 2θ)^-½ on the intensity: the correction of SHELXL.
     Empirical,
@@ -152,18 +151,6 @@ impl Term for Extinction {
             model: self.model,
             start: self.start,
         })
-    }
-
-    fn warnings(&self, _: [f64; 2]) -> Vec<String> {
-        match self.model {
-            ExtinctionModel::Sabine => vec![format!(
-                "{}: UNVERIFIED: the extinction formula of Sabine has not been compared with \
-                 published values; it is for neutrons, or X-rays polarised perpendicular to the \
-                 plane of diffraction",
-                self.name
-            )],
-            ExtinctionModel::Empirical | ExtinctionModel::Anisotropic => Vec::new(),
-        }
     }
 
     fn extinction(
@@ -348,6 +335,30 @@ mod tests {
             }
         }
         assert_eq!(laue(0.0), (1.0, -0.5));
+    }
+
+    /// MgO 200 of the samples that the paper measures, in blocks of 11.8 and 8.7 µm, with the
+    /// Bessel functions integrated elsewhere.
+    #[test]
+    fn blocks_of_magnesia_lose_what_the_paper_says() {
+        let sabine = extinction(ExtinctionModel::Sabine);
+        for (block, two_theta, expected) in [
+            (11.8, 150.0, 0.330_154),
+            (11.8, 90.0, 0.404_870),
+            (11.8, 60.0, 0.523_482),
+            (8.7, 150.0, 0.428_942),
+            (8.7, 90.0, 0.520_361),
+        ] {
+            let mut ray = ray(two_theta);
+            ray.cell = [4.2117, 4.2117, 4.2117, 90.0, 90.0, 90.0];
+            ray.line.wavelength = 4.2117 * (0.5 * two_theta).to_radians().sin();
+            let found = sabine.extinction(&ray, 1930.3146, NEUTRON, &[block * block]);
+            let own = found.unwrap().factor.value;
+            assert!(
+                (own - expected).abs() < 1.0e-6,
+                "{block} {two_theta}: {own}"
+            );
+        }
     }
 
     #[test]

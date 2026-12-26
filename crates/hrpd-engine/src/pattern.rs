@@ -3882,9 +3882,26 @@ impl<'a> Model<'a> {
         Ok(warnings)
     }
 
-    /// Reflections for which a form of the extinction leaves what it is a fit to.
+    /// Where a formula of the extinction is used for what it is not made for.
     pub fn extinction_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         let mut found = Vec::new();
+        let is_mixed =
+            matches!(self.setup.radiation, Radiation::XRay { polarization } if polarization < 1.0);
+        for spec in self.setup.terms.iter().filter_map(|term| term.spec()) {
+            if let TermSpec::Extinction {
+                phase,
+                model: crate::ExtinctionModel::Sabine,
+                ..
+            } = spec
+                && is_mixed
+            {
+                found.push(format!(
+                    "{}: the extinction of Sabine is for neutrons, or X-rays polarised perpendicular \
+                     to the plane of diffraction; the rest of this beam is extinguished less",
+                    self.setup.phases[phase].name
+                ));
+            }
+        }
         if self.terms.paired().is_some() {
             return Ok(found);
         }
@@ -6799,6 +6816,9 @@ mod tests {
             let top = |y: &[f64]| y.iter().fold(0.0f64, |m, v| m.max(*v));
             let left = top(&with) / top(&without);
             assert!((0.2..0.95).contains(&left), "{model:?} {start}: {left}");
+            let told = Model::new(&setup).unwrap().extinction_warnings(&params);
+            let is_mixed = model == ExtinctionModel::Sabine && radiation != Radiation::Neutron;
+            assert_eq!(told.unwrap().len(), usize::from(is_mixed), "{model:?}");
             check_setup(&setup, &Intensities::Structure, true);
         }
     }

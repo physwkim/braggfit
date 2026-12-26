@@ -447,8 +447,9 @@ rule has to describe. A reflection that only the magnetic structure of the phase
 X-rays then go without it.
 
 `extinction` divides |F|² by (1 + 0.001 X |F|² λ³ / sin 2θ)^½ with `model = "empirical"`. `model = "sabine"` is the
-formula of Sabine (1988), whose parameter is the squared path through a crystallite (µm²); it has not been compared with
-published values, and every fit with it says so.
+formula of T. M. Sabine, R. B. Von Dreele and J.-E. Jørgensen, *Acta Cryst.* A44 (1988) 374–379, for a powder whose crystallites all have one size.
+Its parameter is D² (µm²), D the edge of a cube; for a sphere of diameter D it is (3D/4)², for a cylinder (8D/3π)².
+It is for neutrons, or X-rays polarised perpendicular to the plane of diffraction; a fit with other X-rays says so.
 
 `becker_coppens` is the extinction of P. J. Becker and P. Coppens, *Acta Cryst.* A30 (1974) 129–147 and 148–153, in a crystal of
 spherical crystallites: |F|² is multiplied by y_p y_s. `part` says what there is: `primary` within the crystallites, `type_1`
