@@ -573,10 +573,12 @@ pub fn back_to_back(x: f64, [fwhm, eta]: [f64; 2], [rise, fall]: [f64; 2]) -> [f
 /// by position, FWHM, η, rise, fall and share; the last three are 0 for a pulse without them.
 #[must_use]
 pub fn pulsed(shape: PulseShape, x: f64, widths: [f64; 2], tails: [f64; 3]) -> [f64; 7] {
+    let [fwhm, eta] = widths;
     if let Some(kind) = shape.exponentials() {
-        return pulse(kind, x, widths, tails);
+        let by_eta = true;
+        return pulse(kind, x, Width { fwhm, eta, by_eta }, tails);
     }
-    let [value, by_x, by_fwhm, by_eta] = pseudo_voigt(x, widths[0], widths[1]);
+    let [value, by_x, by_fwhm, by_eta] = pseudo_voigt(x, fwhm, eta);
     [value, -by_x, by_fwhm, by_eta, 0.0, 0.0, 0.0]
 }
 
