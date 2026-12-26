@@ -69,6 +69,7 @@ fn converted(made: &Rewritten) -> Conversion {
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
         split_over_times: made.split_over_times[0],
+        further_background: made.further_background[0].clone(),
         least_background: made.least_background,
         held_background: made.held_background,
         ratio_code: made.ratio_codes[0],
@@ -1081,7 +1082,6 @@ fn the_part_that_is_extracted_is_in_the_project() {
 }
 
 #[test]
-#[test]
 fn components_of_waves_that_the_group_ties_move_together() {
     let text = with(FILE, "5.6 5.6 5.6 90 90 90", "5.0 5.0 6.0 90 90 90");
     let wave = "  GENR y,x,-z,t,1\n  GENR -x,-y,-z,-t,1\n  NKVECT 1 1\n  KVECT 0.21 0.21 0.0\n  \
@@ -1127,6 +1127,7 @@ fn a_background_has_as_many_coefficients_as_the_file_gives_it() {
     assert!(project.is_free("pattern/background/0"));
 }
 
+#[test]
 fn a_wave_that_cannot_be_converted_is_refused() {
     let text = modulated("");
     for (old, new, word) in [

@@ -381,6 +381,7 @@ fn rewritten(
             .map(|((phase, _), own)| (*phase, *own))
             .collect(),
         background_peaks: made.background_peaks[index].clone(),
+        further_background: made.further_background[index].clone(),
         least_background: made.least_background,
         held_background: made.held_background,
         folded: made.folded[index],

@@ -134,6 +134,8 @@ pub struct Input {
     pub sample_widths: BTreeMap<usize, SampleWidths>,
     /// Added to the background, for a program that has them.
     pub background_peaks: Vec<BackgroundPeak>,
+    /// Chebyshev coefficients of the background after the 24 of the control file.
+    pub further_background: Vec<Coded>,
     /// The background is kept at this height or above, for a program that has that.
     pub least_background: Option<f64>,
     /// For how many iterations the background stays as it is, for a program that has that.
@@ -1847,8 +1849,13 @@ fn background(
     links: &mut Links,
     log: &mut Log,
 ) -> String {
-    let given = &setting.pattern.background;
+    let mut given = setting.pattern.background.clone();
     let line = given.line();
+    if let Background::Chebyshev(all) = &mut given {
+        let further = setting.input.further_background.iter();
+        all.extend(further.map(|&item| At { line, item }));
+    }
+    let given = &given;
     let two_theta = &data.kept.two_theta;
     let range = [two_theta[0], two_theta[two_theta.len() - 1]];
     match given {

@@ -42,6 +42,8 @@ pub struct Rewritten {
     pub sample_widths: BTreeMap<(usize, usize), SampleWidths>,
     /// Broad peaks of the background of each pattern.
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
+    /// Chebyshev coefficients of the background of each pattern after the 24 of the control file.
+    pub further_background: Vec<Vec<Coded>>,
     /// Below which no background may fall.
     pub least_background: Option<f64>,
     /// For how many iterations the background stays as it is.
@@ -298,10 +300,10 @@ struct Waves {
     generators: Vec<At<String>>,
     /// By component of one vector after the other: whether the group holds it.
     is_still: Vec<bool>,
-}
-
     /// Whether it moves another one with it.
     is_tied: Vec<bool>,
+}
+
 struct Phase<'a> {
     block: &'a Block<'a>,
     /// Places of its patterns.
@@ -1378,14 +1380,14 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
         is_still: (0..3 * waves)
             .map(|i| !free.iter().any(|(_, own)| moves(own, i)))
             .collect(),
-    };
-    Ok(Some((average, symbol, operators, Some((waves, vectors)))))
         is_tied: (0..3 * waves)
             .map(|i| {
                 let others = |own: &[f64]| (0..own.len()).any(|j| j != i && moves(own, j));
                 (free.iter()).any(|(_, own)| moves(own, i) && others(own))
             })
             .collect(),
+    };
+    Ok(Some((average, symbol, operators, Some((waves, vectors)))))
 }
 
 /// Those of the lines `Q_COEFF`, or all up to `SATELLITES` times each wave vector; of a satellite and
@@ -2606,6 +2608,7 @@ impl Maker<'_> {
         for p in 0..count {
             heads.push(self.head(p)?);
         }
+        self.made.further_background = heads.iter().map(|head| head.further.clone()).collect();
         for head in &heads {
             self.push(head.line, &head.control);
         }
@@ -3177,6 +3180,7 @@ impl Maker<'_> {
             points: Vec::new(),
             excluded,
             background: Vec::new(),
+            further: Vec::new(),
             free: 0,
         };
         let kind = self.ground(p, &mut head)?;
@@ -3233,25 +3237,22 @@ impl Maker<'_> {
                 let count = count as usize;
                 match line.keyword.as_str() {
                     "CHEBYCHEV" | "CHEBYSHEV" => {
-                        if count + 1 > 24 {
-                            return Err(line.refuse("more than 24 coefficients are not converted"));
-                        }
                         found = Some((line, true, more(count + 1)?));
                     }
                     "LINEAR_INTERPOLATION" => {
-                        if count < 2 {
-                            return Err(line.refuse("fewer than two points are not converted"));
+                        let mut own = more(2 * count)?;
+                        match count {
+                            0 => return Err(line.refuse("no point")),
+                            // The program holds it over the whole range.
+                            1 => found = Some((line, true, own.split_off(1))),
+                            _ => found = Some((line, false, own)),
                         }
-                        found = Some((line, false, more(2 * count)?));
                     }
                     "POLYNOMIAL" => {
                         if self.is_background_fixed {
                             let reason = "with fixed coefficients: the guide does not say what \
                                           they multiply, and the program finds no pattern";
                             return Err(line.refuse(reason));
-                        }
-                        if count + 1 > 24 {
-                            return Err(line.refuse("more than 24 coefficients are not converted"));
                         }
                         let mut own = more(count + 1)?;
                         own.iter_mut().for_each(|(_, value)| *value = 0.0);
@@ -3292,6 +3293,13 @@ impl Maker<'_> {
                 }
                 head.background.push((line, row));
             }
+            let further = values.iter().enumerate().skip(24);
+            head.further = further
+                .map(|(i, (_, value))| Coded {
+                    value: Number::new(*value).unwrap_or_default(),
+                    code: Number::new(code(i)).unwrap_or_default(),
+                })
+                .collect();
             head.free = if is_free { values.len() } else { 0 };
             self.grounds += head.free;
             return Ok(-5);
@@ -3316,6 +3324,7 @@ struct Head {
     points: Vec<(usize, String)>,
     excluded: Vec<(usize, String)>,
     background: Vec<(usize, Row)>,
+    further: Vec<Coded>,
     free: usize,
 }
 
