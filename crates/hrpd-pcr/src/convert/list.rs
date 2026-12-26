@@ -969,6 +969,11 @@ pub fn scale(
             "a value the program has no use for",
         );
     }
+    if given.is_flipping && own.model.item == 0 {
+        let reason = "with 0 the program calculates every flipping ratio as zero; for a comparison \
+                      give it 1 and an extinction of 0";
+        log.note(own.model.line, "Ext-Model", reason);
+    }
     let values = own.extinction.values();
     let first = values.iter().copied().find(|p| is_active(*p))?;
     if given.is_powder {

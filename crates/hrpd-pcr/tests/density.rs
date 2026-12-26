@@ -352,3 +352,25 @@ fn ratios_to_calculate_need_the_matrix_and_a_density() {
     let wrong = refusal(&format!(" 0.9 2 0 0.7 1.8 1\n{matrix}"));
     assert!(wrong.contains("above 0 and up to 1"), "{wrong}");
 }
+
+#[test]
+fn operations_that_turn_the_axes_of_a_density_are_told() {
+    let told = |group: &str, frame: &str| {
+        let own = MULTIPOLES.replace(" 0 0 0 1\n", &format!(" {frame}\n"));
+        let (_, notes) = converted(&crystal(group, "MULT", &own), &ratios(across_c));
+        notes.contains("in the axes of the density")
+    };
+    assert!(told("P 1 2/m 1", "30 1 0 0"));
+    assert!(!told("P 1 2/m 1", "30 0 1 0"));
+    assert!(!told("P 1 2/m 1", "0 0 0 1"));
+    assert!(!told("P -1", "30 1 0 0"));
+}
+
+#[test]
+fn ratios_that_the_program_makes_zero_are_told() {
+    let text = crystal("P 1", "MULT", MULTIPOLES);
+    let without = text.replace(" 0.5 0 0 0 0 0 0 1\n", " 0 0 0 0 0 0 0 0\n");
+    assert_ne!(text, without);
+    let told = |text: &str| converted(text, &ratios(across_c)).1.contains("Ext-Model");
+    assert!(told(&without) && !told(&text));
+}
