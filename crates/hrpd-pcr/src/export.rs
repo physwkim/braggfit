@@ -4,6 +4,7 @@ mod codes;
 mod crystallite;
 mod flight;
 mod group;
+mod list;
 mod magnetic;
 mod pattern;
 mod phase;
@@ -38,8 +39,10 @@ pub struct Source<'a> {
 pub enum Loss {
     /// The start is the same; a refinement goes another way.
     Refinement,
-    /// The calculated curve is another one.
+    /// The calculated curve is another one. The file read back shows by how much.
     Curve,
+    /// So is that of the program, which the file read back does not show.
+    Program,
     /// There is no file to write.
     File,
 }
@@ -64,7 +67,7 @@ pub struct Written {
 pub enum ExportError {
     #[error(transparent)]
     Engine(#[from] EngineError),
-    #[error("a .pcr would not give the curve of this project:\n{}", told(.0))]
+    #[error("there is no .pcr for this project:\n{}", told(.0))]
     Left(Vec<Left>),
 }
 
@@ -79,19 +82,18 @@ impl std::fmt::Display for Left {
     }
 }
 
-/// With `anyway` also where the calculated curve is not that of the project.
-pub fn export(source: &Source, anyway: bool) -> Result<Written, ExportError> {
+/// Also where the calculated curve is not that of the project; the user is to be told.
+pub fn export(source: &Source) -> Result<Written, ExportError> {
     let mut codes = Codes::new(source.params)?;
     build(source, &mut codes)?;
     // The first round finds the value that moves most with each parameter; it gets the factor 1.
     let mut codes = codes.again();
     let (pcr, files) = build(source, &mut codes)?;
     codes.finish();
-    let least = if anyway { Loss::File } else { Loss::Curve };
     let mut left = codes.left;
     left.sort_by_key(|item| std::cmp::Reverse(item.loss));
-    if left.iter().any(|item| item.loss >= least) {
-        left.retain(|item| item.loss >= least);
+    if left.iter().any(|item| item.loss == Loss::File) {
+        left.retain(|item| item.loss == Loss::File);
         return Err(ExportError::Left(left));
     }
     let text = pcr.to_string();
@@ -113,7 +115,6 @@ type Files = Vec<(String, String)>;
 fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError> {
     let members = &source.experiment.patterns;
     let phases = phases_at(source.experiment, source.params)?;
-    let is_single = members.len() == 1;
     if !source.experiment.restraints.is_empty() {
         let reason = "the restraints of the project are not written";
         codes.leave("restraints", reason, Loss::Refinement);
@@ -135,13 +136,14 @@ fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError
     }
     let kinds = scattering::kinds(&plans, codes)?;
     for (at, pattern) in patterns.iter_mut().enumerate() {
-        pattern.scattering = kinds.lines(at, &plans[at]);
+        pattern.scattering = kinds.lines(at, &plans[at], codes);
     }
     let (phases, settled) = phase::phases(&plans, &kinds, codes, source.stem, &mut files)?;
     for (pattern, settled) in patterns.iter_mut().zip(settled) {
         pattern.control.item.nor = settled.nor.unwrap_or(1);
         pattern.optics.item.asy_lim = settled.asy_lim;
     }
+    let is_single = patterns.iter().all(|own| own.data.is_none());
     let most = members.iter().map(|member| member.setup.max_iterations);
     let is_fit = !codes.names.is_empty();
     let cycles = if is_fit { most.max().unwrap_or(0) } else { 0 };
@@ -153,7 +155,10 @@ fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError
         } else {
             Layout::Multi
         },
-        control: at(Control::default()),
+        control: at(Control {
+            cry: i32::from(is_single && patterns.iter().any(|own| own.is_list)),
+            ..Control::default()
+        }),
         output: at(Output {
             pcr: 1,
             ..Output::default()

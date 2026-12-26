@@ -1,4 +1,6 @@
-use hrpd_engine::{Asymmetry, PeakShape, Symmetric};
+use std::f64::consts::{LN_2, PI};
+
+use hrpd_engine::{Asymmetry, PeakShape, Sampling, Setup, Symmetric};
 
 use super::codes::Codes;
 use super::pattern::{Plan, WIDTH};
@@ -34,21 +36,32 @@ pub fn shape(
         vec![(of_all, gain), (of_one, gain)]
     };
     let [u, v, w] = ["U", "V", "W"].map(|name| width(codes, name, WIDTH));
+    let what = format!("the peak shape of {}/{}", scope.pattern, phase.name);
+    let refuse = |codes: &mut Codes, reason: &str| codes.leave(&what, reason, Loss::Curve);
+    let of_bins = match plan.setup.sampling {
+        Sampling::Point => 0.0,
+        Sampling::Bins { width } => {
+            let name = format!("bins of {}", scope.pattern);
+            let reason = "the program has the height at each point, not the mean over a bin; W \
+                          holds the width of the bin, as a W refined in FullProf does";
+            codes.leave(name, reason, Loss::Curve);
+            let value = |name: &str| codes.value(&own(codes, name));
+            bend(&kind, middle(plan), &value) * width * width / 12.0
+        }
+    };
     let widths = &mut contribution.widths;
     widths.u = codes.sum(&u);
     widths.v = codes.sum(&v);
-    widths.w = codes.sum(&w);
+    widths.w = codes.raised(&w, of_bins);
     if plan.has_second_widths {
         contribution.second = [("U2", &u), ("V2", &v), ("W2", &w)]
             .map(|(name, first)| {
                 let mut terms = first.clone();
                 terms.extend(width(codes, name, WIDTH));
-                codes.sum(&terms)
+                codes.raised(&terms, if name == "W2" { of_bins } else { 0.0 })
             })
             .to_vec();
     }
-    let what = format!("the peak shape of {}/{}", scope.pattern, phase.name);
-    let refuse = |codes: &mut Codes, reason: &str| codes.leave(&what, reason, Loss::Curve);
 
     let is_thompson = |shape: &Symmetric| matches!(shape, Symmetric::ThompsonCoxHastings);
     let (form, asymmetry, divergence) = match &kind {
@@ -78,8 +91,20 @@ pub fn shape(
         PeakShape::Split(_) | PeakShape::Folded(_) => (None, None, None),
     };
     let [x, y] = ["X", "Y"].map(|name| width(codes, name, 1.0));
-    if form.is_some_and(is_thompson) {
-        contribution.widths.x = codes.sum(&y);
+    let of_lines = width_of_lines(plan.setup);
+    let is_lorentzian = form.is_some_and(is_thompson);
+    if of_lines != 0.0 {
+        let name = format!("lines of {}", scope.pattern);
+        let reason = if is_lorentzian {
+            "a line of the radiation has no width of its own in the program; X holds it, as an X \
+             refined in FullProf does"
+        } else {
+            "a line of the radiation has no width of its own in the program"
+        };
+        codes.leave(name, reason, Loss::Curve);
+    }
+    if is_lorentzian {
+        contribution.widths.x = codes.raised(&y, of_lines);
         contribution.widths.y = codes.sum(&x);
     } else {
         for (name, _) in x.iter().chain(&y) {
@@ -117,7 +142,7 @@ pub fn shape(
                 .map(|(name, left)| {
                     let mut terms = left.clone();
                     terms.push((own(codes, name), WIDTH));
-                    codes.sum(&terms)
+                    codes.raised(&terms, if name == "wider_W" { of_bins } else { 0.0 })
                 })
                 .to_vec();
             right.push(codes.scaled(&own(codes, "eta_right"), 1.0));
@@ -183,6 +208,45 @@ pub fn shape(
     contribution.shape.asy3 = codes.sum(&[(p3, -1.0), (p4.clone(), 3.0)]);
     contribution.shape.asy4 = codes.scaled(&p4, -1.0);
     Some(*below)
+}
+
+fn middle(plan: &Plan) -> f64 {
+    let x = &plan.setup.data.two_theta;
+    let [low, high] = [x.first(), x.last()].map(|x| x.copied().unwrap_or(90.0));
+    f64::midpoint(low, high)
+}
+
+/// -f″(0) H² / f(0) of a peak f of the FWHM H. The mean over a bin b takes b² / 24 of that share
+/// from its height, as does a growth of H² by b² / 12 of it with the same area.
+fn bend(kind: &PeakShape, at: f64, value: &dyn Fn(&str) -> f64) -> f64 {
+    let pearson = |m: f64| 8.0 * m * (m.recip().exp2() - 1.0);
+    let (PeakShape::Symmetric(form, _) | PeakShape::Diverging(form, ..)) = kind else {
+        return WIDTH;
+    };
+    match form {
+        Symmetric::Gaussian | Symmetric::ThompsonCoxHastings => WIDTH,
+        Symmetric::Lorentzian => pearson(1.0),
+        Symmetric::ModifiedLorentzian => pearson(2.0),
+        Symmetric::IntermediateLorentzian => pearson(1.5),
+        Symmetric::PearsonVii { .. } => {
+            pearson((value("m") + (value("m_1") + value("m_2") / at) / at).max(0.6))
+        }
+        Symmetric::PseudoVoigt { .. } => {
+            let eta = value("eta") + value("eta_slope") * at;
+            let [tails, core] = [eta * 2.0 / PI, (1.0 - eta) * 2.0 * (LN_2 / PI).sqrt()];
+            (tails * pearson(1.0) + core * WIDTH) / (tails + core)
+        }
+    }
+}
+
+/// What the mean width of the lines adds to X of the program, as FWHM / tan θ in degrees.
+fn width_of_lines(setup: &Setup) -> f64 {
+    let whole: f64 = setup.lines.iter().map(|line| line.weight).sum();
+    let parts = setup.lines.iter();
+    let wide: f64 = parts
+        .map(|line| line.weight * line.width / line.wavelength)
+        .sum();
+    (2.0 * wide / whole).to_degrees()
 }
 
 /// `AsyLim` of a pattern from those of its phases.

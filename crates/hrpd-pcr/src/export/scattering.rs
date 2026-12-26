@@ -14,7 +14,9 @@ use crate::model::{Form, Scattering};
 use crate::text::{At, Number};
 
 /// The program loses its place in the file after a table of more.
-const POINTS: usize = 56;
+const POINTS: usize = 57;
+/// Share of the curve by which a table joined by straight lines may miss it.
+const MISSED: f64 = 1e-3;
 /// Above it the two lines of a tube need two f′ or f″, in electrons.
 const APART: f64 = 0.1;
 
@@ -54,6 +56,7 @@ pub struct Kinds {
 /// A magnetic form factor.
 struct Carrier {
     name: String,
+    element: String,
     curve: MagneticCurve,
     /// By pattern.
     is_there: Vec<bool>,
@@ -67,7 +70,12 @@ impl Kinds {
         self.moments.iter().find(has).map_or("", |own| &own.name)
     }
 
-    fn magnetic_lines(&self, pattern: usize, shortest: f64) -> Vec<At<Scattering>> {
+    fn magnetic_lines(
+        &self,
+        pattern: usize,
+        shortest: f64,
+        codes: &mut Codes,
+    ) -> Vec<At<Scattering>> {
         let there = || self.moments.iter().filter(|own| own.is_there[pattern]);
         let is_table = there().any(|own| plain(&own.curve).is_none());
         let line = |own: &Carrier| {
@@ -79,6 +87,7 @@ impl Kinds {
                         _ => &[],
                     };
                     let points = points(shortest, given, |s| strength(&own.curve, s));
+                    joined(&points, &own.name, |s| strength(&own.curve, s), codes);
                     Form::Table(points)
                 }
             };
@@ -98,13 +107,15 @@ impl Kinds {
         at.map_or("", |&at| &self.all[at].name)
     }
 
-    pub fn lines(&self, pattern: usize, plan: &Plan) -> Vec<At<Scattering>> {
+    pub fn lines(&self, pattern: usize, plan: &Plan, codes: &mut Codes) -> Vec<At<Scattering>> {
         let powers = || {
             let all = self.all.iter();
             all.filter_map(|kind| Some((kind, kind.powers[pattern].as_ref()?)))
         };
         let lines = plan.setup.lines.iter();
         let shortest = lines.fold(f64::INFINITY, |least, line| line.wavelength.min(least));
+        let of_beams = plan.list.as_ref().and_then(|list| list.shortest);
+        let shortest = of_beams.unwrap_or(shortest);
         // One line of coefficients or a table is for all of a pattern.
         let is_table = powers().any(|(kind, power)| match power {
             Power::Length(_) => false,
@@ -144,12 +155,31 @@ impl Kinds {
                         _ => &[],
                     };
                     let points = points(shortest, given, |s| height(curve, s));
+                    joined(&points, &kind.name, |s| height(curve, s), codes);
                     line(kind, *anomalous, 0, Form::Table(points))
                 }
             },
         });
-        let magnetic = self.magnetic_lines(pattern, shortest);
-        lines.chain(magnetic).collect()
+        let mut lines: Vec<_> = lines.collect();
+        lines.extend(self.magnetic_lines(pattern, shortest, codes));
+        lines
+    }
+}
+
+/// The program joins the points of a table by straight lines.
+fn joined(points: &[At<[Number; 2]>], name: &str, height: impl Fn(f64) -> f64, codes: &mut Codes) {
+    let missed = points.windows(2).map(|pair| {
+        let [[low, first], [high, second]] = [0, 1].map(|i| pair[i].item.map(|v| v.get()));
+        (height((low + high) / 4000.0) - (first + second) / 2.0).abs()
+    });
+    let missed = missed.fold(0.0, f64::max) / height(0.0).abs();
+    if missed > MISSED {
+        let reason = format!(
+            "FullProf joins the points of the table by straight lines, which miss the curve by up \
+             to {:.2} % of its first value",
+            100.0 * missed
+        );
+        codes.leave(format!("form factor {name}"), reason, Loss::Program);
     }
 }
 
@@ -166,9 +196,13 @@ fn points(shortest: f64, given: &[[f64; 2]], height: impl Fn(f64) -> f64) -> Vec
         return inner.chain([last]).map(row).collect();
     }
     let point = |i: usize| {
-        // Closer where the curve bends.
-        let s = (i as f64 / (POINTS - 1) as f64).powf(1.5) / shortest;
-        row(s)
+        let part = i as f64 / (POINTS - 1) as f64;
+        row(match given.last() {
+            // Constant from its last point on.
+            Some([last, _]) => part * last.min(1.0 / shortest),
+            // Closer where the curve bends.
+            None => part.powf(1.5) / shortest,
+        })
     };
     (0..POINTS).map(point).collect()
 }
@@ -260,7 +294,9 @@ fn moments(plans: &[Plan], codes: &mut Codes) -> Vec<Carrier> {
                     codes.leave(what, reason, Loss::Curve);
                 }
                 let of = (phase.name.clone(), name.clone());
-                match made.iter_mut().find(|own| own.curve == factor.curve) {
+                let element = element(phase, site);
+                let same = |own: &&mut Carrier| own.curve == factor.curve && own.element == element;
+                match made.iter_mut().find(same) {
                     Some(own) => {
                         own.is_there[pattern] = true;
                         own.of.push(of);
@@ -269,7 +305,8 @@ fn moments(plans: &[Plan], codes: &mut Codes) -> Vec<Carrier> {
                         let mut is_there = vec![false; plans.len()];
                         is_there[pattern] = true;
                         made.push(Carrier {
-                            name: magnetic_name(factor.ion.as_deref(), element(phase, site), &made),
+                            name: magnetic_name(factor.ion.as_deref(), &element, &made),
+                            element,
                             curve: factor.curve.clone(),
                             is_there,
                             of: vec![of],
@@ -290,11 +327,14 @@ fn element(phase: &Phase, site: &str) -> String {
 }
 
 /// `MFE3` of `Fe3+`, or a free name of as many characters.
-fn magnetic_name(ion: Option<&str>, element: String, taken: &[Carrier]) -> String {
+fn magnetic_name(ion: Option<&str>, element: &str, taken: &[Carrier]) -> String {
     let is_free = |name: &String| !taken.iter().any(|own| own.name == *name);
     let ion = ion.unwrap_or_default().trim_end_matches('+');
     let is_ion = ion.ends_with(|c: char| c.is_ascii_digit())
         && ion.len() <= 3
+        && ion
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .eq_ignore_ascii_case(element)
         && ion.chars().all(|c| c.is_ascii_alphanumeric());
     let own = is_ion.then(|| format!("M{}", ion.to_ascii_uppercase()));
     let of_element = (0..10).flat_map(|n| ["M", "J"].map(|letter| format!("{letter}{element}{n}")));

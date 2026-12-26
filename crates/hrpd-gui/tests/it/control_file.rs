@@ -98,6 +98,7 @@ fn what_a_control_file_lacks_is_told_before_it_is_written() {
     let mut screen = asked(&project, &folder, SIZES[0]);
     assert!(screen.sees("FullProf would calculate another curve"));
     assert!(screen.sees("extinction"));
+    assert!(screen.sees("% of the highest point off at most"));
     assert!(!screen.sees("Nothing of the project is lost"));
     screen.picture("control-file-lacks");
 
@@ -126,7 +127,24 @@ fn what_a_control_file_lacks_is_told_before_it_is_written() {
     let own = json!({ "kind": "pcr", "path": "tool/a.pcr", "anyway": true });
     let told = client.call("export", own).unwrap();
     assert_eq!(told["left"][0]["curve_differs"], true, "{told}");
+    let largest = told["curves"][0]["largest_difference_percent"].as_f64();
+    assert!(largest.unwrap() > 0.1, "{told}");
     same(&folder, &told);
+}
+
+#[test]
+fn a_control_file_with_the_same_curve_is_written_with_a_note() {
+    let folder = folder("control-file-close");
+    let mut setup = setup(1500, 1.0);
+    let extinction = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, 1e-7);
+    setup.terms.push(Arc::new(extinction));
+    let project = Project::new(filled(setup)).unwrap();
+    let mut screen = asked(&project, &folder, SIZES[0]);
+    assert!(screen.sees("The curves agree:") && screen.sees("extinction"));
+    screen.picture("control-file-close");
+    screen.pick(&folder.join("a.pcr"));
+    screen.click("Write files…");
+    screen.until("files", |s| s.sees("wrote a.pcr, "));
 }
 
 #[test]

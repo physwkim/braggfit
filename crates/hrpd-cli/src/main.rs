@@ -1681,10 +1681,16 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             }
         }
         Action::Pcr { input, out, anyway } => {
-            let made = ControlFile::new(&open(input)?.1.snapshot(), out, *anyway)?;
+            let snapshot = open(input)?.1.snapshot();
+            let made = ControlFile::new(&snapshot, out)?;
+            let read = |path: &Path| Ok(open(path).map_err(|e| e.to_string())?.1);
+            let lost = made.lost(&snapshot, &read);
+            if !anyway && let Some(refusal) = lost.refusal() {
+                return Err(format!("{refusal}\n--anyway writes it all the same").into());
+            }
             made.write(false)?;
-            for left in &made.left {
-                eprintln!("{left}");
+            if !lost.told().is_empty() {
+                eprintln!("{}", lost.told());
             }
         }
         Action::Draw {

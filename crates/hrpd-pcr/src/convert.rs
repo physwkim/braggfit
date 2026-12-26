@@ -3286,6 +3286,11 @@ fn atoms(
         let given = (setting.pattern.scattering.iter())
             .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
         let form = given.and_then(|s| form_factor(&s.item.form));
+        if let Some(Form::Table(_)) = given.map(|s| &s.item.form) {
+            let reason = "FullProf joins the points of the form factor by straight lines, here a \
+                          spline goes through them; the curve differs where they are far apart";
+            log.note(line, label, reason);
+        }
         let mut guess = || {
             // Only the start of a free name can tell the element: OIN, CAIN.
             let start = |n| atom.kind.get(..n).and_then(species);
@@ -3303,7 +3308,7 @@ fn atoms(
         let written = shell
             .as_ref()
             .map_or(atom.kind.as_str(), |shell| shell.element);
-        let known = of_moment.or_else(|| species(written));
+        let known = of_moment.clone().or_else(|| species(written));
         let Some(kind) = known.or_else(|| has_all.then(&mut guess).flatten()) else {
             let reason = format!("{:?} is not a known kind of atom", atom.kind);
             log.fatal(line, label, reason);
@@ -3443,8 +3448,13 @@ fn atoms(
                 anomalous.push(format!("{label} = [0.0, 0.0]"));
             }
         } else if setting.is_neutron() {
-            // Beside a magnetic form factor the program takes no notice of the length.
-            match given.filter(|given| given.item.ity != 1) {
+            // The line of a magnetic kind gives no length: that is the element's, by its own line.
+            let of_length = match &of_moment {
+                Some(element) if atom.density.is_none() => (setting.pattern.scattering.iter())
+                    .find(|s| s.item.name.eq_ignore_ascii_case(element)),
+                _ => given,
+            };
+            match of_length {
                 Some(given) => {
                     let [real, imaginary] =
                         [given.item.dfp, given.item.dfpp].map(|part| 10.0 * part.get());

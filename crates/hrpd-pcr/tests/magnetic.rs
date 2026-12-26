@@ -1470,6 +1470,17 @@ fn nuclei_and_moments_in_one_phase() {
     assert!(curve.toml["phase"][0].get("lengths").is_none());
     let moment = &curve.sites()[0]["form_factor"];
     assert_eq!(moment["ion"].as_str(), Some("MFE3"));
+
+    let length = "! Additional scattering factors\nFE 0.5 0.1 0\n!\n       4    !Number";
+    let control = "   1   7   2   2   0   0   0 ";
+    let changes = [
+        (control, "   1   7   2   2   0   1   0 "),
+        ("       4    !Number", length),
+    ];
+    let by_element = project(&with(&own(1, inverted), &changes));
+    let lengths = &by_element.toml["phase"][0]["lengths"];
+    let parts = lengths["Fe"].as_array().unwrap();
+    assert_eq!([&parts[0], &parts[1]].map(number), [5.0, 1.0]);
 }
 
 /// The signs go to the operators in the order in which the program lists those of the symbol, the
