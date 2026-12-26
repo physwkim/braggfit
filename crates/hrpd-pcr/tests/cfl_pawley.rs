@@ -600,6 +600,15 @@ fn satellites_of_a_superspace_group_are_extracted_with_the_main_reflections() {
     let none = Project::of(&modulated("  SATELLITES 0\n"));
     assert!(none.phase().get("modulated").is_none());
 
+    // The average group, P b m b, is not in a standard setting.
+    for (more, has_wave) in [("", true), ("  SATELLITES 0\n", false)] {
+        let project = Project::of(&with(&modulated(more), "-x,-y,z,t", "-x,-y+1/2,z,t"));
+        let own = project.phase()["symmetry"].as_array().unwrap();
+        assert!(own.contains(&"-x,-y+1/2,z".into()), "{own:?}");
+        assert_eq!(project.phase().get("modulated").is_some(), has_wave);
+        assert!(project.phase().get("magnetic").is_none());
+    }
+
     let half = modulated("  GENR x+1/2,y+1/2,z,t+1/2,1\n");
     let project = Project::of(&ordered(&half, "", "VARY KZ"));
     let operations = &project.phase()["modulated"]["operations"];
@@ -862,6 +871,13 @@ fn a_gaussian_width_of_a_reflection_asks_for_a_lorentzian_sample() {
     assert_eq!(own(&of_strain("1.0"), "10.0"), 0);
     assert_eq!(own(&of_size("0.4"), "10.0"), 1);
     assert_eq!(own(&of_size("0.0"), "10.0"), 0);
+}
+
+#[test]
+fn two_wavelengths_need_their_ratio() {
+    let two = with(FILE, "LAMBDA 1.5 1.5 0.0", "LAMBDA 1.5 1.504");
+    let said = rewritten(&two).unwrap_err();
+    assert!(said.contains("the wavelengths is missing"), "{said}");
 }
 
 #[test]

@@ -19,7 +19,7 @@ mod equal;
 use equal::Equal;
 
 /// Instructions that are known and not taken over, by what is said of them.
-const LEFT: [(&str, &[&str]); 6] = [
+const LEFT: [(&str, &[&str]); 9] = [
     (
         "restraints without a counterpart here",
         &["BUMP", "CHIV", "FLAT", "NCSY", "XNPD"],
@@ -39,9 +39,14 @@ const LEFT: [(&str, &[&str]); 6] = [
     (
         "they ask for tables, maps or files",
         &[
-            "ACTA", "BOND", "CONF", "FMAP", "GRID", "HTAB", "LIST", "MOLE", "MORE", "MPLA", "PLAN",
-            "RTAB", "WPDB",
+            "CONF", "HTAB", "LIST", "MOLE", "MORE", "MPLA", "RTAB", "WPDB",
         ],
+    ),
+    ("a CIF comes from `hrpd cif`", &["ACTA"]),
+    ("distances and angles come from `hrpd geometry`", &["BOND"]),
+    (
+        "a map and its peaks come from `hrpd density`",
+        &["FMAP", "GRID", "PLAN"],
     ),
     (
         "the radii alone say what is bonded",
@@ -303,7 +308,8 @@ fn instructions(text: &str) -> Result<Listed<'_>, Issue> {
             "FRAG" => {
                 in_fragment = true;
                 unread.push(format!(
-                    "line {line}: the fragment up to FEND is not taken over"
+                    "line {line}: the fragment up to FEND is not taken over; `hrpd calculator \
+                     molecule FILE --body NAME` makes a rigid body of it"
                 ));
             }
             "FEND" => {
@@ -2353,6 +2359,22 @@ mod tests {
 
     fn told(made: &Structure, words: &str) -> bool {
         made.notes.iter().any(|note| note.contains(words))
+    }
+
+    #[test]
+    fn what_another_command_makes_is_named_with_it() {
+        let made = made(&format!(
+            "{PLAIN}ACTA\nBOND 0.5\nFMAP 2\nPLAN 20\nFRAG 17\nC9 1 1 1 1\nFEND\n\
+             C1 1 10.1 0.2 0.3\nHKLF 4\n"
+        ));
+        for words in [
+            "`hrpd cif`: ACTA",
+            "`hrpd geometry`: BOND",
+            "`hrpd density`: FMAP",
+            "`hrpd calculator molecule",
+        ] {
+            assert!(told(&made, words), "{words}: {:?}", made.notes);
+        }
     }
 
     #[test]

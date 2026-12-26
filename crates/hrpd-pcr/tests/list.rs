@@ -347,6 +347,27 @@ fn random_trials_become_an_annealing() {
 }
 
 #[test]
+fn a_random_search_keeps_its_restrained_sums_for_the_refinement() {
+    let settings = "   500   1   10   0\nBound 2 0.0 0.01\n1.0 6 -0.5 7\n";
+    let text = with(
+        &searching("2", settings),
+        "   0   0   1   0   1   0   4   0   0",
+        "   0   0   1   0   1   0   4   0   1",
+    );
+    let conversion = convert(&text, Some(TWINNED), false).unwrap_or_else(|r| panic!("{r}"));
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    assert!(p.contains_key("search"));
+    assert_eq!(p["restraint"].as_array().unwrap().len(), 1);
+    let notes: Vec<_> = conversion.notes.iter().map(|n| n.to_string()).collect();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the search does not follow them")),
+        "{notes:?}"
+    );
+}
+
+#[test]
 fn a_search_of_nothing_is_left_out_with_a_note() {
     let conversion = convert(&annealed(&[]), Some(TWINNED), false);
     let conversion = conversion.unwrap_or_else(|r| panic!("{r}"));

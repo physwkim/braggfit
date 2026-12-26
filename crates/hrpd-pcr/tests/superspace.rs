@@ -486,8 +486,11 @@ fn extracted_satellites_of_a_superspace_group() {
     assert!(cif.unwrap().1.contains("'P 3'"));
 
     let halved = "generators -y,x-y,z+1/2,t+1/3,+1\n";
-    let refused = turning(halved, &[1]).refusal();
-    assert!(refused.contains("standard setting"), "{refused}");
+    let made = turning(halved, &[1]).conversion();
+    let made = made.unwrap_or_else(|reasons| panic!("{reasons}"));
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    let own = project["phase"][1]["symmetry"].as_array().unwrap();
+    assert!(own.contains(&"-y,x-y,z+1/2".into()), "{own:?}");
 }
 
 #[test]

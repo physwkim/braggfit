@@ -155,6 +155,12 @@ fn determinant(m: &[[i32; 3]; 3]) -> i32 {
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
 
+fn is_identity(own: &Operation) -> bool {
+    own.rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        && own.translation.iter().all(|t| is_near(*t, NEAR))
+        && !own.reverses_time
+}
+
 fn is_near(between: f64, tolerance: f64) -> bool {
     (between - between.round()).abs() < tolerance
 }
@@ -276,6 +282,11 @@ fn operations(block: &Block<'_, '_>) -> Result<Vec<Operation>, String> {
         .any(|own| !own.extra.is_empty())
     {
         return Err("operations of a superspace group are not read".to_owned());
+    }
+    if !own.iter().any(is_identity) {
+        return Err(format!(
+            "{OPERATION} lists no x,y,z,+1, so it is not the whole group"
+        ));
     }
     if centrings.is_empty() {
         centrings.push(Operation::parse("x,y,z,+1").map_err(|error| error.to_string())?);
@@ -469,6 +480,7 @@ F1 0 0 0 .
                 "its name alone",
             ),
             ("magn_operation.", "magn_ssg_operation.", "superspace"),
+            ("1 x,y,z,+1\n2 -x,-y,z,+1\n", "", "not the whole group"),
         ] {
             let said = told(&TWO.replace(from, to));
             assert!(said.contains(words), "{to}: {said}");

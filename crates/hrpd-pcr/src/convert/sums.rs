@@ -30,6 +30,12 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
                   multiplies their weight by χ²; to hold as there, divide sigma by √χ²";
     log.note(first.line, WHAT, reason);
 
+    if !pcr.search.is_empty() {
+        let reason = "pull in a refinement alone; the search does not follow them, as the random \
+                      one of the program does not";
+        log.note(first.line, WHAT, reason);
+    }
+
     let of_the_data = match settings {
         [only] if pcr.patterns.len() == 1 => {
             (only.input.data.as_ref()).and_then(|data| data.temperature)
