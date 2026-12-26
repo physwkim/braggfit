@@ -168,7 +168,7 @@ impl Modulated {
 
     /// Of the satellites. Those of a commensurate structure have the lowest of the orders that fall
     /// on their place, which is at most half the period of the wave.
-    pub(crate) fn numbers(&self) -> SatelliteNumbers {
+    pub fn numbers(&self) -> SatelliteNumbers {
         // Operations that cannot be read are refused where the structure is made.
         let operations = self.operations.iter().map(|text| Operation::parse(text));
         let operations: Vec<_> = operations.flatten().collect();

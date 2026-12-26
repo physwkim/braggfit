@@ -86,6 +86,12 @@ pub fn modulated_sites(
             phase.name
         )
     })?;
+    if !modulated.further_waves.is_empty() {
+        let name = &phase.name;
+        return Err(format!(
+            "{name} has several wave vectors: the waves that a site allows are found for one"
+        ));
+    }
     // An operation without its last item leaves time as it is.
     let whole = modulated
         .operations

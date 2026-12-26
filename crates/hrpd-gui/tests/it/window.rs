@@ -2174,6 +2174,24 @@ fn a_phase_gets_two_wave_vectors_and_their_sum() {
     takes(&mut screen, |s| s.enter(field, "0 0 0.31; 0 0.24 0"));
     let params = &screen.session().view().snapshot.params;
     assert_eq!(params["g/ky_2"].value, 0.24);
+    let now = &screen.session().view().snapshot;
+    let rows = hrpd_mcp::view::mark_rows(now, &now.params, "pattern", [5.0, 40.0]).unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, is_satellite) in rows.iter().zip([false, true]) {
+        assert!(!row.marks.is_empty());
+        for mark in &row.marks {
+            let hrpd_mcp::view::Added::Orders([one, two, 0]) = mark.added else {
+                panic!("{mark:?}");
+            };
+            assert_eq!([one, two] != [0, 0], is_satellite, "{mark:?}");
+            let [h, k, l] = mark.hkl.map(f64::from);
+            let along = [h, k + 0.24 * f64::from(two), l + 0.31 * f64::from(one)];
+            let q: f64 = (along.iter().zip([6.0, 7.0, 8.0]))
+                .map(|(index, length)| (index / length).powi(2))
+                .sum();
+            assert!((mark.d - q.sqrt().recip()).abs() < 1.0e-6, "{mark:?}");
+        }
+    }
     screen.settle();
     screen.reach(field);
     screen.picture("waves-two");
