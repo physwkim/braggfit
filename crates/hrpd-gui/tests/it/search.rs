@@ -1,8 +1,14 @@
 //! The search for a structure, from the form to the refined model.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use hrpd_project::{End, JobStatus, Origin};
+use hrpd_engine::{
+    Component, Experiment, Extinction, ExtinctionModel, IntensityList, ListKind, Member, State,
+    TermSpec, calculate, parameters,
+};
+use hrpd_io::Pattern;
+use hrpd_project::{Command, End, JobStatus, Origin, Project};
 
 use crate::common::{folder, project, save};
 use crate::screen::{SIZES, Screen};
@@ -782,4 +788,93 @@ fn a_powder_and_a_crystal_are_searched_together_in_the_window() {
     assert!(best[1].0 == "crystal" && best[1].1 < 1.0e-2, "{best:?}");
     pictures(&mut screen, "search-together-found");
     click(&mut screen, "Take over solution 1");
+}
+
+/// Two crystals of the phase of `input`, each with its own extinction.
+fn two_crystals(input: &Path) -> Project {
+    let (_, read) = hrpd_cli::open(input).unwrap();
+    let snapshot = read.snapshot();
+    let hkls = (0..=2).flat_map(|h| (-2..=2).flat_map(move |k| (1..=2).map(move |l| [h, k, l])));
+    let one = |hkl| Component {
+        hkl,
+        ..Component::default()
+    };
+    let observations: Vec<_> = hkls.map(|hkl| vec![one(hkl)]).collect();
+    let count = observations.len();
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: None,
+        observations: Arc::new(observations),
+    });
+    let of = |(name, extinction): (&str, f64)| {
+        let mut own = snapshot.experiment.patterns[0].setup.clone();
+        let law = Extinction::new(0, &own.phases[0], ExtinctionModel::Empirical, 0.0);
+        own.terms = vec![list.build(&own.phases).unwrap(), Arc::new(law)];
+        (own.background_terms, own.weighting) = (0, None);
+        let data = |intensity: Vec<f64>| Pattern {
+            two_theta: (1..=count).map(|n| n as f64).collect(),
+            sigma: Some(intensity.iter().map(|v| 0.01 * v + 0.01).collect()),
+            intensity,
+        };
+        own.data = Arc::new(data(vec![1.0; count]));
+        let mut truth = parameters(&own).unwrap();
+        truth.get_mut("A/scale").unwrap().value = 3.0;
+        truth.get_mut("A/extinction").unwrap().value = extinction;
+        truth.get_mut("A/one/mx").unwrap().value = 2.0;
+        truth.get_mut("A/two/mz").unwrap().value = -1.5;
+        own.data = Arc::new(data(calculate(&own, &truth).unwrap().calculated));
+        Member {
+            name: name.into(),
+            weight: 1.0,
+            setup: own,
+        }
+    };
+    let project = Project::new(Experiment {
+        patterns: [("small", 0.1), ("large", 0.5)].map(of).into(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    for name in ["small/A/extinction", "large/A/extinction"] {
+        let (min, max) = (Some(0.0), Some(2.0));
+        let state = State::Free { min, max };
+        let name = name.into();
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    project
+}
+
+#[test]
+fn the_extinction_of_each_crystal_is_searched_in_the_window() {
+    let input = example("search-crystals").with_file_name("moments.toml");
+    let path = input.with_file_name("crystals.json");
+    save(&two_crystals(&input), &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.settle();
+    screen.click("both together");
+    screen.reach("search together with large");
+    screen.click("search together with large");
+    screen.click("More about the search");
+    screen.until("the rest of the form", |s| {
+        s.sees("range of large/A/extinction")
+    });
+    screen.reach("runs of the search");
+    screen.typed("runs of the search", "1");
+    screen.reach("range of large/A/extinction");
+    assert!(screen.sees("range of small/A/extinction"));
+    pictures(&mut screen, "search-crystals");
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        unreachable!();
+    };
+    let one = &found.candidates[0];
+    let names: Vec<&str> = one.moments.iter().map(|own| &*own.name).collect();
+    assert_eq!(
+        names,
+        ["one", "two", "large/extinction", "small/extinction"]
+    );
+    pictures(&mut screen, "search-crystals-found");
 }

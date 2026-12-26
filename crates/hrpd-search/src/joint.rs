@@ -272,6 +272,8 @@ struct Tried {
     phase: String,
     setup: Setup,
     all: Params,
+    /// What `setup` calls the parameters that the search has by a longer name.
+    called: BTreeMap<String, String>,
     units: Units,
 }
 
@@ -301,8 +303,8 @@ impl Tried {
                 value: *value,
                 state: State::Fixed,
             };
-            // In a phase without a magnetic structure there is nothing that it would move.
-            if let Some(param) = all.get_mut(name) {
+            // Of what another pattern alone has there is nothing here that it would move.
+            if let Some(param) = all.get_mut(self.called.get(name).unwrap_or(name)) {
                 *param = fixed;
             }
         }
@@ -361,21 +363,39 @@ fn is_followed(setup: &Setup, own: &Weakening) -> bool {
     is_crystal(setup) && own.model != ExtinctionModel::Sabine
 }
 
+/// The parameters of the extinction of `phase` that [`JointProblem`] can search, all fixed at
+/// `values`: there are some where the data are intensities of a crystal.
+pub fn extinctions(setup: &Setup, phase: &str, values: &Params) -> Result<Params, SearchError> {
+    let (_, mut all, _) = placed(setup, phase, values)?;
+    let own = weakening(setup, phase).filter(|own| is_followed(setup, own));
+    let own = own.map(|own| own.names).unwrap_or_default();
+    all.retain(|name, _| own.contains(name));
+    Ok(all)
+}
+
+fn is_extinction(phase: &str, name: &str) -> bool {
+    let own = name.rsplit_once('/');
+    own.is_some_and(|(before, last)| {
+        let before = before.strip_suffix(phase);
+        before.is_some_and(|own| own.is_empty() || own.ends_with('/'))
+            && last.starts_with("extinction")
+    })
+}
+
 /// Every parameter beside the positions that [`JointProblem`] can search, all fixed at `values`:
-/// the moments of `phase`, and its extinction where the data are intensities of a crystal. The shares
-/// of its magnetic domains are those of [`crate::domain_shares`].
+/// the moments of `phase`, and its [`extinctions`]. The shares of its magnetic domains are those of
+/// [`crate::domain_shares`].
 pub fn beside_positions(
     setup: &Setup,
     phase: &str,
     values: &Params,
 ) -> Result<Params, SearchError> {
     let (_, mut all, _) = placed(setup, phase, values)?;
-    let extinction = weakening(setup, phase).filter(|own| is_followed(setup, own));
-    let extinction = extinction.map(|own| own.names).unwrap_or_default();
-    all.retain(|name, _| is_moment(phase, name) || extinction.contains(name));
-    if !all.keys().any(|name| is_moment(phase, name)) {
+    all.retain(|name, _| is_moment(phase, name));
+    if all.is_empty() {
         return Err(input(format!("{phase} has no magnetic moments to search")));
     }
+    all.extend(extinctions(setup, phase, values)?);
     Ok(all)
 }
 
@@ -411,6 +431,10 @@ impl JointProblem {
     /// while the atoms move. A phase without a magnetic structure takes those of a pattern of
     /// neutrons too, without effect: they have one in a search over both. Without `scale` it is
     /// fitted if some of the intensities have a part of the nuclei.
+    ///
+    /// Of several patterns each has its extinction for itself, but all are to search the same
+    /// parameters: `beside` calls what is of `pattern` alone `<pattern>/<name>`, and has the
+    /// extinctions of the others too, which change nothing here.
     #[expect(clippy::too_many_arguments)]
     pub fn new(
         setup: &Setup,
@@ -421,23 +445,36 @@ impl JointProblem {
         intensities: Intensities<'_>,
         contacts: &[Contact],
         scale: Option<Scale>,
+        pattern: Option<&str>,
     ) -> Result<Self, SearchError> {
         let mut warnings = Vec::new();
         let (mut setup, mut all, forms) = placed(setup, phase, values)?;
         isotropic(&mut setup, phase, &mut warnings)?;
-        if find(&mut setup, phase)?.magnetic.is_none() {
-            for (name, own) in beside {
-                if is_moment(phase, name) || is_share(phase, name) {
-                    all.entry(name.clone()).or_insert_with(|| own.clone());
-                }
+        let law = weakening(&setup, phase);
+        let called: BTreeMap<String, String> = (law.iter().flat_map(|own| &own.names))
+            .filter_map(|name| Some((format!("{}/{name}", pattern?), name.clone())))
+            .filter(|(long, _)| beside.contains_key(long))
+            .collect();
+        let outside = |name: &String| {
+            let mut own = called.iter().filter(|(_, short)| *short == name);
+            own.next().map_or(name, |(long, _)| long).clone()
+        };
+        let is_magnetic = find(&mut setup, phase)?.magnetic.is_some();
+        for (name, own) in beside {
+            let of_moments = is_moment(phase, name) || is_share(phase, name);
+            if (of_moments && !is_magnetic)
+                || (is_extinction(phase, name) && !called.contains_key(name))
+            {
+                all.entry(name.clone()).or_insert_with(|| own.clone());
             }
         }
-        let (names, limits) = searched(&mut all, phase, beside)?;
-        let law = weakening(&setup, phase);
+        let own = (beside.iter()).map(|(name, own)| (called.get(name).unwrap_or(name), own));
+        let (names, limits) = searched(&mut all, phase, own)?;
+        let names: Vec<String> = names.iter().map(outside).collect();
         let weakens = |all: &Params, own: &Weakening| {
             own.names
                 .iter()
-                .any(|n| all.get(n).is_some_and(|v| v.value != 0.0) || names.contains(n))
+                .any(|n| all.get(n).is_some_and(|v| v.value != 0.0) || names.contains(&outside(n)))
         };
         let (law, left) = match law {
             Some(own) if is_followed(&setup, &own) => (Some(own), false),
@@ -458,7 +495,7 @@ impl JointProblem {
             }
         }
         let x: Vec<(String, f64)> = (law.iter().flat_map(|own| &own.names))
-            .map(|name| (name.clone(), all[name].value))
+            .map(|name| (outside(name), all[name].value))
             .collect();
         unextinguished(&mut all, phase);
         let known = unscaled(&mut all, phase);
@@ -513,6 +550,7 @@ impl JointProblem {
             phase: phase.to_owned(),
             setup,
             all,
+            called,
             units,
         };
 

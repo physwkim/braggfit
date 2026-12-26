@@ -778,7 +778,7 @@ impl Search {
                 ui.radio_value(sought, Sought::Moments, "magnetic moments");
                 ui.radio_value(sought, Sought::Both, "both together")
                     .on_hover_text(
-                        "And the extinction of a single crystal, where it is given a range",
+                        "And the extinction of each single crystal, where it is given a range",
                     );
             });
         }
@@ -897,7 +897,7 @@ impl Search {
                     (rest.into_iter()).partition(|(_, param)| param.state == State::Fixed);
                 places(ui, form, "positions", &outer);
                 if !weakens.is_empty() {
-                    let note = "The extinction stays at its value, unless it has a range.";
+                    let note = "An extinction stays at its value, unless it has a range.";
                     ui.label(colored(note, colors.muted));
                     places(ui, form, "extinction", &weakens);
                 }

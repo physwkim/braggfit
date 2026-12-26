@@ -10,7 +10,7 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use hrpd_search::{
     Intensities, JointProblem, Options, ProfilePoint, Report, Scale, SearchError, beside_positions,
-    domain_shares, search_joint, search_several_joint,
+    domain_shares, extinctions, search_joint, search_several_joint,
 };
 
 use made::{
@@ -115,6 +115,7 @@ fn new(
         intensities,
         &[],
         scale,
+        None,
     )
 }
 
@@ -269,7 +270,7 @@ fn the_points_of_a_profile_are_compared() {
     let new = |points: &[ProfilePoint]| {
         let given = Intensities::Points(points);
         let params = [&near, &own];
-        JointProblem::new(&setup, "A", &[], &values, params, given, &[], None)
+        JointProblem::new(&setup, "A", &[], &values, params, given, &[], None, None)
     };
     let problem = new(&points).unwrap();
     let truth = truth(&hrpd_search::moments(&setup, "A", &values).unwrap());
@@ -397,6 +398,77 @@ fn positions_and_moments_are_found_beside_half_the_wavelength() {
     let best = report.best().unwrap();
     assert!(best.misfit < 1.0e-6, "{}", best.misfit);
     has_sizes(&problem, &best.values, &truth, 0.02);
+}
+
+#[test]
+fn each_of_several_patterns_has_its_own_extinction() {
+    let of = |name: &'static str, extinction: f64, neutrons: bool| {
+        let mut setup = in_the_cell();
+        if !neutrons {
+            setup.radiation = Radiation::XRay { polarization: 0.5 };
+            setup.phases[0].magnetic = None;
+            setup.phases[0].lengths.clear();
+            for (label, electrons) in [("Mn1", 23.0), ("O1", 9.0)] {
+                let terms = vec![[electrons, 6.0]];
+                let factor = FormFactor::Gaussians {
+                    terms,
+                    constant: 1.0,
+                };
+                setup.phases[0].form_factors.insert(label.into(), factor);
+            }
+        }
+        let mut setup = crystal(setup, &[0]);
+        let law = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, 0.0);
+        setup.terms.push(Arc::new(law));
+        let mut values = known(&setup);
+        values.get_mut("A/extinction").unwrap().value = extinction;
+        (name, filled(setup, &values), values)
+    };
+    let all = [of("n", 0.4, true), of("x", 0.05, false)];
+    let (_, neutrons, values) = &all[0];
+    let truth = truth(&hrpd_search::moments(neutrons, "A", values).unwrap());
+    let mut own = beside(neutrons, values);
+    for (name, setup, values) in &all {
+        let mut weaken = extinctions(setup, "A", values).unwrap();
+        assert_eq!(weaken.keys().collect::<Vec<_>>(), ["A/extinction"]);
+        free(&mut weaken, 0.0, 2.0);
+        let mut law = weaken.remove("A/extinction").unwrap();
+        law.value = 0.0;
+        own.insert(format!("{name}/A/extinction"), law);
+    }
+    let places = places(neutrons, values);
+    let mut problems: Vec<JointProblem> = (all.iter())
+        .map(|(name, setup, values)| {
+            let (given, params) = (Intensities::List(EXACT), [&places, &own]);
+            JointProblem::new(
+                setup,
+                "A",
+                &[],
+                values,
+                params,
+                given,
+                &[],
+                None,
+                Some(name),
+            )
+            .unwrap()
+        })
+        .collect();
+    let options = Options {
+        runs: 6,
+        cycles: 100,
+        ..Options::default()
+    };
+    JointProblem::agree(&mut problems).unwrap();
+    let both: Vec<_> = problems.iter().map(|own| (1.0, own)).collect();
+    let report = search_several_joint(&both, &options, &Control::default(), &|_| {}).unwrap();
+    let best = report.best().unwrap();
+    println!("{:?} {best:?}", report.solutions);
+    assert!(best.misfit < 1.0e-6, "{}", best.misfit);
+    assert!(best.undetermined.is_empty(), "{:?}", best.undetermined);
+    assert!((best.values["n/A/extinction"] - 0.4).abs() < 0.01);
+    assert!((best.values["x/A/extinction"] - 0.05).abs() < 0.01);
+    has_sizes(&problems[0], &best.values, &truth, 0.02);
 }
 
 #[test]

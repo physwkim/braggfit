@@ -1845,7 +1845,7 @@ background, the peak shapes and the other phases stay as the Le Bail fit left th
 left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
 A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
-the `transmission` of a white beam but without extinction.
+the `transmission` of a white beam but without extinction, which only a search for moments with `atoms = true` follows.
 The share of λ/2 stays at its value in every search: refine it afterwards. One of a powder is not taken; it needs `intensities`.
 
 One structure can be searched for that explains several patterns, of powders and crystals, X-rays and neutrons:
@@ -1863,7 +1863,8 @@ The cost is the mean of those of the patterns by these weights. Each of them is 
 whatever the number of points or reflections, so at equal weights a pattern with many points does not outvote one with few. The contacts
 count once. The result tells the cost of each pattern too: one that stays high while the others are low speaks against
 the structure or that pattern. Search for moments with several patterns in the same way; one of X-rays needs
-`atoms = true` there, and extinction stays at its value. The patterns with lines are fitted by Le Bail together, those that
+`atoms = true` there. The extinction of each crystal is then searched where it has limits, as `n/A/extinction` for
+that of the pattern `n`, and one without them stays at its value. The patterns with lines are fitted by Le Bail together, those that
 are lists are left out of this. `[[stage]]` cannot do so: where one of the patterns is a list, fit the others in an input of
 their own and enter the values. All this goes beyond FullProf, which searches with one pattern, and was checked on synthetic data only.
 
