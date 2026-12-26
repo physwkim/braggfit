@@ -257,49 +257,67 @@ impl Middle {
     }
 }
 
-/// What not every refinement needs: the word in the menu, and the one above the panel.
-fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
-    let parts = Part::TOOLS.map(|part| (Side::Part(part), part.title(), part.title()));
-    let first = [
-        (Side::Peaks, "Peaks of the pattern", "Peaks"),
-        (Side::Index, "Cell from the peaks", "Cell from the peaks"),
-        (
-            Side::Waves,
-            "Propagation vector",
-            "Propagation vector from the extra peaks",
-        ),
-        (Side::Lattice, "Conventional cell", "Conventional cell"),
-        (
-            Side::Fragment,
-            "Fragment of a structure",
-            "Fragment of a structure",
-        ),
-        (Side::Trial, "Trial cell", "Reflections of a trial cell"),
-        (
-            Side::Resolution,
-            "Instrument widths",
-            "Peak widths of the instrument",
-        ),
-        (
-            Side::WilliamsonHall,
-            "Size and strain",
-            "Size and strain from the peaks",
-        ),
-        (Side::Change, "Pattern operations", "Pattern operations"),
-        (Side::Groups, "Space groups", "Space and magnetic groups"),
-        (Side::Search, "Search for a structure", "Search"),
-        (Side::Simulate, "Simulated data", "Simulated data"),
-        (Side::Crystal, "Single-crystal data", "Single-crystal data"),
-        (
-            Side::Planes,
-            "Reciprocal planes",
-            "Planes of the reciprocal lattice",
-        ),
-        (Side::Twins, "Twin laws", "Twin laws"),
-        (Side::Calculator, "Calculator", "Calculator"),
-    ];
-    let last = (Side::Ai, "AI client", "AI");
-    first.into_iter().chain(parts).chain([last])
+/// What not every refinement needs, by what it is about: the word in the menu, and the one above
+/// the panel.
+fn tools() -> [Vec<(Side, &'static str, &'static str)>; 6] {
+    let same = |side, text| (side, text, text);
+    let part = |part: Part| same(Side::Part(part), part.title());
+    [
+        vec![
+            (Side::Peaks, "Peaks of the pattern", "Peaks"),
+            same(Side::Index, "Cell from the peaks"),
+            (
+                Side::Waves,
+                "Propagation vector",
+                "Propagation vector from the extra peaks",
+            ),
+            (Side::Trial, "Trial cell", "Reflections of a trial cell"),
+            (
+                Side::Resolution,
+                "Instrument widths",
+                "Peak widths of the instrument",
+            ),
+            (
+                Side::WilliamsonHall,
+                "Size and strain",
+                "Size and strain from the peaks",
+            ),
+            same(Side::Change, "Pattern operations"),
+            same(Side::Simulate, "Simulated data"),
+        ],
+        vec![
+            (Side::Search, "Search for a structure", "Search"),
+            same(Side::Fragment, "Fragment of a structure"),
+            part(Part::Geometry),
+            part(Part::Restraints),
+            part(Part::Bodies),
+        ],
+        vec![
+            part(Part::Magnetic),
+            part(Part::Modulated),
+            part(Part::Scattering),
+            part(Part::Own),
+            part(Part::Corrections),
+            part(Part::OtherData),
+        ],
+        vec![
+            (Side::Groups, "Space groups", "Space and magnetic groups"),
+            same(Side::Lattice, "Conventional cell"),
+        ],
+        vec![
+            same(Side::Crystal, "Single-crystal data"),
+            (
+                Side::Planes,
+                "Reciprocal planes",
+                "Planes of the reciprocal lattice",
+            ),
+            same(Side::Twins, "Twin laws"),
+        ],
+        vec![
+            same(Side::Calculator, "Calculator"),
+            (Side::Ai, "AI client", "AI"),
+        ],
+    ]
 }
 
 const KEYS: [Key; 7] = [
@@ -1511,9 +1529,12 @@ impl App {
                 if ui.button("Brillouin zone").clicked() {
                     self.middle = Middle::Zone;
                 }
-                for (tool, text, _) in tools() {
-                    if ui.button(text).clicked() {
-                        self.look_into(tool);
+                for tools in tools() {
+                    ui.separator();
+                    for (tool, text, _) in tools {
+                        if ui.button(text).clicked() {
+                            self.look_into(tool);
+                        }
                     }
                 }
             });
@@ -2191,7 +2212,10 @@ impl App {
     }
 
     fn title(&self) -> &'static str {
-        let tool = tools().find(|(tool, ..)| *tool == self.side);
+        let tool = tools()
+            .into_iter()
+            .flatten()
+            .find(|(tool, ..)| *tool == self.side);
         match self.side {
             Side::Step(step) => crate::steps::words(step).1,
             Side::All => "Every parameter",
