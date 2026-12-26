@@ -273,6 +273,9 @@ impl Desk<'_> {
                     }
                 });
             }
+            if entry.is_some_and(|(_, place)| place.is_empty()) {
+                continue;
+            }
             let last = leaf.pointer.rsplit('/').next().unwrap_or_default();
             let field = format!("{key}{}", leaf.pointer);
             // The kind stands above, and a file is not typed.

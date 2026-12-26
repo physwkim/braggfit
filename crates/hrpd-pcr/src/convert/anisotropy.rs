@@ -300,6 +300,8 @@ struct Rule {
     modulus: i32,
     remainder: i32,
     size: Param,
+    /// All satellites, whatever the numbers.
+    is_of_satellites: bool,
 }
 
 /// The rules of a size or of shifts.
@@ -315,12 +317,18 @@ impl Rules {
         lines: Vec<&At<Vec<Number>>>,
         crystal: &Crystal,
         are_shifts: bool,
+        satellites: Option<usize>,
     ) -> Result<Option<Self>, &'static str> {
         let end = lines.iter().rposition(|line| is_active(Rule::size(line)));
         let Some(end) = end else { return Ok(None) };
         let own = lines[..=end].iter().map(|line| Rule::new(line));
         let mut own = own.collect::<Result<Vec<_>, _>>()?;
-        if own.iter().any(|rule| rule.coefficients == [0; 3]) {
+        let of_satellites = satellites.and_then(|i| own.get_mut(i));
+        let has_satellites = of_satellites.is_some();
+        if let Some(rule) = of_satellites {
+            rule.is_of_satellites = true;
+        }
+        if (own.iter()).any(|rule| rule.coefficients == [0; 3] && !rule.is_of_satellites) {
             return Err("a rule without indices");
         }
         let checked = check_rules(&own, &crystal.rotations);
@@ -328,7 +336,10 @@ impl Rules {
         let ends_early = |rule: &Rule| rule.without_a_sum(&crystal.rotations).is_err();
         let needs_order = are_shifts && (own.len() > 1 || own.iter().any(ends_early));
         let is_known = crystal.listed([1, 2, 4]).is_some();
-        let are_listed = is_known && (needs_order || checked.is_err());
+        let are_listed = is_known && (needs_order || has_satellites || checked.is_err());
+        if has_satellites && own.len() > 1 && !is_known {
+            return Err("a rule for the satellites beside others on these axes");
+        }
         if !are_listed {
             checked?;
             own.retain(|rule| is_active(rule.size));
@@ -338,7 +349,10 @@ impl Rules {
 
     fn toml(&self) -> Vec<String> {
         let kind = if self.are_listed { "listed" } else { "rule" };
-        let one = |rule: &Rule| format!("{{ {kind} = {} }}", rule.toml());
+        let one = |rule: &Rule| match rule.is_of_satellites {
+            true => "\"satellites\"".to_owned(),
+            false => format!("{{ {kind} = {} }}", rule.toml()),
+        };
         self.own.iter().map(one).collect()
     }
 }
@@ -368,6 +382,7 @@ impl Rule {
             modulus: whole(n4)?.abs(),
             remainder: whole(n5)?,
             size: Self::size(line),
+            is_of_satellites: false,
         })
     }
 
@@ -729,6 +744,7 @@ impl Crystal {
             modulus,
             remainder,
             size,
+            is_of_satellites: false,
         };
         check_rules(&[rule], &self.rotations).is_err()
     }
@@ -1271,7 +1287,7 @@ fn shifts(
         }
         -10..=-2 => {
             let lines = reader.plain(model.unsigned_abs() as usize);
-            let rules = match Rules::new(lines, crystal, true) {
+            let rules = match Rules::new(lines, crystal, true, None) {
                 Ok(rules) => rules?,
                 Err(reason) => return refuse(reason, log),
             };
@@ -1452,7 +1468,8 @@ fn size(
                 log.note(line, SIZE, reason);
                 return None;
             }
-            let rules = match Rules::new(lines, crystal, false) {
+            let satellites = member.size_share.and_then(|share| share.satellites);
+            let rules = match Rules::new(lines, crystal, false, satellites) {
                 Ok(rules) => rules?,
                 Err(reason) => return refuse(line, reason, log),
             };

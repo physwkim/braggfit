@@ -1,5 +1,7 @@
 //! Pawley refinements that a crystal file asks for.
 
+use std::f64::consts::{LN_2, PI};
+
 use hrpd_engine::Part;
 use hrpd_pcr::{Conversion, Input, Options, Pcr, Rewritten, asks_for_pawley, convert_with};
 use hrpd_pcr::{asks_for_search, rewrite_pawley};
@@ -1767,4 +1769,32 @@ fn a_magnetic_group_that_cannot_be_converted_is_refused() {
     let rays = with(&file, "Patt_Type Neutrons", "Patt_Type X-rays");
     let issue = rewritten(&rays).unwrap_err();
     assert!(issue.contains("for neutrons"), "{issue}");
+}
+
+#[test]
+fn a_size_of_the_satellites_takes_its_place_among_the_rules() {
+    let of = |rules: &str| {
+        let line = format!("  Aniso_SIZE Condit_HKL {rules}\n");
+        ordered(&modulated(&line), "", "VARY SIZ1")
+    };
+    let places = |rules: &str| {
+        let project = Project::of(&of(rules));
+        let extra = project.phase()["size"]["extra"].as_array().unwrap();
+        let place = extra.iter().position(|own| own.as_str().is_some());
+        (place, extra.len(), project)
+    };
+    let (place, count, project) = places("SATEL 20.0 00L 5.0");
+    assert_eq!((place, count), (Some(0), 2));
+    project.is("Salt/size_rule1", 20.0);
+    project.is("Salt/size_rule2", 5.0);
+    assert!(project.is_free("Salt/size_rule1") && !project.is_free("Salt/size_rule2"));
+    let (place, count, _) = places("00L 5.0 SATEL 20.0");
+    assert_eq!((place, count), (Some(1), 2));
+    let (place, count, project) = places("Gauss_Fract 0.4 SATEL 20.0");
+    assert_eq!((place, count), (Some(0), 1));
+    // The share is one of the widths at half height, ours one of the breadths.
+    let (lorentzian, gaussian) = (0.6 * PI / 2.0, 0.4 * (PI / (4.0 * LN_2)).sqrt());
+    project.is("Salt/size_mixing", lorentzian / (lorentzian + gaussian));
+    let refused = rewritten(&of("HK0 5.0 SATEL 20.0")).err().unwrap();
+    assert!(refused.contains("behind that of a plane"), "{refused}");
 }

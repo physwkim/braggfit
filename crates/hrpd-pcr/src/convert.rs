@@ -192,6 +192,8 @@ pub struct SizeShare {
     pub refined: Option<[f64; 2]>,
     /// The generalised size beside a strain that leaves the control file no lines for it.
     pub form: Option<[Coded; 6]>,
+    /// The place of the rule that stands for all satellites, for which the control file has none.
+    pub satellites: Option<usize>,
 }
 
 /// What crystallites alike in all directions add to the widths of a phase.

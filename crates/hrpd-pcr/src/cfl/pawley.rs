@@ -260,8 +260,11 @@ enum Shape {
     Platelet([f64; 3]),
     Needle([f64; 3]),
     /// n₁h + n₂k + n₃l = n₄n + n₅, with the number of its size; those without one keep their
-    /// reflections from the rules behind them.
-    Rules(Vec<([f64; 5], Option<usize>)>),
+    /// reflections from the rules behind them. That at `satellites` stands for all satellites.
+    Rules {
+        own: Vec<([f64; 5], Option<usize>)>,
+        satellites: Option<usize>,
+    },
     /// One size of all satellites.
     Satellites,
     /// By the size model of the control file.
@@ -279,12 +282,23 @@ impl Size {
         matches!(self.shape, Shape::Quadratic)
     }
 
+    fn has_satellites(&self) -> bool {
+        matches!(
+            self.shape,
+            Shape::Satellites
+                | Shape::Rules {
+                    satellites: Some(_),
+                    ..
+                }
+        )
+    }
+
     fn model(&self) -> i32 {
         match &self.shape {
             Shape::Quadratic => 0,
             Shape::Platelet(_) => 1,
             Shape::Needle(_) => -1,
-            Shape::Rules(rules) => -(rules.len() as i32),
+            Shape::Rules { own, .. } => -(own.len() as i32),
             Shape::Satellites => 8,
             Shape::Harmonics(model) => *model,
         }
@@ -905,7 +919,7 @@ impl<'a> Maker<'a> {
             } else {
                 let crystal = Crystal::new(&phase.group, phase.cell);
                 let (size, gaussian, values) = directed(line, &crystal)?;
-                if matches!(size.shape, Shape::Satellites) && phase.waves.is_none() {
+                if size.has_satellites() && phase.waves.is_none() {
                     return Err(line.refuse("SATEL: the phase has no satellites"));
                 }
                 for (i, value) in values.into_iter().enumerate() {
@@ -1590,13 +1604,17 @@ fn holds([n1, n2, n3, modulus, remainder]: [f64; 5], [h, k, l]: [f64; 3]) -> boo
 
 /// The rules in the order of their numbers, with those that a plane needs before it.
 fn in_order(line: &Statement, own: &[Set], crystal: &Crystal) -> Result<Shape, Issue> {
-    if matches!(own, [Set::Satellites]) {
-        return Ok(Shape::Satellites);
-    }
+    // 0 = 1, which never holds.
+    const NEVER: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 1.0];
+    let mut satellites = None;
     let mut rules: Vec<([f64; 5], Option<usize>)> = Vec::new();
     for (i, set) in own.iter().enumerate() {
         match *set {
-            Set::Satellites => return Err(line.refuse("SATEL beside other rules")),
+            Set::Satellites if satellites.is_some() => return Err(line.refuse("SATEL twice")),
+            Set::Satellites => {
+                satellites = Some(rules.len());
+                rules.push((NEVER, Some(i + 1)));
+            }
             Set::Rule(rule) => rules.push((rule, Some(i + 1))),
             Set::Plane(rows, rule) => {
                 for row in rows {
@@ -1606,7 +1624,7 @@ fn in_order(line: &Statement, own: &[Set], crystal: &Crystal) -> Result<Shape, I
                         own[i + 1..].iter().any(|set| match *set {
                             Set::Rule(rule) => holds(rule, hkl),
                             Set::Plane(..) => false,
-                            Set::Satellites => false,
+                            Set::Satellites => true,
                         })
                     };
                     if (1..=60).any(|n| is_met(n) || is_met(-n)) {
@@ -1626,13 +1644,16 @@ fn in_order(line: &Statement, own: &[Set], crystal: &Crystal) -> Result<Shape, I
         return Err(line.refuse(reason));
     }
     if rules.len() == 1 {
-        // One rule alone has no number in the control file. This one, 0 = 1, never holds.
-        rules.push(([0.0, 0.0, 0.0, 0.0, 1.0], None));
+        // One rule alone has no number in the control file.
+        rules.push((NEVER, None));
     }
     if own.is_empty() {
         return Err(line.refuse("a rule with its size is missing"));
     }
-    Ok(Shape::Rules(rules))
+    Ok(Shape::Rules {
+        own: rules,
+        satellites,
+    })
 }
 
 enum Set {
@@ -1703,10 +1724,11 @@ fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, f64, Vec<f64>)
         "PLATELET" => (Shape::Platelet(axis()?), 1),
         "NEEDLE" => (Shape::Needle(axis()?), 1),
         "CONDIT_HKL" | "HKL" => {
-            let shape = in_order(line, &rules, crystal)?;
-            if matches!(shape, Shape::Satellites) && gaussian != 0.0 {
-                return Err(line.refuse("a Gaussian share of the size of satellites"));
-            }
+            // The widths of the satellites alone have no Gaussian share.
+            let shape = match rules[..] {
+                [Set::Satellites] if gaussian == 0.0 => Shape::Satellites,
+                _ => in_order(line, &rules, crystal)?,
+            };
             (shape, 15)
         }
         "SPHERICAL_HARMONICS" => {
@@ -2499,6 +2521,10 @@ impl Maker<'_> {
                     gaussian: self.model.values[&key],
                     refined: None,
                     form: None,
+                    satellites: match size.shape {
+                        Shape::Rules { satellites, .. } => satellites,
+                        _ => None,
+                    },
                 };
                 let ends = self.model.limits.iter().rev().find(|limit| limit.1 == key);
                 let [low, high] = ends.map_or([0.0, 1.0], |limit| limit.2);
@@ -3136,8 +3162,8 @@ impl Maker<'_> {
             Some((line, Shape::Platelet(axis) | Shape::Needle(axis))) => {
                 self.push(line, Row::joined(axis));
             }
-            Some((line, Shape::Rules(rules))) => {
-                for (rule, number) in rules {
+            Some((line, Shape::Rules { own, .. })) => {
+                for (rule, number) in own {
                     let name = number.map_or(String::new(), |i| format!("SIZ{i}"));
                     let size = self.row(place, &[&name]);
                     let rule = Row::joined(rule);

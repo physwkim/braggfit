@@ -2,6 +2,8 @@
 
 use serde_json::{Value, json};
 
+use crate::corrections;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Leaf {
     /// As in [`Value::pointer`].
@@ -36,9 +38,11 @@ pub fn leaves(value: &Value) -> Vec<Leaf> {
             };
             collect(value, format!("{pointer}/{key}"), label, all);
         };
+        // Each entry of such a list can go by itself, one that is a mere name too.
+        let has_entries = |items: &[Value]| !items.is_empty() && corrections::is_list(&pointer);
         match value {
             Value::Object(fields) => fields.iter().for_each(|(name, value)| inner(name, value)),
-            Value::Array(items) if !plain(value) => {
+            Value::Array(items) if !plain(value) || has_entries(items) => {
                 let items = items.iter().enumerate();
                 items.for_each(|(index, value)| {
                     let label = format!("{label} {}", index + 1);
@@ -333,7 +337,9 @@ mod tests {
         for example in examples {
             for leaf in leaves(&example) {
                 let name = leaf.pointer.rsplit('/').next().unwrap();
-                if leaf.value.is_string() && name != "shape" {
+                // An entry that is a mere name is chosen when it is added.
+                let is_entry = corrections::entry(&leaf.pointer).is_some_and(|e| e.1.is_empty());
+                if leaf.value.is_string() && name != "shape" && !is_entry {
                     let other = with(&example, &leaf.pointer, json!("no such"));
                     let term = serde_json::from_value::<TermSpec>(other.clone()).err();
                     let part = serde_json::from_value::<BackgroundSpec>(other).err();
