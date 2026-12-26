@@ -61,15 +61,59 @@ pub fn named(group: &SpaceGroup) -> Option<Named> {
             }
         }
     }
-    let symmetry = symmetry(group);
-    alike.into_iter().find_map(|symbol| {
+    let with_operators = |symbol: String, symmetry: &Symmetry| {
         let of_symbol = space_group(&symbol)?.space_group;
-        let read = own_group(&symmetry, &symbol, &of_symbol).ok()?;
+        let read = own_group(symmetry, &symbol, &of_symbol).ok()?;
         (operators(&read.group) == own).then(|| Named {
             symbol,
             symmetry: Some(symmetry.clone()),
         })
+    };
+    let few = symmetry(group);
+    let known = (alike.into_iter()).find_map(|symbol| with_operators(symbol, &few));
+    known.or_else(|| {
+        // Translations that are no lattice of a symbol stand among the operators.
+        let has_centre = own.contains("-x,-y,-z");
+        let symbol = if has_centre { "P -1" } else { "P 1" };
+        let every = listed(every(group, has_centre), has_centre, laue(group));
+        with_operators(symbol.into(), &every).filter(|_| own.len() <= 48)
     })
+}
+
+/// The operators as they are, with one of each two that the centre joins.
+fn every(group: &SpaceGroup, has_centre: bool) -> Vec<String> {
+    let mut kept: Vec<String> = vec!["x,y,z".into()];
+    let mut joined: BTreeSet<String> = BTreeSet::new();
+    joined.insert("x,y,z".into());
+    if has_centre {
+        joined.insert("-x,-y,-z".into());
+    }
+    for operation in group.operations().iter().copied() {
+        if !joined.insert(written(operation)) {
+            continue;
+        }
+        if let Some(opposite) = has_centre.then(|| opposite(&operation)).flatten() {
+            joined.insert(written(opposite));
+        }
+        kept.push(written(operation));
+    }
+    kept
+}
+
+fn opposite(operation: &SymmetryOperation) -> Option<SymmetryOperation> {
+    let rotation = operation.rotation().map(|row| row.map(|i| -i));
+    let translation = operation
+        .translation()
+        .map(|t| (-t.as_f64()).rem_euclid(1.0));
+    hrpd_engine::operation(rotation, translation).ok()
+}
+
+fn listed(lines: Vec<String>, has_centre: bool, laue: i32) -> Symmetry {
+    Symmetry {
+        header: at([lines.len() as i32, if has_centre { 2 } else { 1 }, laue]),
+        operators: (lines.iter().map(|text| at(format!("SYMM {text}")))).collect(),
+        moments: None,
+    }
 }
 
 /// One operator for each rotation, without the lattice and, where the origin is one, without the
@@ -107,12 +151,7 @@ fn symmetry(group: &SpaceGroup) -> Symmetry {
     lines.extend(kept.remove(&identity).map(written));
     lines.extend(kept.into_values().map(written));
     debug_assert!(!lines.is_empty() && centring_vectors(group).len() < 4);
-    let count = lines.len() as i32;
-    Symmetry {
-        header: at([count, if has_centre { 2 } else { 1 }, laue(group)]),
-        operators: (lines.iter().map(|text| at(format!("SYMM {text}")))).collect(),
-        moments: None,
-    }
+    listed(lines, has_centre, laue(group))
 }
 
 /// The number the program checks the operators against.

@@ -256,3 +256,14 @@ fn the_divergence_of_a_resolution_file_is_added_once() {
     let (ours, back) = comes_back(&folder, "plate");
     same(&ours, &back);
 }
+
+#[test]
+fn operators_about_an_odd_origin_come_back() {
+    let odd = "symmetry = [\"x,y,z\", \"-x+1/3,-y+1/3,-z\"]\n";
+    let folder = made("operators", &format!("{HEAD}{PHASE}{odd}{VALUES}"));
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+    // The program reads operators as letters where this number is negative.
+    let written = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
+    assert!(written.contains("SYMM"), "{written}");
+}

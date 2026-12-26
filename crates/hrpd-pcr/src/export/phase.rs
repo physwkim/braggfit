@@ -148,7 +148,7 @@ fn phase(
         control: at(PhaseControl {
             jbt: if is_lebail { 2 } else { 0 },
             str: strain,
-            isy: i32::from(known.symmetry.is_some()),
+            isy: -i32::from(known.symmetry.is_some()),
             ..PhaseControl::default()
         }),
         atz: number(atz),
