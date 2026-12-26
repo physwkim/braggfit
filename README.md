@@ -1777,8 +1777,26 @@ background, the peak shapes and the other phases stay as the Le Bail fit left th
 left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
 A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
-the `transmission` of a white beam but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
-`intensities`.
+the `transmission` of a white beam but without extinction. One of a powder is not taken; it needs `intensities`.
+
+One structure can be searched for that explains several patterns, of powders and crystals, X-rays and neutrons:
+
+```toml
+[search]
+pattern = "x-rays"
+[[search.beside]]                             # one for each further pattern
+pattern = "neutrons"
+weight = 0.5                                  # 1 without it, as for the pattern of [search]
+profile = true                                # also intensities, points, overlap, cost and scale, each for this pattern alone
+```
+
+The cost is the mean of those of the patterns by these weights. Each of them is about 1 for a structure that explains nothing,
+whatever the number of points or reflections, so at equal weights a pattern with many points does not outvote one with few. The contacts
+count once. The result tells the cost of each pattern too: one that stays high while the others are low speaks against
+the structure or that pattern. Search for moments with several patterns in the same way; one of X-rays needs
+`atoms = true` there, and extinction stays at its value. The patterns with lines are fitted by Le Bail together, those that
+are lists are left out of this. `[[stage]]` cannot do so: where one of the patterns is a list, fit the others in an input of
+their own and enter the values. All this goes beyond FullProf, which searches with one pattern, and was checked on synthetic data only.
 
 Some lists give reflections that were not observed as a value about 0 with a tiny σ. While the model is rough such lines
 outweigh all others and lead the search astray; `equal = true` in `overlap` then lets every intensity count alike.

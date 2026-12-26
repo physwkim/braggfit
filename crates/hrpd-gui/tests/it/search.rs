@@ -595,7 +595,7 @@ fn how_a_run_anneals_is_typed_and_searched_with() {
     let Some(End::Search { found, .. }) = ended else {
         panic!("{ended:?}");
     };
-    assert_eq!(found.observed, 12);
+    assert_eq!(found.observed(), 12);
     let held = found.candidates[0].solved.restraints.iter().flatten();
     let held: Vec<String> = held.map(hrpd_mcp::restraints::text).collect();
     assert_eq!(
@@ -686,4 +686,100 @@ fn shares_of_domains_are_searched_in_the_window() {
     let share = screen.session().view().snapshot.params["A/domain2"].value;
     let off = (share - 0.3).abs().min((share - 0.7).abs());
     assert!(off < 1.0e-3, "{share}");
+}
+
+/// The powder of the example, and a crystal of the structure behind it.
+fn powder_and_crystal() -> PathBuf {
+    let input = example("powder-and-crystal");
+    let folder = input.parent().unwrap();
+    let text = std::fs::read_to_string(&input).unwrap();
+    let text = text
+        .replace("[data]", "[[pattern]]\nname = \"powder\"\n[pattern.data]")
+        .replace("[instrument]", "[pattern.instrument]")
+        .replace("[[instrument.line]]", "[[pattern.instrument.line]]")
+        .replace("\"pattern/", "\"powder/");
+    let (text, _) = text.split_once("[[stage]]").unwrap();
+    let crystal = "[[pattern]]\nname = \"crystal\"\n[pattern.data]\nfile = \"one.hkl\"\n\
+                   intensities = { format = \"columns\" }\n[pattern.instrument]\n\
+                   wavelength = 0.71\npolarization = 0.5\n";
+    let write = |values: &mut dyn FnMut() -> f64| {
+        let hkls = (0..6).flat_map(|h| (0..7).map(move |k| (h, k)));
+        let hkls = hkls.flat_map(|(h, k)| (0..5).map(move |l| (h, k, l)));
+        // Those that no screw axis forbids.
+        let hkls = hkls.filter(|(h, k, l)| {
+            let lone = [(h, k, l), (k, h, l), (l, h, k)];
+            *h + *k + *l > 0
+                && !lone
+                    .iter()
+                    .any(|(own, a, b)| **a + **b == 0 && **own % 2 == 1)
+        });
+        let lines = hkls.map(|(h, k, l)| {
+            let value = values();
+            format!("{h} {k} {l} {value:.4} {:.4}\n", 0.02 * value + 1.0)
+        });
+        std::fs::write(folder.join("one.hkl"), lines.collect::<String>()).unwrap();
+    };
+    write(&mut || 1.0);
+    let cif = folder.join("search.cif");
+    let unsolved = std::fs::read_to_string(&cif).unwrap();
+    let (head, _) = unsolved.split_once("Pb Pb ").unwrap();
+    let atoms = "Pb Pb 0.7479 0.3427 0.2009 1.0 0.01\nS  S  0.0148 0.3741 0.2429 1.0 0.01\n\
+                 O1 O  0.0310 0.5061 0.4024 1.0 0.02\nO2 O  0.0855 0.4138 0.0024 1.0 0.02\n\
+                 O3 O  0.8151 0.3278 0.2261 1.0 0.02\nO4 O  0.1278 0.2487 0.3408 1.0 0.02\n";
+    std::fs::write(&cif, format!("{head}{atoms}")).unwrap();
+    let phase = "[[phase]]\nname = \"sulfate\"\ncif = \"search.cif\"\nanomalous = \"table\"\n";
+    let made = folder.join("made.toml");
+    std::fs::write(&made, format!("{crystal}{phase}")).unwrap();
+    let made = hrpd_cli::open(&made).unwrap().1.snapshot();
+    let setup = &made.experiment.patterns[0].setup;
+    let made = hrpd_engine::calculate(setup, &made.params).unwrap();
+    let mut made = made.calculated.into_iter();
+    write(&mut || made.next().unwrap());
+    std::fs::write(&cif, unsolved).unwrap();
+    std::fs::write(
+        &input,
+        text.replace("[model]", &format!("{crystal}[model]")),
+    )
+    .unwrap();
+    input
+}
+
+#[test]
+fn a_powder_and_a_crystal_are_searched_together_in_the_window() {
+    let mut screen = Screen::opened("", &powder_and_crystal(), SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.settle();
+    assert!(!screen.sees("weight of crystal"));
+    screen.click("search together with crystal");
+    screen.settle();
+    screen.typed("weight of crystal", "0.5");
+    screen.click("More about the search");
+    screen.until("the rest of the form", |s| s.sees("Intensities of crystal"));
+    screen.harness.run_steps(20);
+    screen.reach("runs of the search");
+    screen.typed("runs of the search", "3");
+    screen.reach("overlap of crystal");
+    pictures(&mut screen, "search-together-more");
+    screen.reach("More about the search");
+    screen.click("More about the search");
+    screen.until("the form", |s| !s.sees("Intensities of crystal"));
+    screen.harness.run_steps(20);
+    screen.reach("weight of crystal");
+    pictures(&mut screen, "search-together");
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        unreachable!();
+    };
+    let weights = found
+        .patterns
+        .iter()
+        .map(|own| (own.pattern.as_str(), own.weight));
+    assert_eq!(
+        weights.collect::<Vec<_>>(),
+        [("powder", 1.0), ("crystal", 0.5)]
+    );
+    let best: Vec<(&str, f64)> = found.misfits(&found.candidates[0]).collect();
+    assert!(best[1].0 == "crystal" && best[1].1 < 1.0e-2, "{best:?}");
+    pictures(&mut screen, "search-together-found");
+    click(&mut screen, "Take over solution 1");
 }

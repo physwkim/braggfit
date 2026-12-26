@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use hrpd_engine::{Body, Experiment, Params, Phase, State};
 use hrpd_project::notes::sorted;
-use hrpd_project::search::{Candidate, Found, FoundMoment, SearchMoments, moment_names};
+use hrpd_project::search::{Beside, Candidate, Found, FoundMoment, SearchMoments, moment_names};
 use hrpd_project::{End, JobStatus, Snapshot, Solved, guarded};
 use hrpd_search::Contact;
 use rmcp::schemars::{self, JsonSchema};
@@ -26,6 +26,9 @@ pub struct Search {
     /// The pattern whose Le Bail fit gives the intensities, or one that is itself a list of a
     /// crystal and gives its own; not needed when there is only one.
     pattern: Option<String>,
+    /// More patterns that the same structure is to explain.
+    #[serde(default)]
+    beside: Vec<Another>,
     /// A list of intensities in place of those of the pattern: a title, a Fortran format of h, k, l,
     /// value and σ, a line with the wavelength, 0 for F² or 1 for F, and 0 for a crystal or 2 for
     /// a powder, then one reflection on each line. A relative path starts from the project folder.
@@ -178,6 +181,24 @@ enum Start {
 enum Cost {
     Squares,
     Absolute,
+}
+
+impl From<Cost> for hrpd_search::Cost {
+    fn from(cost: Cost) -> Self {
+        match cost {
+            Cost::Squares => Self::Squares,
+            Cost::Absolute => Self::Absolute,
+        }
+    }
+}
+
+impl From<hrpd_search::Cost> for Cost {
+    fn from(cost: hrpd_search::Cost) -> Self {
+        match cost {
+            hrpd_search::Cost::Squares => Self::Squares,
+            hrpd_search::Cost::Absolute => Self::Absolute,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -471,15 +492,13 @@ impl From<Contact> for Near {
 
 /// The arguments of the tool that ask for `search`, without `base_revision` and what is usual.
 pub fn arguments(search: hrpd_project::Search) -> Value {
-    fn unusual<T: PartialEq>(value: T, usual: T) -> Option<T> {
-        (value != usual).then_some(value)
-    }
     let usual = hrpd_project::Search::default();
     let (options, overlap) = (search.options, search.overlap);
     let asked = Search {
         base_revision: 0,
         phase: search.phase,
         pattern: search.pattern,
+        beside: search.beside.into_iter().map(Another::from).collect(),
         intensities: search.intensities,
         points: search.points,
         bodies: (search.bodies).map(|bodies| bodies.iter().map(|body| json!(body)).collect()),
@@ -525,10 +544,7 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
                 sigma: own.sigma,
             })
             .collect(),
-        cost: search.cost.map(|cost| match cost {
-            hrpd_search::Cost::Squares => Cost::Squares,
-            hrpd_search::Cost::Absolute => Cost::Absolute,
-        }),
+        cost: search.cost.map(Cost::from),
         scale: search.scale.map(Scale::from),
         same_within: unusual(options.same_within, usual.options.same_within),
         overlap_within: unusual(overlap.within, usual.overlap.within),
@@ -554,6 +570,68 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
     asked
 }
 
+/// A pattern searched together with the first one.
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Another {
+    pattern: String,
+    /// How much its misfit counts beside those of the others. 1 without it, and the first pattern
+    /// has 1: the misfit of each is 1 where the structure explains nothing, so that equal weights
+    /// make the patterns count alike, whatever their numbers of points.
+    weight: Option<f64>,
+    /// These mean for this pattern what they mean for the first one.
+    intensities: Option<PathBuf>,
+    points: Option<PathBuf>,
+    overlap_within: Option<f64>,
+    overlap_error: Option<f64>,
+    equal_weights: Option<bool>,
+    first: Option<NonZeroUsize>,
+    profile: Option<bool>,
+    cost: Option<Cost>,
+    scale: Option<Scale>,
+}
+
+impl From<Beside> for Another {
+    fn from(own: Beside) -> Self {
+        let usual = Beside::new("");
+        let overlap = own.overlap;
+        Self {
+            pattern: own.pattern,
+            weight: unusual(own.weight, usual.weight),
+            intensities: own.intensities,
+            points: own.points,
+            overlap_within: unusual(overlap.within, usual.overlap.within),
+            overlap_error: unusual(overlap.error, usual.overlap.error),
+            equal_weights: overlap.equal.then_some(true),
+            first: overlap.first,
+            profile: own.profile.then_some(true),
+            cost: own.cost.map(Cost::from),
+            scale: own.scale.map(Scale::from),
+        }
+    }
+}
+
+impl Another {
+    fn of(self, folders: &Folders) -> Beside {
+        let mut own = Beside::new(self.pattern);
+        put(&mut own.weight, self.weight);
+        own.intensities = self.intensities.map(|path| folders.input(&path));
+        own.points = self.points.map(|path| folders.input(&path));
+        put(&mut own.overlap.within, self.overlap_within);
+        put(&mut own.overlap.error, self.overlap_error);
+        put(&mut own.overlap.equal, self.equal_weights);
+        own.overlap.first = self.first;
+        put(&mut own.profile, self.profile);
+        own.cost = self.cost.map(Into::into);
+        own.scale = self.scale.map(Into::into);
+        own
+    }
+}
+
+fn unusual<T: PartialEq>(value: T, usual: T) -> Option<T> {
+    (value != usual).then_some(value)
+}
+
 fn put<T>(place: &mut T, asked: Option<T>) {
     if let Some(value) = asked {
         *place = value;
@@ -569,6 +647,9 @@ impl Search {
         let mut search = hrpd_project::Search {
             phase: self.phase,
             pattern: self.pattern,
+            beside: (self.beside.into_iter())
+                .map(|own| own.of(folders))
+                .collect(),
             intensities: self.intensities.map(|path| folders.input(&path)),
             points: self.points.map(|path| folders.input(&path)),
             bodies: (self.bodies.map(|asked| bodies(snapshot, asked))).transpose()?,
@@ -584,10 +665,7 @@ impl Search {
             contacts: (self.contacts.into_iter())
                 .map(|near| Contact::from(near).with_table(|path| folders.input(&path)))
                 .collect(),
-            cost: self.cost.map(|cost| match cost {
-                Cost::Squares => hrpd_search::Cost::Squares,
-                Cost::Absolute => hrpd_search::Cost::Absolute,
-            }),
+            cost: self.cost.map(Into::into),
             scale: self.scale.map(Into::into),
             ..hrpd_project::Search::default()
         };
@@ -669,14 +747,30 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
     if !notes.is_empty() {
         value["notes"] = json!(notes);
     }
-    value["le_bail"] = json!(found.factors.map(Factors::from));
-    value["intensities"] = json!(found.observed);
+    if let [own] = &found.patterns[..] {
+        value["le_bail"] = json!(own.factors.map(Factors::from));
+    } else {
+        let explained = found.patterns.iter().map(|own| {
+            json!({
+                "pattern": own.pattern,
+                "weight": own.weight,
+                "intensities": own.observed,
+                "le_bail": own.factors.map(Factors::from),
+            })
+        });
+        value["patterns"] = explained.collect();
+    }
+    value["intensities"] = json!(found.observed());
     let solution = |(index, one): (usize, &Candidate)| {
         let mut shown = json!({
             "solution": index + 1,
             "runs": one.runs.len(),
             "cost": one.cost,
         });
+        let misfits: BTreeMap<_, _> = found.misfits(one).collect();
+        if !misfits.is_empty() {
+            shown["cost_by_pattern"] = json!(misfits);
+        }
         if one.atoms.is_empty() {
             shown["spread_bohr_magnetons"] = json!(one.spread);
         } else {

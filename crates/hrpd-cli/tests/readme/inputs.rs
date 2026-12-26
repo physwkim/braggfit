@@ -192,6 +192,12 @@ const BLOCKS: &[Entry] = &[
     ),
     ("file = \"unknown.xy\"", &[], "@"),
     (
+        "[[search.beside]]",
+        &[],
+        "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\n[[pattern]]\nname = \"neutrons\"\n[pattern.data]\nfile = \"data.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.54\nradiation = \"neutron\"\n[[pattern]]\nname = \"x-rays\"\n[pattern.data]\nfile = \"data.xye\"\n\
+         sampling = \"point\"\n[pattern.instrument]\nwavelength = 1.54\npolarization = 0.5\n@",
+    ),
+    (
         "[search.moments]",
         &[],
         "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\

@@ -5231,6 +5231,61 @@ fn example(name: &str) -> Place {
 }
 
 #[test]
+fn a_search_of_two_patterns_tells_the_cost_of_each() {
+    let place = example("search-beside");
+    let folder = place.root.join("project");
+    let list: String = (1..5)
+        .flat_map(|h| (0..5).map(move |k| format!("{h} {k} 1 {} 1\n", 10 + 3 * h * k)))
+        .collect();
+    std::fs::write(folder.join("few.hkl"), list).unwrap();
+    let pattern = |name: &str| {
+        format!(
+            "[[pattern]]\nname = {name:?}\n[pattern.data]\nfile = \"few.hkl\"\n\
+             intensities = {{ format = \"columns\" }}\n[pattern.instrument]\n\
+             wavelength = 0.71\npolarization = 0.5\n"
+        )
+    };
+    let text = pattern("one")
+        + &pattern("two")
+        + "[[phase]]\nname = \"sulfate\"\ncif = \"search.cif\"\n[search]\npattern = \"one\"\n\
+           options = { runs = 1, cycles = 1, temperatures = 2 }\n[[search.beside]]\n\
+           pattern = \"two\"\nweight = 0.25\ncost = \"absolute\"\noverlap = { error = 0.05 }\n";
+    std::fs::write(folder.join("two.toml"), text).unwrap();
+    let client = place.client();
+    let opened = json!({ "path": "two.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut search = opened["search"].clone();
+    let beside = &search["beside"][0];
+    assert_eq!(beside["pattern"], "two", "{search}");
+    assert_eq!(beside["weight"], 0.25, "{search}");
+    assert_eq!(beside["cost"], "absolute", "{search}");
+    assert_eq!(beside["overlap_error"], 0.05, "{search}");
+    search["base_revision"] = opened["revision"].clone();
+    let job = client.call("search", search.clone()).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let ended = client.until(job, |status| status["state"] != "running");
+    assert_eq!(ended["intensities"], 40, "{ended}");
+    let patterns = &ended["patterns"];
+    assert_eq!(patterns[0]["pattern"], "one", "{ended}");
+    assert_eq!(patterns[1]["weight"], 0.25, "{ended}");
+    let best = &ended["solutions"][0];
+    let own = |name: &str| best["cost_by_pattern"][name].as_f64().unwrap();
+    let mean = (own("one") + 0.25 * own("two")) / 1.25;
+    assert!(
+        (best["cost"].as_f64().unwrap() - mean).abs() < 1.0e-3,
+        "{ended}"
+    );
+
+    search["beside"][0]["pattern"] = json!("three");
+    let refused = client.call("search", search).unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("no pattern is named three"),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn the_search_of_an_input_is_given_to_the_tool() {
     let place = example("search-asked");
     let folder = place.root.join("project");

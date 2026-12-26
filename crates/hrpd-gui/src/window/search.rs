@@ -15,7 +15,8 @@ use super::{Purpose, Request};
 use crate::cells::{limits, number, parse_optional};
 use crate::plot::Colors;
 use crate::search::{
-    Drawing, Form, KINDS, Near, Run, Sought, Vector, distance, drawing_of, parts, taken,
+    Another, Drawing, Form, KINDS, Near, Run, Sought, Target, Vector, distance, drawing_of,
+    is_list, parts, taken,
 };
 use crate::session::{Action, Subject};
 
@@ -62,9 +63,20 @@ fn text(ui: &mut Ui, label: &str, text: &mut String, wide: f32) {
 }
 
 fn line(ui: &mut Ui, colors: &Colors, label: &str, about: &str, value: &mut String) {
+    line_of(ui, colors, "the search", label, about, value);
+}
+
+fn line_of(
+    ui: &mut Ui,
+    colors: &Colors,
+    whose: &str,
+    label: &str,
+    about: &str,
+    value: &mut String,
+) {
     ui.horizontal(|ui| {
         caption(ui, colors, label);
-        text(ui, &format!("{label} of the search"), value, 70.0);
+        text(ui, &format!("{label} of {whose}"), value, 70.0);
         ui.label(colored(about, colors.muted));
     });
 }
@@ -402,6 +414,7 @@ fn moved(ui: &mut Ui, colors: &Colors, form: &mut Form, experiment: &Experiment)
 fn one_of<T: Copy + PartialEq>(
     ui: &mut Ui,
     colors: &Colors,
+    whose: &str,
     label: &str,
     about: &str,
     now: &mut T,
@@ -409,7 +422,7 @@ fn one_of<T: Copy + PartialEq>(
 ) {
     ui.horizontal(|ui| {
         caption(ui, colors, label);
-        let whole = format!("{label} of the search");
+        let whole = format!("{label} of {whose}");
         let shown = all.iter().find(|(own, _)| own == now);
         let combo = ComboBox::from_id_salt(&whole).width(200.0);
         let combo = combo.selected_text(shown.map_or("", |(_, words)| words));
@@ -429,10 +442,7 @@ const KEPT: (Option<Scale>, &str) = (Some(Scale::Kept), "that of the project");
 fn size(ui: &mut Ui, colors: &Colors, form: &mut Form) {
     let about = "μB, on either side of 0, where there are no limits";
     line(ui, colors, "largest moment", about, &mut form.largest);
-    let about = "Moments alone do not tell the scale from their size: then it must be right in \
-                 the project";
-    let all = [(None, "fitted where nuclei scatter too"), FITTED, KEPT];
-    one_of(ui, colors, "scale", about, &mut form.scale, &all);
+    moment_scale(ui, colors, "the search", &mut form.target.scale);
 }
 
 /// Sums of parameters that are held during the search.
@@ -573,6 +583,149 @@ fn annealing(ui: &mut Ui, colors: &Colors, form: &mut Form, names: &[String]) {
     steps(ui, colors, form, names);
 }
 
+/// What the structures are compared with in the pattern `of`, or in the first one.
+fn target(
+    ui: &mut Ui,
+    colors: &Colors,
+    of: Option<&str>,
+    target: &mut Target,
+    of_list: bool,
+    sought: Sought,
+    requests: &mut Vec<Request>,
+) {
+    let whose = of.unwrap_or("the search");
+    // The same words stand once for each pattern.
+    let told = |words: &str| match of {
+        None => words.to_owned(),
+        Some(of) => format!("{words} of {of}"),
+    };
+    ui.horizontal(|ui| {
+        caption(ui, colors, "from");
+        if !sought.moments() {
+            let button = ui.button("Choose a list…");
+            name(ui.ctx(), button.id, &told("Choose a list…"));
+            if button.clicked() {
+                let purpose = Purpose::SearchList(of.map(Into::into));
+                requests.push(Request::Files(purpose));
+            }
+        }
+        match target.list.as_ref().filter(|_| !sought.moments()) {
+            None => {
+                ui.label(match of_list {
+                    true => "the list that the pattern is",
+                    false => "the Le Bail fit of the pattern",
+                });
+            }
+            Some(path) => {
+                let remove = ui.button("×");
+                name(ui.ctx(), remove.id, &told("Use those of the pattern"));
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                ui.add(egui::Label::new(file.as_ref()).truncate())
+                    .on_hover_text(path.display().to_string());
+                if remove.clicked() {
+                    (target.list, target.points) = (None, None);
+                }
+            }
+        }
+    });
+    if target.has_list(of_list, sought) {
+        ui.horizontal(|ui| {
+            caption(ui, colors, "points");
+            let button = ui.button("Choose a profile…");
+            name(ui.ctx(), button.id, &told("Choose a profile…"));
+            if button.clicked() {
+                let purpose = Purpose::SearchPoints(of.map(Into::into));
+                requests.push(Request::Files(purpose));
+            }
+            let Some(path) = &target.points else {
+                ui.label("none, the values of the list");
+                return;
+            };
+            let remove = ui.button("×");
+            name(ui.ctx(), remove.id, &told("Use the values of the list"));
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            ui.add(egui::Label::new(file.as_ref()).truncate())
+                .on_hover_text(path.display().to_string());
+            if remove.clicked() {
+                target.points = None;
+            }
+        });
+    }
+    let words = format!("compare every point of {}", of.unwrap_or("the pattern"));
+    ui.checkbox(&mut target.profile, words).on_hover_text(
+        "In place of the intensities of the fit: slower, but nothing is lost where reflections \
+         overlap",
+    );
+    let overlap = [
+        (
+            "overlap",
+            "peak widths within which two count as one",
+            &mut target.overlap_within,
+        ),
+        (
+            "added error",
+            "of each intensity, as a part of it",
+            &mut target.overlap_error,
+        ),
+    ];
+    if !target.profile {
+        for (label, about, value) in overlap {
+            line_of(ui, colors, whose, label, about, value);
+        }
+        let equal = ui.checkbox(&mut target.equal, "every intensity counts alike");
+        name(ui.ctx(), equal.id, &told("every intensity counts alike"));
+        equal.on_hover_text(
+            "Whatever its error: for a list whose weak reflections have errors too small for a \
+             rough model",
+        );
+        let about = "What tells how far a structure is from the data";
+        let all = [
+            (None, "squares, but the R of flipping ratios"),
+            (Some(Cost::Squares), "squares over the errors"),
+            (Some(Cost::Absolute), "R, whatever the errors"),
+        ];
+        one_of(
+            ui,
+            colors,
+            whose,
+            "compared by",
+            about,
+            &mut target.cost,
+            &all,
+        );
+    }
+    if target.counts(of_list, sought) {
+        let about = "count, from the start of the list; empty: all";
+        line_of(
+            ui,
+            colors,
+            whose,
+            "first intensities",
+            about,
+            &mut target.first,
+        );
+    }
+    if !sought.moments() {
+        let about = "That of the project must be right";
+        let before = target.scale == Some(Scale::Kept);
+        let mut kept = before;
+        let all = [(false, FITTED.1), (true, KEPT.1)];
+        one_of(ui, colors, whose, "scale", about, &mut kept, &all);
+        if kept != before {
+            target.scale = kept.then_some(Scale::Kept);
+        }
+    } else if of.is_some() {
+        moment_scale(ui, colors, whose, &mut target.scale);
+    }
+}
+
+fn moment_scale(ui: &mut Ui, colors: &Colors, whose: &str, scale: &mut Option<Scale>) {
+    let about = "Moments alone do not tell the scale from their size: then it must be right in \
+                 the project";
+    let all = [(None, "fitted where nuclei scatter too"), FITTED, KEPT];
+    one_of(ui, colors, whose, "scale", about, scale, &all);
+}
+
 impl Search {
     pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
         let experiment = &desk.view.snapshot.experiment;
@@ -616,9 +769,8 @@ impl Search {
             );
         });
         self.form.follow(experiment);
-        let phase = self.form.phase(experiment);
-        if self.form.sought.moments() || phase.is_some_and(|phase| !moment_names(phase).is_empty())
-        {
+        self.together(ui, colors, experiment);
+        if self.form.sought.moments() || !self.form.moments(experiment).is_empty() {
             ui.horizontal(|ui| {
                 caption(ui, colors, "looks for");
                 let sought = &mut self.form.sought;
@@ -651,6 +803,43 @@ impl Search {
         });
         if let Some(reason) = &self.refused {
             ui.label(colored(format!("⚠ {reason}"), colors.critical));
+        }
+    }
+
+    /// The other patterns that the same structure is to explain.
+    fn together(&mut self, ui: &mut Ui, colors: &Colors, experiment: &Experiment) {
+        let form = &mut self.form;
+        for (i, pattern) in form.others(experiment).iter().enumerate() {
+            let place = form.beside.iter().position(|own| own.pattern == *pattern);
+            ui.horizontal(|ui| {
+                caption(ui, colors, if i == 0 { "together with" } else { "" });
+                let mut chosen = place.is_some();
+                let check = ui.checkbox(&mut chosen, pattern).on_hover_text(
+                    "One structure is to explain all patterns: the cost is the mean of their \
+                     misfits by weight",
+                );
+                name(
+                    ui.ctx(),
+                    check.id,
+                    &format!("search together with {pattern}"),
+                );
+                match place {
+                    Some(place) if chosen => {
+                        ui.label(colored("weight", colors.muted)).on_hover_text(
+                            "Beside 1 of the first pattern. Each misfit is 1 where the structure \
+                             explains nothing, so that equal weights make the patterns count \
+                             alike, whatever their numbers of points",
+                        );
+                        let own = &mut form.beside[place];
+                        text(ui, &format!("weight of {pattern}"), &mut own.weight, 50.0);
+                    }
+                    Some(place) => {
+                        form.beside.remove(place);
+                    }
+                    None if chosen => form.beside.push(Another::new(pattern)),
+                    None => {}
+                }
+            });
         }
     }
 
@@ -722,8 +911,7 @@ impl Search {
                 let note = "A range is written as 0 to 0.5.";
                 ui.label(colored(note, colors.muted));
                 if sought.moments() {
-                    let phase = form.phase(&snapshot.experiment);
-                    let own = phase.map(moment_names).unwrap_or_default();
+                    let own = form.moments(&snapshot.experiment);
                     let mut positions = positions;
                     positions.retain(|name, _| own.contains(name));
                     pairs(ui, colors, form, &positions);
@@ -736,98 +924,25 @@ impl Search {
         }
         sums(ui, colors, form);
 
-        heading(ui, "Intensities");
-        ui.horizontal(|ui| {
-            caption(ui, colors, "from");
-            if !sought.moments() && ui.button("Choose a list…").clicked() {
-                requests.push(Request::Files(Purpose::SearchList));
-            }
-            match form.list.as_ref().filter(|_| !sought.moments()) {
-                None => {
-                    ui.label(match form.of_list(&snapshot.experiment) {
-                        true => "the list that the pattern is",
-                        false => "the Le Bail fit of the pattern",
-                    });
-                }
-                Some(path) => {
-                    let remove = ui.button("×");
-                    name(ui.ctx(), remove.id, "Use those of the pattern");
-                    let file = path.file_name().unwrap_or_default().to_string_lossy();
-                    ui.add(egui::Label::new(file.as_ref()).truncate())
-                        .on_hover_text(path.display().to_string());
-                    if remove.clicked() {
-                        (form.list, form.points) = (None, None);
-                    }
-                }
-            }
-        });
-        if form.has_list(&snapshot.experiment) {
-            ui.horizontal(|ui| {
-                caption(ui, colors, "points");
-                if ui.button("Choose a profile…").clicked() {
-                    requests.push(Request::Files(Purpose::SearchPoints));
-                }
-                let Some(path) = &form.points else {
-                    ui.label("none, the values of the list");
-                    return;
-                };
-                let remove = ui.button("×");
-                name(ui.ctx(), remove.id, "Use the values of the list");
-                let file = path.file_name().unwrap_or_default().to_string_lossy();
-                ui.add(egui::Label::new(file.as_ref()).truncate())
-                    .on_hover_text(path.display().to_string());
-                if remove.clicked() {
-                    form.points = None;
-                }
-            });
-        }
-        ui.checkbox(&mut form.profile, "compare every point of the pattern")
-            .on_hover_text(
-                "In place of the intensities of the fit: slower, but nothing is lost where \
-                 reflections overlap",
-            );
-        let overlap = [
-            (
-                "overlap",
-                "peak widths within which two count as one",
-                &mut form.overlap_within,
-            ),
-            (
-                "added error",
-                "of each intensity, as a part of it",
-                &mut form.overlap_error,
-            ),
-        ];
-        if !form.profile {
-            for (label, about, value) in overlap {
-                line(ui, colors, label, about, value);
-            }
-            ui.checkbox(&mut form.equal, "every intensity counts alike")
-                .on_hover_text(
-                    "Whatever its error: for a list whose weak reflections have errors too small \
-                     for a rough model",
-                );
-            let about = "What tells how far a structure is from the data";
-            let all = [
-                (None, "squares, but the R of flipping ratios"),
-                (Some(Cost::Squares), "squares over the errors"),
-                (Some(Cost::Absolute), "R, whatever the errors"),
-            ];
-            one_of(ui, colors, "compared by", about, &mut form.cost, &all);
-        }
-        if form.counts(&snapshot.experiment) {
-            let about = "count, from the start of the list; empty: all";
-            line(ui, colors, "first intensities", about, &mut form.first);
-        }
-        if !sought.moments() {
-            let about = "That of the project must be right";
-            let before = form.scale == Some(Scale::Kept);
-            let mut kept = before;
-            let all = [(false, FITTED.1), (true, KEPT.1)];
-            one_of(ui, colors, "scale", about, &mut kept, &all);
-            if kept != before {
-                form.scale = kept.then_some(Scale::Kept);
-            }
+        match form.beside.is_empty() {
+            true => heading(ui, "Intensities"),
+            false => heading(ui, &format!("Intensities of {}", form.pattern)),
+        };
+        let of_list = is_list(&snapshot.experiment, &form.pattern);
+        target(
+            ui,
+            colors,
+            None,
+            &mut form.target,
+            of_list,
+            sought,
+            requests,
+        );
+        for own in &mut form.beside {
+            heading(ui, &format!("Intensities of {}", own.pattern));
+            let of_list = is_list(&snapshot.experiment, &own.pattern);
+            let of = Some(&*own.pattern);
+            target(ui, colors, of, &mut own.target, of_list, sought, requests);
         }
 
         heading(ui, "Annealing");
@@ -837,7 +952,15 @@ impl Search {
             (Run::Trials, "draws at random, refines the best"),
         ];
         let about = "Only annealing goes on from what it has found";
-        one_of(ui, colors, "each run", about, &mut form.run, &all);
+        one_of(
+            ui,
+            colors,
+            "the search",
+            "each run",
+            about,
+            &mut form.run,
+            &all,
+        );
         if form.run == Run::Trials {
             let about = "drawn at random in each run";
             line(ui, colors, "structures", about, &mut form.trials);
@@ -912,16 +1035,21 @@ impl Search {
         for note in notes {
             ui.label(colored(note, colors.muted));
         }
-        let from = match &found.factors {
-            None => format!("{} intensities of the list", found.observed),
-            Some(fit) => format!(
-                "{} intensities of a Le Bail fit with Rwp {:.2} %, Chi2 {:.2}",
-                found.observed,
-                100.0 * fit.rwp,
-                fit.chi2
-            ),
-        };
-        ui.label(from);
+        for own in &found.patterns {
+            let count = own.observed;
+            let from = match &own.factors {
+                None => format!("{count} intensities of the list"),
+                Some(fit) => format!(
+                    "{count} intensities of a Le Bail fit with Rwp {:.2} %, Chi2 {:.2}",
+                    100.0 * fit.rwp,
+                    fit.chi2
+                ),
+            };
+            ui.label(match found.patterns.len() {
+                1 => from,
+                _ => format!("{}: {from}, weight {}", own.pattern, own.weight),
+            });
+        }
         if found.candidates.is_empty() {
             ui.label("No run came to an end.");
             return;
@@ -997,6 +1125,12 @@ impl Search {
             let text = "History takes all of it back in one step.";
             ui.label(colored(text, colors.muted));
         });
+        let misfits: Vec<String> = (found.misfits(one))
+            .map(|(pattern, misfit)| format!("{misfit:.3} for {pattern}"))
+            .collect();
+        if !misfits.is_empty() {
+            ui.label(format!("Cost {}", misfits.join(", ")));
+        }
         if !one.moments.is_empty() {
             moments(ui, colors, one);
         }

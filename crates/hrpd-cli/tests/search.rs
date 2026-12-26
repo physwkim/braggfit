@@ -112,6 +112,74 @@ fn a_list_of_intensities_needs_no_pattern() {
 }
 
 #[test]
+fn two_patterns_are_searched_for_one_structure() {
+    let folder = folder("search_two");
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+    let list = |lengths: [f64; 3]| {
+        let mut atoms = ATOMS;
+        for (atom, length) in atoms.iter_mut().zip(lengths) {
+            atom.0 = length;
+        }
+        let of = |([h, k, l], square): ([i32; 3], f64)| {
+            format!("{h} {k} {l} {square:.4} {:.4}\n", 1.0 + 0.02 * square)
+        };
+        squares(&atoms).into_iter().map(of).collect::<String>()
+    };
+    std::fs::write(folder.join("one.hkl"), list([9.0, 3.0, 6.0])).unwrap();
+    std::fs::write(folder.join("two.hkl"), list([2.0, 8.0, -4.0])).unwrap();
+    let pattern = |name: &str, lengths: &str| {
+        format!(
+            "[[pattern]]\nname = {name:?}\nlengths.g = {{ {lengths} }}\n\
+             [pattern.data]\nfile = \"{name}.hkl\"\nintensities = {{ format = \"columns\" }}\n\
+             [pattern.instrument]\nradiation = \"neutron\"\nwavelength = 1.5\n"
+        )
+    };
+    let text = pattern("one", "Pb1 = 9, S1 = 3, O1 = 6")
+        + &pattern("two", "Pb1 = 2, S1 = 8, O1 = -4")
+        + &format!(
+            "[[phase]]\nname = \"g\"\ncif = {cif:?}\n\
+             [parameters]\n\"g/*/x\" = {{ value = 0.33 }}\n\
+             [search]\npattern = \"one\"\noptions = {{ runs = 12, cycles = 60 }}\n\
+             [[search.beside]]\npattern = \"two\"\nweight = 0.5\n"
+        );
+    let input = folder.join("two.toml");
+    std::fs::write(&input, text).unwrap();
+    let (code, said) = hrpd(&["search".as_ref(), &input]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("one, weight 1: "), "{said}");
+    assert!(said.contains("two, weight 0.5: "), "{said}");
+    let (_, best) = said.split_once("== solution 1: ").unwrap();
+    for name in ["one", "two"] {
+        let (_, cost) = best.split_once(&format!("  {name}: cost ")).unwrap();
+        let cost: f64 = cost.lines().next().unwrap().parse().unwrap();
+        assert!(cost < 1.0e-3, "{said}");
+    }
+
+    // The stages of a powder beside a list.
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for file in ["search.cif", "search.xy"] {
+        std::fs::copy(examples.join(file), folder.join(file)).unwrap();
+    }
+    let text = std::fs::read_to_string(examples.join("search.toml")).unwrap();
+    let text = text
+        .replace("[data]", "[[pattern]]\nname = \"powder\"\n[pattern.data]")
+        .replace("[instrument]", "[pattern.instrument]")
+        .replace("[[instrument.line]]", "[[pattern.instrument.line]]")
+        .replace("\"pattern/", "\"powder/")
+        .replace("[model]", &(pattern("two", "Pb = 1") + "[model]"))
+        .replace("\"g\"", "\"sulfate\"")
+        .replace("lengths.g", "lengths.sulfate")
+        .replace("wavelength = 1.5\n", "wavelength = 1.0\n");
+    std::fs::write(
+        &input,
+        text.replace("[search]", "[search]\npattern = \"powder\""),
+    )
+    .unwrap();
+    let (code, said) = hrpd(&["search".as_ref(), &input]);
+    assert!(code == 1 && said.contains("leave out the stages"), "{said}");
+}
+
+#[test]
 fn the_example_is_solved_and_refined() {
     let folder = folder("search_example");
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");

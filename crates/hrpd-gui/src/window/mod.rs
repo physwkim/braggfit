@@ -125,8 +125,9 @@ pub enum Purpose {
     TableOf {
         job: u64,
     },
-    SearchList,
-    SearchPoints,
+    /// Of a pattern that is searched together with the first one, or of the first.
+    SearchList(Option<String>),
+    SearchPoints(Option<String>),
     /// Of what is known, by its place.
     SearchValences(usize),
     /// To be merged.
@@ -934,8 +935,10 @@ impl App {
                 self.change.efficiency = Some(path);
                 return;
             }
-            Purpose::SearchList => {
-                self.search.form.list = Some(path);
+            Purpose::SearchList(pattern) => {
+                if let Some(target) = self.search.form.target_of(pattern.as_deref()) {
+                    target.list = Some(path);
+                }
                 return;
             }
             Purpose::SearchValences(index) => {
@@ -945,8 +948,10 @@ impl App {
                 }
                 return;
             }
-            Purpose::SearchPoints => {
-                self.search.form.points = Some(path);
+            Purpose::SearchPoints(pattern) => {
+                if let Some(target) = self.search.form.target_of(pattern.as_deref()) {
+                    target.points = Some(path);
+                }
                 return;
             }
             Purpose::Data {
@@ -2998,10 +3003,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
         Purpose::Export(Export::PowderList(_)) => ask("Write as a powder", new("-powder.int")),
         Purpose::Intensities { .. }
-        | Purpose::SearchList
+        | Purpose::SearchList(_)
         | Purpose::CrystalData
         | Purpose::ExtractedList => ask("Choose the list of intensities", None),
-        Purpose::SearchPoints => ask("Choose the points of the profile", None),
+        Purpose::SearchPoints(_) => ask("Choose the points of the profile", None),
         Purpose::Coefficients => ask("Choose the coefficients or the map", None),
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],

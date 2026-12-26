@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Body, Experiment, Formula, Image, IntensityFormat, ListFile, ListKind, Member, Quantity,
-    Restraint, State, TermSpec, TextureAxis,
+    Restraint, Setup, State, TermSpec, TextureAxis, Weighting,
 };
-use hrpd_project::search::{Found, SearchMoments};
+use hrpd_project::search::{Beside, Found, SearchMoments};
 use hrpd_project::{
     Caller, Command, End, Job, Kind, Method, Project, ProjectError, Reply, Search, Solved,
 };
@@ -115,7 +115,7 @@ fn a_solution_is_taken_over_in_one_step_and_back() {
     };
     assert!(Arc::ptr_eq(&project.snapshot(), &before));
     assert_eq!(found.runs.len(), 6);
-    assert!(found.factors.as_ref().unwrap().unexplained < 0.01);
+    assert!(found.patterns[0].factors.as_ref().unwrap().unexplained < 0.01);
     let runs: usize = found.candidates.iter().map(|c| c.runs.len()).sum();
     assert_eq!(runs, 6);
     let best = &found.candidates[0];
@@ -657,7 +657,10 @@ fn a_list_of_intensities_takes_the_place_of_the_fit() {
         ..Search::default()
     };
     let few = found(&project, search(&path));
-    assert_eq!((few.observed, few.factors.is_none()), (2, true));
+    assert_eq!(
+        (few.observed(), few.patterns[0].factors.is_none()),
+        (2, true)
+    );
     let missing = start(&project, search(Path::new("/nowhere/a.int"))).unwrap();
     let end = missing.wait().end;
     assert!(
@@ -805,7 +808,10 @@ fn list_of_a_crystal(
 fn explained(project: &Project, search: Search, count: usize) -> Arc<Found> {
     let options = options(4);
     let found = found(project, Search { options, ..search });
-    assert_eq!((found.observed, found.factors.is_none()), (count, true));
+    assert_eq!(
+        (found.observed(), found.patterns[0].factors.is_none()),
+        (count, true)
+    );
     let cost = found.candidates[0].cost;
     assert!(cost < 1.0e-2, "{cost}");
     found
@@ -934,7 +940,10 @@ fn a_list_beside_a_pattern_is_searched_and_the_pattern_is_not() {
     let member = |name: &str| Member {
         name: name.into(),
         weight: 1.0,
-        setup: setup(1),
+        setup: Setup {
+            weighting: Some(Weighting::Sqrt),
+            ..setup(50)
+        },
     };
     let project = Project::new(Experiment {
         patterns: vec![member("angles"), member("crystal")],
@@ -948,8 +957,149 @@ fn a_list_beside_a_pattern_is_searched_and_the_pattern_is_not() {
         ..Search::default()
     };
     explained(&project, of("crystal"), count);
-    let error = start(&project, of("angles")).unwrap_err().to_string();
-    assert!(error.contains("search with that as the pattern"), "{error}");
+    let found = found(&project, of("angles"));
+    let fit = found.patterns[0].factors.as_ref().unwrap();
+    assert!(fit.unexplained < 0.01, "{fit:?}");
+}
+
+#[test]
+fn a_powder_and_a_crystal_are_searched_for_one_structure() {
+    let member = |name: &str| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: Setup {
+            weighting: Some(Weighting::Sqrt),
+            ..setup(50)
+        },
+    };
+    let project = Project::new(Experiment {
+        patterns: vec![member("angles"), member("crystal"), member("again")],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    let count = list_of_a_crystal(&project, "crystal", "crystal/", 0.0, false);
+    let a = project.snapshot().params["g/a"].value;
+    let all = project.snapshot().params.clone();
+    for (name, _) in all.iter().filter(|(name, _)| name.ends_with("/zero")) {
+        set(&project, name, 0.01);
+        free(&project, name);
+    }
+    for (label, _) in TRUTH {
+        for axis in ["x", "y", "z"] {
+            set(&project, &format!("g/{label}/{axis}"), 0.21);
+        }
+    }
+    // Only the powder that the fit is to be of has a cell of its own.
+    set(&project, "again/g/a", a + 0.002);
+    free(&project, "again/g/a");
+    let of = |first: &str, second: Beside| Search {
+        pattern: Some(first.into()),
+        beside: vec![second],
+        options: options(4),
+        ..Search::default()
+    };
+    let lost = project.snapshot().params.clone();
+    let profile = |name: &str| Beside {
+        profile: true,
+        weight: 0.5,
+        ..Beside::new(name)
+    };
+    for (search, order) in [
+        (of("angles", Beside::new("crystal")), ["angles", "crystal"]),
+        (of("crystal", profile("angles")), ["crystal", "angles"]),
+        (of("again", Beside::new("crystal")), ["again", "crystal"]),
+    ] {
+        assert!(search.needs_fit(&project.snapshot()).unwrap());
+        let found = found(&project, search);
+        let told: Vec<&str> = found.patterns.iter().map(|own| &*own.pattern).collect();
+        assert_eq!(told, order);
+        for own in &found.patterns {
+            let of_list = own.pattern == "crystal";
+            assert_eq!(own.factors.is_none(), of_list);
+            assert!(!of_list || own.observed == count);
+        }
+        let best = &found.candidates[0];
+        // A Le Bail fit shares out what overlaps, so that the powder never agrees fully.
+        let misfits = &found.runs[best.runs[0]].misfits;
+        let of_crystal = order.iter().position(|name| *name == "crystal").unwrap();
+        assert!(misfits[of_crystal] < 5.0e-3, "{order:?}: {misfits:?}");
+        assert!(misfits[1 - of_crystal] < 4.0e-2, "{order:?}: {misfits:?}");
+        // Both parts of the one fit give their zero, by the names of the project.
+        for (name, start) in [("angles/zero", 0.0), ("again/zero", 0.0), ("again/g/a", a)] {
+            let fitted = best.solved.values[name];
+            assert!((fitted - start).abs() < 1.0e-3, "{name}: {fitted}");
+        }
+        project
+            .execute(Command::TakeSolution(best.solved.clone()))
+            .unwrap();
+        for (name, own) in &lost {
+            if name.starts_with("g/") && ["x", "y", "z"].contains(&&name[name.len() - 1..]) {
+                set(&project, name, own.value);
+            }
+        }
+    }
+
+    // Beside a fit of one pattern alone, whose parameters have other names.
+    let two = Project::new(Experiment {
+        patterns: vec![member("angles"), member("crystal")],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    list_of_a_crystal(&two, "crystal", "crystal/", 0.0, false);
+    set(&two, "angles/zero", 0.01);
+    free(&two, "angles/zero");
+    set(&two, "angles/g/a", a + 0.002);
+    free(&two, "angles/g/a");
+    let found = self::found(&two, of("angles", Beside::new("crystal")));
+    let values = &found.candidates[0].solved.values;
+    assert!(values["angles/zero"].abs() < 1.0e-3, "{values:?}");
+    assert!((values["angles/g/a"] - a).abs() < 1.0e-3, "{values:?}");
+    assert!(found.candidates[0].cost < 2.0e-2);
+}
+
+#[test]
+fn patterns_that_say_nothing_of_the_structure_are_refused() {
+    let member = |name: &str| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: setup(1),
+    };
+    let project = Project::new(Experiment {
+        patterns: vec![member("one"), member("two")],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    let refused = |pattern: Option<&str>, beside: Vec<Beside>, reason: &str| {
+        let search = Search {
+            pattern: pattern.map(Into::into),
+            beside,
+            ..Search::default()
+        };
+        let error = start(&project, search).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    };
+    let one = Some("one");
+    let two = || Beside::new("two");
+    refused(
+        None,
+        vec![two()],
+        "name the pattern of the search, and in `beside`",
+    );
+    refused(one, vec![Beside::new("three")], "no pattern is named three");
+    refused(one, vec![Beside::new("one")], "one is twice in one search");
+    refused(one, vec![two(), two()], "two is twice in one search");
+    for weight in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let own = Beside { weight, ..two() };
+        refused(one, vec![own], "the weight of two is a number above 0");
+    }
+    let own = Beside {
+        points: Some("points".into()),
+        ..two()
+    };
+    refused(one, vec![own], "two: `points` counts the reflections");
 }
 
 #[test]
@@ -1073,7 +1223,7 @@ fn a_list_with_partial_structure_factors_is_refused_with_what_to_do() {
         options: options(1),
         ..Search::default()
     };
-    assert_eq!(found(&project, search).observed, 2);
+    assert_eq!(found(&project, search).observed(), 2);
 }
 
 #[test]
@@ -1240,7 +1390,7 @@ fn the_first_of_a_list_are_searched_and_sums_come_with_the_solution() {
         ..Overlap::default()
     };
     let all = as_they_are(&project, |search| search.overlap = first(count + 5));
-    assert_eq!(all.observed, count);
+    assert_eq!(all.observed(), count);
 
     // The lattice of the sums is that of the true structure.
     let held = HeldSum {
@@ -1263,7 +1413,7 @@ fn the_first_of_a_list_are_searched_and_sums_come_with_the_solution() {
         ..Search::default()
     };
     let found = found(&project, search);
-    assert_eq!(found.observed, 40);
+    assert_eq!(found.observed(), 40);
     let solved = found.candidates[0].solved.clone();
     let taken = |times: usize| {
         for _ in 0..times {
@@ -1325,5 +1475,5 @@ fn a_coordinate_that_a_pattern_has_of_its_own_is_refused() {
     assert!(error.contains("share two/g/O1/x first"), "{error}");
     let job = start(&project, of("one")).unwrap();
     job.cancel();
-    job.wait();
+    let _ = job.wait();
 }
