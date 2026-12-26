@@ -541,6 +541,7 @@ fn displaced_atoms_are_drawn_where_the_waves_put_them() {
         wave: [1.0 / 3.0, 0.0, 0.0],
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Commensurate { phase: 0.15 },
         atoms: vec![ModulatedAtom {
             site: "M".into(),
@@ -1007,6 +1008,7 @@ fn one_representation_alone_moves_the_atoms_as_its_basis_vectors_say() {
             wave: k,
             further_waves: Vec::new(),
             harmonics: Vec::new(),
+            satellites: Vec::new(),
             period: Period::Commensurate { phase: 0.0 },
             atoms: vec![ModulatedAtom {
                 site: "M".into(),

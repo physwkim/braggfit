@@ -263,7 +263,7 @@ One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts, sizes and strains that
 depend on the direction (quadratic, platelet, needle, by rules, harmonics; quartic, along an axis, harmonics), satellites of
-one wave with the symbol of a superspace group (`Pnma(0,0,g)0s0`) or its operators, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
+up to three wave vectors with the operators of a superspace group, of one also with its symbol (`Pnma(0,0,g)0s0`), magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
 Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
@@ -625,8 +625,8 @@ magnetic reflection, else the calculation is refused. The field "ion" of the win
 `Mn3+: table 0 1, 0.05 0.99, …`.
 
 The CIF of a phase can be a magnetic one (`.mcif`, with a magnetic space group): cell, atoms, operations and moments come with it, in its
-own cell and so with k = 0, or in the OG setting with the k that the file names. One with a magnetic superspace group and one wave vector
-gives `[phase.modulated]`: waves of moment, position, occupancy and displacement parameters, and crenels. It names no form factors: give them by atom, else they are 1 at every angle, which every
+own cell and so with k = 0, or in the OG setting with the k that the file names. One with a magnetic superspace group and up to three
+wave vectors gives `[phase.modulated]`: waves of moment, position, occupancy and displacement parameters, and crenels. It names no form factors: give them by atom, else they are 1 at every angle, which every
 front end warns of when the file is read.
 
 ```toml
@@ -832,6 +832,9 @@ follows from the other and only its components are parameters; else those of the
 and so on. An atom whose site exchanges two harmonics needs both of them, and they are refined as one. Reflection lists
 number the satellites by the sum |m| + |n|, −1 being the opposite of 1. Such a phase has no crenel and cannot be
 commensurate.
+
+`satellites = [[1, 0], [0, 1]]`, with one wave vector `[[1], [3]]`, leaves a pattern of the satellites up to `order` only
+these, their opposites and those that the operations take them to. They keep their numbers.
 
 Without `atoms`, for a phase with `lebail = true` or in the file of `hrpd lebail`, it gives the places of the satellites up
 to `order` alone, less those that the `operations` forbid, and their intensities come from the data. With time reversal in
@@ -2049,7 +2052,8 @@ same_within = 0.1                             # runs are one solution where no c
 
 Left out these are 0.05, 0.5, 10, fitted if some of the intensities are of main reflections, and 0.1. A crenel is searched over the whole period; waves of
 displacement parameters stay, unless they have `limits`. The cost is as above, over one pattern with a Le Bail fit, by `profile = true` too, or one that is itself a
-list. Descriptions that differ only by the origin along the fourth axis are one solution. **No distance between atoms is looked at**, so check
+list. Descriptions that differ only by the origin along the fourth axis, or the axes of further wave vectors, are one solution; with
+several of them a trial takes much longer. **No distance between atoms is looked at**, so check
 the shortest ones after it. The moments of a phase without `modulated` waves are for `[search.moments]`. FullProf has no such search; this one was checked on synthetic data only.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is

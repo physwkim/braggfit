@@ -296,6 +296,7 @@ impl Shape<'_> {
         let (to, back) = cell_axes(self.cell);
         let ours = frame(&site, &to);
         let local = self.frame(&to, &back, log)?;
+        self.compare_turns(&local, (&to, &back), log);
         for (l, (from, zeta)) in (1_i32..).zip(places) {
             let degree = l as usize;
             let own = &values[from..from + 2 * degree + 1];
@@ -472,6 +473,7 @@ impl Shape<'_> {
 
         let (to, back) = cell_axes(self.cell);
         let local = self.frame(&to, &back, log)?;
+        self.compare_turns(&local, (&to, &back), log);
         let hand = dot(local[2], cross(local[0], local[1])).signum();
         let is_there = |t: &Term| value(t.size) != 0.0 || links.can_move(t.size);
         let all: Vec<Term> = terms.into_iter().filter(is_there).collect();
@@ -559,6 +561,21 @@ impl Shape<'_> {
             coefficients.join(", ")
         );
         Ok((moment, toml))
+    }
+
+    fn compare_turns(&self, local: &Matrix, axes: (&Matrix, &Matrix), log: &mut Log) {
+        let is_other = |rotation: &Rotation| {
+            let own = cartesian(rotation, axes);
+            // One after the other, the first of them first.
+            let both = |one: &Matrix, two: &Matrix| transposed(one).map(|v| turned(two, v));
+            let (here, there) = (both(&own, local), both(local, &own));
+            (here.iter().flatten().zip(there.iter().flatten())).any(|(a, b)| (a - b).abs() > 1.0e-4)
+        };
+        if self.group.rotations().iter().any(is_other) {
+            let reason = "the program applies the operations of the group in the axes of the \
+                          density, the project in those of the crystal; the ratios differ";
+            log.note(self.line(), self.place.label, reason);
+        }
     }
 
     /// The radial function of an orbital: by a model below zero r^n·exp(−ζr), by 0 to `l` the

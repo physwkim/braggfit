@@ -321,6 +321,14 @@ const PIECES: &[Entry] = &[
     ("{ bin_width = 0.010 }", &[], "[data]\nsampling = @"),
     ("frame = 3", &[], ""),
     ("excluded = [[20.0, 21.5], [35.2, 35.6]]", &[], DATA),
+    (
+        "satellites = [[1, 0], [0, 1]]",
+        &[],
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"g\"\ncif = \"Pb1.cif\"\nlebail = true\nsymmetry = [\"-x,1/2+y,1/2-z\"]\n\
+         [phase.modulated]\nwave = [0, 0, 0.31]\nfurther_waves = [[0.23, 0, 0]]\n\
+         operations = [\"-x1,1/2+x2,1/2-x3,-x4,-x5,1\"]\n\
+         period = { incommensurate = { order = 2 } }\n@",
+    ),
     ("smallest_d = 1.5", &[], DATA),
     ("least_measured = 0.95", &[], DATA),
     (

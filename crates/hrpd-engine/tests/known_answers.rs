@@ -454,6 +454,7 @@ fn superspace() -> Case {
         wave,
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 2 },
         atoms: vec![ModulatedAtom {
             site: "Mn1".into(),

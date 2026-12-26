@@ -10,8 +10,8 @@ use super::pattern::{Plan, Scope};
 use super::phase::reciprocal;
 use super::scattering::Kinds;
 use super::{ExportError, Loss, at, constant, number};
-use crate::convert::{COMPONENTS, DISPLACEMENT, Keepers, directions};
-use crate::convert::{axial, group_of, polar, repeats_of, scalar, tensor, turning};
+use crate::convert::{COMPONENTS, DISPLACEMENT, Keepers};
+use crate::convert::{axial, fixed, group_of, polar, repeats_of, scalar, tensor, wave_directions};
 use crate::model::{Atom, Contribution, Crenel, Modulation, Moment, Param, Superspace};
 
 const AXES: [&str; 3] = ["x", "y", "z"];
@@ -44,6 +44,8 @@ fn refusal(known: &Known) -> Option<&'static str> {
     let is_counted = |(i, own): (usize, &Vec<i32>)| own[..] == [i as i32 + 1];
     if !own.further_waves.is_empty() {
         Some("more than one wave vector is not written by this version")
+    } else if !own.satellites.is_empty() {
+        Some("a choice of satellites is not written by this version")
     } else if !own.harmonics.iter().enumerate().all(is_counted) {
         Some("harmonics in another order are not written by this version")
     } else if order > MOST {
@@ -83,7 +85,7 @@ impl<'a> Space<'a> {
         let order = (order as usize).max(1);
         let operations = own.operations.iter().map(|text| Operation::parse(text));
         let members = operations.collect::<Result<Vec<_>, _>>().ok();
-        let Some(members) = members.and_then(|all| group_of(&all)) else {
+        let Some(members) = members.and_then(|all| group_of(&all, 1)) else {
             leave("the operations cannot be read");
             return None;
         };
@@ -192,7 +194,7 @@ impl<'a> Space<'a> {
 
     pub fn wave(&self, codes: &mut Codes) -> [Param; 3] {
         let names = ["kx", "ky", "kz"].map(str::to_owned);
-        let free = directions(&turning(&self.members));
+        let free = fixed(wave_directions(&self.members, 1));
         self.values(codes, &names, &free, self.own.wave, 1.0)
     }
 
@@ -289,9 +291,9 @@ impl<'a> Space<'a> {
         Superspace {
             generators,
             kinds: at(kinds),
-            harmonics: (1..=order).map(at).collect(),
-            orders: at(order),
-            limit: at(number(limit)),
+            harmonics: (1..=order).map(|n| at(vec![n])).collect(),
+            orders: vec![at(order)],
+            limits: vec![at(number(limit))],
         }
     }
 
@@ -341,7 +343,7 @@ impl<'a> Space<'a> {
                     let wave = moment.waves.get(n - 1);
                     let stored = wave.map_or([0.0; 6], |own| joined(own.cosine, own.sine));
                     let names = waved(&label, MOMENT, n);
-                    let free = keepers.wave(n as u32, &axial);
+                    let free = keepers.of_harmonic(n, &axial);
                     values.extend(self.values(codes, &names, &free, stored, 1.0));
                 }
             } else if moment.is_some() {
@@ -384,18 +386,17 @@ impl<'a> Space<'a> {
         let tensor = tensor(edges);
         let mut made = Modulation::default();
         for n in 1..=self.order {
-            let harmonic = n as u32;
             if letters.contains('D') {
                 let wave = own.position.get(n - 1);
                 let stored = wave.map_or([0.0; 6], |own| joined(own.cosine, own.sine));
-                let free = keepers.wave(harmonic, &polar);
+                let free = keepers.of_harmonic(n, &polar);
                 let names = waved(label, AXES, n);
                 let values = self.values(codes, &names, &free, stored, 1.0);
                 made.positions.extend(values);
             }
             if letters.contains('O') {
                 let stored = own.occupancy.get(n - 1).copied().unwrap_or_default();
-                let free = keepers.wave(harmonic, &scalar);
+                let free = keepers.of_harmonic(n, &scalar);
                 let names = waved(label, ["occ"], n);
                 let values = self.values(codes, &names, &free, stored, share);
                 made.occupancies.extend(values);
@@ -407,7 +408,7 @@ impl<'a> Space<'a> {
                 if !is_tensor {
                     let stored =
                         wave.map_or([0.0; 2], |own| [term(&own.cosine, 0), term(&own.sine, 0)]);
-                    let free = keepers.wave(harmonic, &scalar);
+                    let free = keepers.of_harmonic(n, &scalar);
                     let names = waved(label, ["uiso"], n);
                     values = self.values(codes, &names, &free, stored, 1.0 / DISPLACEMENT);
                 }
@@ -419,7 +420,7 @@ impl<'a> Space<'a> {
                     let stored = std::array::from_fn(|i| {
                         wave.map_or(0.0, |own| term([&own.cosine, &own.sine][i / 6], i % 6))
                     });
-                    let free = keepers.wave(harmonic, &tensor);
+                    let free = keepers.of_harmonic(n, &tensor);
                     let names = waved(label, COMPONENTS, n);
                     let ours: [Param; 12] = self.values(codes, &names, &free, stored, 1.0);
                     values = std::array::from_fn(|i| ours[i / 6 * 6 + PLACES[i % 6]]);

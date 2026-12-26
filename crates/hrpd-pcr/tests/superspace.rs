@@ -21,7 +21,9 @@ struct Phase {
     jbt: i32,
     symbol: &'static str,
     generators: &'static str,
-    harmonics: &'static [i32],
+    harmonics: &'static [&'static str],
+    /// Lines of the wave vectors after the first.
+    further: &'static str,
     limit: f64,
     size_model: &'static str,
     /// LorSiz.
@@ -35,7 +37,8 @@ impl Default for Phase {
             jbt: 7,
             symbol: "P3(0,0,g)t",
             generators: THREEFOLD,
-            harmonics: &[1],
+            harmonics: &["1"],
+            further: "",
             limit: 1.0,
             size_model: "0",
             long: 0.0,
@@ -80,18 +83,20 @@ impl Phase {
             _ => "",
         };
         let text = format!(
-            "{}\nMoments\n {} 0 0 0.0 0.0 1.0 {} -1 2 0 0 0.000 1 7 0\n{} <--group\n{}\
+            "{}\nMoments\n {} 0 0 0.0 0.0 1.0 {} -1 2 0 0 0.000 {} 7 0\n{} <--group\n{}\
              N_qc {}\nQ_coeff\n{harmonics}{}{}\n\
-             0.0 0.0 0.31 1 {} <-- vector\n 0.0 0.0 31.0\n{broadening}{}",
+             0.0 0.0 0.31 1 {} <-- vector\n 0.0 0.0 31.0\n{}{broadening}{}",
             &MADE_UP[..start],
             self.atoms.matches('#').count(),
             self.jbt,
+            1 + self.further.lines().count() / 2,
             self.symbol,
             self.generators,
             self.harmonics.len(),
             self.atoms,
             lines.join("\n"),
             self.limit,
+            self.further,
             &rest[after..]
         );
         text.replace("       4    !Number", "       5    !Number")
@@ -157,7 +162,7 @@ fn printing_loses_nothing() {
     let given = [long, two].map(|generators| {
         let phase = Phase {
             generators,
-            harmonics: &[1, 3],
+            harmonics: &["1", "3"],
             size_model: "8",
             atoms: atom([0.0; 3], "1.5 41.0", &[TURNING[0], third]) + oxygen,
             ..Phase::default()
@@ -207,7 +212,7 @@ fn mean_and_wave_of_a_threefold_axis() {
 #[test]
 fn the_harmonics_have_widths_of_their_own_in_each_pattern() {
     let phase = Phase {
-        harmonics: &[1, 3],
+        harmonics: &["1", "3"],
         size_model: "8",
         ..Phase::default()
     };
@@ -257,15 +262,18 @@ fn every_harmonic_has_its_width() {
     };
     let third = Some((3.5, true));
     assert_eq!(
-        given(&[1, 3], "8", 1.4),
+        given(&["1", "3"], "8", 1.4),
         (Some(true), [Some((1.4, false)), None, third])
     );
-    assert_eq!(given(&[1, 3], "8", 0.0), (Some(true), [None, None, third]));
     assert_eq!(
-        given(&[1], "8", 1.4),
+        given(&["1", "3"], "8", 0.0),
+        (Some(true), [None, None, third])
+    );
+    assert_eq!(
+        given(&["1"], "8", 1.4),
         (Some(true), [Some((1.4, false)), None, None])
     );
-    assert_eq!(given(&[1], "8", 0.0), (None, [None; 3]));
+    assert_eq!(given(&["1"], "8", 0.0), (None, [None; 3]));
 }
 
 /// A body centring that shifts the wave by half a turn as well, on a site it moves elsewhere.
@@ -344,7 +352,7 @@ fn harmonics_that_are_not_given_are_zero() {
     let phase = Phase {
         symbol: "P-1(0,0,g)",
         generators: INVERSION,
-        harmonics: &[1, 3],
+        harmonics: &["1", "3"],
         atoms: atom([0.0; 3], "1.5 0.0", &waves),
         ..Phase::default()
     };
@@ -444,7 +452,7 @@ fn what_has_no_counterpart_is_refused() {
     );
     refused(
         Phase {
-            harmonics: &[1, 13],
+            harmonics: &["1", "13"],
             ..Phase::default()
         },
         "not a harmonic",
@@ -455,7 +463,7 @@ fn what_has_no_counterpart_is_refused() {
         Pcr::parse(&text.replace(old, new)).unwrap_err().to_string()
     };
     assert!(spoilt("7 -1 2 0 0", "7 -1 -1 0 0").contains("Isy"));
-    assert!(spoilt("0.000 1 7 0\nP3", "0.000 2 7 0\nP3").contains("Nvk"));
+    assert!(spoilt("0.000 1 7 0\nP3", "0.000 4 7 0\nP3").contains("Nvk"));
     assert!(spoilt("0.3 1.0 1 0 #", "0.3 1.0 4 0 #").contains("N_type"));
     assert!(spoilt("Q_coeff", "Q").contains("Q_coeff"));
     assert!(spoilt("MagM0", "Mcos").contains("MagM0"));
@@ -470,7 +478,7 @@ fn extracted_satellites_of_a_superspace_group() {
         atoms: String::new(),
         ..Phase::default()
     };
-    let made = turning(THREEFOLD, &[1, 2]).conversion();
+    let made = turning(THREEFOLD, &["1", "2"]).conversion();
     let made = made.unwrap_or_else(|reasons| panic!("{reasons}"));
     let project: toml::Table = made.files[0].1.parse().unwrap();
     let phase = &project["phase"][1];
@@ -482,11 +490,12 @@ fn extracted_satellites_of_a_superspace_group() {
     let order = &modulated["period"]["incommensurate"]["order"];
     assert_eq!(order.as_integer(), Some(2));
     assert_eq!(free(&project), ["Moments/kz"]);
+    assert!(modulated.get("satellites").is_none());
     let cif = made.files.iter().find(|(name, _)| name == "Moments.cif");
     assert!(cif.unwrap().1.contains("'P 3'"));
 
     let halved = "generators -y,x-y,z+1/2,t+1/3,+1\n";
-    let made = turning(halved, &[1]).conversion();
+    let made = turning(halved, &["1"]).conversion();
     let made = made.unwrap_or_else(|reasons| panic!("{reasons}"));
     let project: toml::Table = made.files[0].1.parse().unwrap();
     let own = project["phase"][1]["symmetry"].as_array().unwrap();
@@ -540,7 +549,7 @@ fn waves(kinds: &str, x: [f64; 3], count: usize, lines: &str) -> Phase {
             "U B" => "NUC_MOD U B\ngenerators -x,-y,-z,-t,1\n",
             _ => unreachable!(),
         },
-        harmonics: if count > 1 { &[1, 2] } else { &[1] },
+        harmonics: if count > 1 { &["1", "2"] } else { &["1"] },
         atoms: waving(x, count, lines),
         ..Phase::default()
     }
@@ -654,7 +663,7 @@ fn a_centre_leaves_sines_of_positions_and_cosines_of_the_rest() {
 
     let more = "Dcos-Dsin-1: 0.0 0.0 0.0 0.0 0.01 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n".repeat(2);
     let phase = Phase {
-        harmonics: &[1],
+        harmonics: &["1"],
         ..waves("D", [0.0; 3], 2, &more)
     };
     assert!(phase.refusal().contains("more amplitudes than harmonics"));
@@ -746,4 +755,119 @@ fn a_width_of_satellites_over_times() {
     assert_eq!(phase["satellite_widths"].as_bool(), Some(true));
     let width = &project["parameters"]["p2/Moments/satellite_size1"];
     assert_eq!(width["value"].as_float(), Some(1.5));
+}
+
+const TWO: [&str; 2] = [
+    "Mcos-Msin-1: 1.0 0.5 0.2 0.0 0.3 1.1\n 0.0 0.0 0.0 0.0 0.0 61.0\n",
+    "Mcos-Msin-2: 0.0 0.0 0.7 0.0 0.4 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n",
+];
+
+fn two() -> Phase {
+    Phase {
+        symbol: "P-1(a,b,g)(a,b,g)0",
+        generators: "generators -x,-y,-z,-t,-u,+1\n",
+        harmonics: &["1 0", "0 1"],
+        further: " 0.0 0.27 0.05 1 0.4\n 0.0 71.0 0.0\n",
+        atoms: atom(GENERAL, "0.0 0.0", &TWO),
+        ..Phase::default()
+    }
+}
+
+#[test]
+fn a_phase_with_two_wave_vectors() {
+    let phase = Phase {
+        size_model: "8",
+        ..two()
+    };
+    let first = Pcr::parse(&phase.text()).unwrap().pcr;
+    assert_eq!(first, Pcr::parse(&first.to_string()).unwrap().pcr);
+
+    let project = phase.project();
+    let made = modulated(&project);
+    near(&numbers(&made["wave"]), &[0.0, 0.0, 0.31]);
+    near(&numbers(&made["further_waves"][0]), &[0.0, 0.27, 0.05]);
+    let harmonics = made["harmonics"].to_string();
+    assert_eq!(harmonics.replace(' ', ""), "[[1,0],[0,1]]");
+    let operations = made["operations"].as_array().unwrap();
+    assert_eq!(operations[0].as_str(), Some("-x,-y,-z,-x4,-x5,+1"));
+    let waves = made["atoms"][0]["moment"]["waves"].as_array().unwrap();
+    near(&numbers(&waves[0]["sine"]), &[0.0, 0.3, 1.1]);
+    near(&numbers(&waves[1]["cosine"]), &[0.0, 0.0, 0.7]);
+    let expected = ["Moments/Fe/mz_s1", "Moments/ky_2", "Moments/kz"];
+    assert_eq!(free(&project), expected);
+    // The program gives the first harmonic the size of the phase and the second its own.
+    let size = &project["parameters"]["Moments/satellite_size2"]["value"];
+    assert_eq!(size.as_float(), Some(3.5));
+}
+
+/// The program has the satellites of Q_coeff alone.
+#[test]
+fn orders_that_are_left_out_have_no_satellites() {
+    let phase = Phase {
+        harmonics: &["1", "3"],
+        ..Phase::default()
+    };
+    let project = phase.project();
+    let made = modulated(&project)["satellites"].to_string();
+    assert_eq!(made.replace(' ', ""), "[[1],[3]]");
+    let project = two().project();
+    assert!(modulated(&project).get("satellites").is_none());
+}
+
+/// The threefold axis takes (1, 0) to (0, -1) and that to (-1, 1).
+#[test]
+fn wave_vectors_that_an_axis_exchanges() {
+    let wave = |n: usize, sine: f64, code: &str| {
+        format!("Mcos-Msin-{n}: 0.0 0.0 0.5 0.0 0.0 {sine}\n 0.0 0.0 {code} 0.0 0.0 0.0\n")
+    };
+    let given = |harmonics, sines: &[f64]| {
+        let waves: Vec<String> = (sines.iter().enumerate())
+            .map(|(i, sine)| wave(i + 1, *sine, "61.0"))
+            .collect();
+        let waves: Vec<&str> = waves.iter().map(String::as_str).collect();
+        let phase = Phase {
+            symbol: "P3(a,0,0)(0,a,0)0",
+            generators: "generators -y,x-y,z,-u,t-u,+1\n",
+            harmonics,
+            further: " 0.0 0.21 0.0 1 1.0\n 0.0 71.0 0.0\n",
+            atoms: atom([0.0; 3], "0.0 0.0", &waves),
+            ..Phase::default()
+        };
+        let text = phase.text();
+        let text = text.replace("0.0 0.0 0.31 1", "0.21 0.0 0.0 1");
+        let text = text.replace("0.0 0.0 31.0\n", "71.0 0.0 0.0\n");
+        let input = Input {
+            magnetic_form_factors: Some(TABLE.to_owned()),
+            ..Input::default()
+        };
+        let pcr = Pcr::parse(&text).unwrap().pcr;
+        let made = convert_with(&pcr, &[input], &Options::default());
+        made.map(|made| made.files[0].1.parse::<toml::Table>().unwrap())
+            .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())
+    };
+    let all = &["1 0", "0 1", "1 -1"];
+    let project = given(all, &[0.2, -0.2, -0.2]).unwrap();
+    let waves = modulated(&project)["atoms"][0]["moment"]["waves"].clone();
+    for (wave, sine) in waves.as_array().unwrap().iter().zip([0.2, -0.2, -0.2]) {
+        near(&numbers(&wave["cosine"]), &[0.0, 0.0, 0.5]);
+        near(&numbers(&wave["sine"]), &[0.0, 0.0, sine]);
+    }
+    let free = free(&project);
+    assert!(free.contains(&"Moments/Fe/mz_c1".into()), "{free:?}");
+    assert!(free.contains(&"Moments/kx".into()), "{free:?}");
+
+    let reason = given(all, &[0.2, 0.2, -0.2]).unwrap_err();
+    assert!(reason.contains("where the site leaves"), "{reason}");
+    let reason = given(&["1 0", "0 1"], &[0.2, -0.2]).unwrap_err();
+    assert!(reason.contains("which is not there"), "{reason}");
+}
+
+#[test]
+fn operators_need_a_coordinate_for_every_wave_vector() {
+    let phase = Phase {
+        generators: CENTRED,
+        ..two()
+    };
+    let reason = phase.refusal();
+    assert!(reason.contains("generators"), "{reason}");
 }

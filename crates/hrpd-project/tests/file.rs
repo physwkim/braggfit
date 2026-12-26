@@ -649,6 +649,7 @@ fn modulated() -> Modulated {
         wave: [0.0, 0.0, 0.1 + 0.2],
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![ModulatedAtom {
             site: "O1".into(),

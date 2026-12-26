@@ -199,6 +199,7 @@ fn model(
         operations: operations.collect(),
         waves: vec![wave],
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period,
         atoms,
     }
@@ -1084,6 +1085,7 @@ fn a_threefold_axis_ties_the_waves_of_the_tensor() {
             operations: vec![Operation::parse("-y,x-y,z,x4").unwrap()],
             waves: vec![[0.0, 0.0, 0.2137]],
             harmonics: Vec::new(),
+            satellites: Vec::new(),
             period: Period::Incommensurate { order: 1 },
             atoms: vec![atom],
         };

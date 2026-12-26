@@ -58,6 +58,7 @@ fn without_atoms_time_reversal_alone_makes_room_for_moments() {
             operations: vec![Operation::parse(centring).unwrap()],
             waves: vec![[0.0, 0.0, 0.21]],
             harmonics: Vec::new(),
+            satellites: Vec::new(),
             period: Period::Incommensurate { order: 2 },
             atoms: Vec::new(),
         };
@@ -68,6 +69,28 @@ fn without_atoms_time_reversal_alone_makes_room_for_moments() {
     };
     assert!(odd("x+1/2,y+1/2,z+1/2,x4,-1") > 0);
     assert_eq!(odd("x+1/2,y+1/2,z+1/2,x4,1"), 0);
+}
+
+#[test]
+fn chosen_satellites_are_those_of_the_whole_list() {
+    let list = |satellites: &[[i32; 3]]| {
+        let model = ModulatedModel {
+            cell: TETRAGONAL,
+            operations: vec![Operation::parse("-y,x,z,-x5,x4").unwrap()],
+            waves: vec![[0.21, 0.0, 0.0], [0.0, 0.21, 0.0]],
+            harmonics: vec![[1, 0, 0], [0, 1, 0]],
+            satellites: satellites.to_vec(),
+            period: Period::Incommensurate { order: 2 },
+            atoms: Vec::new(),
+        };
+        ModulatedStructure::new(model).map(|own| own.reflections(1.5).unwrap())
+    };
+    let mut all = list(&[]).unwrap();
+    all.retain(|r| r.orders.iter().all(|m| *m == 0) || r.orders.map(i32::abs) == [1, 1, 0]);
+    let own = list(&[[1, -1, 0]]).unwrap();
+    assert!(own.iter().any(|r| r.orders != [0; 3]));
+    assert_eq!(own, all);
+    assert!(list(&[[2, 1, 0]]).is_err());
 }
 
 #[test]

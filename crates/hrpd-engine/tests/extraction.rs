@@ -842,6 +842,7 @@ fn reflections_that_the_phase_cannot_have_are_refused() {
         wave,
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     };
