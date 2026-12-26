@@ -366,6 +366,18 @@ fn rules_of_a_size_may_be_named_sets() {
 }
 
 #[test]
+fn a_set_with_odd_h_is_one_rule() {
+    let text = sized("Aniso_SIZE Condit_HKL HKL_HODD 5.0");
+    let set = Project::of(&text);
+    set.is("Salt/size_rule1", 5.0);
+    let rule = set.0.to_string();
+    assert!(
+        rule.contains("[1, 0, 0]") && rule.contains("modulus = 2"),
+        "{rule}"
+    );
+}
+
+#[test]
 fn harmonics_of_a_size_are_those_of_a_cubic_crystal() {
     let file = |line: &str| {
         with(

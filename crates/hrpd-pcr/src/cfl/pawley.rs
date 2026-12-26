@@ -1390,8 +1390,9 @@ const CLASSES: [(&str, i32); 14] = [
     ("M-3M", 14),
 ];
 
-/// Rows of reflections as one rule: |h| < 100 everywhere.
-const SETS: [(&str, [f64; 5]); 3] = [
+/// Sets of reflections that one rule holds: |h| < 100 everywhere.
+const SETS: [(&str, [f64; 5]); 4] = [
+    ("HKL_HODD", [1.0, 0.0, 0.0, 2.0, 1.0]),
     ("H00", [0.0, 1.0, 100.0, 0.0, 0.0]),
     ("0K0", [1.0, 0.0, 100.0, 0.0, 0.0]),
     ("00L", [1.0, 100.0, 0.0, 0.0, 0.0]),
