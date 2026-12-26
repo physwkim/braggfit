@@ -382,6 +382,41 @@ fn a_bin_goes_into_the_width_over_times() {
 }
 
 #[test]
+fn a_curve_of_the_spectrum_is_named() {
+    let bank = format!(
+        "[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n\
+         curve = {{ range = [5000, 21000], terms = 2 }}\n"
+    );
+    let values = "\"pattern/spectrum/1\" = { value = 0.3, refine = true }\n";
+    let folder = of_times("spectrum-curve", &bank, "", values);
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("the curve of the spectrum of pattern") && apart(&said) > 0.1,
+        "{said}"
+    );
+    assert!(!said.contains("spectrum/1"), "{said}");
+}
+
+#[test]
+fn roughness_of_a_film_is_left_off() {
+    let specimen = "[specimen.film]\nlayers = [{ phase = \"c\", mu_t = 0.5 }]\nroughness = { c = 0.3, tau = 0.1 }\n";
+    let model =
+        format!("{HEAD}{PHASE}{VALUES}").replace("[model]\n", &format!("{specimen}[model]\n"));
+    let folder = made("rough", &model);
+    let args = ["pcr", "p.toml", "--out", "w.pcr"];
+    let said = String::from_utf8(run(HRPD, &folder, &args).stderr).unwrap();
+    assert!(
+        said.contains("roughness of pattern: the program reads it only") && apart(&said) > 0.1,
+        "{said}"
+    );
+    done(HRPD, &folder, &[&args[..], &["--anyway"]].concat());
+    done(CONVERT, &folder, &["convert", "w.pcr", "--out", "back"]);
+    let back = snapshot(&folder.join("back/project.toml"));
+    assert!(!back.params.contains_key("pattern/roughness_c"));
+}
+
+#[test]
 fn a_phase_without_a_model_is_compared_with_the_intensities_of_the_data() {
     let model = format!("{HEAD}{PHASE}lebail = true\n{VALUES}")
         .replace("sampling = \"point\"", "sampling = { bin_width = 0.02 }");

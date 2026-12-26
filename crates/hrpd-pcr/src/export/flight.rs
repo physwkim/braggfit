@@ -100,6 +100,10 @@ pub fn law(bank: &TimeOfFlight, setup: &Setup, scope: Scope, codes: &mut Codes) 
             codes.leave(name, reason, Loss::Curve);
         }
     }
+    if bank.curve.is_some() {
+        let stem = own(codes, "spectrum/");
+        codes.claim_all(&stem);
+    }
     let mut leave = |what: &str, reason: &str| {
         codes.leave(format!("{what} of {}", scope.pattern), reason, Loss::Curve);
     };
@@ -110,6 +114,9 @@ pub fn law(bank: &TimeOfFlight, setup: &Setup, scope: Scope, codes: &mut Codes) 
     }
     if bank.spectrum.is_some() {
         leave("the incident spectrum", "not written by this version");
+    }
+    if bank.curve.is_some() {
+        leave("the curve of the spectrum", "not written by this version");
     }
     if bank.absorption.is_some() && kind == 0 {
         leave("the absorption", "the program has no such law");

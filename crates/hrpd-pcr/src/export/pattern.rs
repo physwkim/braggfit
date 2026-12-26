@@ -120,6 +120,18 @@ pub fn pattern<'a>(
     let mut range = Range::default();
     let mut shifts = Shifts::default();
     let mut microabsorption = None;
+    let is_no_plate = setup.terms.iter().any(|term| {
+        matches!(
+            term.spec(),
+            Some(
+                TermSpec::Film { .. }
+                    | TermSpec::VariableSlit
+                    | TermSpec::Lorentz {
+                        factor: LorentzLaw::Corrected
+                    }
+            )
+        )
+    });
     let mut resolution = None;
     let mut terms = Vec::new();
     let mut has_second_widths = false;
@@ -192,6 +204,13 @@ pub fn pattern<'a>(
             }
             TermSpec::Pitschke { .. } => {
                 let [c, tau] = ["roughness_c", "roughness_tau"].map(|name| own(codes, name));
+                if is_neutron || is_no_plate {
+                    codes.claim(&c);
+                    codes.claim(&tau);
+                    let reason = "the program reads it only for X-rays on a plate";
+                    codes.leave(here("roughness"), reason, Loss::Curve);
+                    continue;
+                }
                 microabsorption = Some(Microabsorption {
                     p0: Param::default(),
                     cp: codes.scaled(&c, 1.0),
@@ -378,10 +397,6 @@ pub fn pattern<'a>(
     if range.sent0.get() != 0.0 && (control.ilo != 0 || is_neutron) {
         let reason = "Sent0 acts only for X-rays and Ilo 0";
         codes.leave(here("overflow_below"), reason, Loss::Curve);
-    }
-    if microabsorption.is_some() && (is_neutron || !matches!(control.ilo, 0 | 3)) {
-        let reason = "the program reads it only for X-rays on a plate";
-        codes.leave(here("roughness"), reason, Loss::Curve);
     }
 
     let two = (setup.lines.len() > 2).then(|| two_lines(setup, codes, &own));
