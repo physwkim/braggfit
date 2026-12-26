@@ -1217,17 +1217,25 @@ fn a_file_of_corrections_divides_the_measured_points() {
             .collect()
     };
     let before = numbers(&before);
-    let divided = |file, factor: &dyn Fn(f64) -> f64| {
+    let spread = |file, factor: &dyn Fn(f64) -> f64, variance: &dyn Fn(f64) -> f64| {
         let after = numbers(&after(file));
         assert!(before.len() > 2 && before.len() == after.len());
         for (one, other) in before.iter().zip(&after) {
             near(other[1], one[1] / factor(one[0]));
-            near(other[2], one[2] / factor(one[0]));
+            let own = one[2] / factor(one[0]);
+            near(other[2], own.hypot((variance(one[0]) / one[1]).sqrt()));
         }
     };
-    divided("own\n2 1 2\n1.5 0.1\n0.01 0.001\n", &|x| 1.5 + 0.01 * x);
+    let divided = |file, factor: &dyn Fn(f64) -> f64| spread(file, factor, &|_| 0.0);
+    spread("own\n2 1 2\n1.5 3\n0.01 0.2\n", &|x| 1.5 + 0.01 * x, &|x| {
+        9.0 + (0.2 * x).powi(2)
+    });
     let maxwellian = |x: f64| 1.5 + 1e7 * (-300.0 / x.powi(2)).exp() / x.powi(5);
     divided("own\n2 2 3\n1.5 0\n1e7 0\n300 0\n", &maxwellian);
+    let term = |x: f64| (-300.0 / x.powi(2)).exp() / x.powi(5);
+    spread("own\n2 2 3\n1.5 3\n1e7 2e7\n300 900\n", &maxwellian, &|x| {
+        9.0 + (2e7 * term(x)).powi(2) + (900.0 * 1e7 * term(x) / x.powi(2)).powi(2)
+    });
     let several = "own\n2 2 7\n1.5 0\n1e7 0\n300 0\n2 0\n1e-3 0\n0.5 0\n2e-4 0\n";
     divided(several, &|x| {
         maxwellian(x) + 2.0 * (-1e-3 * x * x).exp() + 0.5 * (-2e-4 * x * x).exp()

@@ -19,24 +19,51 @@ pub struct Function {
     /// 1 for a polynomial, 2 for an exponential and a Maxwellian.
     kind: f64,
     coefficients: Vec<f64>,
+    /// None for a factor of the integrated intensities.
+    uncertainties: Vec<f64>,
 }
 
 impl Function {
     fn at(&self, x: f64) -> f64 {
+        let slopes = self.slopes(x);
+        // The rates stand in exponents; what their terms add is in the slope by the height.
+        let terms = self.coefficients.iter().zip(slopes).enumerate();
+        let linear = terms.filter(|(place, _)| !self.is_rate(*place));
+        linear.map(|(_, (value, slope))| value * slope).sum()
+    }
+
+    fn is_rate(&self, place: usize) -> bool {
+        self.kind == 2.0 && place >= 2 && place.is_multiple_of(2)
+    }
+
+    /// Derivatives by the coefficients.
+    fn slopes(&self, x: f64) -> Vec<f64> {
         let c = &self.coefficients;
+        let mut slopes = vec![0.0; c.len()];
+        slopes[0] = 1.0;
         if self.kind == 1.0 {
-            return c.iter().rev().fold(0.0, |sum, c| sum * x + c);
+            for place in 1..c.len() {
+                slopes[place] = slopes[place - 1] * x;
+            }
+            return slopes;
         }
-        let maxwellian = match c[..] {
-            [_, height, rate, ..] => height * (-rate / (x * x)).exp() / x.powi(5),
-            [_, height] => height / x.powi(5),
-            _ => 0.0,
-        };
-        let (pairs, _) = c.get(3..).unwrap_or_default().as_chunks::<2>();
-        let exponentials = pairs
-            .iter()
-            .map(|[height, rate]| height * (-rate * x * x).exp());
-        c[0] + maxwellian + exponentials.sum::<f64>()
+        if let Some(height) = c.get(1) {
+            let rate = c.get(2).unwrap_or(&0.0);
+            slopes[1] = (-rate / (x * x)).exp() / x.powi(5);
+            if c.len() > 2 {
+                slopes[2] = -height * slopes[1] / (x * x);
+            }
+        }
+        for place in (4..c.len()).step_by(2) {
+            slopes[place - 1] = (-c[place] * x * x).exp();
+            slopes[place] = -c[place - 1] * slopes[place - 1] * x * x;
+        }
+        slopes
+    }
+
+    fn variance(&self, x: f64) -> f64 {
+        let each = self.uncertainties.iter().zip(self.slopes(x));
+        each.map(|(own, slope)| (own * slope).powi(2)).sum()
     }
 }
 
@@ -77,9 +104,11 @@ fn parse(text: &str, cor: i32) -> Result<Correction, String> {
                 ));
             }
             // The program reads uncertainties beside the coefficients for the measured points alone.
-            let numbers: Vec<f64> = match kind {
-                1.0 => lines.flatten().collect(),
-                2.0 => lines.map_while(|line| line.first().copied()).collect(),
+            let (numbers, mut uncertainties): (Vec<f64>, Vec<f64>) = match kind {
+                1.0 => (lines.flatten().collect(), Vec::new()),
+                2.0 => lines
+                    .map_while(|line| Some((*line.first()?, line.get(1).copied().unwrap_or(0.0))))
+                    .unzip(),
                 _ => return Err(format!("kind {kind} of its file: there are 1 and 2")),
             };
             let count = count as usize;
@@ -87,9 +116,11 @@ fn parse(text: &str, cor: i32) -> Result<Correction, String> {
             let coefficients = coefficients
                 .ok_or_else(|| format!("its file has not {count} coefficients"))?
                 .to_vec();
+            uncertainties.truncate(count);
             let function = Function {
                 kind: function,
                 coefficients,
+                uncertainties,
             };
             Ok(match kind {
                 1.0 => Correction::Polynomial(function),
@@ -118,12 +149,27 @@ pub fn divide(setting: &Setting, data: &mut Data, log: &mut Log) -> Option<()> {
         let counts = data.intensity.iter();
         counts.map(|y| y.max(1.0).sqrt()).collect()
     });
-    let divided =
-        |values: &[f64]| -> Vec<f64> { values.iter().zip(&factors).map(|(v, f)| v / f).collect() };
-    data.sigma = Some(divided(&sigma));
-    data.intensity = divided(&data.intensity);
+    let points = data.two_theta.iter().zip(&data.intensity);
+    let sigma = points.zip(sigma.iter().zip(&factors));
+    let sigma = sigma.map(|((x, y), (sigma, factor))| {
+        let of_factor = if *y > 0.0 {
+            function.variance(*x) / y
+        } else {
+            0.0
+        };
+        (sigma / factor).hypot(of_factor.sqrt())
+    });
+    data.sigma = Some(sigma.collect());
+    let intensity = data.intensity.iter().zip(&factors);
+    data.intensity = intensity.map(|(y, factor)| y / factor).collect();
     let reason = "the data of the project are divided by the function of its file";
     log.note(line, "Cor", reason);
+    let mut given = function.uncertainties.iter().enumerate();
+    if given.any(|(place, own)| *own != 0.0 && function.is_rate(place)) {
+        let reason = "the program does not carry the uncertainty of the exponents of function 2 \
+                      to the points by the derivative of the function; the project does";
+        log.note(line, "Cor", reason);
+    }
     if function.kind == 2.0 && function.coefficients.len() > 4 {
         let reason = "with more than four coefficients the program puts 1 for the points of few \
                       counts; those of the project are divided like the others";
