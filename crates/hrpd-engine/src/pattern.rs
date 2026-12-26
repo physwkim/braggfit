@@ -12,6 +12,7 @@ mod listed;
 mod paired;
 mod polarized;
 mod shelled;
+mod trial;
 mod vectors;
 
 pub use contrast::{Contrast, Difference, contrast};
@@ -24,6 +25,7 @@ pub(crate) use extracted::{Areas, Division, Pair};
 use faulted::StackedModel;
 pub use generated::{Generated, Generation, Spot, generate};
 pub use images::{MagneticImages, SiteImage, magnetic_images};
+pub use trial::{TrialReflection, TrialWaves, wave_names};
 pub use vectors::MagneticFactor;
 
 use std::borrow::Cow;

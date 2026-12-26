@@ -13,7 +13,7 @@ use crate::model::Weighting;
 pub(super) const NOTHING: f64 = 1.0e-12;
 
 /// The spacings and the structures of every phase.
-type ByPhase = (Vec<Vec<f64>>, Vec<Shared<Vec<Structure>>>);
+pub(super) type ByPhase = (Vec<Vec<f64>>, Vec<Shared<Vec<Structure>>>);
 
 /// What the observations say of one reflection: Σ w x / Σ w over its measurements x with their
 /// variances.
@@ -235,7 +235,7 @@ impl Model<'_> {
         Ok(fits.collect())
     }
 
-    fn of_list(&self, params: &Params) -> Result<ByPhase, EngineError> {
+    pub(super) fn of_list(&self, params: &Params) -> Result<ByPhase, EngineError> {
         let (mut spacings, mut structures) = (Vec::new(), Vec::new());
         for p in 0..self.phases.len() {
             let d = self.spacings(p, params)?;
@@ -357,7 +357,7 @@ impl Model<'_> {
         Ok(found)
     }
 
-    fn spacings(&self, p: usize, params: &Params) -> Result<Vec<f64>, EngineError> {
+    pub(super) fn spacings(&self, p: usize, params: &Params) -> Result<Vec<f64>, EngineError> {
         let lattice = self.lattice_values(p, params)?;
         Ok(spacing(&self.phases[p], &lattice, &self.indices(p, params)?)?.0)
     }
