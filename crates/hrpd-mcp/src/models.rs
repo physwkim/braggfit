@@ -117,7 +117,9 @@ pub fn corrections() -> Vec<Value> {
         json!({ "extinction": { "phase": 0, "model": "anisotropic", "start": 0.0 } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
-            "spectrum": null, "absorption": { "cylinder": { "mu_r": 0.1, "per_angstrom": 0.1 } },
+            "spectrum": null, "absorption": { "cylinder": {
+                "mu_r": 0.1, "per_angstrom": 0.1, "smallest": null,
+            } },
         } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "symmetric", "relative_bins": null,

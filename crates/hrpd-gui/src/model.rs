@@ -415,6 +415,10 @@ pub fn fillable(spec: &Value) -> Value {
     {
         detector.entry("curve").or_insert(Value::Null);
     }
+    let solid = shown.pointer_mut("/time_of_flight/absorption/cylinder");
+    if let Some(solid) = solid.and_then(Value::as_object_mut) {
+        solid.entry("smallest").or_insert(Value::Null);
+    }
     let hollow = shown.pointer_mut("/time_of_flight/absorption/annulus");
     if let Some(hollow) = hollow.and_then(Value::as_object_mut) {
         hollow.entry("wall").or_insert(Value::Null);

@@ -66,7 +66,13 @@ pub enum IncidentSpectrum {
 #[serde(rename_all = "snake_case")]
 pub enum BeamAbsorption {
     /// Cylinder in the plane of scattering with μR = muR + muR_per_A λ.
-    Cylinder { mu_r: f64, per_angstrom: f64 },
+    Cylinder {
+        mu_r: f64,
+        per_angstrom: f64,
+        /// The transmission where it would be less.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smallest: Option<f64>,
+    },
     /// Plate perpendicular to the beam with μt = muT + muT_per_A λ.
     Plate { mu_t: f64, per_angstrom: f64 },
     /// exp(-absorption λ²)
@@ -584,6 +590,10 @@ impl Bank {
             Some(BeamAbsorption::Annulus { inner, wall, .. }) => (Some(inner), wall),
             _ => (None, None),
         };
+        let smallest = match spec.absorption {
+            Some(BeamAbsorption::Cylinder { smallest, .. }) => smallest,
+            _ => None,
+        };
         let is_wall = |wall: HolderWall| {
             (0.0..=1.0).contains(&wall.thickness)
                 && [wall.mu_r, wall.per_angstrom]
@@ -599,6 +609,10 @@ impl Bank {
                 wall.is_some_and(|wall| !is_wall(wall)),
                 "walls of the holder from 0 to 1 times the radius of the specimen thick, with a μR \
                  from 0 to 20",
+            ),
+            (
+                smallest.is_some_and(|least| !(0.0..=1.0).contains(&least)),
+                "a smallest transmission from 0 to 1",
             ),
             (
                 !(spec.two_theta > 0.0 && spec.two_theta < 180.0),
@@ -997,6 +1011,14 @@ impl Bank {
                 return effect;
             }
         };
+        if let BeamAbsorption::Cylinder {
+            smallest: Some(least),
+            ..
+        } = kind
+            && value < least
+        {
+            return Effect::constant(least, values.len());
+        }
         effect.value = value;
         effect.by_wavelength += slope * own[1] * wavelength;
         effect.by_parameters[first] = slope;
@@ -1148,7 +1170,9 @@ fn of_pattern(spec: &TimeOfFlight) -> Vec<Parameter> {
     };
     match spec.absorption {
         Some(
-            BeamAbsorption::Cylinder { mu_r, per_angstrom }
+            BeamAbsorption::Cylinder {
+                mu_r, per_angstrom, ..
+            }
             | BeamAbsorption::Annulus {
                 mu_r, per_angstrom, ..
             },

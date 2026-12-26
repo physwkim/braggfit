@@ -351,6 +351,10 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             "inner radius",
             "By the outer one; 0 for a specimen without a hollow",
         ),
+        (_, "smallest") => (
+            "at least",
+            "The transmission where it would be less; empty without",
+        ),
         (_, "mu_r") => ("μR", "Absorption coefficient times the radius"),
         (_, "mu_t") => ("μt", "Absorption coefficient times the thickness"),
         (_, "mu_per_cm") => ("μ (1/cm)", "Absorption coefficient of the packed powder"),

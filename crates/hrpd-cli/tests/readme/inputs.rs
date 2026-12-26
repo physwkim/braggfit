@@ -822,6 +822,11 @@ const PIECES: &[Entry] = &[
         FLIGHT,
     ),
     (
+        "smallest",
+        &[("smallest", "{ cylinder = { mu_r = 0.1, smallest = 0.01 } }")],
+        FLIGHT,
+    ),
+    (
         "wall = { thickness, mu_r, per_angstrom }",
         &[(
             "thickness, mu_r, per_angstrom",

@@ -5166,6 +5166,7 @@ mod tests {
             absorption: Some(crate::BeamAbsorption::Cylinder {
                 mu_r: 0.2,
                 per_angstrom: 0.3,
+                smallest: None,
             }),
             ..TimeOfFlight::new(90.0, 5000.0, pulse)
         };

@@ -85,6 +85,7 @@ fn intensities_match_finite_differences() {
             Some(BeamAbsorption::Cylinder {
                 mu_r: 0.2,
                 per_angstrom: 0.3,
+                smallest: None,
             }),
             vec![0.2, 0.3],
         ),
@@ -170,6 +171,37 @@ fn the_cubic_pieces_follow_the_transmission_of_a_cylinder() {
             assert!((own / exact - 1.0).abs() < 1.0e-5, "{two_theta} {mu_r}");
         }
     }
+}
+
+#[test]
+fn a_cylinder_transmits_no_less_than_its_smallest() {
+    let of = |smallest| {
+        Bank::new(&TimeOfFlight {
+            absorption: Some(BeamAbsorption::Cylinder {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+                smallest,
+            }),
+            ..bank(PulseShape::BackToBack)
+        })
+    };
+    let (free, held) = (of(None).unwrap(), of(Some(0.4)).unwrap());
+    let own = values(PulseShape::BackToBack, &[0.2, 0.3]);
+    let at = |bank: &Bank, d| bank.intensity(&ray(bank, d), &own).unwrap();
+    let bare = Bank::new(&bank(PulseShape::BackToBack)).unwrap();
+    let ([short, long], none) = ([0.3, 4.0], values(PulseShape::BackToBack, &[]));
+    assert_eq!(at(&held, short).value, at(&free, short).value);
+    let least = at(&held, long);
+    let whole = bare.intensity(&ray(&bare, long), &none).unwrap();
+    assert!(at(&free, long).value < least.value);
+    assert!((least.value / whole.value - 0.4).abs() < 1.0e-12);
+    let first = held.first_of_absorption;
+    assert_eq!(least.by_parameters[first..], [0.0, 0.0]);
+    check_at("held", &ray(&held, long), &own, &|ray, v| {
+        held.intensity(ray, v).unwrap()
+    });
+    let refused = of(Some(1.5)).unwrap_err().to_string();
+    assert!(refused.contains("smallest transmission"), "{refused}");
 }
 
 const WALL: HolderWall = HolderWall {

@@ -65,6 +65,7 @@ fn every_constant_of_a_bank_has_a_unit_that_follows_its_pulse() {
             absorption: Some(BeamAbsorption::Cylinder {
                 mu_r: 0.1,
                 per_angstrom: 0.2,
+                smallest: None,
             }),
             ..TimeOfFlight::new(90.0, 4000.0, pulse)
         };

@@ -791,6 +791,7 @@ enum AbsorptionEntry {
         mu_r: f64,
         #[serde(default)]
         per_angstrom: f64,
+        smallest: Option<f64>,
     },
     Plate {
         #[serde(default)]
@@ -849,9 +850,15 @@ impl BankEntry {
             }),
         };
         let absorption = self.absorption.map(|entry| match entry {
-            AbsorptionEntry::Cylinder { mu_r, per_angstrom } => {
-                BeamAbsorption::Cylinder { mu_r, per_angstrom }
-            }
+            AbsorptionEntry::Cylinder {
+                mu_r,
+                per_angstrom,
+                smallest,
+            } => BeamAbsorption::Cylinder {
+                mu_r,
+                per_angstrom,
+                smallest,
+            },
             AbsorptionEntry::Plate { mu_t, per_angstrom } => {
                 BeamAbsorption::Plate { mu_t, per_angstrom }
             }
@@ -3343,7 +3350,8 @@ mod tests {
                 Some(table),
                 Some(BeamAbsorption::Cylinder {
                     mu_r: 0.0,
-                    per_angstrom: 0.16
+                    per_angstrom: 0.16,
+                    smallest: None,
                 })
             )
         );

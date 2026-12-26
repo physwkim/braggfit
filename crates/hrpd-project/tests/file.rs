@@ -983,6 +983,7 @@ fn a_bank_of_times_survives() {
             BeamAbsorption::Cylinder {
                 mu_r: 0.2,
                 per_angstrom: 0.3,
+                smallest: Some(0.01),
             },
             PulseShape::BackToBack,
         ),
