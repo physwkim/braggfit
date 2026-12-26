@@ -86,6 +86,41 @@ fn the_size_of_a_moment_is_restrained() {
 }
 
 #[test]
+fn a_restraint_is_picked_and_its_numbers_are_changed() {
+    let mut screen = opened("settings-restraint");
+    screen.reach("kind of the restraint");
+    let atoms = "to atom, symmetry of the restraint";
+    screen.typed(atoms, "1-x,y,z");
+    screen.typed("value (Å) of the restraint", "2.5");
+    changes(&mut screen, "restraint", |s| s.click("Add restraint"));
+    let held = |screen: &Screen| {
+        screen
+            .session()
+            .view()
+            .snapshot
+            .experiment
+            .restraints
+            .clone()
+    };
+    assert!(matches!(&held(&screen)[0].quantity, Quantity::Distance { phase, .. } if phase == "g"));
+    assert_eq!(
+        (held(&screen)[0].target, held(&screen)[0].sigma),
+        (2.5, 0.02)
+    );
+    enters(&mut screen, "value of restraint 1", "2.6");
+    enters(&mut screen, "σ of restraint 1", "0.01");
+    assert_eq!(
+        (held(&screen)[0].target, held(&screen)[0].sigma),
+        (2.6, 0.01)
+    );
+    screen.reach("kind of the restraint");
+    screen.click("kind of the restraint");
+    screen.take("torsion angle");
+    screen.settle();
+    pictured(&mut screen, "add restraint", "settings-restraint");
+}
+
+#[test]
 fn the_menu_of_corrections_is_sorted_and_explained() {
     let mut screen = opened("settings-corrections");
     screen.reach("Add correction");

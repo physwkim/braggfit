@@ -6,7 +6,7 @@ use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, Formula, IntensityFormat, Least,
     Line, ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape,
-    Radiation, Restraint, Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition,
+    Radiation, Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition,
     Stacked, State, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
@@ -21,7 +21,7 @@ use super::desk::{Desk, colored, fact, heading, name};
 use super::layers::Stacking;
 use super::magnetic::Structures;
 use super::modulated::Waves;
-use super::{Other, Purpose, Request};
+use super::{Other, Purpose, Request, restraints};
 use crate::cells;
 use crate::model::{self, Background};
 
@@ -39,6 +39,7 @@ pub struct Model {
     pairs: PairsForm,
     list: ListForm,
     pub phase_name: String,
+    restraint: restraints::Form,
     pub resolution: Resolution,
     pub atoms: Atoms,
     pub magnetic: Structures,
@@ -632,6 +633,7 @@ impl Part {
                             || !phase.anomalous.sites.is_empty()
                             || !phase.form_factors.is_empty()
                             || !phase.shells.is_empty()
+            restraint: restraints::Form::default(),
                     })
             }
             Self::Magnetic => setup.radiation == Radiation::Neutron,
@@ -793,7 +795,8 @@ impl Model {
             }
             Part::Restraints => {
                 let snapshot = Arc::clone(&desk.view.snapshot);
-                restraints(ui, desk, &snapshot.experiment.restraints);
+                let all = &snapshot.experiment.restraints;
+                self.restraint.show(ui, desk, all, requests);
             }
             Part::Bodies => self.atoms.bodies(ui, desk, requests),
             Part::Geometry => self.atoms.geometry(ui, desk, requests),
@@ -1776,32 +1779,6 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
         false => format!("{left_out} points are excluded and count nowhere"),
     };
     ui.label(colored(text, desk.colors.muted));
-}
-
-fn restraints(ui: &mut Ui, desk: &mut Desk<'_>, all: &[Restraint]) {
-    let set = |all| vec![Command::SetRestraints(all)];
-    for (index, restraint) in all.iter().enumerate() {
-        ui.horizontal(|ui| {
-            let remove = ui.button("Remove");
-            name(
-                ui.ctx(),
-                remove.id,
-                &format!("Remove restraint {}", index + 1),
-            );
-            if remove.clicked() {
-                let mut left = all.to_vec();
-                left.remove(index);
-                desk.change(set(left));
-            }
-            ui.label(hrpd_mcp::restraints::text(restraint));
-        });
-    }
-    desk.line(ui, "restraint", "add", "", |text| {
-        let mut more = all.to_vec();
-        more.push(hrpd_mcp::restraints::parse(text)?);
-        Ok(set(more))
-    });
-    ui.label(colored(hrpd_mcp::restraints::EXAMPLE, desk.colors.muted));
 }
 
 /// Each with its fields and a way to take it out. The kinds of [`crate::forms::PARTS`] and the

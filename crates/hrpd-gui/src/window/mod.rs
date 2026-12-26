@@ -29,6 +29,7 @@ mod planes;
 mod reflections;
 mod resolution;
 pub mod result;
+mod restraints;
 pub mod search;
 mod search_waves;
 pub mod sequence;
