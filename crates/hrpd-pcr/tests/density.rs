@@ -184,6 +184,28 @@ fn a_list_of_ratios_gives_the_field_and_the_beam() {
 }
 
 #[test]
+fn structure_factors_of_a_list_take_the_place_of_the_atoms() {
+    let mut list = String::from("Made up\n(3i4,2f10.6,i5,f8.5,2f9.4)\n 0.9 2 0 0.95 0.931 0 0 1\n");
+    for [h, k, l] in INDICES {
+        let q2 = across_c([h, k, l]);
+        list += &format!("{h:4}{k:4}{l:4}  1.200000  0.010000    1 {q2:.5}   0.7500  -0.2500\n");
+    }
+    for (group, repeats) in [("P 1", 1.0), ("P -1", 2.0), ("C 1", 2.0), ("C -1", 4.0)] {
+        let text = crystal(group, "MULT", MULTIPOLES);
+        let done = convert(&text, &list).unwrap_or_else(|reasons| panic!("{reasons}"));
+        let project: toml::Table = done.files[0].1.parse().unwrap();
+        let own = &project["data"]["intensities"];
+        assert_eq!(own["format"].as_str(), Some("fullprof"));
+        assert_eq!(own["partial"].as_float(), Some(10.0 * repeats), "{group}");
+        near(own["flipping"]["polarization"].as_float().unwrap(), 0.95);
+        assert!(done.files.contains(&("list.int".into(), list.clone())));
+    }
+    let short = list.replace(",2f9.4", "");
+    let reason = refusal(&crystal("P 1", "MULT", MULTIPOLES), &short);
+    assert!(reason.contains("fewer numbers"), "{reason}");
+}
+
+#[test]
 fn half_the_wavelength_is_not_taken_over_to_ratios() {
     let text = crystal("P 1", "MULT", MULTIPOLES);
     let shared = text.replace(

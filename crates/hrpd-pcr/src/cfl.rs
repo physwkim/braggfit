@@ -10,13 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use hrpd_engine::{
-    Body, Image, Internal, Lattice, Link, Phase, Quantity, Restraint, parse_operation,
+    Body, Image, Internal, Lattice, Link, Phase, Quantity, Restraint, cell_axes, parse_operation,
 };
 use phasesmith_crystallography::{SpaceGroup, SymmetryOperation, UnitCell};
 use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 
 use crate::convert::{
-    Matrix, TOLERANCE, Vector, apply, asked_for, axes, between, constants, cross, dot, plain_name,
+    Matrix, TOLERANCE, Vector, apply, asked_for, between, constants, cross, dot, plain_name,
     space_group, species, sum, times, turn, z_place,
 };
 use crate::shelx::{Refusal, Structure, at_lines, cif_head};
@@ -468,7 +468,7 @@ impl Crystal {
             let reason = "codewords of a molecule are not followed";
             self.notes.push(Issue::new(codes.line, name, reason));
         }
-        let (to, back) = axes(edges);
+        let (to, back) = cell_axes(edges);
         // Columns: the axes of the molecule in those of the engine.
         let turned = match frame {
             Some(frame) => framed(frame, &to)?,
@@ -756,7 +756,7 @@ impl Crystal {
 
     /// Å.
     fn length(&self, by: Vector) -> f64 {
-        let v = apply(&axes(constants(self.cell)).0, by);
+        let v = apply(&cell_axes(constants(self.cell)).0, by);
         dot(v, v).sqrt()
     }
 }
@@ -904,7 +904,7 @@ fn transposed(m: &Matrix) -> Matrix {
 /// From the axes of the programs, z along c and x along a*, into those of the engine.
 fn from_axes_along_c(v: Vector, [a, b, c, alpha, beta, gamma]: [f64; 6], to: &Matrix) -> Vector {
     // Those of the engine for the cell read backwards: its x is along c and its z along a*.
-    let (_, back) = axes([c, b, a, gamma, beta, alpha]);
+    let (_, back) = cell_axes([c, b, a, gamma, beta, alpha]);
     let [z, y, x] = apply(&back, [v[2], v[1], v[0]]);
     apply(to, [x, y, z])
 }

@@ -91,6 +91,7 @@ pub fn tables(
         is_flipping,
         is_simulated: true,
         domains: vec![1; setting.phases.len()],
+        factors_at: None,
     };
     Some((toml, given, intensity))
 }

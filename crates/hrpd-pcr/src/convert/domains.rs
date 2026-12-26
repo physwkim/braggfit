@@ -151,8 +151,8 @@ pub fn domains(
         log.note(last.line, ITEM, text);
         return Some(Vec::new());
     }
-    if !list::is_of_crystal(setting) {
-        let reason = "domains of a list of powder lines or of flipping ratios";
+    if list::has_ratios(setting) {
+        let reason = "domains of a list of flipping ratios";
         log.drop(last.line, ITEM, reason);
         return Some(Vec::new());
     }
