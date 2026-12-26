@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::joint::{Either, Problems, outside};
 use super::{
-    Candidate, Ended, Found, Inputs, LeBail, Part, Search, Solved, kept, limited, named, refuse,
-    text, words,
+    Candidate, Ended, Found, Inputs, LeBail, Part, Search, Solved, SpreadIn, kept, limited, named,
+    refuse, text, words,
 };
 use crate::Snapshot;
 use crate::beside_lines::local_name;
@@ -389,6 +389,10 @@ impl SearchMoments {
                 runs: solution.runs,
                 cost: solution.cost,
                 spread: solution.spread,
+                spread_in: match self.atoms {
+                    true => SpreadIn::Angstrom,
+                    false => SpreadIn::Magneton,
+                },
             })
         };
         let candidates = report.solutions.into_iter().map(candidate);
@@ -403,7 +407,7 @@ impl SearchMoments {
     }
 }
 
-fn alike(solutions: &[Solution], shares: bool) -> Option<String> {
+pub(super) fn alike(solutions: &[Solution], shares: bool) -> Option<String> {
     let best = solutions.first()?.cost;
     let same = |own: &&Solution| own.cost - best <= ALIKE * best + EXACT;
     let count = solutions.iter().take_while(same).count();

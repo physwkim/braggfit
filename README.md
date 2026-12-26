@@ -1943,6 +1943,25 @@ Then `[[search.contacts]]`, `around` and `[[search.bodies]]` count too, `same_wi
 is held by `fixed`. The extinction of a single crystal is searched as well where `limits` or the project give it two limits, and stays at its value
 if not; that of Sabine is left out with a warning. Without `atoms` none of these has a use.
 
+With `[search.waves]` the average structure and the wave vector stay, and the waves of a `modulated` phase are searched: of positions, occupancies and
+moments, and the crenels. Give the phase the waves that it may have, with coefficients 0, and take the satellites into the data:
+
+```toml
+[search]
+limits = { "A/Mn1/x_c1" = [0, 0.05] }         # fixed and periodic too, by the names of the coefficients
+[search.waves]
+shift = 0.03                                  # of the cell edge: waves of positions without limits are searched from −0.03 to 0.03
+occupancy = 0.4                               # of occupancies
+moment = 4                                    # of moments, μB
+scale = "kept"                                # that of the project; "fitted": the best one for each trial
+same_within = 0.1                             # runs are one solution where no coefficient differs by more than this part of its range
+```
+
+Left out these are 0.05, 0.5, 10, fitted if some of the intensities are of main reflections, and 0.1. A crenel is searched over the whole period; waves of
+displacement parameters stay, unless they have `limits`. The cost is as above, over one pattern with a Le Bail fit, by `profile = true` too, or one that is itself a
+list. Descriptions that differ only by the origin along the fourth axis are one solution. **No distance between atoms is looked at**, so check
+the shortest ones after it. The moments of a phase without `modulated` waves are for `[search.moments]`. FullProf has no such search; this one was checked on synthetic data only.
+
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
 as one step of the history, and the phase gets the scale that fits. `nearest` and `angle` contacts become restraints, in place of those

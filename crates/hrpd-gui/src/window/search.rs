@@ -6,12 +6,12 @@ use egui_extras::{Column, TableBuilder};
 use hrpd_engine::{Experiment, Param, Params, State};
 use hrpd_mcp::search::{doubts, still_fixed};
 use hrpd_mcp::valence;
-use hrpd_project::search::{Candidate, Found, moment_names};
+use hrpd_project::search::{Candidate, Found, SpreadIn, is_wave, moment_names};
 use hrpd_project::{Command, End, JobStatus, Snapshot};
 use hrpd_search::{Cost, Scale};
 
 use super::desk::{Desk, caption, colored, fact, heading, long_name, name};
-use super::{Purpose, Request};
+use super::{Purpose, Request, search_waves};
 use crate::cells::{limits, number, parse_optional};
 use crate::plot::Colors;
 use crate::search::{
@@ -62,7 +62,7 @@ fn text(ui: &mut Ui, label: &str, text: &mut String, wide: f32) {
     name(ui.ctx(), response.id, label);
 }
 
-fn line(ui: &mut Ui, colors: &Colors, label: &str, about: &str, value: &mut String) {
+pub fn line(ui: &mut Ui, colors: &Colors, label: &str, about: &str, value: &mut String) {
     line_of(ui, colors, "the search", label, about, value);
 }
 
@@ -601,7 +601,7 @@ fn target(
     };
     ui.horizontal(|ui| {
         caption(ui, colors, "from");
-        if !sought.moments() {
+        if sought == Sought::Atoms {
             let button = ui.button("Choose a list…");
             name(ui.ctx(), button.id, &told("Choose a list…"));
             if button.clicked() {
@@ -609,7 +609,7 @@ fn target(
                 requests.push(Request::Files(purpose));
             }
         }
-        match target.list.as_ref().filter(|_| !sought.moments()) {
+        match target.list.as_ref().filter(|_| sought == Sought::Atoms) {
             None => {
                 ui.label(match of_list {
                     true => "the list that the pattern is",
@@ -705,7 +705,7 @@ fn target(
             &mut target.first,
         );
     }
-    if !sought.moments() {
+    if sought == Sought::Atoms {
         let about = "That of the project must be right";
         let before = target.scale == Some(Scale::Kept);
         let mut kept = before;
@@ -714,12 +714,12 @@ fn target(
         if kept != before {
             target.scale = kept.then_some(Scale::Kept);
         }
-    } else if of.is_some() {
+    } else if sought.moments() && of.is_some() {
         moment_scale(ui, colors, whose, &mut target.scale);
     }
 }
 
-fn moment_scale(ui: &mut Ui, colors: &Colors, whose: &str, scale: &mut Option<Scale>) {
+pub fn moment_scale(ui: &mut Ui, colors: &Colors, whose: &str, scale: &mut Option<Scale>) {
     let about = "Moments alone do not tell the scale from their size: then it must be right in \
                  the project";
     let all = [(None, "fitted where nuclei scatter too"), FITTED, KEPT];
@@ -769,17 +769,26 @@ impl Search {
             );
         });
         self.form.follow(experiment);
-        self.together(ui, colors, experiment);
-        if self.form.sought.moments() || !self.form.moments(experiment).is_empty() {
+        if self.form.sought != Sought::Waves {
+            self.together(ui, colors, experiment);
+        }
+        let modulated = (self.form.phase(experiment)).is_some_and(|own| own.modulated.is_some());
+        let magnetic = !self.form.moments(experiment).is_empty();
+        if self.form.sought != Sought::Atoms || modulated || magnetic {
             ui.horizontal(|ui| {
                 caption(ui, colors, "looks for");
                 let sought = &mut self.form.sought;
                 ui.radio_value(sought, Sought::Atoms, "atoms");
-                ui.radio_value(sought, Sought::Moments, "magnetic moments");
-                ui.radio_value(sought, Sought::Both, "both together")
-                    .on_hover_text(
-                        "And the extinction of each single crystal, where it is given a range",
-                    );
+                if magnetic || sought.moments() {
+                    ui.radio_value(sought, Sought::Moments, "magnetic moments");
+                    ui.radio_value(sought, Sought::Both, "both together")
+                        .on_hover_text(
+                            "And the extinction of each single crystal, where it is given a range",
+                        );
+                }
+                if modulated || *sought == Sought::Waves {
+                    search_waves::choice(ui, sought);
+                }
             });
         }
         CollapsingHeader::new("More about the search").show(ui, |ui| self.more(ui, desk, requests));
@@ -870,10 +879,14 @@ impl Search {
                 Sought::Atoms => "Positions",
                 Sought::Moments => "Moments",
                 Sought::Both => "Positions and moments",
+                Sought::Waves => "Waves",
             },
         );
         if sought.atoms() {
             moved(ui, colors, form, &snapshot.experiment);
+        }
+        if sought == Sought::Waves {
+            search_waves::sizes(ui, colors, form);
         }
         if sought.moments() {
             size(ui, colors, form);
@@ -924,7 +937,7 @@ impl Search {
         }
         sums(ui, colors, form);
 
-        match form.beside.is_empty() {
+        match form.beside.is_empty() || sought == Sought::Waves {
             true => heading(ui, "Intensities"),
             false => heading(ui, &format!("Intensities of {}", form.pattern)),
         };
@@ -938,7 +951,8 @@ impl Search {
             sought,
             requests,
         );
-        for own in &mut form.beside {
+        let beside = form.beside.iter_mut();
+        for own in beside.filter(|_| sought != Sought::Waves) {
             heading(ui, &format!("Intensities of {}", own.pattern));
             let of_list = is_list(&snapshot.experiment, &own.pattern);
             let of = Some(&*own.pattern);
@@ -967,6 +981,11 @@ impl Search {
         } else {
             annealing(ui, colors, form, &names);
         }
+        let within = match sought {
+            Sought::Moments => "μB: runs that count as the same",
+            Sought::Atoms | Sought::Both => "Å: runs that count as the same",
+            Sought::Waves => search_waves::WITHIN,
+        };
         for (label, about, value) in [
             (
                 "weight of geometry",
@@ -975,11 +994,11 @@ impl Search {
             ),
             (
                 "one structure within",
-                match sought.atoms() {
-                    false => "μB: runs that count as the same",
-                    true => "Å: runs that count as the same",
+                within,
+                match sought {
+                    Sought::Waves => &mut form.waves.same_within,
+                    _ => &mut form.same_within,
                 },
-                &mut form.same_within,
             ),
             ("threads", "0 for all processors", &mut form.threads),
         ] {
@@ -1074,9 +1093,14 @@ impl Search {
                         "cost",
                         "Misfit of the intensities and of the known distances",
                     ),
-                    match atoms_stay {
-                        true => ("spread μB", "How far the moments of these runs are apart"),
-                        false => ("spread Å", "How far the atoms of these runs are apart"),
+                    match found.candidates[0].spread_in {
+                        SpreadIn::Magneton => {
+                            ("spread μB", "How far the moments of these runs are apart")
+                        }
+                        SpreadIn::Angstrom => {
+                            ("spread Å", "How far the atoms of these runs are apart")
+                        }
+                        SpreadIn::Range => search_waves::SPREAD,
                     },
                 ] {
                     header.col(|ui| {
@@ -1292,7 +1316,10 @@ impl Search {
         let phases = experiment.patterns.iter().flat_map(|m| &m.setup.phases);
         let moments: Vec<String> = phases.flat_map(moment_names).collect();
         let magnetic = fixed.iter().filter(|name| moments.contains(name)).count();
+        let mut others = fixed.iter().filter(|name| !moments.contains(name));
+        let waves = others.any(|name| is_wave(name));
         let what = match magnetic {
+            _ if waves => "waves",
             0 => "positions",
             n if n == fixed.len() => "moments",
             _ => "positions and moments",
@@ -1304,6 +1331,7 @@ impl Search {
         ui.label(about);
         let count = fixed.len();
         let label = match magnetic {
+            _ if waves => format!("Free the {count} coefficients of the waves"),
             0 => format!("Free the {count} positions"),
             n if n == count => format!("Free the {count} components of the moments"),
             _ => format!("Free the {count} positions and components of the moments"),
@@ -1325,7 +1353,8 @@ impl Search {
 }
 
 fn moments(ui: &mut Ui, colors: &Colors, one: &Candidate) {
-    heading(ui, "Moments");
+    let waves = one.spread_in == SpreadIn::Range;
+    heading(ui, if waves { "Waves" } else { "Moments" });
     let grid = Grid::new("moments found").striped(true);
     grid.spacing([18.0, 4.0]).show(ui, |ui| {
         for text in ["of", "largest μB", "components and amplitudes"] {

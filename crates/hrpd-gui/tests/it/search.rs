@@ -622,6 +622,83 @@ fn how_a_run_anneals_is_typed_and_searched_with() {
     assert!(matches!(ended, Some(End::Search { .. })), "{ended:?}");
 }
 
+/// The powder of the example as waves of position and occupancy make it, and a project of it in
+/// which they are 0.
+fn waves_lost(input: &Path) {
+    let folder = input.parent().unwrap();
+    let write = |shift: [[f64; 3]; 2], share: [f64; 2], more: &str| {
+        let text = format!(
+            "[data]\nfile = \"waves.xy\"\nsampling = \"point\"\nweighting = \"sqrt\"\n\
+             [instrument]\nradiation = \"neutron\"\nwavelength = 1.8\n\
+             [model]\nbackground_terms = 1\n\
+             [[phase]]\nname = \"A\"\ncif = \"moments.cif\"\n\
+             lengths = {{ Mn1 = -3.73, O1 = 5.803 }}\n\
+             [phase.modulated]\nwave = [0.13, 0.21, 0.37]\n\
+             period = {{ incommensurate = {{ order = 1 }} }}\n\
+             operations = [\"-x1,-x2,-x3,-x4\"]\n\
+             [[phase.modulated.atoms]]\nsite = \"Mn1\"\n\
+             position = [{{ cosine = {:?}, sine = {:?} }}]\n\
+             [[phase.modulated.atoms]]\nsite = \"O1\"\noccupancy = [{share:?}]\n{more}",
+            shift[0], shift[1]
+        );
+        std::fs::write(input, text).unwrap();
+    };
+    let points = |values: &mut dyn FnMut() -> f64| {
+        let lines = (0..900).map(|i| format!("{:.2} {:.4}\n", 6.0 + 0.05 * f64::from(i), values()));
+        std::fs::write(folder.join("waves.xy"), lines.collect::<String>()).unwrap();
+    };
+    points(&mut || 1.0);
+    let values = "[parameters]\n\"pattern/background/0\" = { value = 100 }\n";
+    write(
+        [[0.021, -0.034, 0.012], [-0.015, 0.008, 0.027]],
+        [-0.21, 0.14],
+        &format!("{values}\"A/scale\" = {{ value = 3 }}\n"),
+    );
+    let made = hrpd_cli::open(input).unwrap().1.snapshot();
+    let setup = &made.experiment.patterns[0].setup;
+    let made = hrpd_engine::calculate(setup, &made.params).unwrap();
+    let mut made = made.calculated.into_iter();
+    points(&mut || made.next().unwrap());
+    let search = "[search]\noptions = { runs = 4, cycles = 60 }\n[search.waves]\noccupancy = 0.4\n";
+    write([[0.0; 3]; 2], [0.0; 2], &format!("{search}{values}"));
+}
+
+#[test]
+fn the_waves_of_a_modulated_phase_are_searched_in_the_window() {
+    let input = example("search-waves");
+    waves_lost(&input);
+    let mut screen = Screen::opened("", &input, SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.settle();
+    screen.click("More about the search");
+    let largest = "largest shift of the search";
+    screen.until("the rest of the form", |s| s.sees(largest));
+    screen.harness.run_steps(20);
+    pictures(&mut screen, "search-waves");
+    screen.reach("range of A/O1/occ_c1");
+    screen.typed("range of A/O1/occ_c1", "-0.3 to 0.3");
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        unreachable!();
+    };
+    let names: Vec<&str> = found.candidates[0]
+        .moments
+        .iter()
+        .map(|own| &*own.name)
+        .collect();
+    assert_eq!(names, ["Mn1", "O1"]);
+    pictures(&mut screen, "search-waves-found");
+    click(&mut screen, "Take over solution 1");
+    let free = "Free the 8 coefficients of the waves";
+    assert!(screen.sees(free));
+    pictures(&mut screen, "search-waves-taken");
+    let value = |name: &str| screen.session().view().snapshot.params[name].value;
+    let share = value("A/O1/occ_c1");
+    assert!((share.abs() - 0.21).abs() < 0.01, "{share}");
+    click(&mut screen, free);
+    assert!(!screen.sees(free));
+}
+
 /// The list of a crystal of the example with a right-angled cell, in two domains turned about b,
 /// the second with the share given, and a moment of its own along each axis.
 fn two_domains(share: f64) -> PathBuf {

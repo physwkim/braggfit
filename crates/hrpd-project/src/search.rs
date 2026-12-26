@@ -3,6 +3,7 @@
 mod fitted;
 mod joint;
 mod moments;
+mod waves;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::axis::Axis;
 pub use moments::{FoundMoment, SearchMoments, names as moment_names};
+pub use waves::{SearchWaves, is_wave};
 
 use crate::{Change, Command, Content, Origin, ProjectError, Snapshot, changed};
 use fitted::LeBail;
@@ -59,6 +61,10 @@ pub struct Search {
     /// Searches the magnetic moments, or the amplitudes of their basis vectors, in place of the
     /// atoms or together with them. The fields for parameters are then for theirs, in μB.
     pub moments: Option<SearchMoments>,
+    /// Searches the waves of a modulated phase in place of the atoms, and with their moments those
+    /// of the moments. The fields for parameters are then for the coefficients of waves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waves: Option<SearchWaves>,
     /// In place of the rigid bodies of the project.
     pub bodies: Option<Vec<Body>>,
     /// By name of a position parameter, in place of those of the project. A distance or angle
@@ -80,7 +86,8 @@ pub struct Search {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
     /// Of atoms alone: `kept` compares the intensities times the scale of the phase in the project,
-    /// where the best scale is found for each trial otherwise. For moments it is in [`Self::moments`].
+    /// where the best scale is found for each trial otherwise. For moments it is in [`Self::moments`],
+    /// and for waves in [`Self::waves`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<Scale>,
     /// Patterns that the structure has to explain together with [`Self::pattern`].
@@ -161,15 +168,26 @@ pub struct Solved {
     pub restraints: Option<Vec<Restraint>>,
 }
 
+/// What the spread of a [`Candidate`] is of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpreadIn {
+    /// Between atoms.
+    Angstrom,
+    /// Between moments, where the atoms stay.
+    Magneton,
+    /// Of one parameter, as a part of the way between its limits.
+    Range,
+}
+
 /// Runs that ended at one structure.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     /// Positions in [`Found::runs`], the best first, whose structure this is.
     pub runs: Vec<usize>,
     pub cost: f64,
-    /// Å between the atoms of the best run and those of the farthest of the others, or μB between
-    /// the moments where the atoms stay.
+    /// How far the best run and the farthest of the others are apart.
     pub spread: f64,
+    pub spread_in: SpreadIn,
     /// Coordinates by label, empty where they stay.
     pub atoms: BTreeMap<String, [f64; 3]>,
     /// Empty where the search was for atoms alone.
@@ -529,9 +547,10 @@ impl Search {
             overlap: self.overlap,
             profile: self.profile,
             cost: self.cost,
-            scale: match &self.moments {
-                Some(moments) => moments.scale,
-                None => self.scale,
+            scale: match (&self.moments, &self.waves) {
+                (Some(moments), _) => moments.scale,
+                (None, Some(waves)) => waves.scale,
+                (None, None) => self.scale,
             },
         }];
         for own in &self.beside {
@@ -598,6 +617,7 @@ impl Search {
             .as_ref()
             .is_some_and(|list| list.kind == ListKind::Powder)
             && self.moments.is_none()
+            && self.waves.is_none()
         {
             return refuse(format!(
                 "{name} is a list of a powder; the search takes only one of a crystal over: name \
@@ -646,10 +666,11 @@ impl Search {
         let patterns = &start.experiment.patterns;
         let member = parts[0].member;
         let phase = named(&patterns[member].setup, &name)?;
-        let params = match &self.moments {
-            Some(moments) if moments.atoms => moments.all(self, &start, &parts, phase),
-            Some(moments) => moments.params(self, &start, &parts, phase),
-            None => self.params(&start, phase),
+        let params = match (&self.moments, &self.waves) {
+            (_, Some(waves)) => waves.params(self, &start, member, phase),
+            (Some(moments), _) if moments.atoms => moments.all(self, &start, &parts, phase),
+            (Some(moments), _) => moments.params(self, &start, &parts, phase),
+            (None, None) => self.params(&start, phase),
         }?;
         for part in &parts {
             // The solution would go to the shared one, which this pattern does not follow.
@@ -781,6 +802,9 @@ impl Search {
             if let Some(moments) = &self.moments {
                 moments.check(self)?;
             }
+            if let Some(waves) = &self.waves {
+                waves.check(self)?;
+            }
             let parts = self.parts(snapshot)?.1;
             for part in &parts {
                 let name = &snapshot.experiment.patterns[part.member].name;
@@ -792,6 +816,9 @@ impl Search {
             self.options.check().map_err(words)?;
             if self.scale.is_some() && self.moments.is_some() {
                 return refuse("the `scale` of a search for moments is in `moments`".into());
+            }
+            if self.scale.is_some() && self.waves.is_some() {
+                return refuse("the `scale` of a search for waves is in `waves`".into());
             }
             self.variables(snapshot).map(|_| ())
         };
@@ -875,9 +902,10 @@ impl Search {
             control,
             finished,
         };
-        match &self.moments {
-            Some(moments) => moments.run(self, &inputs, fitted.as_ref()),
-            None => self.atoms(&inputs, fitted.as_ref()),
+        match (&self.moments, &self.waves) {
+            (_, Some(waves)) => waves.run(self, &inputs, fitted.as_ref()),
+            (Some(moments), _) => moments.run(self, &inputs, fitted.as_ref()),
+            (None, None) => self.atoms(&inputs, fitted.as_ref()),
         }
     }
 
@@ -1000,6 +1028,7 @@ impl Search {
                     runs: solution.runs,
                     cost: solution.cost,
                     spread: solution.spread,
+                    spread_in: SpreadIn::Angstrom,
                 })
             })
             .collect::<Result<_, hrpd_search::SearchError>>()

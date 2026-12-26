@@ -222,6 +222,14 @@ const BLOCKS: &[Entry] = &[
          form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n@",
     ),
     (
+        "[search.waves]",
+        &[],
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         [phase.modulated]\nwave = [0, 0, 0.31]\noperations = [\"x1,x2,x3,x4\"]\n\
+         period = { incommensurate = { order = 1 } }\n[[phase.modulated.atoms]]\nsite = \"Mn1\"\n\
+         position = [{ cosine = [0, 0, 0], sine = [0, 0, 0] }]\n@",
+    ),
+    (
         "moments = { atoms = true }",
         &[],
         "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
