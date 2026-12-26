@@ -10,9 +10,34 @@ pub enum Correction {
     /// Place in the pattern and factor of the integrated intensities, with straight lines between them.
     Points(Vec<[f64; 2]>),
     /// Coefficients of 1, x, x² … of a factor of the integrated intensities.
-    Polynomial(Vec<f64>),
-    /// The same, of what the measured points are divided by.
-    Divisor(Vec<f64>),
+    Polynomial(Function),
+    /// What the measured points are divided by.
+    Divisor(Function),
+}
+
+pub struct Function {
+    /// 1 for a polynomial, 2 for an exponential and a Maxwellian.
+    kind: f64,
+    coefficients: Vec<f64>,
+}
+
+impl Function {
+    fn at(&self, x: f64) -> f64 {
+        let c = &self.coefficients;
+        if self.kind == 1.0 {
+            return c.iter().rev().fold(0.0, |sum, c| sum * x + c);
+        }
+        let maxwellian = match c[..] {
+            [_, height, rate, ..] => height * (-rate / (x * x)).exp() / x.powi(5),
+            [_, height] => height / x.powi(5),
+            _ => 0.0,
+        };
+        let (pairs, _) = c.get(3..).unwrap_or_default().as_chunks::<2>();
+        let exponentials = pairs
+            .iter()
+            .map(|[height, rate]| height * (-rate * x * x).exp());
+        c[0] + maxwellian + exponentials.sum::<f64>()
+    }
 }
 
 /// `None` without `Cor`.
@@ -46,10 +71,9 @@ fn parse(text: &str, cor: i32) -> Result<Correction, String> {
             let Some([kind, function, count]) = head.first_chunk().copied() else {
                 return Err("the second line of its file needs three numbers".into());
             };
-            if function != 1.0 {
+            if function != 1.0 && function != 2.0 {
                 return Err(format!(
-                    "function {function} of its file: the program calculates another \
-                     one than its manual gives"
+                    "function {function} of its file: there are 1 and 2"
                 ));
             }
             // The program reads uncertainties beside the coefficients for the measured points alone.
@@ -63,9 +87,13 @@ fn parse(text: &str, cor: i32) -> Result<Correction, String> {
             let coefficients = coefficients
                 .ok_or_else(|| format!("its file has not {count} coefficients"))?
                 .to_vec();
+            let function = Function {
+                kind: function,
+                coefficients,
+            };
             Ok(match kind {
-                1.0 => Correction::Polynomial(coefficients),
-                _ => Correction::Divisor(coefficients),
+                1.0 => Correction::Polynomial(function),
+                _ => Correction::Divisor(function),
             })
         }
         _ => Err(format!("{cor}: the program has 1 and 2")),
@@ -74,13 +102,15 @@ fn parse(text: &str, cor: i32) -> Result<Correction, String> {
 
 /// Divides the measured points by the factor, if the file is for them.
 pub fn divide(setting: &Setting, data: &mut Data, log: &mut Log) -> Option<()> {
-    let Some(Ok(Correction::Divisor(coefficients))) = read(setting) else {
+    let Some(Ok(Correction::Divisor(function))) = read(setting) else {
         return Some(());
     };
     let line = setting.pattern.control.line;
-    let factor = |x: &f64| coefficients.iter().rev().fold(0.0, |sum, c| sum * x + c);
-    let factors: Vec<f64> = data.two_theta.iter().map(factor).collect();
-    if factors.iter().any(|factor| *factor <= 0.0) {
+    let factors: Vec<f64> = data.two_theta.iter().map(|x| function.at(*x)).collect();
+    if factors
+        .iter()
+        .any(|factor| !factor.is_finite() || *factor <= 0.0)
+    {
         log.fatal(line, "Cor", "its factor is not above 0 at every point");
         return None;
     }
@@ -94,6 +124,11 @@ pub fn divide(setting: &Setting, data: &mut Data, log: &mut Log) -> Option<()> {
     data.intensity = divided(&data.intensity);
     let reason = "the data of the project are divided by the function of its file";
     log.note(line, "Cor", reason);
+    if function.kind == 2.0 && function.coefficients.len() > 4 {
+        let reason = "with more than four coefficients the program puts 1 for the points of few \
+                      counts; those of the project are divided like the others";
+        log.note(line, "Cor", reason);
+    }
     Some(())
 }
 
@@ -137,11 +172,19 @@ pub fn curve(setting: &Setting, places: &[f64], toml: &mut String, log: &mut Log
             }
             writeln!(toml, "intensity_curve = {{ points = {points:?} }}").ok()
         }
-        Some(Ok(Correction::Polynomial(coefficients))) => writeln!(
-            toml,
-            "intensity_curve = {{ polynomial = {coefficients:?} }}"
-        )
-        .ok(),
+        Some(Ok(Correction::Polynomial(function))) => {
+            if function.kind != 1.0 {
+                let reason = "function 2 of its file: for the integrated intensities the program \
+                              calculates the polynomial all the same";
+                log.note(line, "Cor", reason);
+            }
+            let coefficients = function.coefficients;
+            writeln!(
+                toml,
+                "intensity_curve = {{ polynomial = {coefficients:?} }}"
+            )
+            .ok()
+        }
         _ => Some(()),
     }
 }

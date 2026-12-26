@@ -1179,6 +1179,7 @@ fn a_file_of_corrections_multiplies_the_integrated_intensities() {
     for file in [
         "own\n1 1 3\n1.5 -0.01 2e-5\n",
         "own\n1 1 3\n1.5\n-0.01\n2e-5\n",
+        "own\n1 2 3\n1.5 -0.01 2e-5\n",
     ] {
         let c = curve(2, file);
         let c = c["polynomial"].as_array().unwrap();
@@ -1187,7 +1188,7 @@ fn a_file_of_corrections_multiplies_the_integrated_intensities() {
     for (cor, file, reason) in [
         (1, "own\n 60 1.5\n 10 1.0\n", "growing places"),
         (2, "own\n1 1 3\n1.5 -0.01\n", "has not 3 coefficients"),
-        (2, "own\n1 2 3\n1.5 1 1\n", "function 2"),
+        (2, "own\n1 3 3\n1.5 1 1\n", "function 3"),
         (2, "own\n3 1 1\n1.5\n", "kind 3"),
     ] {
         let refused = corrected(cor, file).err().unwrap();
@@ -1200,10 +1201,11 @@ fn a_file_of_corrections_divides_the_measured_points() {
     let before = supplied(SINGLE, &measured(), &Options::default())
         .ok()
         .unwrap();
-    let after = corrected(2, "own\n2 1 2\n1.5 0.1\n0.01 0.001\n")
-        .ok()
-        .unwrap();
-    assert!(after.toml["instrument"].get("intensity_curve").is_none());
+    let after = |file| {
+        let after = corrected(2, file).ok().unwrap();
+        assert!(after.toml["instrument"].get("intensity_curve").is_none());
+        after
+    };
     let numbers = |p: &Project| -> Vec<[f64; 3]> {
         let text = p.file(p.toml["data"]["file"].as_str().unwrap());
         let lines = text.lines().map(|line| {
@@ -1214,13 +1216,22 @@ fn a_file_of_corrections_divides_the_measured_points() {
             .filter_map(|line| line.first_chunk().copied())
             .collect()
     };
-    let (before, after) = (numbers(&before), numbers(&after));
-    assert!(before.len() > 2 && before.len() == after.len());
-    for (one, other) in before.iter().zip(&after) {
-        let factor = 1.5 + 0.01 * one[0];
-        near(other[1], one[1] / factor);
-        near(other[2], one[2] / factor);
-    }
+    let before = numbers(&before);
+    let divided = |file, factor: &dyn Fn(f64) -> f64| {
+        let after = numbers(&after(file));
+        assert!(before.len() > 2 && before.len() == after.len());
+        for (one, other) in before.iter().zip(&after) {
+            near(other[1], one[1] / factor(one[0]));
+            near(other[2], one[2] / factor(one[0]));
+        }
+    };
+    divided("own\n2 1 2\n1.5 0.1\n0.01 0.001\n", &|x| 1.5 + 0.01 * x);
+    let maxwellian = |x: f64| 1.5 + 1e7 * (-300.0 / x.powi(2)).exp() / x.powi(5);
+    divided("own\n2 2 3\n1.5 0\n1e7 0\n300 0\n", &maxwellian);
+    let several = "own\n2 2 7\n1.5 0\n1e7 0\n300 0\n2 0\n1e-3 0\n0.5 0\n2e-4 0\n";
+    divided(several, &|x| {
+        maxwellian(x) + 2.0 * (-1e-3 * x * x).exp() + 0.5 * (-2e-4 * x * x).exp()
+    });
     let refused = corrected(2, "own\n2 1 1\n-1 0.1\n").err().unwrap();
     assert!(refused.contains("not above 0"), "{refused}");
 }
