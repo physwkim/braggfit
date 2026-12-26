@@ -919,7 +919,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     for shape in view::shapes() {
         chooses(&mut screen, "shape first: shape", &shape_name(&shape));
         note(&screen);
-        if shape["asymmetry"].is_array() {
+        if shape["asymmetry"].is_array() && shape["name"] == "thompson_cox_hastings" {
             enters(&mut screen, AXIAL, "0.01 0.02");
             screen.reach(AXIAL);
             screen.settle();

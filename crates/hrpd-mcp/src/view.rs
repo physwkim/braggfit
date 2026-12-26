@@ -433,9 +433,24 @@ pub fn shapes() -> Vec<Value> {
             "offset": 0.002,
         }),
         json!({
+            "name": "triple_pseudo_voigt",
+            "eta": [0.5, 0.0],
+            "satellites": [0.01, 0.01],
+            "offset": 0.002,
+            "asymmetry": [0.0, 0.0, 0.0, 0.0],
+            "asymmetry_below": 60.0,
+        }),
+        json!({
             "name": "numerical",
             "angles": [30.0, 90.0],
             "table": [[-2.0, 0.0, 0.0], [0.0, 1.0, 1.0], [2.0, 0.0, 0.0]],
+        }),
+        json!({
+            "name": "numerical",
+            "angles": [30.0, 90.0],
+            "table": [[-2.0, 0.0, 0.0], [0.0, 1.0, 1.0], [2.0, 0.0, 0.0]],
+            "asymmetry": [0.0, 0.0, 0.0, 0.0],
+            "asymmetry_below": 60.0,
         }),
     ]
 }
