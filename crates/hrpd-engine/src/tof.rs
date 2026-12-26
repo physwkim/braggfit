@@ -700,7 +700,7 @@ impl Bank {
             });
         }
         let by_d = !flight.rise_and_decay_by_d.is_empty();
-        if by_d && pulse == PulseShape::IkedaCarpenter {
+        if by_d && matches!(pulse, PulseShape::IkedaCarpenter | PulseShape::Crossover) {
             return refuse("with rates by d is for the pulse back_to_back");
         }
         let constants = flight.rise_and_decay;
