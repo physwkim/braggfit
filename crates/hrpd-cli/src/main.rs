@@ -3,6 +3,7 @@ mod axes;
 mod calculate;
 mod change;
 mod combine;
+mod control_file;
 mod crystal;
 mod fragment;
 mod groups;
@@ -243,6 +244,17 @@ enum Action {
         /// Write a file instead; in .html or .tex a report without the points and reflections
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Write the powder refinement as a control file of FullProf, with its data and the other files
+    /// it reads beside it. What such a file cannot say is listed.
+    Pcr {
+        input: PathBuf,
+        /// The control file; the others get its name with another ending
+        #[arg(long)]
+        out: PathBuf,
+        /// Also where the calculated curve of the written file differs from ours
+        #[arg(long)]
+        anyway: bool,
     },
     /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, SCHAKAL,
     /// STRUPLO, or one that reads magnetic CIF.
@@ -1637,6 +1649,11 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, text)?,
                 None => std::io::stdout().write_all(text.as_bytes())?,
+            }
+        }
+        Action::Pcr { input, out, anyway } => {
+            for left in control_file::write(&open(input)?.1.snapshot(), out, *anyway)? {
+                eprintln!("{left}");
             }
         }
         Action::Draw {

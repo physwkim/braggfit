@@ -65,6 +65,7 @@ const MOLECULE: &str = "peroxide\n\n\n  4  3  0  0  0  0            999 V2000\n 
 /// Commands in the prose, and what stands in place of signs that are no values.
 const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ("hrpd zone cold.toml", &[]),
+    ("hrpd pcr pbso4.toml --out pbso4.pcr", &[]),
     ("hrpd sequence lab6.h5 --list run.txt", &[]),
     (
         "hrpd layers draw faulted.toml --layers 60 --seed 2 --hold \"11-20: A\"",

@@ -1,5 +1,7 @@
 //! Sizes, strains and peak shifts that depend on the direction in the crystal.
 
+pub(crate) mod inverse;
+
 use std::collections::BTreeMap;
 use std::f64::consts::{LN_2, PI};
 
@@ -1875,7 +1877,7 @@ fn single(
 }
 
 /// The entries of `[[phase]]` for them.
-pub fn anisotropy(
+pub(super) fn anisotropy(
     member: &Member,
     axis: Option<Axis>,
     group: &SpaceGroup,

@@ -124,7 +124,11 @@ impl Display for Pcr {
         for command in &self.commands {
             writeln!(f, "{}", command.item)?;
         }
-        let common = |name: &str| string(self.cycles.item.get(name));
+        let common = |name: &str| match name {
+            // The program stops at a dot here.
+            "NCY" => Some(format!("{}", self.cycles.item.ncy.get())),
+            _ => string(self.cycles.item.get(name)),
+        };
         if self.layout == Layout::Multi {
             row(f, Cycles::LABELS, common)?;
         }

@@ -163,7 +163,7 @@ pub fn written(operation: SymmetryOperation) -> String {
     rows.collect::<Vec<_>>().join(",")
 }
 
-fn reflections_agree(symbol: &SpaceGroup, own: &SpaceGroup) -> bool {
+pub fn reflections_agree(symbol: &SpaceGroup, own: &SpaceGroup) -> bool {
     let turns = |rotation: &[[i32; 3]; 3]| {
         let opposite = rotation.map(|row| row.map(|e| -e));
         own.rotations().contains(rotation) || own.rotations().contains(&opposite)

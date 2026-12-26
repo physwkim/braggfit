@@ -1,6 +1,6 @@
 //! A control file as a project of `hrpd`.
 
-mod anisotropy;
+pub(crate) mod anisotropy;
 mod background;
 pub(crate) mod bns;
 mod commands;
@@ -32,7 +32,7 @@ mod specimen;
 mod spline;
 mod sums;
 mod superspace;
-mod symmetry;
+pub(crate) mod symmetry;
 mod texture;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -294,11 +294,11 @@ fn add(issues: &mut Vec<Issue>, issue: Issue) {
 }
 
 /// FWHM² to variance.
-const VARIANCE: f64 = 1.0 / (8.0 * LN_2);
+pub(crate) const VARIANCE: f64 = 1.0 / (8.0 * LN_2);
 /// B to U.
-const DISPLACEMENT: f64 = 1.0 / (8.0 * PI * PI);
+pub(crate) const DISPLACEMENT: f64 = 1.0 / (8.0 * PI * PI);
 /// Order of the U_ij of a project.
-const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
+pub(crate) const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 pub(crate) const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 /// The engine's, for site symmetry.
 pub(crate) const TOLERANCE: f64 = 1.0e-4;
@@ -306,7 +306,7 @@ pub(crate) const TOLERANCE: f64 = 1.0e-4;
 const DEUTERIUM: f64 = 6.671;
 /// Whose f₀ in the table of the engine is far from that of the program: International Tables C,
 /// table 6.1.1.4, and for O²⁻ a curve of another source.
-const OTHER_CURVES: [&str; 5] = ["H", "H1-", "O2-", "Ru4+", "Bi5+"];
+pub(crate) const OTHER_CURVES: [&str; 5] = ["H", "H1-", "O2-", "Ru4+", "Bi5+"];
 
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
@@ -315,7 +315,7 @@ const MARKER: &str = "ZE";
 const RESOLUTION: &str = "resolution.irf";
 const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
-const NEUTRON: f64 = 0.005;
+pub(crate) const NEUTRON: f64 = 0.005;
 
 fn is_rough(given: Microabsorption) -> bool {
     [given.p0, given.cp].into_iter().any(is_active)
