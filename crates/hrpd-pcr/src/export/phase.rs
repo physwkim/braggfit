@@ -389,7 +389,7 @@ pub fn contribution(
                         let strength = codes.value(&pole);
                         if strength <= 1.0 && codes.is_fixed(&pole) {
                             let reason = "the program takes a strength up to 1 for none";
-                            codes.leave(&pole, reason, Loss::Curve);
+                            codes.leave(&pole, reason, Loss::Program);
                         }
                         let mean = PoleDensity::exponential_mean(strength)[0];
                         let whole = s + mean * (1.0 - s);

@@ -1431,7 +1431,7 @@ pub fn phase(
         let is_zero = |k: &[f64; 3]| k.iter().all(|x| *x == 0.0);
         if magnetic.waves.len() > 1 && magnetic.waves.iter().any(is_zero) {
             let reason = "beside nuclei the program leaves out the moments of a listed 0 0 0";
-            codes.leave(&what, reason, Loss::Curve);
+            codes.leave(&what, reason, Loss::Program);
         }
     }
     leave_angles(&carriers, &layout, known, magnetic, plan.scope, codes);

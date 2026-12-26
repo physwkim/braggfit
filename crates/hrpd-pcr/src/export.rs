@@ -39,8 +39,10 @@ pub struct Source<'a> {
 pub enum Loss {
     /// The start is the same; a refinement goes another way.
     Refinement,
-    /// The calculated curve is another one.
+    /// The calculated curve is another one. The file read back shows by how much.
     Curve,
+    /// So is that of the program, which the file read back does not show.
+    Program,
     /// There is no file to write.
     File,
 }
@@ -65,7 +67,7 @@ pub struct Written {
 pub enum ExportError {
     #[error(transparent)]
     Engine(#[from] EngineError),
-    #[error("a .pcr would not give the curve of this project:\n{}", told(.0))]
+    #[error("there is no .pcr for this project:\n{}", told(.0))]
     Left(Vec<Left>),
 }
 
@@ -80,19 +82,18 @@ impl std::fmt::Display for Left {
     }
 }
 
-/// With `anyway` also where the calculated curve is not that of the project.
-pub fn export(source: &Source, anyway: bool) -> Result<Written, ExportError> {
+/// Also where the calculated curve is not that of the project; the user is to be told.
+pub fn export(source: &Source) -> Result<Written, ExportError> {
     let mut codes = Codes::new(source.params)?;
     build(source, &mut codes)?;
     // The first round finds the value that moves most with each parameter; it gets the factor 1.
     let mut codes = codes.again();
     let (pcr, files) = build(source, &mut codes)?;
     codes.finish();
-    let least = if anyway { Loss::File } else { Loss::Curve };
     let mut left = codes.left;
     left.sort_by_key(|item| std::cmp::Reverse(item.loss));
-    if left.iter().any(|item| item.loss >= least) {
-        left.retain(|item| item.loss >= least);
+    if left.iter().any(|item| item.loss == Loss::File) {
+        left.retain(|item| item.loss == Loss::File);
         return Err(ExportError::Left(left));
     }
     let text = pcr.to_string();

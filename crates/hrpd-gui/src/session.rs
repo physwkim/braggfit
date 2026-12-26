@@ -1487,7 +1487,7 @@ impl Worker {
                 return Ok(said(words));
             }
             Action::ControlFile(of, path) => {
-                let made = ControlFile::new(&of, &path, true).map_err(|e| e.to_string())?;
+                let made = ControlFile::new(&of, &path).map_err(|e| e.to_string())?;
                 made.write(true)?;
                 return Ok(said(format!("wrote {}", made.names())));
             }

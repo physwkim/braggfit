@@ -554,6 +554,8 @@ fn optional(text: &str) -> Result<Option<f64>, String> {
 
 pub struct App {
     pub session: Session,
+    /// For a control file, which is read back.
+    reader: Reader,
     chooser: Chooser,
     picked: Receiver<Picked>,
     picks: Sender<Picked>,
@@ -657,9 +659,12 @@ impl App {
             window.push("Hack".to_owned());
         }
         ctx.set_fonts(fonts);
-        let session = Session::start(folder, reader, Some(painter(render)), move || {
-            ctx.request_repaint()
-        })?;
+        let session = Session::start(
+            folder,
+            Arc::clone(&reader),
+            Some(painter(render)),
+            move || ctx.request_repaint(),
+        )?;
         let (control, input) = match input {
             Some(input) if control::converts(&input) => (Some(input), None),
             input => (None, input),
@@ -675,6 +680,7 @@ impl App {
         };
         Ok(Self {
             session,
+            reader,
             chooser,
             picked,
             picks,
@@ -1370,7 +1376,7 @@ impl App {
                                  told what such a file cannot say";
                     if ui.button("PCR file for FullProf…").on_hover_text(about).clicked() {
                         let of = Arc::clone(&view.snapshot);
-                        self.control_file = Some(control_file::Form::new(&ctx, of));
+                        self.control_file = Some(control_file::Form::new(&ctx, of, Arc::clone(&self.reader)));
                     }
                     if ui.button("Correlation matrix…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Correlations));

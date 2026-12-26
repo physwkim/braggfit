@@ -179,7 +179,7 @@ fn joined(points: &[At<[Number; 2]>], name: &str, height: impl Fn(f64) -> f64, c
              to {:.2} % of its first value",
             100.0 * missed
         );
-        codes.leave(format!("form factor {name}"), reason, Loss::Curve);
+        codes.leave(format!("form factor {name}"), reason, Loss::Program);
     }
 }
 

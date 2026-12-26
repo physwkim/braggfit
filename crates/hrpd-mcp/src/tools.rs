@@ -14,7 +14,7 @@ use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
-use hrpd_project::control_file::{ControlFile, ExportError, Loss};
+use hrpd_project::control_file::{Compared, ControlFile, Loss};
 use hrpd_project::create::{Beam, Monochromator, New, Polarization, Structure};
 use hrpd_project::emission;
 use hrpd_project::given;
@@ -1945,8 +1945,10 @@ enum Kind {
     Series,
     /// The project as a control file of FullProf (.pcr), with the measured points and, where a
     /// phase needs one, its list of reflections in files beside it. The answer names them, and under
-    /// `left` what the control file cannot say. If the calculated curve would differ by it, nothing
-    /// is written and the error says why, unless `anyway` is true.
+    /// `left` what the control file cannot say. Where the calculated curve could differ by it, the
+    /// file is read back and both curves are compared: `curves` has the largest difference by
+    /// pattern, in % of the highest point, and Rwp of both. Above 0.1 % nothing is written and the
+    /// error says so, unless `anyway` is true.
     Pcr,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
@@ -2508,16 +2510,14 @@ impl Server {
         if asked.path.extension().is_none_or(|ending| ending != "pcr") {
             return Err("the name of a control file ends in .pcr".into());
         }
-        let made = ControlFile::new(snapshot, &asked.path, asked.anyway).map_err(|error| {
-            let can = matches!(&error, ExportError::Left(left)
-                if left.iter().all(|item| item.loss != Loss::File));
-            let more = if can {
-                "\n`anyway` writes it all the same"
-            } else {
-                ""
-            };
-            format!("{error}{more}")
-        })?;
+        let made = ControlFile::new(snapshot, &asked.path).map_err(|e| e.to_string())?;
+        let read = |path: &Path| Ok((self.reader)(crate::Source::File(path))?.project);
+        let lost = made.lost(snapshot, &read);
+        if !asked.anyway
+            && let Some(refusal) = lost.refusal()
+        {
+            return Err(format!("{refusal}\n`anyway` writes it all the same"));
+        }
         let paths: Vec<&Path> = made.files.iter().map(|(path, _)| &**path).collect();
         let (paths, ()) = self.folders.write_all(&paths, |paths| {
             for (path, (_, text)) in paths.iter().zip(&made.files) {
@@ -2525,13 +2525,25 @@ impl Server {
             }
             Ok(())
         })?;
-        let left = made.left.iter().map(|item| {
+        let left = lost.left.iter().map(|item| {
             json!({ "what": item.what, "reason": item.reason,
-                    "curve_differs": item.loss == Loss::Curve })
+                    "curve_differs": item.loss != Loss::Refinement })
         });
+        let curves = match &lost.compared {
+            Compared::Same => json!([]),
+            Compared::Failed(reason) => json!({ "not_compared": reason }),
+            Compared::Curves(all) => all
+                .iter()
+                .map(|own| {
+                    json!({ "pattern": own.pattern, "largest_difference_percent": own.largest,
+                            "at": own.at, "rwp": own.rwp.map(|rwp| rwp[0]),
+                            "rwp_of_file": own.rwp.map(|rwp| rwp[1]) })
+                })
+                .collect(),
+        };
         answer(
             &json!({ "path": paths[0], "beside": paths[1..], "revision": snapshot.revision,
-                        "left": left.collect::<Vec<_>>() }),
+                        "left": left.collect::<Vec<_>>(), "curves": curves }),
         )
     }
 
