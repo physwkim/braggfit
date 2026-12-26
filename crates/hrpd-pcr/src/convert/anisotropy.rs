@@ -717,6 +717,35 @@ impl Crystal {
         images.filter(|[h, k, l]| [*l, *h, *k] >= [0; 3]).collect()
     }
 
+    /// Whether a rule n₁, n₂, n₃, n₄, n₅ holds for some of the equivalent reflections only.
+    pub fn is_split_by(&self, rule: [f64; 5]) -> bool {
+        let [n1, n2, n3, modulus, remainder] = rule.map(|n| n as i32);
+        let size = At {
+            line: 0,
+            item: Coded::default(),
+        };
+        let rule = Rule {
+            coefficients: [n1, n2, n3],
+            modulus,
+            remainder,
+            size,
+        };
+        check_rules(&[rule], &self.rotations).is_err()
+    }
+
+    /// Whether the Pawley program lists the same of the equivalent reflections as the refinement
+    /// program.
+    pub fn is_listed_alike(&self) -> bool {
+        let is_upright = self.has([[-1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+        let hexagonal = self.has([[0, -1, 0], [1, -1, 0], [0, 0, 1]]);
+        match self.rotations.len() {
+            8 => is_upright,
+            16 | 48 => true,
+            24 => hexagonal,
+            _ => false,
+        }
+    }
+
     pub fn listed(&self, hkl: [i32; 3]) -> Option<[i32; 3]> {
         let mut images = self.rotations.iter().map(|rotation| image(hkl, rotation));
         images.find(|image| is_listed(*image, &self.rotations) == Some(true))

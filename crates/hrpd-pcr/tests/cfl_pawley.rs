@@ -517,6 +517,47 @@ fn a_set_with_odd_h_is_one_rule() {
 }
 
 #[test]
+fn a_set_of_a_plane_leaves_out_its_axes() {
+    let set = sized("Aniso_SIZE Condit_HKL H0L 5.0 HKL_HODD 7.0");
+    let refused = rewritten(&set).err().unwrap();
+    assert!(refused.contains("H00 by a rule behind"), "{refused}");
+    let set = sized("Aniso_SIZE Condit_HKL H0L 5.0 0K0 7.0");
+    let set = Project::of(&ordered(&set, "", "VARY SIZ1"));
+    let extra = set.phase()["size"]["extra"].as_array().unwrap();
+    assert_eq!(extra.len(), 4);
+    assert!(extra.iter().all(|rule| rule.get("listed").is_some()));
+    for (i, size) in [0.0, 0.0, 5.0, 7.0].into_iter().enumerate() {
+        set.is(&format!("Salt/size_rule{}", i + 1), size);
+        assert_eq!(set.is_free(&format!("Salt/size_rule{}", i + 1)), i == 2);
+    }
+}
+
+#[test]
+fn a_rule_that_splits_equivalent_reflections_needs_the_same_list() {
+    let line = "  Spgr F m -3 m\n";
+    let rule = "  Aniso_SIZE Condit_HKL 1 0 0 2 1 5.0\n";
+    let cubic = Project::of(&with(FILE, line, &format!("{line}{rule}")));
+    cubic.is("Salt/size_rule1", 5.0);
+    let lower = format!("  Spgr P m -3\n{rule}");
+    let refused = rewritten(&with(FILE, line, &lower)).err().unwrap();
+    assert!(refused.contains("equivalent reflections"), "{refused}");
+}
+
+#[test]
+fn the_size_of_the_satellites_is_one_number() {
+    let line = "  Aniso_SIZE Condit_HKL SATEL 5.0\n";
+    let file = modulated(line).replace("Q_COEFF 1", "Q_COEFF 1\n  Q_COEFF 2");
+    let project = Project::of(&ordered(&file, "", "VARY ANIS_SIZE"));
+    project.is("Salt/satellite_size1", 5.0);
+    project.is("Salt/satellite_size2", 5.0);
+    let free = project.is_free("Salt/satellite_size1");
+    assert!(free != project.is_free("Salt/satellite_size2"));
+    let plain = sized("Aniso_SIZE Condit_HKL SATEL 5.0");
+    let refused = rewritten(&plain).err().unwrap();
+    assert!(refused.contains("no satellites"), "{refused}");
+}
+
+#[test]
 fn harmonics_of_a_size_are_those_of_a_cubic_crystal() {
     let file = |line: &str| {
         with(

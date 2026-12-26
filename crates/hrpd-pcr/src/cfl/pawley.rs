@@ -259,8 +259,11 @@ enum Shape {
     Quadratic,
     Platelet([f64; 3]),
     Needle([f64; 3]),
-    /// n₁h + n₂k + n₃l = n₄n + n₅, one size for each.
-    Rules(Vec<[f64; 5]>),
+    /// n₁h + n₂k + n₃l = n₄n + n₅, with the number of its size; those without one keep their
+    /// reflections from the rules behind them.
+    Rules(Vec<([f64; 5], Option<usize>)>),
+    /// One size of all satellites.
+    Satellites,
     /// By the size model of the control file.
     Harmonics(i32),
 }
@@ -282,6 +285,7 @@ impl Size {
             Shape::Platelet(_) => 1,
             Shape::Needle(_) => -1,
             Shape::Rules(rules) => -(rules.len() as i32),
+            Shape::Satellites => 8,
             Shape::Harmonics(model) => *model,
         }
     }
@@ -907,6 +911,9 @@ impl<'a> Maker<'a> {
             } else {
                 let crystal = Crystal::new(&phase.group, phase.cell);
                 let (size, gaussian, values) = directed(line, &crystal)?;
+                if matches!(size.shape, Shape::Satellites) && phase.waves.is_none() {
+                    return Err(line.refuse("SATEL: the phase has no satellites"));
+                }
                 for (i, value) in values.into_iter().enumerate() {
                     let key = (place, format!("SIZ{}", i + 1));
                     self.model.values.insert(key, value);
@@ -1575,6 +1582,72 @@ const SETS: [(&str, [f64; 5]); 4] = [
     ("00L", [1.0, 100.0, 0.0, 0.0, 0.0]),
 ];
 
+/// Planes without the two rows of `SETS` along their axes.
+const PLANES: [(&str, [usize; 2], [f64; 5]); 3] = [
+    ("HK0", [1, 2], [0.0, 0.0, 1.0, 0.0, 0.0]),
+    ("H0L", [1, 3], [0.0, 1.0, 0.0, 0.0, 0.0]),
+    ("0KL", [2, 3], [1.0, 0.0, 0.0, 0.0, 0.0]),
+];
+
+fn holds([n1, n2, n3, modulus, remainder]: [f64; 5], [h, k, l]: [f64; 3]) -> bool {
+    let rest = n1 * h + n2 * k + n3 * l - remainder;
+    rest == 0.0 || (modulus != 0.0 && rest % modulus == 0.0)
+}
+
+/// The rules in the order of their numbers, with those that a plane needs before it.
+fn in_order(line: &Statement, own: &[Set], crystal: &Crystal) -> Result<Shape, Issue> {
+    if matches!(own, [Set::Satellites]) {
+        return Ok(Shape::Satellites);
+    }
+    let mut rules: Vec<([f64; 5], Option<usize>)> = Vec::new();
+    for (i, set) in own.iter().enumerate() {
+        match *set {
+            Set::Satellites => return Err(line.refuse("SATEL beside other rules")),
+            Set::Rule(rule) => rules.push((rule, Some(i + 1))),
+            Set::Plane(rows, rule) => {
+                for row in rows {
+                    let (name, along) = SETS[row];
+                    let is_met = |n: i32| {
+                        let hkl = std::array::from_fn(|e| f64::from(n * i32::from(e == row - 1)));
+                        own[i + 1..].iter().any(|set| match *set {
+                            Set::Rule(rule) => holds(rule, hkl),
+                            Set::Plane(..) => false,
+                            Set::Satellites => false,
+                        })
+                    };
+                    if (1..=60).any(|n| is_met(n) || is_met(-n)) {
+                        let reason = format!("{name} by a rule behind that of a plane with it");
+                        return Err(line.refuse(reason));
+                    }
+                    rules.push((along, None));
+                }
+                rules.push((rule, Some(i + 1)));
+            }
+        }
+    }
+    let is_split = rules.iter().any(|rule| crystal.is_split_by(rule.0));
+    if is_split && !crystal.is_listed_alike() {
+        let reason = "a rule for some of the equivalent reflections: the program asks it of \
+                      another one of them than the refinement program in this Laue class";
+        return Err(line.refuse(reason));
+    }
+    if rules.len() == 1 {
+        // One rule alone has no number in the control file. This one, 0 = 1, never holds.
+        rules.push(([0.0, 0.0, 0.0, 0.0, 1.0], None));
+    }
+    if !(2..=9).contains(&rules.len()) {
+        return Err(line.refuse("1 to 9 rules are read, a plane as three"));
+    }
+    Ok(Shape::Rules(rules))
+}
+
+enum Set {
+    Rule([f64; 5]),
+    /// Places in `SETS`, and the plane.
+    Plane([usize; 2], [f64; 5]),
+    Satellites,
+}
+
 const ACROSS: &str = "the program measures these harmonics from an axis across that of the \
                       crystal, so that reflections alike by symmetry differ; only the first is \
                       converted";
@@ -1601,15 +1674,22 @@ fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, f64, Vec<f64>)
             "LAUE" => return Err(line.refuse("the Laue class is that of the group")),
             name if is_ruled => {
                 let own = SETS.iter().find(|set| set.0 == name);
-                let rule = match own {
-                    Some(set) => set.1,
-                    None if name.parse::<f64>().is_ok() => line.numbers(next, "a rule")?,
+                let own = own.map(|set| Set::Rule(set.1)).or_else(|| {
+                    let plane = PLANES.iter().find(|plane| plane.0 == name);
+                    plane.map(|plane| Set::Plane(plane.1, plane.2))
+                });
+                let own = own.or_else(|| (name == "SATEL").then_some(Set::Satellites));
+                let (rule, words) = match own {
+                    Some(set) => (set, 1),
+                    None if name.parse::<f64>().is_ok() => {
+                        (Set::Rule(line.numbers(next, "a rule")?), 5)
+                    }
                     None => {
-                        let reason = format!("{name}: these reflections have no counterpart");
+                        let reason = format!("{name}: the program knows no such reflections");
                         return Err(line.refuse(reason));
                     }
                 };
-                next += if own.is_some() { 1 } else { 5 };
+                next += words;
                 rules.push(rule);
                 values.push(line.number(next, "the size of a rule")?);
                 next += 1;
@@ -1629,14 +1709,11 @@ fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, f64, Vec<f64>)
         "PLATELET" => (Shape::Platelet(axis()?), 1),
         "NEEDLE" => (Shape::Needle(axis()?), 1),
         "CONDIT_HKL" | "HKL" => {
-            if rules.len() == 1 {
-                // One rule alone has no number in the control file. This one, 0 = 1, never holds.
-                rules.push([0.0, 0.0, 0.0, 0.0, 1.0]);
+            let shape = in_order(line, &rules, crystal)?;
+            if matches!(shape, Shape::Satellites) && gaussian != 0.0 {
+                return Err(line.refuse("a Gaussian share of the size of satellites"));
             }
-            if !(2..=9).contains(&rules.len()) {
-                return Err(line.refuse("1 to 9 rules are read"));
-            }
-            (Shape::Rules(rules), 9)
+            (shape, 9)
         }
         "SPHERICAL_HARMONICS" => {
             let mut own = [15, 17, 18, 22].into_iter();
@@ -2859,6 +2936,14 @@ impl Maker<'_> {
             self.push(line, Row::joined(&row.values));
             self.push(line, Row::joined(&row.codes[..3]));
         }
+        let more = (self.phases[index].waves.as_ref()).map_or(0, |own| own.satellites.len());
+        for p in self.phases[index].patterns.clone() {
+            let size = self.phases[index].sizes.get(&p);
+            if more > 1 && size.is_some_and(|size| matches!(size.shape, Shape::Satellites)) {
+                let row = self.row(Place::Both(index, p), &vec!["SIZ1"; more - 1]);
+                self.rows(line, &row);
+            }
+        }
         Ok(())
     }
 
@@ -2895,7 +2980,7 @@ impl Maker<'_> {
             }
         };
         let size_model = self.phases[index].sizes.get(&p).map_or(0, Size::model);
-        let is_axial = matches!(size_model, 1 | -1);
+        let has_one_size = matches!(size_model, 1 | -1 | 8);
         if profile.is_timed() {
             let mut scale = Row::default();
             scale.fixed(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
@@ -2919,7 +3004,7 @@ impl Maker<'_> {
             };
             let mut widths = self.row(place, &gaussian);
             widths.fixed(&[0.0; 4]);
-            if is_axial {
+            if has_one_size {
                 widths.values[6] = self.model.value(place, "SIZ1");
                 widths.codes[6] = self.code(place, "SIZ1");
             }
@@ -2962,7 +3047,7 @@ impl Maker<'_> {
                 _ => ["U", "V", "W", "X", "Y", "G", ""],
             };
             let mut widths = self.row(place, &names);
-            if is_axial {
+            if has_one_size {
                 widths.values[6] = self.model.value(place, "SIZ1");
                 widths.codes[6] = self.code(place, "SIZ1");
             }
@@ -3057,8 +3142,9 @@ impl Maker<'_> {
                 self.push(line, Row::joined(axis));
             }
             Some((line, Shape::Rules(rules))) => {
-                for (i, rule) in rules.iter().enumerate() {
-                    let size = self.row(place, &[&format!("SIZ{}", i + 1)]);
+                for (rule, number) in rules {
+                    let name = number.map_or(String::new(), |i| format!("SIZ{i}"));
+                    let size = self.row(place, &[&name]);
                     let rule = Row::joined(rule);
                     self.push(line, format!("{rule} {}", size.pairs()));
                 }
@@ -3071,7 +3157,7 @@ impl Maker<'_> {
                 };
                 coded(self, line, "SIZ", counts);
             }
-            Some((_, Shape::Quadratic)) | None => {}
+            Some((_, Shape::Quadratic | Shape::Satellites)) | None => {}
         }
         if has_form {
             match size.filter(Size::is_quadratic) {
