@@ -332,6 +332,14 @@ impl Writer<'_, '_, '_> {
         let group = self.plan.phases[self.place].space_group();
         for &hkl in reflections {
             let [h, k, l] = hkl;
+            for kind in ["fwhm", "eta", "fwhm_right", "eta_right"] {
+                let name = self.own(&format!("{kind}_{h}_{k}_{l}"));
+                if self.codes.is_active(&name) {
+                    let reason = "a special reflection has no FWHM or eta to add";
+                    self.codes.leave(&name, reason, Loss::Curve);
+                }
+                self.codes.claim(&name);
+            }
             let there = match listed {
                 Listed::Satellites => continue,
                 Listed::Halves => self.crystal.halves(hkl),

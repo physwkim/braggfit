@@ -358,6 +358,7 @@ fn widths(
             -2.0 * gaussian * total,
         ),
         lorentzian: effect(mixing * fwhm, 1.0, by_total, fwhm),
+        form: None,
     }
 }
 

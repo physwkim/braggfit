@@ -137,6 +137,9 @@ pub struct Input {
     /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
     /// for a program that has one. The size then acts beside a strain, too.
     pub size_shares: BTreeMap<usize, SizeShare>,
+    /// What the special reflections of a phase, by its number from 1 and in the order of the control
+    /// file, add to the FWHM and to η, for a program that has that.
+    pub peak_forms: BTreeMap<usize, Vec<PeakForm>>,
     /// Widths of the peaks of a phase, by its number from 1, that add to those of the control file,
     /// for a program that tells the crystallites from the instrument.
     pub sample_widths: BTreeMap<usize, SampleWidths>,
@@ -197,6 +200,9 @@ pub struct SizeShare {
     /// The strain by direction of this pattern, where another has one of another kind.
     pub strain: Option<OwnStrain>,
 }
+
+/// FWHM and η, of a function with two sides those of the left one and then of the right one.
+pub type PeakForm = [Coded; 4];
 
 /// A strain by direction with its own `Str` and strain model.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -419,6 +425,8 @@ struct Member<'a> {
     name: String,
     /// Of [`Input::size_shares`].
     size_share: Option<SizeShare>,
+    /// Of [`Input::peak_forms`].
+    peak_forms: Option<&'a [PeakForm]>,
     /// Of [`Input::sample_widths`].
     sample_widths: Option<SampleWidths>,
     /// How many images are at the place of each atom, where it is not one.
@@ -698,6 +706,9 @@ fn files(
                     .size_shares
                     .get(&(i + 1))
                     .copied(),
+                peak_forms: (inputs.get(place).unwrap_or(&none).peak_forms)
+                    .get(&(i + 1))
+                    .map(Vec::as_slice),
                 sample_widths: inputs
                     .get(place)
                     .and_then(|input| input.sample_widths.get(&(i + 1)))
@@ -2927,7 +2938,7 @@ fn structure(
             (_, Some(_)) => Some(Axis::Energy(energy::law(setting, log)?.strain())),
             _ => {
                 let wavelength = setting.pattern.optics.item.lambda1.get();
-                (npr == 7).then_some(Axis::Degrees(wavelength))
+                (npr == 7 || member.peak_forms.is_some()).then_some(Axis::Degrees(wavelength))
             }
         };
         for line in anisotropy(member, axis, group, &crystal, links, log) {

@@ -508,8 +508,10 @@ direction. A phase takes one of `strain`, `correlated_strain`, `directed_strain`
 may be negative while the widths of the reflection in total are not, and `<phase>/shift_1_0_1` (degrees 2θ), up to 1°
 either way. In a time-of-flight pattern the three are in µs², µs and µs, in an energy-dispersive one in keV², keV and
 keV, and a positive shift is to the later time or the higher energy. A time-of-flight pattern has `<phase>/rise_1_0_1`
-and `<phase>/fall_1_0_1` (1/µs) too, which add to the rates of the pulse; the sums must be positive. They show what a
-rule has to describe. A reflection that only the magnetic structure of the phase has can be one of them; patterns of
+and `<phase>/fall_1_0_1` (1/µs) too, which add to the rates of the pulse; the sums must be positive. A phase whose `shape` is `pseudo_voigt` or
+`split_pseudo_voigt` has `<phase>/fwhm_1_0_1` (degrees, µs or keV) and `<phase>/eta_1_0_1` too, which add to the FWHM
+and to η, held between 0 and 1; with the split shape they are those of the low side, and `<phase>/fwhm_right_1_0_1` and
+`<phase>/eta_right_1_0_1` those of the other. All show what a rule has to describe. A reflection that only the magnetic structure of the phase has can be one of them; patterns of
 X-rays then go without it.
 
 `extinction` divides |F|² by (1 + 0.001 X |F|² λ³ / sin 2θ)^½ with `model = "empirical"`. `model = "sabine"` is the

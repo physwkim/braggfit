@@ -298,6 +298,7 @@ fn a_line_ends_below_the_rounding_error() {
         let widths = [Widths {
             variance: constant(100.0),
             lorentzian: constant(0.0),
+            form: None,
         }];
         let tails = [Tails {
             rise: constant(0.05),
@@ -339,6 +340,7 @@ fn a_pulse_without_a_lorentzian_part_leaves_nothing_far_away() {
         let widths = Widths {
             variance: constant(variance),
             lorentzian: constant(lorentzian),
+            form: None,
         };
         pulsed.excess(distance, 0.0, &widths, &[]).unwrap()
     };

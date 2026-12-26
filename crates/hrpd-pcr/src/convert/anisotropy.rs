@@ -1873,15 +1873,18 @@ fn single(
     let is_own = is_magnetic(phase) && member.contribution.list.is_none();
     let may_stand = is_own || phase.superspace.is_some() || member.contribution.list.is_some();
     let mut chosen: Vec<[i32; 3]> = Vec::new();
+    let mut forms = member.peak_forms.unwrap_or_default().iter();
     for block in blocks {
         let Block::Special(indices, own) = block else {
             continue;
         };
-        if active(own).is_none() {
-            continue;
-        }
         let item = "special reflection";
         let line = indices.line;
+        let form = forms.next().copied().unwrap_or_default();
+        let form = form.map(|item| At { line, item });
+        if active(own).or(active(&form)).is_none() {
+            continue;
+        }
         let given: Vec<f64> = indices.item.iter().map(|v| v.get()).collect();
         let hkl: [i32; 3] = std::array::from_fn(|i| given[i] as i32);
         let refused = if given.iter().any(|v| v.fract() != 0.0) || hkl == [0; 3] {
@@ -1987,6 +1990,14 @@ fn single(
                     shift: unit * value(param),
                 };
                 links.refine(&name, second, beside, log);
+            }
+        }
+        for (what, param) in ["fwhm", "eta", "fwhm_right", "eta_right"].iter().zip(form) {
+            if is_active(param) {
+                is_used = true;
+                let name = format!("{owner}/{what}_{h}_{k}_{l}");
+                links.set(&name, value(param));
+                links.refine(&name, param, Unit::scale(1.0), log);
             }
         }
         if is_used {

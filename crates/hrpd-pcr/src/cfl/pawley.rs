@@ -12,9 +12,9 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, MagneticOperations, OwnStrain, RefinedWidth, SampleWidth,
-    SampleWidths, SizeShare, asked_for, average, constants, in_space, listed_image, members,
-    quartic_terms, space_group, standard, wave_directions,
+    BackgroundPeak, Crystal, Folded, MagneticOperations, OwnStrain, PeakForm, RefinedWidth,
+    SampleWidth, SampleWidths, SizeShare, asked_for, average, constants, in_space, listed_image,
+    members, quartic_terms, space_group, standard, wave_directions,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -38,6 +38,8 @@ pub struct Rewritten {
     /// Gaussian share of the size that depends on the direction, by the number of the phase, from
     /// 1, and the place of the pattern.
     pub sizes: BTreeMap<(usize, usize), SizeShare>,
+    /// What the special reflections add to the FWHM and to η, by the same.
+    pub peak_forms: BTreeMap<(usize, usize), Vec<PeakForm>>,
     /// What crystallites alike in all directions add to the widths, by the same.
     pub sample_widths: BTreeMap<(usize, usize), SampleWidths>,
     /// Broad peaks of the background of each pattern.
@@ -145,6 +147,21 @@ impl Profile {
 
     fn is_timed(self) -> bool {
         matches!(self, Self::SplitOverTimes | Self::Pulse { .. })
+    }
+
+    /// What a reflection has of its own: a Gaussian and a Lorentzian width, or what is added to η
+    /// and to the FWHM, by side.
+    fn of_special(self) -> &'static [&'static str] {
+        match self {
+            Self::Split | Self::SplitOverTimes => &["SPOS", "SGAU", "SLOR", "SGAUR", "SLORR"],
+            Self::Pulse { lorentzian: false } => &["SPOS"],
+            _ => &["SPOS", "SGAU", "SLOR"],
+        }
+    }
+
+    /// Whether a special reflection adds to η and to the FWHM.
+    fn has_form(self) -> bool {
+        matches!(self, Self::PseudoVoigt | Self::Split | Self::SplitOverTimes)
     }
 
     fn number(self) -> i32 {
@@ -997,23 +1014,12 @@ impl<'a> Maker<'a> {
             }
             let at = from.unwrap_or(line.line);
             let own = every(line, 3)?;
-            let has_widths = matches!(
-                kind,
-                Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
-            );
-            if !has_widths && own.iter().skip(1).any(|v| *v != 0.0) {
-                let is_unused = matches!(kind, Profile::Pulse { .. });
-                let (told, reason) = if is_unused {
-                    let reason = "the program has no use for the widths with this profile";
-                    (&mut self.made.notes, reason)
-                } else {
-                    let reason = "with this profile only the shift of a reflection is converted";
-                    (&mut self.made.unsupported, reason)
-                };
+            let names = kind.of_special();
+            if names.len() == 1 && own.iter().skip(1).any(|v| *v != 0.0) {
+                let reason = "the program has no use for the widths with this profile";
+                let told = &mut self.made.notes;
                 told.push(Issue::new(at, "Special_Reflections", reason));
             }
-            let names = ["SPOS", "SGAU", "SLOR"];
-            let names = if has_widths { &names[..] } else { &names[..1] };
             for (j, name) in names.iter().enumerate() {
                 let key = (place, format!("{name}_{}", i + 1));
                 self.model
@@ -1996,7 +2002,7 @@ impl<'a> Maker<'a> {
             own.collect()
         };
         let names = match name {
-            "SPOS" | "SGAU" | "SLOR" => of(name),
+            "SPOS" | "SGAU" | "SLOR" | "SGAUR" | "SLORR" => of(name),
             _ if PEAK.contains(&name) || SPLIT_PEAK.contains(&name) => of(name),
             _ => vec![name.to_owned()],
         };
@@ -2039,17 +2045,9 @@ impl<'a> Maker<'a> {
 
     fn command(&mut self, line: &Statement, scope: Scope) -> Result<(), Issue> {
         let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
-        let is_left = |name: &str| {
-            let foreign = ["SGAUR", "SLORR"];
-            foreign.iter().any(|stem| name.starts_with(stem))
-        };
         match line.keyword.as_str() {
             "VARY" | "FIX" => {
                 for name in &words {
-                    if is_left(name) {
-                        self.unsupported(line, &format!("{name} has no counterpart"));
-                        continue;
-                    }
                     if name.starts_with('K') {
                         self.wave(line, name, scope)?;
                         continue;
@@ -2074,10 +2072,6 @@ impl<'a> Maker<'a> {
                 }
             }
             "TIE" | "EQUAL" => {
-                if words.iter().any(|name| is_left(name)) {
-                    self.unsupported(line, "a parameter without counterpart");
-                    return Ok(());
-                }
                 let mut all = Vec::new();
                 for name in &words {
                     all.extend(self.named(line, name, scope)?);
@@ -2099,10 +2093,6 @@ impl<'a> Maker<'a> {
                     return Err(line.refuse("the lower limit is not below the upper"));
                 }
                 for name in &words[..count] {
-                    if is_left(name) {
-                        self.unsupported(line, &format!("{name} has no counterpart"));
-                        continue;
-                    }
                     for key in self.named(line, name, scope)?.concat() {
                         let value = self.model.values.get_mut(&key).expect("a key of the model");
                         *value = value.clamp(ends[0], ends[1]);
@@ -2113,10 +2103,6 @@ impl<'a> Maker<'a> {
             "CONSTRAIN" => {
                 let odd = || line.refuse("is not `target = a * source + b`");
                 let (target, factor, source, added) = relation(line).ok_or_else(odd)?;
-                if is_left(&target) || is_left(&source) {
-                    self.unsupported(line, "a parameter without counterpart");
-                    return Ok(());
-                }
                 let targets = self.named(line, &target, scope)?.concat();
                 let sources = self.named(line, &source, scope)?.concat();
                 if targets.len() != sources.len() {
@@ -3120,6 +3106,18 @@ impl Maker<'_> {
         for (i, (line, [h, k, l])) in special.into_iter().enumerate() {
             let own = |name: &str| format!("{name}_{}", i + 1);
             let shift = self.row(place, &[&own("SPOS")]);
+            if profile.has_form() {
+                let form = ["SLOR", "SGAU", "SLORR", "SGAUR"].map(|name| Coded {
+                    value: Number::new(self.model.value(place, &own(name))).unwrap_or_default(),
+                    code: Number::new(self.code(place, &own(name))).unwrap_or_default(),
+                });
+                (self.made.peak_forms.entry((index + 1, p)).or_default()).push(form);
+                self.push(
+                    line,
+                    format!("{h} {k} {l} 0 0.0 0.0 0.0 0.0 {}", shift.pairs()),
+                );
+                continue;
+            }
             let gaussian = self.model.value(place, &own("SGAU"));
             let mut code = self.code(place, &own("SGAU"));
             if code != 0.0 && self.users(place, &own("SGAU")) > 1 {
@@ -3255,6 +3253,9 @@ impl Maker<'_> {
         };
         let count: usize = name.strip_prefix("SGAU_")?.parse().ok()?;
         let own = self.phases[index].special.get(&p)?;
+        if self.patterns[p].profile.has_form() {
+            return None;
+        }
         Some((index, p, own.get(count.checked_sub(1)?)?.hkl))
     }
 

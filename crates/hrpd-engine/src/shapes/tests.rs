@@ -175,6 +175,7 @@ fn widths(position: f64, [a, b]: [f64; 2]) -> Widths {
             by_cell: [0.0; 6],
             by_parameters: vec![1.0, position],
         },
+        form: None,
     }
 }
 
@@ -207,7 +208,9 @@ fn moved(
         let of = |w: &Widths| {
             let [variance, lorentzian] =
                 [&w.variance, &w.lorentzian].map(|part| part.by_parameters[i]);
-            [variance, lorentzian, 0.0, 0.0, 0.0]
+            let mut all = Broadening::default();
+            all[..2].copy_from_slice(&[variance, lorentzian]);
+            all
         };
         widths.iter().map(of).collect::<Vec<_>>()
     });
@@ -782,6 +785,7 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
     let both = |variance, lorentzian| Widths {
         variance: Effect::constant(variance, 0),
         lorentzian: Effect::constant(lorentzian, 0),
+        form: None,
     };
     let expected = of(Symmetric::ThompsonCoxHastings, both(0.002, 0.03), &[]);
     let own = [eta - 0.004 * position, 0.004];
@@ -962,6 +966,7 @@ fn slopes_are_finite_without_a_lorentzian_part() {
                 by_cell: [0.0; 6],
                 by_parameters: Vec::new(),
             },
+            form: None,
         };
         let q = shape.quantities(40.0, &w, &values(&shape)).unwrap();
         assert!(

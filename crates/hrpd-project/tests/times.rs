@@ -316,6 +316,7 @@ fn another_pulse_goes_with_single_reflections_in_times() {
             reflections: vec![[1, 1, 1]],
             of_axis: true,
             pulse: true,
+            sides: 0,
         };
         let bank = TermSpec::TimeOfFlight(TimeOfFlight::new(90.0, 5000.0, pulse));
         Command::SetTerms {

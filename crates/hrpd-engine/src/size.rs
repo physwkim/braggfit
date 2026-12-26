@@ -487,6 +487,7 @@ pub(crate) fn linear_widths(
             -2.0 * square * gaussian * breadth * breadth,
         ),
         lorentzian: effect(fwhm * mixing * breadth, 1.0, fwhm * mixing, fwhm * breadth),
+        form: None,
     }
 }
 
@@ -554,6 +555,7 @@ impl Term for SatelliteSize {
         Some(Widths {
             variance: Effect::constant(0.0, values.len()),
             lorentzian,
+            form: None,
         })
     }
 }

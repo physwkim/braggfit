@@ -372,6 +372,10 @@ fn rewritten(
         data: data.transpose()?,
         extraction: made.extraction.clone(),
         shifts_with_cos_theta: true,
+        peak_forms: (made.peak_forms.iter())
+            .filter(|((_, pattern), _)| *pattern == index)
+            .map(|((phase, _), forms)| (*phase, forms.clone()))
+            .collect(),
         size_shares: (made.sizes.iter())
             .filter(|((_, pattern), _)| *pattern == index)
             .map(|((phase, _), share)| (*phase, *share))

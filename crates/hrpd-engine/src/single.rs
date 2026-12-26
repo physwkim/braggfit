@@ -15,6 +15,9 @@ use crate::{EngineError, upstream};
 /// reflection are not in total. With [`Single::of_axis`] all three are in the unit of the axis.
 /// With [`Single::with_pulse`] `<phase>/rise_h_k_l` and `<phase>/fall_h_k_l` (1/µs) add to the
 /// rates of the pulse, which have to stay positive in total.
+/// With [`Single::with_sides`] `<phase>/fwhm_h_k_l` and `<phase>/eta_h_k_l` add to the FWHM of a
+/// pseudo-Voigt function and to its η, which stays between 0 and 1; those of the high half of a
+/// split one are `<phase>/fwhm_right_h_k_l` and `<phase>/eta_right_h_k_l`.
 /// A reflection the space group extinguishes can be one of the magnetic structure.
 #[derive(Debug)]
 pub struct Single {
@@ -23,6 +26,9 @@ pub struct Single {
     names: Vec<String>,
     /// Those of the rates.
     pulse: Vec<String>,
+    /// FWHM and η by reflection, for one or both halves.
+    form: Vec<String>,
+    sides: usize,
     /// Which of the chosen reflections one is.
     chosen: HashMap<[i32; 3], usize>,
     of_axis: bool,
@@ -59,10 +65,13 @@ impl Single {
                 reflections: reflections.to_vec(),
                 of_axis: false,
                 pulse: false,
+                sides: 0,
             },
             phase: index,
             names,
             pulse: Vec::new(),
+            form: Vec::new(),
+            sides: 0,
             chosen,
             of_axis: false,
         })
@@ -86,13 +95,49 @@ impl Single {
         } = &mut self.spec
         {
             *pulse = true;
-            let phase = self.names[0].split('/').next().unwrap_or_default();
+            let first = self.names.first().map_or("", |name| name);
+            let phase = first.split('/').next().unwrap_or_default();
             let of = |[h, k, l]: &[i32; 3]| {
                 ["rise", "fall"].map(|what| format!("{phase}/{what}_{h}_{k}_{l}"))
             };
             self.pulse = reflections.iter().flat_map(of).collect();
         }
         self
+    }
+
+    /// With the FWHM and the η of a pseudo-Voigt function: 1, or 2 for the halves of a split one.
+    pub fn with_sides(mut self, count: usize) -> Result<Self, EngineError> {
+        if count > 2 {
+            return Err(EngineError::Unsupported(format!(
+                "single reflections with {count} sides; a peak has 1, or 2 when it is split"
+            )));
+        }
+        if let TermSpec::Single {
+            sides, reflections, ..
+        } = &mut self.spec
+        {
+            *sides = count;
+            let first = self.names.first().map_or("", |name| name);
+            let phase = first.split('/').next().unwrap_or_default();
+            let of = |[h, k, l]: &[i32; 3]| {
+                let whats = ["fwhm", "eta", "fwhm_right", "eta_right"];
+                let names = whats.map(|what| format!("{phase}/{what}_{h}_{k}_{l}"));
+                names.into_iter().take(2 * count)
+            };
+            self.form = reflections.iter().flat_map(of).collect();
+        }
+        self.sides = count;
+        Ok(self)
+    }
+
+    fn form(&self, place: usize, values: &[f64]) -> Option<Box<[Effect; 4]>> {
+        let first = self.names.len() + self.pulse.len() + 2 * self.sides * place;
+        (self.sides > 0).then(|| {
+            Box::new(std::array::from_fn(|i| match i < 2 * self.sides {
+                true => Self::value(first + i, values),
+                false => Effect::constant(0.0, values.len()),
+            }))
+        })
     }
 
     fn place(&self, ray: &Ray) -> Option<usize> {
@@ -125,7 +170,7 @@ impl Term for Single {
                 limits,
                 ..Parameter::new(name, 0.0)
             })
-            .chain(self.pulse.iter().map(|name| Parameter::new(name, 0.0)))
+            .chain((self.pulse.iter().chain(&self.form)).map(|name| Parameter::new(name, 0.0)))
             .collect()
     }
 
@@ -141,6 +186,7 @@ impl Term for Single {
         Some(Widths {
             variance: self.effect(ray, values, 0)?,
             lorentzian: self.effect(ray, values, 1)?,
+            form: self.form(self.place(ray)?, values),
         })
     }
 
@@ -253,6 +299,7 @@ impl Term for MagneticLines {
         self.is_for(ray).then_some(Widths {
             variance,
             lorentzian,
+            form: None,
         })
     }
 }

@@ -85,7 +85,8 @@ fn of_single(member: &Member, phase: &str, name: &str, axis: Axis) -> Option<&'s
     }
     match name {
         _ if is("variance_") => Some(variance),
-        _ if is("lorentzian_") || is("shift_") => Some(width),
+        _ if is("lorentzian_") || is("shift_") || is("fwhm_") => Some(width),
+        _ if is("eta_") => Some(""),
         _ => None,
     }
 }

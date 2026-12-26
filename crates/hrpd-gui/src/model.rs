@@ -384,6 +384,12 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
         if axis == Axis::Time {
             example["single"]["pulse"] = json!(true);
         }
+        let first = member.setup.phases.first();
+        let shape = first.and_then(|phase| phase.shape.as_ref());
+        let sides = shape.or(member.setup.shape.as_ref());
+        if let Some(count) = sides.map(PeakShape::sides).filter(|count| *count > 0) {
+            example["single"]["sides"] = json!(count);
+        }
     }
     example
 }
@@ -450,6 +456,7 @@ pub fn fillable(spec: &Value) -> Value {
     if let Some(single) = shown.get_mut("single").and_then(Value::as_object_mut) {
         single.entry("of_axis").or_insert(json!(false));
         single.entry("pulse").or_insert(json!(false));
+        single.entry("sides").or_insert(json!(0));
     }
     shown
 }

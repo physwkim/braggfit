@@ -569,6 +569,10 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             "true for shifts and widths in the unit of the axis, false for degrees 2θ",
         ),
         ("single", "pulse") => ("rise and fall too", "true or false, over times of flight"),
+        ("single", "sides") => (
+            "FWHM and η too",
+            "0 without, 1 for a pseudo-Voigt shape with η, 2 for the halves of a split one",
+        ),
         (_, "only_listed") => (
             "only these",
             "true leaves the other reflections out of the pattern",

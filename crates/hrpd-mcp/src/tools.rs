@@ -668,7 +668,10 @@ struct SetModel {
     /// the others have converged. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
-    /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`
+    /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. With `sides` 1, where the shape is a
+    /// pseudo-Voigt with a rule for eta, `fwhm_h_k_l` and `eta_h_k_l` add to the FWHM and to eta,
+    /// which stays between 0 and 1; `sides` 2 is for a split shape, whose high half has
+    /// `fwhm_right_h_k_l` and `eta_right_h_k_l`. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
     /// the component, with the symmetry of the phase. The parts of `directed_strain` add their
     /// variances of Δd/d, `strain_variance1`, …, by the angle φ to a lattice vector (`stretch`

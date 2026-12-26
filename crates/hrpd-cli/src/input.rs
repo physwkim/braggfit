@@ -2434,20 +2434,25 @@ impl Input {
             }
             if has_lines && !entry.single.is_empty() {
                 let mut single = Single::new(index, phase, &entry.single)?;
-                let mut own = entry.single.clone();
+                let mut listed = entry.single.clone();
                 if xray && !self.has_waves_alone(phase) {
                     let mut bare = phase.clone();
                     bare.magnetic = None;
-                    own.retain(|&hkl| Single::new(index, &bare, &[hkl]).is_ok());
-                    single = Single::new(index, &bare, &own)?;
+                    listed.retain(|&hkl| Single::new(index, &bare, &[hkl]).is_ok());
+                    single = Single::new(index, &bare, &listed)?;
                 }
                 if instrument.is_bank() {
                     single = single.of_axis();
                 }
-                if instrument.time_of_flight.is_some() {
+                let bank = instrument.time_of_flight.as_ref();
+                if bank.is_some_and(|bank| bank.pulse != PulseShape::Symmetric) {
                     single = single.with_pulse();
+                } else {
+                    let shape = own.shapes.and_then(|given| given.get(&entry.name));
+                    let shape = shape.or(phase.shape.as_ref()).or(instrument.shape.as_ref());
+                    single = single.with_sides(shape.map_or(0, PeakShape::sides))?;
                 }
-                if !own.is_empty() {
+                if !listed.is_empty() {
                     terms.push(Arc::new(single));
                 }
             }
@@ -3683,11 +3688,23 @@ mod tests {
             reflections: vec![[1, 1, 1]],
             of_axis: true,
             pulse: true,
+            sides: 0,
         };
         assert!(
             made.iter()
                 .any(|term| term.spec().as_ref() == Some(&single))
         );
+        for (shape, sides) in [("thompson_cox_hastings", 0), ("split_pseudo_voigt", 2)] {
+            let own = format!("shape = {{ name = \"{shape}\" }}\nown_widths = true");
+            let own = with_single.replace("own_widths = true", &own);
+            let own = own.replace("pulse = \"back_to_back\"", "pulse = \"symmetric\"");
+            let own = toml::from_str::<Input>(&own).unwrap();
+            let own = own.project(&directory).unwrap().snapshot();
+            let terms = &own.experiment.patterns[0].setup.terms;
+            let mut specs = terms.iter().filter_map(|term| term.spec());
+            let is_it = |spec| matches!(spec, TermSpec::Single { pulse: false, sides: own, .. } if own == sides);
+            assert!(specs.any(is_it), "{shape}");
+        }
         let mut coefficients = [0.0; 12];
         coefficients[0] = 2.0;
         assert_eq!(
@@ -4309,6 +4326,7 @@ mod tests {
                 reflections: vec![[1, 1, 1]],
                 of_axis: false,
                 pulse: false,
+                sides: 0,
             },
             TermSpec::Extinction {
                 phase: 0,

@@ -179,6 +179,24 @@ pub struct Widths {
     pub variance: Effect,
     /// FWHM of the Lorentzian part (degrees).
     pub lorentzian: Effect,
+    /// What one reflection adds to its FWHM and to its η, for a split shape to those of the low
+    /// half and then of the other.
+    pub form: Option<Box<[Effect; 4]>>,
+}
+
+impl Widths {
+    pub(crate) fn by_two_theta(&self) -> Broadening {
+        let mut all = Broadening::default();
+        all[0] = self.variance.by_two_theta;
+        all[1] = self.lorentzian.by_two_theta;
+        for (slope, part) in all[FORM..]
+            .iter_mut()
+            .zip(self.form.iter().flat_map(|own| &**own))
+        {
+            *slope = part.by_two_theta;
+        }
+        all
+    }
 }
 
 /// Rates (1/µs) at which the pulse of a source rises and falls, and the share of its slow part.
@@ -187,6 +205,10 @@ pub struct Tails {
     pub rise: Effect,
     pub fall: Effect,
     pub share: Effect,
+}
+
+fn is_none_of_them(count: &usize) -> bool {
+    *count == 0
 }
 
 /// How to make a [`Term`].
@@ -412,6 +434,9 @@ pub enum TermSpec {
         /// [`Single::with_pulse`]
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pulse: bool,
+        /// [`Single::with_sides`]
+        #[serde(default, skip_serializing_if = "is_none_of_them")]
+        sides: usize,
     },
     /// [`MagneticLines::new`]
     MagneticLines {
@@ -629,8 +654,9 @@ impl TermSpec {
                 ref reflections,
                 of_axis,
                 pulse,
+                sides,
             } => {
-                let mut own = Single::new(index, phase(index)?, reflections)?;
+                let mut own = Single::new(index, phase(index)?, reflections)?.with_sides(sides)?;
                 if of_axis {
                     own = own.of_axis();
                 }
@@ -1566,10 +1592,17 @@ impl Terms {
         let mut total = Widths {
             variance: self.none(),
             lorentzian: self.none(),
+            form: None,
         };
         for (place, (term, own)) in self.terms.iter().enumerate() {
             if let Some(widths) = term.widths(ray, &values[own.clone()]) {
                 let at = (ray, values);
+                for (i, part) in widths.form.into_iter().flat_map(|own| *own).enumerate() {
+                    let form =
+                        (total.form).get_or_insert_with(|| Box::new([(); 4].map(|()| self.none())));
+                    let power = i32::from(i % 2 == 0);
+                    self.gather(&mut form[i], part, place, power, at);
+                }
                 self.gather(&mut total.variance, widths.variance, place, 2, at);
                 self.gather(&mut total.lorentzian, widths.lorentzian, place, 1, at);
             }
@@ -1577,6 +1610,7 @@ impl Terms {
         Widths {
             variance: self.settled(total.variance),
             lorentzian: self.settled(total.lorentzian),
+            form: (total.form).map(|own| Box::new(own.map(|part| self.settled(part)))),
         }
     }
 
@@ -2180,6 +2214,7 @@ impl Term for Emission {
                 by_cell: [0.0; 6],
                 by_parameters: Vec::new(),
             },
+            form: None,
         })
     }
 }
@@ -2421,11 +2456,15 @@ impl Term for Resolution {
                 by_cell: [0.0; 6],
                 by_parameters: by_parameters(lorentz, [0.0, 0.0, 0.0, secant, tan]),
             },
+            form: None,
         })
     }
 }
 
-pub(crate) type Broadening = [f64; 5];
+pub(crate) type Broadening = [f64; FORM + 4];
+
+/// Where [`Widths::form`] begins there.
+pub(crate) const FORM: usize = 5;
 
 /// Every peak as a [`Shape`] needs it.
 pub(crate) struct Peaks<'a> {
@@ -2679,18 +2718,18 @@ impl PseudoVoigt {
             };
             let unit =
                 |at: usize| -> [f64; N] { std::array::from_fn(|i| f64::from(u8::from(i == at))) };
-            let mut by_angle =
-                q.by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta]);
+            let mut by_angle = q.by_widths(&widths.by_two_theta());
             by_angle
                 .iter_mut()
                 .zip(q.by_angle)
                 .for_each(|(total, slope)| *total += slope);
             let mut by_angle = chain(by_angle);
             by_angle[1] = 1.0;
-            let broadening = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
-                let [by_variance, by_lorentzian, ..] = slopes[peak];
-                (row, chain(q.by_widths([by_variance, by_lorentzian])))
-            });
+            let broadening = peaks
+                .broadening
+                .iter()
+                .enumerate()
+                .map(|(row, slopes)| (row, chain(q.by_widths(&slopes[peak]))));
             let heights_by = (0..arcs).map(|i| (own + i, unit(2 + i)));
             let form = q.by_own.iter().enumerate();
             let form = form.map(|(i, by)| (own + arcs + i, chain(*by)));
@@ -2932,6 +2971,7 @@ pub(crate) mod tests {
         let widths = |variance, lorentzian| Widths {
             variance: Effect::constant(variance, 0),
             lorentzian: Effect::constant(lorentzian, 0),
+            form: None,
         };
         let l = 0.5;
         let fwhm = |g: f64| {

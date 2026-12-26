@@ -141,6 +141,8 @@ fn of_phase(name: &str) -> Group {
                 "strain",
                 "variance_",
                 "lorentzian_",
+                "fwhm_",
+                "eta_",
                 "rise_",
                 "fall_",
             ],

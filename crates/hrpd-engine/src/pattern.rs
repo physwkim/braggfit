@@ -62,9 +62,10 @@ use crate::shell::ShellModel;
 use crate::stacked::Stacked;
 use crate::tails::Pulse;
 use crate::terms::{
-    AXIAL, Broadening, Condition, Divergence, Effect, FixedAngle, Parameter, Peaks as ShapePeaks,
-    Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSatelliteSpacing,
-    SmallestSpacing, Tails, Term, TermSpec, Terms, Widths, beyond, nothing_of_a_list,
+    AXIAL, Broadening, Condition, Divergence, Effect, FORM, FixedAngle, Parameter,
+    Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing,
+    SmallestSatelliteSpacing, SmallestSpacing, Tails, Term, TermSpec, Terms, Widths, beyond,
+    nothing_of_a_list,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -604,7 +605,31 @@ fn data_ends(setup: &Setup) -> [f64; 2] {
 /// That of the pattern, if a phase uses it, and those of the phases; and which one each phase has.
 type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
+/// A width and a share of single reflections need a shape that has them.
+fn check_sides(setup: &Setup) -> Result<(), EngineError> {
+    let pulse = TimeOfFlight::of(setup).and_then(|bank| bank.pulse.exponentials());
+    for spec in setup.terms.iter().filter_map(|term| term.spec()) {
+        let TermSpec::Single { phase, sides, .. } = spec else {
+            continue;
+        };
+        let phase = &setup.phases[phase];
+        let shape = phase.shape.as_ref().or(setup.shape.as_ref());
+        let own = shape
+            .filter(|_| pulse.is_none())
+            .map_or(0, PeakShape::sides);
+        if sides != 0 && sides != own {
+            return Err(EngineError::Unsupported(format!(
+                "single reflections of {} with {sides} sides, where the shape of its peaks has \
+                 {own}: 1 is for a pseudo-Voigt shape with a rule for eta, 2 for a split one",
+                phase.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
+    check_sides(setup)?;
     let bank = TimeOfFlight::of(setup);
     let along = match bank {
         Some(_) => Along::Spacing,
@@ -3861,8 +3886,8 @@ impl<'a> Model<'a> {
                     slopes[0] / intensity
                 },
                 shift: slopes[1],
-                // The pulse knows no indices.
-                broadening: [slopes[2], slopes[3], 0.0, 0.0, 0.0],
+                // The pulse and the form of one reflection know no indices.
+                broadening: std::array::from_fn(|i| slopes[2..].get(i).copied().unwrap_or(0.0)),
             }
         });
         Ok(turns)
@@ -4757,7 +4782,12 @@ impl<'a> Model<'a> {
                     let [rise, fall, share] = peaks.tails.get(peak).map_or([0.0; 3], |tails| {
                         [&tails.rise, &tails.fall, &tails.share].map(|part| slope(part, peak))
                     });
-                    let mut all = [variance, lorentzian, rise, fall, share];
+                    let mut all = Broadening::default();
+                    all[..FORM].copy_from_slice(&[variance, lorentzian, rise, fall, share]);
+                    let form = widths.form.iter().flat_map(|own| &**own);
+                    for (own, part) in all[FORM..].iter_mut().zip(form) {
+                        *own = slope(part, peak);
+                    }
                     if let Some(turn) = turning.get(peak) {
                         all.iter_mut()
                             .zip(turn.broadening)
@@ -6585,6 +6615,125 @@ mod tests {
             &y(None, &[Some(SPLIT), Some(SPLIT)]),
             1.0e-12,
         );
+    }
+
+    /// The line alone is as wide, and as Lorentzian, as with the sums written into the shape;
+    /// U and V are 0, so that W is the square of the FWHM.
+    #[test]
+    fn a_single_reflection_adds_to_the_fwhm_and_the_eta_of_its_shape() {
+        const BELL: Symmetric = Symmetric::PseudoVoigt { eta: [0.3, 0.0] };
+        let split = PeakShape::Split(Split {
+            eta: [0.3, 0.0],
+            eta_right: [0.5, 0.0],
+            wider: [0.0, 0.0, 0.01],
+        });
+        let [low, high] = [("eta", 0.2), ("eta_right", -0.1)];
+        for (shape, axial, sums, own) in [
+            (
+                PeakShape::Symmetric(BELL, None),
+                None,
+                vec![low],
+                vec![0.04, 0.2],
+            ),
+            (
+                PeakShape::Diverging(BELL, None, Some([0.01, 0.01])),
+                None,
+                vec![low],
+                vec![0.04, 0.2],
+            ),
+            (split, None, vec![low, high], vec![0.04, 0.2, 0.0, -0.1]),
+        ] {
+            let is_of_phase = matches!(shape, PeakShape::Diverging(..));
+            let (of_all, of_phase) = if is_of_phase {
+                (None, Some(shape))
+            } else {
+                (Some(shape), None)
+            };
+            let owner = if is_of_phase { "g" } else { "pattern" };
+            let mut setup = shaped(Sampling::Point, of_all, &[of_phase]);
+            setup.axial = axial;
+            setup.lines.truncate(1);
+            let single = crate::Single::new(0, &setup.phases[0], &[[0, 1, 1]]).unwrap();
+            let single = single.with_sides(own.len() / 2).unwrap();
+            // The longest spacing, 5.27 Å, stays alone.
+            let limit = crate::SmallestSpacing::new(0, &setup.phases[0], 5.0).unwrap();
+            setup.terms = vec![Arc::new(single), Arc::new(limit)];
+            let mut params = started(&setup);
+            for name in ["U", "V", "X", "Y"].map(|name| format!("pattern/{name}")) {
+                params.get_mut(&name).unwrap().value = 0.0;
+            }
+            let variance = |fwhm: f64| fwhm * fwhm / (8.0 * std::f64::consts::LN_2);
+            params.get_mut("pattern/W").unwrap().value = variance(0.2);
+            // Of the cell 6 × 7 × 8 Å.
+            let inverse = 0.5 * setup.lines[0].wavelength * (1.0f64 / 49.0 + 1.0 / 64.0).sqrt();
+            let place = 2.0 * inverse.asin().to_degrees();
+            setup.data = Arc::new(hrpd_io::Pattern {
+                two_theta: (0..400)
+                    .map(|i| place + 0.002 * f64::from(i - 200))
+                    .collect(),
+                intensity: vec![100.0; 400],
+                sigma: None,
+            });
+            let names = ["fwhm", "eta", "fwhm_right", "eta_right"].map(|w| format!("g/{w}_0_1_1"));
+            for (name, value) in names.iter().zip(&own) {
+                params.get_mut(name).unwrap().value = *value;
+            }
+            let alone = calculate(&setup, &params).unwrap().calculated;
+            let mut inside = params.clone();
+            for name in ["U", "X", "Y"].map(|name| format!("pattern/{name}")) {
+                inside.get_mut(&name).unwrap().value = 0.02;
+            }
+            check_params(&setup, inside, &Intensities::Structure, true, 1.0e-3);
+
+            let mut all = params.clone();
+            for name in &names[..own.len()] {
+                all.get_mut(name).unwrap().value = 0.0;
+            }
+            let before = calculate(&setup, &all).unwrap().calculated;
+            all.get_mut("pattern/W").unwrap().value = variance(0.24);
+            if own.len() == 4 {
+                all.get_mut("pattern/wider_W").unwrap().value += variance(0.2) - variance(0.24);
+            }
+            for (name, by) in sums {
+                all.get_mut(&format!("{owner}/{name}")).unwrap().value += by;
+            }
+            let all = calculate(&setup, &all).unwrap().calculated;
+            let largest = before.iter().fold(0.0, |most: f64, y| most.max(*y));
+            let apart = |other: &[f64]| {
+                let pairs = alone.iter().zip(other);
+                pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / largest
+            };
+            assert!(apart(&before) > 0.02, "{}", apart(&before));
+            assert!(apart(&all) < 1.0e-4, "{}", apart(&all));
+
+            // η stays at 1, and says nothing there.
+            params.get_mut("g/eta_0_1_1").unwrap().value = 3.0;
+            let one = calculate(&setup, &params).unwrap().calculated;
+            params.get_mut("g/eta_0_1_1").unwrap().value = 0.7;
+            let sum = calculate(&setup, &params).unwrap().calculated;
+            assert!(
+                one.iter()
+                    .zip(&sum)
+                    .all(|(a, b)| (a - b).abs() < 1.0e-9 * largest)
+            );
+            params.get_mut("g/fwhm_0_1_1").unwrap().value = -0.3;
+            let error = calculate(&setup, &params).err().unwrap().to_string();
+            assert!(error.contains("with a FWHM of -"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_width_of_one_reflection_needs_a_shape_that_has_it() {
+        for (shape, sides) in [(None, 1), (Some(PEARSON), 1), (Some(SPLIT), 1)] {
+            let mut setup = shaped(Sampling::Point, shape, &[None]);
+            let single = crate::Single::new(0, &setup.phases[0], &[[1, 1, 0]]).unwrap();
+            setup.terms = vec![Arc::new(single.with_sides(sides).unwrap())];
+            let error = Model::new(&setup).err().unwrap().to_string();
+            assert!(
+                error.contains("a pseudo-Voigt shape with a rule"),
+                "{error}"
+            );
+        }
     }
 
     /// One phase at 0.5 Å, whose lines go on far beyond the data. `kind` is the way its
