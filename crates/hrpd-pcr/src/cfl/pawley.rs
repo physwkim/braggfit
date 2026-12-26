@@ -296,6 +296,8 @@ struct Special {
 struct Waves {
     /// How often each wave vector is in its satellites, without the opposite ones.
     satellites: Vec<Vec<i32>>,
+    /// Which of the reflections `Reflections` and `Pawley_Only` leave to be fitted.
+    only: Option<Part>,
     /// With their lines, separated by commas.
     generators: Vec<At<String>>,
     /// By component of one vector after the other: whether the group holds it.
@@ -762,20 +764,14 @@ impl<'a> Maker<'a> {
                 | "FIXED_INTENSITIES" => {}
                 "REFLECTIONS" => {
                     let kind = line.word(0, "which reflections")?.to_uppercase();
-                    let has_wave = phase.waves.is_some();
-                    match self.made.magnetic_operations.get(&(index + 1)) {
-                        None if kind == "MAGNETIC" && has_wave => {
-                            let reason = "magnetic reflections alone are not converted";
+                    let has_wave = phase.waves.is_some() && kind == "MAGNETIC";
+                    let own = self.made.magnetic_operations.get(&(index + 1));
+                    if has_wave || own.is_some_and(|own| own.cause == Cause::Magnetic) {
+                        let is_neutron = |p: &usize| self.patterns[*p].is_neutron;
+                        if !phase.patterns.iter().all(is_neutron) {
+                            let reason = "magnetic reflections alone are for neutrons";
                             return Err(line.refuse(reason));
                         }
-                        Some(own) if own.cause == Cause::Magnetic => {
-                            let is_neutron = |p: &usize| self.patterns[*p].is_neutron;
-                            if !phase.patterns.iter().all(is_neutron) {
-                                let reason = "magnetic reflections alone are for neutrons";
-                                return Err(line.refuse(reason));
-                            }
-                        }
-                        _ => {}
                     }
                 }
                 // Next to the symbol of a space group the program does without them.
@@ -1058,6 +1054,7 @@ impl<'a> Maker<'a> {
             let phase = &self.phases[index];
             let block = phase.block;
             let at = Place::Cell(index);
+            own.only = phase.waves.as_ref().and_then(|waves| waves.only);
             let waves = (phase.waves.as_ref()).map(|own| {
                 let vectors = WAVES[..own.is_still.len() / 3].iter();
                 vectors
@@ -1081,10 +1078,8 @@ impl<'a> Maker<'a> {
                                 own.only = Some(Part::Magnetic);
                             }
                             ("SATELLITES", Some(_)) => own.only = Some(Part::Satellites),
-                            ("NUCLEAR", Some(_)) => {
-                                let reason = "which of the satellites are nuclear is not known";
-                                return Err(line.refuse(reason));
-                            }
+                            // See `of_kind`.
+                            ("NUCLEAR" | "MAGNETIC", Some(_)) => {}
                             _ => return Err(line.refuse("this phase has none of them")),
                         }
                     }
@@ -1338,6 +1333,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
         limits: Vec::new(),
     };
     let all = members(&group)?;
+    let (satellites, only) = of_kind(block, satellites, &all)?;
     let (triclinic, own) = average(&group, "the operators")?;
     let (average, symbol, operators) = match standard(&own.group) {
         Some(info) => (info.space_group, info.hm_symbol, None),
@@ -1371,6 +1367,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     let moves = |direction: &[f64], i: usize| direction[i].abs() > 1.0e-9;
     let waves = Waves {
         satellites,
+        only,
         generators: group.generators,
         is_still: (0..3 * waves)
             .map(|i| !free.iter().any(|(_, own)| moves(own, i)))
@@ -1383,6 +1380,74 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
             .collect(),
     };
     Ok(Some((average, symbol, operators, Some((waves, vectors)))))
+}
+
+/// The satellites that `Reflections` and `Pawley_Only` leave, and the part of the reflections that is
+/// fitted. An operation that reverses time and shifts the waves alone, by half a period, leaves
+/// moments the satellites of an odd order and the nuclei all others.
+fn of_kind(
+    block: &Block,
+    mut satellites: Vec<Vec<i32>>,
+    all: &[Operation],
+) -> Result<(Vec<Vec<i32>>, Option<Part>), Issue> {
+    let is_whole = |shift: f64| (shift - shift.round()).abs() < 1.0e-6;
+    let stays = |o: &Operation| o.translation.iter().all(|t| is_whole(*t));
+    let halving = all.iter().find(|o| {
+        let is_same = (0..3).all(|i| (0..3).all(|j| o.rotation[i][j] == i32::from(i == j)));
+        let is_wave = |(w, own): (usize, &hrpd_magnetic::Fourth)| {
+            own.index == [0; 3]
+                && (own.waves.iter().enumerate()).all(|(v, n)| *n == i32::from(v == w))
+        };
+        o.reverses_time && is_same && stays(o) && o.extra.iter().enumerate().all(is_wave)
+    });
+    let mut only = None;
+    for line in block.lines() {
+        let is_fit = line.keyword == "PAWLEY_ONLY";
+        if !is_fit && line.keyword != "REFLECTIONS" {
+            continue;
+        }
+        let kind = line.word(0, "which reflections")?.to_uppercase();
+        let wants_moments = match kind.as_str() {
+            "MAGNETIC" => true,
+            "NUCLEAR" => false,
+            _ => continue,
+        };
+        let Some(halving) = halving else {
+            let is_plain = all.iter().all(|o| !o.reverses_time && stays(o));
+            if !is_plain {
+                let reason = "nuclear and magnetic reflections are told apart where an operation \
+                              reverses time and shifts the waves alone";
+                return Err(line.refuse(reason));
+            }
+            if is_fit && wants_moments {
+                return Err(line.refuse("this phase has none of them"));
+            }
+            continue;
+        };
+        let is_wanted = |orders: &Vec<i32>| {
+            let shifts = orders.iter().zip(&halving.extra);
+            let shift: f64 = shifts.map(|(n, own)| f64::from(*n) * own.translation).sum();
+            is_whole(shift) != wants_moments
+        };
+        if wants_moments && !satellites.iter().any(is_wanted) {
+            return Err(line.refuse("this phase has none of them"));
+        }
+        if wants_moments {
+            only = Some(Part::Satellites);
+        }
+        if is_fit && block.line("FIXED_INTENSITIES").is_some() {
+            let wanted = satellites.iter().filter(|own| is_wanted(own)).count();
+            if wanted == 0 {
+                only = Some(Part::Main);
+            } else if wanted < satellites.len() || !wants_moments {
+                let reason = "beside fixed intensities the satellites need to be of one kind";
+                return Err(line.refuse(reason));
+            }
+        } else {
+            satellites.retain(is_wanted);
+        }
+    }
+    Ok((satellites, only))
 }
 
 /// Those of the lines `Q_COEFF`, or all up to `SATELLITES` times each wave vector; of a satellite and

@@ -1,5 +1,6 @@
 //! Pawley refinements that a crystal file asks for.
 
+use hrpd_engine::Part;
 use hrpd_pcr::{Conversion, Input, Options, Pcr, Rewritten, asks_for_pawley, convert_with};
 use hrpd_pcr::{asks_for_search, rewrite_pawley};
 
@@ -1081,6 +1082,52 @@ fn the_part_that_is_extracted_is_in_the_project() {
     assert_eq!(own.as_str(), Some("satellites"));
 }
 
+/// Counted by the program itself for the same groups.
+#[test]
+fn half_a_period_with_time_reversal_parts_the_satellites() {
+    let grey = |more: &str| {
+        let more = format!("{more}  GENR x,y,z,t+1/2,-1\n");
+        let text = with(&modulated(&more), "Q_COEFF 1", "Q_COEFF 1\n  Q_COEFF 2");
+        with(&text, "NHARM 1", "NHARM 2")
+    };
+    let of = |text: &str| {
+        let project = Project::of(text);
+        let phase = project.phase();
+        let own = |table: &str, key: &str| Some(phase.get(table)?.get(key)?.clone());
+        let period = own("modulated", "period").map(|p| p["incommensurate"]["order"].clone());
+        let satellites = own("modulated", "satellites").or(period);
+        let only = own("extraction", "only").map(|own| own.as_str().unwrap().to_owned());
+        (satellites.map(|own| own.to_string()), only)
+    };
+    let satellites = Some("satellites".to_owned());
+    for line in ["Reflections", "Pawley_Only"] {
+        let magnetic = grey(&format!("  {line} Magnetic\n"));
+        assert_eq!(of(&magnetic), (Some("1".into()), satellites.clone()));
+        let nuclear = grey(&format!("  {line} Nuclear\n"));
+        assert_eq!(of(&nuclear), (Some("[[2]]".into()), None));
+        let rays = with(&magnetic, "Patt_Type Neutrons", "Patt_Type X-rays");
+        assert_eq!(rewritten(&rays).is_err(), line == "Reflections");
+    }
+    for (kind, only) in [("Magnetic", Part::Satellites), ("Nuclear", Part::Main)] {
+        let known = format!("  Pawley_Only {kind}\n  Fixed_Intensities known.hkl\n");
+        let beside = |_: &str| Some("1 0 2 -1 7.5\n0 0 2 0 3.0\n".to_owned());
+        let told = rewrite_pawley(&grey(&known), &beside).err().unwrap();
+        assert!(told.to_string().contains("one kind"), "{told}");
+        let text = with(&grey(&known), "\n  Q_COEFF 2", "");
+        let made = rewrite_pawley(&with(&text, "NHARM 2", "NHARM 1"), &beside).unwrap();
+        assert_eq!(made.extraction[&1].only, Some(only));
+    }
+    let of_both = |line: &str| rewritten(&modulated(&format!("  {line}\n")));
+    assert!(of_both("Reflections Magnetic").is_ok() && of_both("Pawley_Only Nuclear").is_ok());
+    assert!(
+        of_both("Pawley_Only Magnetic")
+            .unwrap_err()
+            .contains("none of them")
+    );
+    let mixed = of_both("GENR x,y,z+1/2,t,-1\n  Reflections Nuclear");
+    assert!(mixed.unwrap_err().contains("told apart"));
+}
+
 #[test]
 fn components_of_waves_that_the_group_ties_move_together() {
     let text = with(FILE, "5.6 5.6 5.6 90 90 90", "5.0 5.0 6.0 90 90 90");
@@ -1247,6 +1294,30 @@ fn timed(sample: &str) -> String {
     )
 }
 
+/// The program too takes the region on the axis of each pattern.
+#[test]
+fn one_region_is_for_patterns_over_angles_and_times() {
+    let timed = timed("");
+    let (start, end) = ("PATTERN_One 1", "PHASE_Salt");
+    let second = timed[timed.find(start).unwrap()..timed.find(end).unwrap()]
+        .replace("_One", "_Two")
+        .replace("Two 1", "Two 2");
+    let text = with(
+        FILE,
+        "PHASE_Salt\n  Cell",
+        &format!("{second}PHASE_Salt\n  Cell"),
+    );
+    let text = with(
+        &text,
+        "  Spgr F m -3 m\n",
+        "  Spgr F m -3 m\n  Pawley_Region 20 45\n",
+    );
+    let made = rewritten(&text).unwrap();
+    assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
+    assert_eq!(made.data.len(), 2);
+    assert_eq!(made.extraction[&1].region, Some([20.0, 45.0]));
+}
+
 #[test]
 fn a_peak_over_times_has_two_sides() {
     let old = "ALPHA 0 1.0\n  BETA 0.03 0.02\n  SIGMA 40 60 20\n  GAMMA 1 4 0";
@@ -1294,30 +1365,6 @@ fn a_peak_over_times_has_two_sides() {
     let angles = with(&text, "  BANK_ANGLE 90", "  IRF_UVW 1 0 1\n  BANK_ANGLE 90");
     assert!(rewritten(&angles).unwrap_err().contains("for angles"));
 }
-/// The program too takes the region on the axis of each pattern.
-#[test]
-fn one_region_is_for_patterns_over_angles_and_times() {
-    let timed = timed("");
-    let (start, end) = ("PATTERN_One 1", "PHASE_Salt");
-    let second = timed[timed.find(start).unwrap()..timed.find(end).unwrap()]
-        .replace("_One", "_Two")
-        .replace("Two 1", "Two 2");
-    let text = with(
-        FILE,
-        "PHASE_Salt\n  Cell",
-        &format!("{second}PHASE_Salt\n  Cell"),
-    );
-    let text = with(
-        &text,
-        "  Spgr F m -3 m\n",
-        "  Spgr F m -3 m\n  Pawley_Region 20 45\n",
-    );
-    let made = rewritten(&text).unwrap();
-    assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
-    assert_eq!(made.data.len(), 2);
-    assert_eq!(made.extraction[&1].region, Some([20.0, 45.0]));
-}
-
 
 #[test]
 fn sizes_and_strains_by_direction_are_taken_over_times() {
