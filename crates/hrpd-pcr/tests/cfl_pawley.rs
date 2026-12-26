@@ -1081,6 +1081,52 @@ fn the_part_that_is_extracted_is_in_the_project() {
 }
 
 #[test]
+#[test]
+fn components_of_waves_that_the_group_ties_move_together() {
+    let text = with(FILE, "5.6 5.6 5.6 90 90 90", "5.0 5.0 6.0 90 90 90");
+    let wave = "  GENR y,x,-z,t,1\n  GENR -x,-y,-z,-t,1\n  NKVECT 1 1\n  KVECT 0.21 0.21 0.0\n  \
+                Q_COEFF 1\n  NHARM 1\n";
+    let text = with(&text, "  Spgr F m -3 m\n", wave);
+    for command in ["VARY KVECT", "VARY KX", "VARY KY"] {
+        let file = ordered(&text, "", command);
+        let made = rewritten(&file).unwrap();
+        let told = format!("{:?}", made.notes);
+        assert!(told.contains("ties to each other move together"), "{told}");
+        let project = Project::of(&file);
+        assert!(project.is_free("Salt/kx") && project.0["parameters"].get("Salt/ky").is_none());
+    }
+}
+
+#[test]
+fn a_background_has_as_many_coefficients_as_the_file_gives_it() {
+    let terms = |count: usize| {
+        let values: Vec<String> = (0..count).map(|i| format!("{}", 40 - i)).collect();
+        let own = format!("Chebychev {}\n    {}", count - 1, values.join(" "));
+        with(
+            FILE,
+            "Linear_Interpolation 2\n    10.0 100.0\n    60.0 90.0",
+            &own,
+        )
+    };
+    for count in [23, 24, 25, 30, 41] {
+        let project = Project::of(&terms(count));
+        for i in 0..count {
+            let name = format!("pattern/background/{i}");
+            project.is(&name, (40 - i as i32).into());
+            assert!(project.is_free(&name), "{name}");
+        }
+    }
+    let one = "Linear_Interpolation 1\n    30.0 80.0";
+    let one = with(
+        FILE,
+        "Linear_Interpolation 2\n    10.0 100.0\n    60.0 90.0",
+        one,
+    );
+    let project = Project::of(&one);
+    project.is("pattern/background/0", 80.0);
+    assert!(project.is_free("pattern/background/0"));
+}
+
 fn a_wave_that_cannot_be_converted_is_refused() {
     let text = modulated("");
     for (old, new, word) in [

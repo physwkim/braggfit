@@ -259,7 +259,8 @@ terms, a refined polynomial or points, with broad peaks, isotropic size and stra
 depend on the direction (quadratic, platelet, needle, by rules, harmonics; quartic, along an axis, harmonics), satellites of
 up to three wave vectors with the operators of a superspace group, of one also with its symbol (`Pnma(0,0,g)0s0`), magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
 Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
-of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
+of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Components of wave vectors that
+the superspace group ties to each other move together, where the program moves each by itself. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
 cell, and the first three of cubic ones; elsewhere only the constant. Those of a strain are converted except for classes
 where the program does not widen by them (hexagonal, cubic) or by ones without the symmetry of the crystal; it refines

@@ -296,12 +296,12 @@ struct Waves {
     satellites: Vec<Vec<i32>>,
     /// With their lines, separated by commas.
     generators: Vec<At<String>>,
-    /// By component of one vector after the other: whether the group leaves it to itself.
-    is_free: Vec<bool>,
-    /// Whether the group holds it.
+    /// By component of one vector after the other: whether the group holds it.
     is_still: Vec<bool>,
 }
 
+    /// Whether it moves another one with it.
+    is_tied: Vec<bool>,
 struct Phase<'a> {
     block: &'a Block<'a>,
     /// Places of its patterns.
@@ -1056,7 +1056,7 @@ impl<'a> Maker<'a> {
             let block = phase.block;
             let at = Place::Cell(index);
             let waves = (phase.waves.as_ref()).map(|own| {
-                let vectors = WAVES[..own.is_free.len() / 3].iter();
+                let vectors = WAVES[..own.is_still.len() / 3].iter();
                 vectors
                     .map(|names| names.map(|name| self.model.value(at, name)))
                     .collect::<Vec<_>>()
@@ -1372,21 +1372,20 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     }
     let free = wave_directions(&all, waves);
     let moves = |direction: &[f64], i: usize| direction[i].abs() > 1.0e-9;
-    let is_free = |i: usize| {
-        let of_it = |(_, own): &&(usize, Vec<f64>)| moves(own, i);
-        let mut own = free.iter().filter(of_it);
-        let alone = |(_, own): &(usize, Vec<f64>)| (0..own.len()).all(|j| j == i || !moves(own, j));
-        own.next().is_some_and(alone) && own.next().is_none()
-    };
     let waves = Waves {
         satellites,
         generators: group.generators,
-        is_free: (0..3 * waves).map(is_free).collect(),
         is_still: (0..3 * waves)
             .map(|i| !free.iter().any(|(_, own)| moves(own, i)))
             .collect(),
     };
     Ok(Some((average, symbol, operators, Some((waves, vectors)))))
+        is_tied: (0..3 * waves)
+            .map(|i| {
+                let others = |own: &[f64]| (0..own.len()).any(|j| j != i && moves(own, j));
+                (free.iter()).any(|(_, own)| moves(own, i) && others(own))
+            })
+            .collect(),
 }
 
 /// Those of the lines `Q_COEFF`, or all up to `SATELLITES` times each wave vector; of a satellite and
@@ -1988,13 +1987,14 @@ impl<'a> Maker<'a> {
                 return Err(line.refuse(format!("{name}: {reason}")));
             }
         };
-        let named = (0..waves.is_free.len()).filter(|i| named.contains(&(i % 3)));
+        let named = (0..waves.is_still.len()).filter(|i| named.contains(&(i % 3)));
         // The program leaves alone what the group holds.
         let named = named.filter(|&i| !waves.is_still[i]);
         let named: Vec<usize> = named.collect();
-        if named.iter().any(|&i| !waves.is_free[i]) {
-            let reason = "components that the group ties to each other are not converted";
-            return Err(line.refuse(reason));
+        if line.keyword == "VARY" && named.iter().any(|&i| waves.is_tied[i]) {
+            let reason = "components of the wave vectors that the group ties to each other move \
+                          together here, and each by itself in the program";
+            self.made.notes.push(line.refuse(reason));
         }
         for key in named
             .iter()
@@ -2750,7 +2750,7 @@ impl Maker<'_> {
             },
         );
         let strain = self.phases[index].generalised();
-        let waves = (self.phases[index].waves.as_ref()).map_or(0, |own| own.is_free.len() / 3);
+        let waves = (self.phases[index].waves.as_ref()).map_or(0, |own| own.is_still.len() / 3);
         let (isy, nvk) = (if waves > 0 { 2 } else { 0 }, waves);
         self.push(line, format!("0 0 0 2 {isy} {strain} 0 0.0 {nvk} 0"));
         let own = self.phases[index].patterns.clone();
