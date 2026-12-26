@@ -663,11 +663,12 @@ impl App {
         }
         ctx.set_fonts(fonts);
         let session = Session::start(
-            folder,
+            folder.clone(),
             Arc::clone(&reader),
             Some(painter(render)),
             move || ctx.request_repaint(),
         )?;
+        let input = input.map(|input| files::to_open(&folder, input));
         let (control, input) = match input {
             Some(input) if control::converts(&input) => (Some(input), None),
             input => (None, input),
