@@ -127,6 +127,12 @@ pub enum Quantity {
     /// Size of the moment of this atom of a magnetic structure, the first image of one with basis
     /// vectors, μ_B; the root of the mean square over the cells where these differ, or over a wave.
     Moment { phase: String, atom: String },
+    /// Size of the real part of the Fourier component of such a moment in this wave from 1, μ_B.
+    RealPart {
+        phase: String,
+        atom: String,
+        wave: usize,
+    },
     /// Σ factor × parameter
     Sum(Vec<(f64, String)>),
 }
@@ -147,6 +153,9 @@ impl fmt::Display for Quantity {
                 atoms: [[a, b], [c, d]],
             } => write!(f, "{phase}: {a} – {b} minus {c} – {d}"),
             Self::Moment { phase, atom } => write!(f, "{phase}: moment {atom}"),
+            Self::RealPart { phase, atom, wave } => {
+                write!(f, "{phase}: real part of wave {wave} of {atom}")
+            }
             Self::Sum(terms) => {
                 for (i, (factor, name)) in terms.iter().enumerate() {
                     let plus = if i == 0 { "" } else { " + " };
@@ -309,10 +318,21 @@ fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, ByLattice<Matrix>)
     Ok((metric, strains))
 }
 
-fn moment(phase: &Phase, atom: &str, params: &Params) -> Result<Estimate, EngineError> {
+/// Of the real part in the wave of this number from 1, if there is one.
+fn moment(
+    phase: &Phase,
+    atom: &str,
+    wave: Option<usize>,
+    params: &Params,
+) -> Result<Estimate, EngineError> {
     if let Some(spec) = &phase.modulated {
         let mut atoms = spec.atoms.iter();
         if atoms.any(|own| own.site == atom && own.moment.is_some()) {
+            if wave.is_some() {
+                let reason = "the real part of a wave is restrained in a magnetic structure \
+                              without modulated atoms alone";
+                return Err(unsupported(reason.to_owned()));
+            }
             return modulated_moment(phase, spec, atom, params);
         }
         if phase.magnetic.is_none() {
@@ -327,7 +347,7 @@ fn moment(phase: &Phase, atom: &str, params: &Params) -> Result<Estimate, Engine
         .map(|own| value(params, &named(&own.name)))
         .collect::<Result<Vec<_>, _>>()?;
     let (cell, slopes) = cell(phase, params)?;
-    let (size, by_own, by_cell) = model.size(spec, atom, cell, &own)?;
+    let (size, by_own, by_cell) = model.size(spec, atom, wave, cell, &own)?;
     let mut by: BTreeMap<String, f64> = (model.own.iter().zip(by_own))
         .map(|(own, slope)| (named(&own.name), slope))
         .collect();
@@ -727,7 +747,8 @@ impl Quantity {
                 }
                 Ok(first)
             }
-            Self::Moment { phase, atom } => moment(find(phase)?, atom, params),
+            Self::Moment { phase, atom } => moment(find(phase)?, atom, None, params),
+            Self::RealPart { phase, atom, wave } => moment(find(phase)?, atom, Some(*wave), params),
             Self::Sum(terms) => {
                 let mut sum = Estimate {
                     value: 0.0,
@@ -894,7 +915,7 @@ impl Quantity {
             Self::Angle { atoms, .. } => of(atoms),
             Self::Torsion { atoms, .. } => of(atoms),
             Self::Difference { atoms, .. } => of(atoms.as_flattened()),
-            Self::Moment { atom, .. } => vec![atom.clone()],
+            Self::Moment { atom, .. } | Self::RealPart { atom, .. } => vec![atom.clone()],
             Self::Sum(_) => Vec::new(),
         };
         let backwards = labels.iter().rev().cloned().collect();

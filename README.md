@@ -1209,7 +1209,8 @@ sigma = 0.001
 With more than one phase, `phase = "A"` says whose atoms they are. `moment = "Fe1"`, the name of a magnetic
 atom, in place of a distance holds the size of its moment (μ_B). With a propagation
 vector other than zeros and halves the size may change from cell to cell, and the root of its mean square over the cells is held: the
-moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there. With basis vectors it is the size at the first image.
+moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there, which
+`real_part = "Fe1"` does, with `wave = 2` in the second wave. With basis vectors it is the size at the first image.
 Of a modulated moment it is the root of the mean square over x₄, for a crenel over the part where the atom is, and in a
 commensurate structure over the cells for the atom where the list has it; FullProf reads such a restraint and does not use it. The R
 factors leave restraints out; the report prints each with its own χ². A Le Bail fit follows sums alone,

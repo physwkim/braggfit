@@ -9,7 +9,8 @@ pub const EXAMPLE: &str = "A: Si - O 1-x,y,z = 1.61 ± 0.01 is a distance in pha
                            make an angle at the second, four a torsion about the middle two, \
                            positive clockwise; A: Si - O minus Al - O = 0 ± 0.02 is a \
                            difference of two distances; A: moment Fe1 = 4 ± 0.1 is the size \
-                           of a magnetic moment in μ_B; sum: 1 A/x + 2 A/y = 1 ± 0.01";
+                           of a magnetic moment in μ_B and A: real part of wave 1 of Fe1 = 3 ± 0.1 \
+                           that of the real part of its Fourier component; sum: 1 A/x + 2 A/y = 1 ± 0.01";
 
 pub fn text(restraint: &Restraint) -> String {
     let sum = match restraint.quantity {
@@ -51,6 +52,11 @@ pub fn parse(text: &str) -> Result<Restraint, String> {
         if let Some(atom) = rest.trim().strip_prefix("moment ") {
             let atom = atom.trim().to_owned();
             Quantity::Moment { phase, atom }
+        } else if let Some(of) = rest.trim().strip_prefix("real part of wave ") {
+            let (wave, atom) = of.split_once(" of ").ok_or_else(form)?;
+            let wave = wave.trim().parse().map_err(|_| form())?;
+            let atom = atom.trim().to_owned();
+            Quantity::RealPart { phase, atom, wave }
         } else if let Some((one, other)) = rest.split_once(" minus ") {
             let pair = |text| atoms(text)?.try_into().map_err(|_| form());
             let atoms = [pair(one)?, pair(other)?];
@@ -116,6 +122,7 @@ mod tests {
             "A: O – Si – O x,-y,z+1/2 – Si x,-y,z+1/2 = -170 ± 5",
             "A: Si – O 1-x,y,z minus Al – O x,y,z+1 = 0 ± 0.02",
             "A: moment Fe-1 = 4 ± 0.1",
+            "A: real part of wave 2 of Fe-1 = 4 ± 0.1",
             "sum: 1 A/x + -2 A/y = 1 ± 0.01",
         ] {
             let read = parse(line).unwrap();

@@ -176,14 +176,16 @@ fn restraint_of_moment(
     // The manual has the first two letters of the label; the program compares all of it.
     let found = phase.atoms.iter().position(|atom| atom.label == label);
     let index = found.ok_or_else(|| format!("no atom is called {label}"))?;
-    let size = structure.sizes.get(index).copied();
-    let size = size.unwrap_or(Err("has a moment whose size changes from cell to cell"));
-    let size = size.map_err(|reason| format!("{label} {reason}"))?;
+    let held = structure.sizes.get(index).copied();
+    let held = held.unwrap_or(Err("has a moment whose size changes from cell to cell"));
+    let held = held.map_err(|reason| format!("{label} {reason}"))?;
     let label = &structure.labels[index];
-    let [target, sigma] = [target, sigma].map(|v| v * size);
-    Ok(format!(
-        "moment = {label:?}\ntarget = {target:?}\nsigma = {sigma:?}"
-    ))
+    let [target, sigma] = [target, sigma].map(|v| v * held.size);
+    let of = match held.wave {
+        None => format!("moment = {label:?}"),
+        Some(wave) => format!("real_part = {label:?}\nwave = {wave}"),
+    };
+    Ok(format!("{of}\ntarget = {target:?}\nsigma = {sigma:?}"))
 }
 
 fn restraint_of(

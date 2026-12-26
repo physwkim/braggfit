@@ -250,6 +250,10 @@ struct RestraintEntry {
     difference: Option<[[String; 2]; 2]>,
     /// Name of a magnetic atom.
     moment: Option<String>,
+    /// Name of a magnetic atom.
+    real_part: Option<String>,
+    /// Of `real_part`, from 1, which it is without.
+    wave: Option<usize>,
     sum: Option<Vec<(f64, String)>>,
     target: f64,
     sigma: f64,
@@ -286,6 +290,9 @@ pub fn restraint(restraint: &Restraint) -> String {
             format!("phase = {phase:?}\ndifference = {pairs:?}")
         }
         Quantity::Moment { phase, atom } => format!("phase = {phase:?}\nmoment = {atom:?}"),
+        Quantity::RealPart { phase, atom, wave } => {
+            format!("phase = {phase:?}\nreal_part = {atom:?}\nwave = {wave}")
+        }
         Quantity::Sum(terms) => {
             let terms = terms
                 .iter()
@@ -298,6 +305,9 @@ pub fn restraint(restraint: &Restraint) -> String {
 
 /// Where the nearest image of an atom is looked for (Å).
 const NEAREST: f64 = 5.0;
+
+const KINDS: &str = "a restraint is of one of distance, angle, torsion, difference, moment, \
+                     real_part and sum";
 
 impl RestraintEntry {
     fn read(&self, phases: &[PhaseFile], project: &Project) -> Result<Restraint, Error> {
@@ -315,7 +325,18 @@ impl RestraintEntry {
             &self.moment,
             &self.sum,
         );
+        if self.wave.is_some() && self.real_part.is_none() {
+            return Err("wave says of which wave a real_part is".into());
+        }
         let quantity = match given {
+            (None, None, None, None, None, None) if self.real_part.is_some() => {
+                Quantity::RealPart {
+                    phase: phase()?,
+                    atom: self.real_part.clone().unwrap_or_default(),
+                    wave: self.wave.unwrap_or(1),
+                }
+            }
+            _ if self.real_part.is_some() => return Err(KINDS.into()),
             (Some([from, to]), None, None, None, None, None) => {
                 let phase = phase()?;
                 let [to] = images(project, &phase, from, [to])?;
@@ -368,10 +389,7 @@ impl RestraintEntry {
             },
             (None, None, None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
             _ => {
-                return Err(
-                    "a restraint is of one of distance, angle, torsion, difference, moment and sum"
-                        .into(),
-                );
+                return Err(KINDS.into());
             }
         };
         Ok(Restraint {
@@ -3338,6 +3356,22 @@ mod tests {
         }
         let written: Written = toml::from_str(&restraint(&held)).unwrap();
         assert_eq!(written.restraint[0].read(&[], &given).unwrap(), held);
+        let held = Restraint {
+            quantity: Quantity::RealPart {
+                phase: "g".into(),
+                atom: "Fe1".into(),
+                wave: 2,
+            },
+            ..held
+        };
+        let written: Written = toml::from_str(&restraint(&held)).unwrap();
+        assert_eq!(written.restraint[0].read(&[], &given).unwrap(), held);
+        for wrong in [
+            "moment = \"Fe1\"\nwave = 1",
+            "moment = \"Fe1\"\nreal_part = \"Fe1\"",
+        ] {
+            assert!(project(wrong).is_err(), "{wrong}");
+        }
         let refused = project("moment = \"Fe1\"").err().unwrap().to_string();
         assert!(refused.contains("no magnetic structure"), "{refused}");
 

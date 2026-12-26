@@ -510,7 +510,8 @@ impl StackLayers {
                 | Quantity::Angle { phase, .. }
                 | Quantity::Torsion { phase, .. }
                 | Quantity::Difference { phase, .. }
-                | Quantity::Moment { phase, .. } => *phase == self.phase,
+                | Quantity::Moment { phase, .. }
+                | Quantity::RealPart { phase, .. } => *phase == self.phase,
                 Quantity::Sum(terms) => {
                     (terms.iter()).any(|(_, name)| is_atom(name) || is_c(name) || is_scale(name))
                 }

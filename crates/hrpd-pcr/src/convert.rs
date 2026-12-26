@@ -2627,7 +2627,7 @@ struct Structure {
     known: Option<Known>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    sizes: Vec<Result<f64, &'static str>>,
+    sizes: Vec<Result<magnetic::Held, &'static str>>,
 }
 
 fn structure(
@@ -3149,7 +3149,7 @@ struct Sites {
     tables: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    sizes: Vec<Result<f64, &'static str>>,
+    sizes: Vec<Result<magnetic::Held, &'static str>>,
 }
 
 /// The sites, into the CIF and as parameters.

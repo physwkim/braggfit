@@ -908,6 +908,16 @@ const PIECES: &[Entry] = &[
     ),
     ("restraints_by_chi2 = true", &[], "[model]\n@"),
     (
+        "real_part = \"Fe1\"",
+        &[("Fe1", "Mn")],
+        "FACTOR\n[[restraint]]\n@\ntarget = 3.0\nsigma = 0.1",
+    ),
+    (
+        "wave = 2",
+        &[("2", "1")],
+        "FACTOR\n[[restraint]]\nreal_part = \"Mn\"\n@\ntarget = 3.0\nsigma = 0.1",
+    ),
+    (
         "moment = \"Fe1\"",
         &[("Fe1", "Mn")],
         "FACTOR\n[[restraint]]\n@\ntarget = 3.0\nsigma = 0.1",

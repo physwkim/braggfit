@@ -1600,6 +1600,12 @@ impl ChangeAxes {
                 Quantity::Difference { phase, atoms } if *phase == self.phase => {
                     atoms.iter_mut().flatten().try_for_each(image)?;
                 }
+                Quantity::RealPart { phase, .. } if *phase == self.phase => {
+                    return refuse(format!(
+                        "{} is of the present waves and origin: take the restraint away first",
+                        own.quantity
+                    ));
+                }
                 Quantity::Sum(terms) => {
                     let mut made: Vec<(f64, String)> = Vec::new();
                     for (factor, name) in terms.iter() {

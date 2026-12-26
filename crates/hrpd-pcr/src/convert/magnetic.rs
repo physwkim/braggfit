@@ -162,7 +162,7 @@ struct Images {
 /// What the atoms of a phase need to know of its moments.
 pub struct Magnetic {
     /// By atom, its moment over the size that the program restrains, or why there is none.
-    pub sizes: Vec<Result<f64, &'static str>>,
+    pub sizes: Vec<Result<Held, &'static str>>,
     /// The table `[phase.magnetic]`.
     pub toml: String,
     /// `magnetic_domains` of the phase, if it has some.
@@ -990,14 +990,29 @@ fn has_imaginary(moment: &Moment, links: &Links) -> bool {
 const OUT_OF_PROPORTION: &str = "has coefficients whose size, which the program restrains, is not \
                                  in proportion to that of the moment";
 
-/// Size of a moment, of a wave the root mean square, over that of its coefficients, taken as
+/// What a restraint of the program holds.
+#[derive(Clone, Copy)]
+pub struct Held {
+    /// In units of the target.
+    pub size: f64,
+    /// From 1, if it is the real part in one wave.
+    pub wave: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Real,
+    Both,
+}
+
+/// Size of a moment, of both parts of a wave the root mean square, over that of its coefficients, taken as
 /// components along the axes: the program restrains the latter. None if it depends on the direction.
 fn size_per_coefficients(
     plans: &[Plan],
     moment: impl Fn(&Plan) -> Vector,
     cell: [f64; 6],
     links: &Links,
-    is_self_opposite: bool,
+    part: Part,
 ) -> Option<f64> {
     let cosines = [3, 4, 5].map(|i: usize| cell[i].to_radians().cos());
     let product = |a: &Vector, b: &Vector| {
@@ -1017,16 +1032,31 @@ fn size_per_coefficients(
         let given = [weights[0], weights[1], weights[2]];
         let moment = moment(plan);
         for (value, unit) in [(plan.c, Complex64::ONE), (plan.s, Complex64::I)] {
-            let moment = moment.map(|v| match is_self_opposite {
-                true => Complex64::from((unit * v).re),
-                false => unit * v / 2.0_f64.sqrt(),
-            });
+            let (given, moment) = match part {
+                Part::Real => {
+                    // Without `MagPh`, a refined one of which leaves I in `turns`.
+                    if plan.turns[1] != plan.turns[0] {
+                        return None;
+                    }
+                    let real = |v: Complex64| Complex64::from((unit * v).re);
+                    (
+                        given.map(|v| real(v * plan.turns[0].conj())),
+                        moment.map(real),
+                    )
+                }
+                Part::Both => (
+                    given.map(|v| unit * v),
+                    moment.map(|v| unit * v / 2.0_f64.sqrt()),
+                ),
+            };
             if !value.is_idle(links) {
-                parts.push([given.map(|v| unit * v), moment]);
+                parts.push([given, moment]);
             }
         }
     }
-    let [given, moment] = parts.first()?;
+    let [given, moment] = parts
+        .iter()
+        .find(|[given, _]| product(given, given) > 0.0)?;
     let ratio = product(moment, moment) / product(given, given);
     let is_same = |a: &[Vector; 2], b: &[Vector; 2]| {
         let [given, moment] = [0, 1].map(|i| product(&a[i], &b[i]));
@@ -1614,16 +1644,33 @@ pub fn magnetic(
         let given = (&axes, !is_by_angles, is_conjugated);
         let mut plans = plans(label, moment, count, given, links, log);
         sizes[index] = match vectors[..] {
-            [k] if is_self_opposite(k) => {
+            [k] if is_self_opposite(k) || !has_imaginary(moment, links) => {
                 let given = |plan: &Plan| images.amplitudes(&moves, set, 0, &plan.weights)[0];
-                size_per_coefficients(&plans, given, values, links, true).ok_or(OUT_OF_PROPORTION)
+                let part = match is_self_opposite(k) {
+                    true => Part::Real,
+                    false => Part::Both,
+                };
+                size_per_coefficients(&plans, given, values, links, part)
+                    .map(|size| Held { size, wave: None })
+                    .ok_or(OUT_OF_PROPORTION)
             }
-            [_] if !has_imaginary(moment, links) => {
-                let given = |plan: &Plan| images.amplitudes(&moves, set, 0, &plan.weights)[0];
-                size_per_coefficients(&plans, given, values, links, false).ok_or(OUT_OF_PROPORTION)
+            _ => {
+                let of = there.iter().find(|b| !b.is_opposite).unwrap_or(&there[0]);
+                let seen = match of.is_opposite {
+                    true => &images.opposite(),
+                    false => &images,
+                };
+                let given = |plan: &Plan| seen.amplitudes(&moves, set, of.wave, &plan.weights)[0];
+                let size = size_per_coefficients(&plans, given, values, links, Part::Real);
+                size.map(|size| Held {
+                    size,
+                    wave: Some(of.wave + 1),
+                })
+                .ok_or(
+                    "has a wave whose real part, which the program restrains, is not that of the \
+                     Fourier component of the project",
+                )
             }
-            [_] => Err("has a wave with an imaginary part, and the program restrains the real one"),
-            _ => Err("has a moment that several propagation vectors may make"),
         };
         if is_doubled || has_amplitudes {
             plans = plans.into_iter().flat_map(Plan::split).collect();

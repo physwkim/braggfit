@@ -82,6 +82,14 @@ fn the_size_of_a_moment_is_restrained() {
     let of = |phase: &str, atom: &str| phase == "g" && atom == "Pb1";
     assert!(matches!(&held.quantity, Quantity::Moment { phase, atom } if of(phase, atom)));
     assert_eq!((held.target, held.sigma), (4.0, 0.1));
+    let line = "g: real part of wave 1 of Pb1 = 3 ± 0.1";
+    enters(&mut screen, "add restraint", line);
+    let snapshot = screen.session().view().snapshot.clone();
+    let part = &snapshot.experiment.restraints[1].quantity;
+    assert!(
+        matches!(part, Quantity::RealPart { phase, atom, wave: 1 } if of(phase, atom)),
+        "{part:?}"
+    );
     pictured(&mut screen, "add restraint", "settings-moment");
 }
 

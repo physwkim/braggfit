@@ -278,7 +278,8 @@ impl<'a> Known<'a> {
             | Quantity::Angle { .. }
             | Quantity::Torsion { .. }
             | Quantity::Difference { .. }
-            | Quantity::Moment { .. } => &*shared.params,
+            | Quantity::Moment { .. }
+            | Quantity::RealPart { .. } => &*shared.params,
         };
         let estimate = quantity.at(&self.phases, params)?;
         let slopes = now.gradient(&shared.original(estimate.by))?;

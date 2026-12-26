@@ -2068,8 +2068,28 @@ fn a_restrained_moment_with_a_wave_has_only_a_real_part() {
             );
         }
     }
-    let reason = refusal(&of(-1, [0.3, 0.0, 0.0], [0.0, 0.7, 0.0], 0.0));
-    assert!(reason.contains("the real one"), "{reason}");
+    let real = |text: &str| {
+        let all = project(text).toml["restraint"].as_array().unwrap().clone();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0]["real_part"].as_str(), Some("Fe"));
+        assert_eq!(number(&all[0]["target"]), 2.5);
+        all[0]["wave"].as_integer().unwrap()
+    };
+    let turning = [0.0, 0.7, 0.0];
+    assert_eq!(real(&of(-1, [0.3, 0.0, 0.0], turning, 0.0)), 1);
+    let reason = refusal(&of(-1, [0.3, 0.0, 0.0], turning, 0.15));
+    assert!(reason.contains("whose real part"), "{reason}");
+
+    for vek in [-1, -2] {
+        let header = control(1, -1, -2, 1);
+        let atoms = atom("Fe", vek, [1.0, 0.5, 2.0], none, 0.0);
+        let text = with(MOMENTS, &[(HEADER, &header), (ATOM, &atoms)]);
+        let text = restrained(&text, &header, &format!("{VECTOR}Fe 2.5 0.02\n"));
+        let text = text
+            .replace(VECTOR, &vectors(&[[0.3, 0.0, 0.0], [0.0, 0.2, 0.0]]))
+            .replace("   0   0   0   0  3 ", "   0   0   0   0  1 ");
+        assert_eq!(real(&text), i64::from(-vek));
+    }
 }
 
 /// The program restrains the coefficients of basis functions, taken as components along the axes.
