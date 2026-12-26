@@ -328,8 +328,9 @@ impl Form {
     }
 
     fn read_source(&mut self) {
-        let given = self.source.as_mut().and_then(Source::read);
-        self.take(given.unwrap_or_default());
+        if let Some(given) = self.source.as_mut().and_then(Source::read) {
+            self.take(given);
+        }
     }
 
     fn take(&mut self, given: Given) {
@@ -847,12 +848,16 @@ impl Form {
         });
         ui.end_row();
 
+        let mut gone = false;
         if let Some(source) = &mut self.source {
             ui.label("Its file");
             ui.vertical(|ui| {
                 let file = source.path.file_name().unwrap_or_default();
-                ui.label(file.to_string_lossy())
-                    .on_hover_text(source.path.display().to_string());
+                ui.horizontal(|ui| {
+                    ui.label(file.to_string_lossy())
+                        .on_hover_text(source.path.display().to_string());
+                    gone = remove(ui, "Remove the file of the instrument");
+                });
                 for note in &source.notes {
                     ui.add(egui::Label::new(colored(format!("• {note}"), colors.muted)).wrap());
                 }
@@ -861,6 +866,9 @@ impl Form {
             if source.rows(ui, colors) {
                 self.read_source();
             }
+        }
+        if gone {
+            (self.source, self.proposed) = (None, None);
         }
 
         let without = |what: &'static str| {
