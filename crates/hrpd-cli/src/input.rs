@@ -1996,9 +1996,40 @@ impl Input {
                 &"a project of GSAS-II is not read: start a new refinement from its CIF, data and \
                   .instprm",
             ),
+            () if Self::is_structure(path) => of_file(
+                &"a structure alone: this needs a project or an input file, which has the \
+                  instrument",
+            ),
             () => of_file(&"neither a project (.json) nor an input file (.toml)"),
         });
         Ok(read?)
+    }
+
+    /// Whether the file at `path` is a structure alone.
+    pub fn is_structure(path: &Path) -> bool {
+        (path.extension()).is_some_and(|own| {
+            ["cif", "mcif"]
+                .iter()
+                .any(|cif| own.eq_ignore_ascii_case(cif))
+        })
+    }
+
+    /// As [`Self::read`], or the phase of a CIF, in neutrons of 1 Å.
+    pub fn read_or_structure(path: &Path) -> Result<Self, Error> {
+        if !Self::is_structure(path) {
+            return Self::read(path);
+        }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = stem.replace(
+            |c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)),
+            "_",
+        );
+        let name = if name == "pattern" { "phase" } else { &*name };
+        let file = Path::new(path.file_name().unwrap_or_default());
+        Ok(serde_json::from_value(serde_json::json!({
+            "instrument": { "wavelength": 1.0, "radiation": "neutron" },
+            "phase": [{ "name": name, "cif": file }],
+        }))?)
     }
 
     /// The input, or one without anything else, with the stages of a file that has only those.

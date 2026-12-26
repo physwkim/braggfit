@@ -51,7 +51,7 @@ use hrpd_project::{
 };
 
 use hrpd_cli::input::{self, Error, Input};
-use hrpd_cli::{eprintln, folder, open, print, println};
+use hrpd_cli::{eprintln, folder, open, open_structure, print, println};
 
 #[derive(Parser)]
 #[command(
@@ -287,7 +287,8 @@ enum Action {
         #[arg(long, value_name = "NUMBER")]
         domain: Option<usize>,
     },
-    /// List distances and angles, with esds when a saved project ends in a fit.
+    /// List distances and angles in a project, an input or a CIF, with esds by the fit that a saved
+    /// project ends in, or else by those in the CIF.
     Geometry {
         input: PathBuf,
         /// Å, up to 5
@@ -307,8 +308,8 @@ enum Action {
         #[arg(long, default_value_t = restraints::ANGLES)]
         angles: f64,
     },
-    /// List coordination polyhedra with volume and distortion, with esds when a saved project ends
-    /// in a fit.
+    /// List coordination polyhedra with volume and distortion, of the same files and with the
+    /// same esds as for geometry.
     Polyhedra {
         input: PathBuf,
         /// Not needed when there is only one
@@ -330,7 +331,7 @@ enum Action {
         #[arg(long)]
         step: Option<f64>,
     },
-    /// List bond valence sums, with esds when a saved project ends in a fit.
+    /// List bond valence sums, of the same files and with the same esds as for geometry.
     Valences {
         input: PathBuf,
         /// Not needed when there is only one
@@ -1650,7 +1651,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                     reach,
                 }),
             };
-            let made = drawing(&open(input)?.1, None, phase.as_deref(), &look, out)?;
+            let made = drawing(&open_structure(input)?, None, phase.as_deref(), &look, out)?;
             std::fs::write(out, made.text)?;
             println!("{}", made.about);
         }
@@ -1659,7 +1660,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 revision: None,
                 reach: *reach,
             };
-            let (_, project) = open(input)?;
+            let project = open_structure(input)?;
             note_no_phase(&project, "distances and angles are of its atoms");
             let Reply::Geometry { found, .. } = project.execute(request)? else {
                 unreachable!("the reply to this request");
@@ -1685,7 +1686,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 distances: Some(*distances).filter(|sigma| *sigma != 0.0),
                 angles: Some(*angles).filter(|sigma| *sigma != 0.0),
             };
-            for restraint in restraints::made(&open(input)?.1, None, soft)? {
+            for restraint in restraints::made(&open_structure(input)?, None, soft)? {
                 print!("{}", input::restraint(&restraint));
             }
         }
@@ -1703,7 +1704,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 corners: polyhedra::names(corners),
                 reach: *reach,
             };
-            let project = open(input)?.1;
+            let project = open_structure(input)?;
             print!(
                 "{}",
                 polyhedra::polyhedra(&project, None, phase.as_deref(), asked.clone(), *step)?
@@ -1732,7 +1733,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 pairs,
                 reach: *reach,
             };
-            let project = open(input)?.1;
+            let project = open_structure(input)?;
             let found = valence::valences(&project, None, phase.as_deref(), asked)?;
             print!("{}", found.text());
         }
@@ -1752,7 +1753,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 pairs,
                 ..Valences::default()
             };
-            let project = open(input)?.1;
+            let project = open_structure(input)?;
             let found = valence::find_charges(&project, None, phase.as_deref(), asked)?;
             print!("{}", found.text());
         }
@@ -1787,7 +1788,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 step: Some(*step),
                 above: *above,
             };
-            let found = landscape::landscape(&open(input)?.1, &asked)?;
+            let found = landscape::landscape(&open_structure(input)?, &asked)?;
             match out {
                 Some(path) => std::fs::write(path, found.file(path)?)?,
                 None => print!("{}", found.text()),

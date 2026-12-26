@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_cli::input::{Error, Input};
-use hrpd_cli::{folder, open, print};
+use hrpd_cli::input::Error;
+use hrpd_cli::{open_structure, print};
 use hrpd_crystal::input::numbers;
 use hrpd_engine::Phase;
 use hrpd_mcp::groups::placed::places;
@@ -12,7 +12,6 @@ use hrpd_mcp::groups::superspace::{AskSuperspace, superspaces};
 use hrpd_mcp::groups::{AskMagneticGroup, FindGroups, System, find_groups, magnetic_group};
 use hrpd_mcp::magnetic::phase;
 use hrpd_mcp::site_waves::{AskModulatedSite, modulated_sites};
-use hrpd_project::is_project;
 
 #[derive(clap::Args)]
 pub struct Find {
@@ -189,11 +188,7 @@ pub fn find(args: &Find) -> Result<(), Error> {
 }
 
 fn phase_in(input: &Path, name: Option<&str>) -> Result<Phase, Error> {
-    let project = match is_project(input) {
-        true => open(input)?.1,
-        false => Input::read(input)?.without_data().project(folder(input))?,
-    };
-    Ok(phase(&project.snapshot(), name)?)
+    Ok(phase(&open_structure(input)?.snapshot(), name)?)
 }
 
 pub fn lower(args: &Subgroups) -> Result<(), Error> {

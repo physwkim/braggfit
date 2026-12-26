@@ -152,6 +152,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     ("hrpd geometry lab6.h5 --reach 2.5", &[]),
+    ("hrpd geometry pbso4.cif", &[("pbso4.cif", "sulfate.cif")]),
     ("hrpd magnetic-group \"Pn'ma'\" --point \"0.5 0 0\"", &[]),
     (
         "hrpd magnetic-group \"-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1\"",

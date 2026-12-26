@@ -1118,7 +1118,11 @@ one value: yellow at the level and blue at the same level below 0, green for a b
 unless you chose one, so that they do not hide it.
 "Save PNG…" writes what is seen in twice the size on white. Over MCP it is `structure`, and `export` of `picture` writes the file; both
 give a picture only from a server that runs in the window.
-`hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
+`hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit. A CIF does in place of a project or an input,
+`hrpd geometry pbso4.cif`, as it does for `restraints`, `polyhedra`, `valences`, `charges`, `valence-map`, `draw` and `groups`. Without a fit the
+esds come from those of the cell and the positions in the CIF, taken as independent since a CIF has no correlations; a phase
+whose cell, positions or occupancies are no longer those of its CIF has none. In the window "Open…" takes a CIF, over MCP `open_project`; the
+instrument is then a stand-in, neutrons of 1 Å, until you set another.
 `hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
 from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain

@@ -2661,7 +2661,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Open a saved project (.h5 or .json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. An input without [data] gives a model to simulate data of or to search with a list of intensities. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
+        description = "Open a saved project (.h5 or .json) an input file of hrpd (.toml) or a structure alone (.cif, .mcif), in the place of what is open; refused while that has unsaved changes. An input without [data] gives a model to simulate data of or to search with a list of intensities; a structure alone is for geometry, polyhedra, valences and the like, and its instrument, neutrons of 1 Å, is only a stand-in. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
     )]
     async fn open_project(
         &self,
