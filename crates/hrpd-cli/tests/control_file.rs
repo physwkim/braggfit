@@ -472,3 +472,23 @@ fn extinction_of_nuclei_and_moments_together_is_refused() {
         "{said}"
     );
 }
+
+#[test]
+fn a_table_that_straight_lines_miss_is_named() {
+    let height = |s: f64| 6.0 * (40.0 * s).sin() / (40.0 * s + 1e-9);
+    let rows: Vec<String> = (0..50)
+        .map(|i| 0.02 * f64::from(i))
+        .map(|s| format!("[{s:?}, {:?}]", if s == 0.0 { 6.0 } else { height(s) }))
+        .collect();
+    let table = format!(
+        "form_factors = {{ O1 = {{ table = [{}] }} }}\n",
+        rows.join(", ")
+    );
+    let folder = made("coarse", &format!("{HEAD}{PHASE}{table}{VALUES}"));
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("straight lines"),
+        "{said}"
+    );
+}

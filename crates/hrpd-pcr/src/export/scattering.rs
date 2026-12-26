@@ -14,7 +14,9 @@ use crate::model::{Form, Scattering};
 use crate::text::{At, Number};
 
 /// The program loses its place in the file after a table of more.
-const POINTS: usize = 56;
+const POINTS: usize = 57;
+/// Share of the curve by which a table joined by straight lines may miss it.
+const MISSED: f64 = 1e-3;
 /// Above it the two lines of a tube need two f′ or f″, in electrons.
 const APART: f64 = 0.1;
 
@@ -67,7 +69,12 @@ impl Kinds {
         self.moments.iter().find(has).map_or("", |own| &own.name)
     }
 
-    fn magnetic_lines(&self, pattern: usize, shortest: f64) -> Vec<At<Scattering>> {
+    fn magnetic_lines(
+        &self,
+        pattern: usize,
+        shortest: f64,
+        codes: &mut Codes,
+    ) -> Vec<At<Scattering>> {
         let there = || self.moments.iter().filter(|own| own.is_there[pattern]);
         let is_table = there().any(|own| plain(&own.curve).is_none());
         let line = |own: &Carrier| {
@@ -79,6 +86,7 @@ impl Kinds {
                         _ => &[],
                     };
                     let points = points(shortest, given, |s| strength(&own.curve, s));
+                    joined(&points, &own.name, |s| strength(&own.curve, s), codes);
                     Form::Table(points)
                 }
             };
@@ -98,7 +106,7 @@ impl Kinds {
         at.map_or("", |&at| &self.all[at].name)
     }
 
-    pub fn lines(&self, pattern: usize, plan: &Plan) -> Vec<At<Scattering>> {
+    pub fn lines(&self, pattern: usize, plan: &Plan, codes: &mut Codes) -> Vec<At<Scattering>> {
         let powers = || {
             let all = self.all.iter();
             all.filter_map(|kind| Some((kind, kind.powers[pattern].as_ref()?)))
@@ -144,12 +152,31 @@ impl Kinds {
                         _ => &[],
                     };
                     let points = points(shortest, given, |s| height(curve, s));
+                    joined(&points, &kind.name, |s| height(curve, s), codes);
                     line(kind, *anomalous, 0, Form::Table(points))
                 }
             },
         });
-        let magnetic = self.magnetic_lines(pattern, shortest);
-        lines.chain(magnetic).collect()
+        let mut lines: Vec<_> = lines.collect();
+        lines.extend(self.magnetic_lines(pattern, shortest, codes));
+        lines
+    }
+}
+
+/// The program joins the points of a table by straight lines.
+fn joined(points: &[At<[Number; 2]>], name: &str, height: impl Fn(f64) -> f64, codes: &mut Codes) {
+    let missed = points.windows(2).map(|pair| {
+        let [[low, first], [high, second]] = [0, 1].map(|i| pair[i].item.map(|v| v.get()));
+        (height((low + high) / 4000.0) - (first + second) / 2.0).abs()
+    });
+    let missed = missed.fold(0.0, f64::max) / height(0.0).abs();
+    if missed > MISSED {
+        let reason = format!(
+            "FullProf joins the points of the table by straight lines, which miss the curve by up \
+             to {:.2} % of its first value",
+            100.0 * missed
+        );
+        codes.leave(format!("form factor {name}"), reason, Loss::Curve);
     }
 }
 
@@ -166,9 +193,13 @@ fn points(shortest: f64, given: &[[f64; 2]], height: impl Fn(f64) -> f64) -> Vec
         return inner.chain([last]).map(row).collect();
     }
     let point = |i: usize| {
-        // Closer where the curve bends.
-        let s = (i as f64 / (POINTS - 1) as f64).powf(1.5) / shortest;
-        row(s)
+        let part = i as f64 / (POINTS - 1) as f64;
+        row(match given.last() {
+            // Constant from its last point on.
+            Some([last, _]) => part * last.min(1.0 / shortest),
+            // Closer where the curve bends.
+            None => part.powf(1.5) / shortest,
+        })
     };
     (0..POINTS).map(point).collect()
 }

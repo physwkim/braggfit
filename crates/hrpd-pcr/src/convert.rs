@@ -3275,6 +3275,11 @@ fn atoms(
         let given = (setting.pattern.scattering.iter())
             .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
         let form = given.and_then(|s| form_factor(&s.item.form));
+        if let Some(Form::Table(_)) = given.map(|s| &s.item.form) {
+            let reason = "FullProf joins the points of the form factor by straight lines, here a \
+                          spline goes through them; the curve differs where they are far apart";
+            log.note(line, label, reason);
+        }
         let mut guess = || {
             // Only the start of a free name can tell the element: OIN, CAIN.
             let start = |n| atom.kind.get(..n).and_then(species);

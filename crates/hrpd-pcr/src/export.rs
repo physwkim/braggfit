@@ -135,7 +135,7 @@ fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError
     }
     let kinds = scattering::kinds(&plans, codes)?;
     for (at, pattern) in patterns.iter_mut().enumerate() {
-        pattern.scattering = kinds.lines(at, &plans[at]);
+        pattern.scattering = kinds.lines(at, &plans[at], codes);
     }
     let (phases, settled) = phase::phases(&plans, &kinds, codes, source.stem, &mut files)?;
     for (pattern, settled) in patterns.iter_mut().zip(settled) {
