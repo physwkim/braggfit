@@ -3277,12 +3277,17 @@ fn a_layer_is_a_turbostratic_phase() {
     assert!(notes.contains("square to the others"), "{notes}");
 
     let refused = |commands: &str, symbol: &str| refusal(&layer(commands, symbol));
-    assert!(refused("LAYER_C 10", "P 63 m c").contains("along its normal"));
     assert!(refused("LAYER_C", "P 3 m 1").contains("number of spacings"));
     assert!(refused("LAYER_C 0", "P 3 m 1").contains("number of spacings"));
-    assert!(refused("LAYER_A 4\nLAYER_C 4", "P 3 m 1").contains("second axis"));
-    let dropped = dropping(&layer("LAYER_C 10", "P 63 m c")).notes();
+    let dropped = dropping(&layer("LAYER_C 0", "P 63 m c")).notes();
     assert!(dropped.contains("cannot be compared"), "{dropped}");
+    // Symmetry that moves the layer adds its layers; of two commands the last one counts.
+    let last = project(&layer("LAYER_A 4\nLAYER_C 10", "P 63 m c"));
+    assert_eq!(
+        last.toml["phase"][1]["turbostratic"],
+        phases[1]["turbostratic"]
+    );
+    assert!(last.notes().contains("the last of them"));
 }
 
 /// The codewords move 1/d² = Ah² + … + Fhk, in which F = A = B keeps a hexagonal cell.

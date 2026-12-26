@@ -3142,7 +3142,7 @@ fn atoms(
         Bodies::default()
     };
     let mut units = [Unit::scale(1.0); 3];
-    if let Some(layer) = layers::layer(setting, phase, group, log) {
+    if let Some(layer) = layers::layer(setting, phase, log) {
         toml.push_str(&layer.toml());
         units = layer.units(&edges);
         layer.check(&contribution.cell.values(), links, log);

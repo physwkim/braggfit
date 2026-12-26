@@ -96,6 +96,19 @@ fn a_command_limits_the_spacing_of_what_the_moments_scatter() {
 }
 
 #[test]
+fn moments_of_a_layer_repeat_along_it_only() {
+    let block = "\nMoments\nCOMMANDS\nLAYER_C 4\nEND COMMANDS\n";
+    let text = with(MOMENTS, &[("\nMoments\n", block)]);
+    let p = project(&text);
+    let layers = &p.toml["phase"][1]["turbostratic"];
+    assert_eq!(layers["layers"].as_integer(), Some(4));
+    assert!(!p.notes.contains("points of rods"));
+    let wave = |k: &str| with(&text, &[("   0.5000000   0.0000000   0.0000000", k)]);
+    let along = refusal(&wave("   0.0000000   0.0000000   0.5000000"));
+    assert!(along.contains("from layer to layer"), "{along}");
+}
+
+#[test]
 fn shares_of_domains_change_nothing_in_a_pattern() {
     let block = "\nMoments\nCOMMANDS\nmagdom u,v,w, 0.0 : 0.4 11.0\nmagdom u,-v,w, 0.0 : 0.6 0.0\n\
                  END COMMANDS\n";

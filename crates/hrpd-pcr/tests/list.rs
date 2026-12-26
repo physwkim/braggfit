@@ -308,6 +308,28 @@ fn a_model_of_becker_and_coppens_is_left_off() {
     );
 }
 
+/// The program only reads the coordinate across the layer in Å there.
+#[test]
+fn a_layer_with_a_list_scatters_as_a_crystal() {
+    let block = "\nOxide\nCOMMANDS\nLAYER_C 2\nEND_COMMANDS\n";
+    let text = with(CRYSTAL, "\nOxide\n", block);
+    let text = with(
+        &text,
+        "0.50000  0.00000  0.00000  0.50000",
+        "0.50000  0.00000  2.60000  0.50000",
+    );
+    let done = convert(&text, Some(TWINNED), false).unwrap();
+    assert!(
+        done.notes
+            .iter()
+            .any(|n| n.reason.contains("leaves no reflection out"))
+    );
+    assert!(!done.files[0].1.contains("turbostratic"));
+    let cif = &done.files.iter().find(|f| f.0.ends_with(".cif")).unwrap().1;
+    let atom = cif.lines().find(|l| l.starts_with("O ")).unwrap();
+    assert!(atom.contains(" 0.5 0.0 0.5 "), "{atom}");
+}
+
 #[test]
 fn what_a_list_cannot_say_is_refused_by_name() {
     let missing = convert(CRYSTAL, None, false).err().unwrap();
