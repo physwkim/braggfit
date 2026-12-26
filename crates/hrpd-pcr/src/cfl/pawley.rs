@@ -650,8 +650,11 @@ impl<'a> Maker<'a> {
         let (group, symbol, wave) = if let Some((group, symbol, own)) = magnetic(block)? {
             self.made.magnetic_operations.insert(index + 1, own);
             (group, symbol, None)
-        } else if let Some(modulated) = superspace(block)? {
-            modulated
+        } else if let Some((group, symbol, own, wave)) = superspace(block)? {
+            if let Some(own) = own.filter(|_| wave.is_none()) {
+                self.made.magnetic_operations.insert(index + 1, own);
+            }
+            (group, symbol, wave)
         } else {
             let (group, symbol) = named_group(block)?;
             (group, symbol, None)
@@ -1207,10 +1210,15 @@ fn operators(block: &Block) -> Vec<At<String>> {
     all
 }
 
-type Modulated = (SpaceGroup, String, Option<(Wave, [f64; 3])>);
+type Modulated = (
+    SpaceGroup,
+    String,
+    Option<MagneticOperations>,
+    Option<(Wave, [f64; 3])>,
+);
 
-/// The average group with its symbol, and the wave unless its satellites are left out, of a group
-/// given by operators on x, y, z and t.
+/// The average group with its symbol, or its operators where it has none, and the wave unless its
+/// satellites are left out, of a group given by operators on x, y, z and t.
 fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     let is_symbol = |line: &Statement| matches!(line.keyword.as_str(), "SPGR" | "SPACEG" | "HALL");
     if block.lines().any(is_symbol) {
@@ -1267,12 +1275,21 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
         },
     };
     let all = members(&group)?;
-    let (_, own) = average(&group, "the operators")?;
-    let info = standard(&own.group).ok_or_else(|| {
-        refuse("the average group is not in a standard setting, so its symbol is not known")
-    })?;
+    let (triclinic, own) = average(&group, "the operators")?;
+    let (average, symbol, operators) = match standard(&own.group) {
+        Some(info) => (info.space_group, info.hm_symbol, None),
+        None => {
+            let given = MagneticOperations {
+                operators: (group.generators.iter())
+                    .map(|own| own.item.clone())
+                    .collect(),
+                cause: Cause::Nuclear,
+            };
+            (own.group, triclinic.hm_symbol, Some(given))
+        }
+    };
     if order == 0.0 {
-        return Ok(Some((info.space_group, info.hm_symbol, None)));
+        return Ok(Some((average, symbol, operators, None)));
     }
     let turned = |o: &Operation, j: usize| -> f64 {
         (0..3)
@@ -1304,11 +1321,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
         is_free,
         is_still,
     };
-    Ok(Some((
-        info.space_group,
-        info.hm_symbol,
-        Some((wave, vector)),
-    )))
+    Ok(Some((average, symbol, operators, Some((wave, vector)))))
 }
 
 fn named_group(block: &Block) -> Result<(SpaceGroup, String), Issue> {

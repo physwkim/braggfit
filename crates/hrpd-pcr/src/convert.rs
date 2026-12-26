@@ -2556,17 +2556,7 @@ fn structure(
                 }
             }
         }
-        // Which reflections are extracted as one follows from the symbol of the group.
-        Some((_, own)) if lebail => {
-            let Some(info) = superspace::standard(&own.group) else {
-                let reason = format!(
-                    "{}: the average group is not in a standard setting, so reflections that are \
-                     equivalent could not be extracted as one",
-                    symbol.item
-                );
-                log.fatal(symbol.line, "superspace group", reason);
-                return None;
-            };
+        Some((_, own)) if lebail && let Some(info) = superspace::standard(&own.group) => {
             Some((info, None))
         }
         Some((info, own)) => Some((info, Some(own))),
