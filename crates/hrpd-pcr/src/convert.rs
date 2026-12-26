@@ -2905,13 +2905,7 @@ fn structure(
         known: reflections::known(setting.input, member, group, log),
         sizes,
     };
-    let first = phase.restraints.first().or(phase.sizes.first());
     if !lebail {
-        if let Some(first) = first {
-            let reason = "hold less tightly here than in the program when χ² is above 1, since \
-                          it multiplies their weight by χ²; to hold as there, divide sigma by √χ²";
-            log.note(first.line, "restraints", reason);
-        }
         let own = restraints(phase, name, group, &structure, log);
         structure.tables.extend(own);
         let own = restraints_of_moments(setting, phase, name, &structure, log);
