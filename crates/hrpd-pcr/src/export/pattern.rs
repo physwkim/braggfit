@@ -1,0 +1,796 @@
+use std::f64::consts::PI;
+use std::fmt::Write as _;
+
+use hrpd_engine::{
+    BackgroundSpec, Interpolation, LorentzLaw, Member, Phase, Radiation, Sampling, Setup, TermSpec,
+    TimeOfFlight, Weighting,
+};
+
+use hrpd_io::Pattern as Curve;
+
+use super::codes::Codes;
+use super::{ExportError, Files, Loss, Source, at, flight, number};
+use crate::convert::{NEUTRON, TIMES, VARIANCE};
+use crate::model::{
+    Background, Microabsorption, Optics, Param, Pattern, PatternControl, PatternOutput, Point,
+    Range, Shifts,
+};
+
+const CHEBYSHEV: usize = 24;
+const POWERS: usize = 6;
+/// In degrees: a skew of a peak that no width shows.
+const UNSEEN: f64 = 0.001;
+
+/// How the names of one pattern stand in the project.
+#[derive(Clone, Copy)]
+pub struct Scope<'a> {
+    pub pattern: &'a str,
+    pub is_alone: bool,
+}
+
+impl Scope<'_> {
+    pub fn name(self, codes: &Codes, own: &str) -> String {
+        if self.is_alone {
+            return own.into();
+        }
+        if let Some(rest) = own.strip_prefix("pattern/") {
+            return format!("{}/{rest}", self.pattern);
+        }
+        let of_pattern = format!("{}/{own}", self.pattern);
+        if codes.has(&of_pattern) {
+            of_pattern
+        } else {
+            own.into()
+        }
+    }
+}
+
+/// What the phases of a pattern have to know of it.
+pub struct Plan<'a> {
+    pub scope: Scope<'a>,
+    pub setup: &'a Setup,
+    pub phases: &'a [Phase],
+    pub is_neutron: bool,
+    /// By how much the program's intensities exceed ours at the same scale.
+    pub factor: f64,
+    /// Those of a phase.
+    pub terms: Vec<TermSpec>,
+    /// `U`, `V` and `W` of the second line are given.
+    pub has_second_widths: bool,
+    pub flight: Option<TimeOfFlight>,
+}
+
+/// A term left with its parameters.
+pub fn leave_term(codes: &mut Codes, scope: Scope, setup: &Setup, spec: &TermSpec, what: &str) {
+    for term in &setup.terms {
+        if term.spec().as_ref() != Some(spec) {
+            continue;
+        }
+        for parameter in term.parameters() {
+            let name = scope.name(codes, &parameter.name);
+            codes.claim(&name);
+        }
+    }
+    codes.leave(
+        format!("{} of {}", what, scope.pattern),
+        "not written by this version",
+        Loss::Curve,
+    );
+}
+
+pub fn pattern<'a>(
+    source: &Source,
+    member: &'a Member,
+    phases: &'a [Phase],
+    codes: &mut Codes,
+    files: &mut Files,
+) -> Result<(Pattern, Plan<'a>), ExportError> {
+    let setup = &member.setup;
+    let is_alone = source.experiment.patterns.len() == 1;
+    let scope = Scope {
+        pattern: &member.name,
+        is_alone,
+    };
+    let file = |ending: &str| match is_alone {
+        true => format!("{}.{ending}", source.stem),
+        false => format!("{}_{}.{ending}", source.stem, member.name),
+    };
+    let own = |codes: &Codes, name: &str| scope.name(codes, &format!("pattern/{name}"));
+    let here = |what: &str| format!("{what} of {}", member.name);
+
+    if matches!(setup.sampling, Sampling::Bins { .. }) {
+        let reason = "the program has the height at each point, not the mean over a bin";
+        codes.leave(here("bins"), reason, Loss::Curve);
+    }
+    let is_neutron = matches!(setup.radiation, Radiation::Neutron);
+    let polarization = match setup.radiation {
+        Radiation::XRay { polarization } => polarization,
+        Radiation::Neutron => 1.0,
+        Radiation::Electron => {
+            let reason = "a pattern of electrons is not written by this version";
+            codes.leave(here("radiation"), reason, Loss::File);
+            1.0
+        }
+    };
+
+    let mut control = PatternControl {
+        job: i32::from(is_neutron),
+        ..PatternControl::default()
+    };
+    let mut optics = Optics::default();
+    let mut range = Range::default();
+    let mut shifts = Shifts::default();
+    let mut microabsorption = None;
+    let mut resolution = None;
+    let mut terms = Vec::new();
+    let mut has_second_widths = false;
+    let mut ilo: Option<i32> = None;
+    let mut factor = 1.0;
+    let mut about_axis = is_neutron;
+    let mut thickness = 0.0;
+    let mut second_thickness = None;
+    let mut ratio_of_lines = 1.0;
+    let mut wavelength_of_second = false;
+    let mut specimens = 0;
+    let bank = TimeOfFlight::of(setup);
+    let is_of_times = bank.is_some();
+
+    for term in &setup.terms {
+        let Some(spec) = term.spec() else {
+            codes.leave(here("a term"), "it has no description", Loss::Curve);
+            continue;
+        };
+        match &spec {
+            TermSpec::FixedIncidence { incidence } => {
+                specimens += 1;
+                ilo = Some(1);
+                range.psd = number(*incidence);
+                factor = 0.5;
+            }
+            TermSpec::Transmission { incidence, .. } => {
+                specimens += 1;
+                thickness = codes.constant(&own(codes, "mu_t"), "the absorption");
+                match incidence {
+                    None => ilo = Some(2),
+                    Some(angle) => {
+                        ilo = Some(4);
+                        range.psd = number(*angle);
+                        factor = thickness;
+                        if thickness == 0.0 {
+                            let reason = "without absorption this Ilo has no intensity";
+                            codes.leave(here("incidence"), reason, Loss::Curve);
+                        }
+                    }
+                }
+            }
+            TermSpec::VariableSlit => {
+                specimens += 1;
+                ilo = Some(7);
+            }
+            TermSpec::Lorentz {
+                factor: LorentzLaw::Corrected,
+            } => {
+                specimens += 1;
+                ilo = Some(-1);
+                if is_neutron {
+                    factor = 2.0;
+                } else if polarization != 1.0 {
+                    let reason = "corrected intensities have no polarization";
+                    codes.leave(here("polarization"), reason, Loss::Curve);
+                }
+            }
+            TermSpec::Capillary { .. } => {
+                let name = own(codes, "muR");
+                optics.mu_r = number(codes.constant(&name, "the absorption"));
+            }
+            TermSpec::LineAbsorption { line: 1, .. } => {
+                let name = own(codes, "muR2");
+                optics.second_mu_r = number(codes.constant(&name, "the absorption"));
+            }
+            TermSpec::LineThickness { line: 1, .. } => {
+                let name = own(codes, "mu_t2");
+                second_thickness = Some(codes.constant(&name, "the absorption"));
+            }
+            TermSpec::Pitschke { .. } => {
+                let [c, tau] = ["roughness_c", "roughness_tau"].map(|name| own(codes, name));
+                microabsorption = Some(Microabsorption {
+                    p0: Param::default(),
+                    cp: codes.scaled(&c, 1.0),
+                    tau: codes.scaled(&tau, 1.0),
+                });
+            }
+            TermSpec::Offset { .. } => {
+                let [across, along] =
+                    ["offset_across", "offset_along"].map(|name| own(codes, name));
+                about_axis |= codes.is_active(&across) || codes.is_active(&along);
+            }
+            TermSpec::PhaseShift {
+                phase, cos_2theta, ..
+            } => {
+                let name = format!("{}/shift_cos_2theta", phases[*phase].name);
+                about_axis |= *cos_2theta && codes.is_active(&scope.name(codes, &name));
+                terms.push(spec);
+            }
+            TermSpec::Overflow { two_theta } => {
+                if setup.data.two_theta.first().is_some_and(|x| x < two_theta) {
+                    range.sent0 = number(*two_theta);
+                }
+            }
+            TermSpec::ResolutionFile {
+                text, res, bank, ..
+            } => {
+                let text = if is_of_times {
+                    flight::bank_alone(text, *bank)
+                } else if *bank == 0 {
+                    without_divergence(text)
+                } else {
+                    leave_term(codes, scope, setup, &spec, "the resolution file");
+                    continue;
+                };
+                let name = file("irf");
+                control.res = *res;
+                resolution = Some(at(name.clone()));
+                files.push((name, text));
+            }
+            TermSpec::Wavelength => {}
+            TermSpec::LineWavelength { line: 1 } => wavelength_of_second = true,
+            TermSpec::LineRatio { line: 1 } => {
+                let name = own(codes, "ratio2");
+                let now = codes.constant(&name, "the ratio of the lines");
+                let start = setup.lines[1].weight / setup.lines[0].weight;
+                ratio_of_lines = now / start;
+            }
+            TermSpec::LineWidths { line: 1 } | TermSpec::PhaseLineWidths { line: 1, .. } => {
+                has_second_widths = true;
+            }
+            TermSpec::LeastMeasured { .. } => {
+                let reason = "the program leaves out points by another rule";
+                codes.leave(here("least_measured"), reason, Loss::Refinement);
+            }
+            TermSpec::HeldBackground { .. } => {
+                let reason = "the program refines the background from the first cycle";
+                codes.leave(here("held background"), reason, Loss::Refinement);
+            }
+            TermSpec::PhaseZero { .. }
+            | TermSpec::March { .. }
+            | TermSpec::TextureMixture { .. }
+            | TermSpec::SmallestSpacing { .. }
+            | TermSpec::SmallestMagneticSpacing { .. }
+            | TermSpec::OverallDisplacement { .. }
+            | TermSpec::Strain { .. }
+            | TermSpec::CorrelatedStrain { .. }
+            | TermSpec::DirectedStrain { .. }
+            | TermSpec::HarmonicStrain { .. }
+            | TermSpec::Size { .. }
+            | TermSpec::HklShifts { .. }
+            | TermSpec::Single { .. } => terms.push(spec),
+            TermSpec::TimeOfFlight(..) => {}
+            TermSpec::EnergyDispersive(..)
+            | TermSpec::Intensities(..)
+            | TermSpec::PairDistribution(..) => {
+                let reason = "only powder patterns of one wavelength or of times are written by this version";
+                codes.leave(here("data"), reason, Loss::File);
+            }
+            TermSpec::LineAbsorption { .. }
+            | TermSpec::LineThickness { .. }
+            | TermSpec::LineWavelength { .. }
+            | TermSpec::LineRatio { .. }
+            | TermSpec::LineWidths { .. }
+            | TermSpec::PhaseLineWidths { .. } => {
+                leave_term(codes, scope, setup, &spec, "a third line");
+            }
+            TermSpec::Plate {
+                thickness_mm: None,
+                radius_mm: Some(radius),
+                lines,
+                ..
+            } if lines.is_empty() && !about_axis => {
+                let name = own(codes, "mu");
+                let mu = codes.constant(&name, "the absorption of the plate");
+                // Of the mean depth, sin θ / 2μ.
+                let shift = (5.0 / (mu * radius)).to_degrees();
+                shifts.sysin.item.value = number(-shift);
+                let reason = "only the mean shift of the peaks by the depth of the beam is \
+                              written, as SySin, and not their broadening";
+                let loss = if shift > UNSEEN {
+                    Loss::Curve
+                } else {
+                    Loss::Refinement
+                };
+                codes.leave(here("transparency"), reason, loss);
+            }
+            TermSpec::Plate { .. } => {
+                leave_term(codes, scope, setup, &spec, "the thin plate");
+            }
+            TermSpec::Film { .. } => leave_term(codes, scope, setup, &spec, "the film"),
+            TermSpec::Lorentz { .. } => {
+                leave_term(codes, scope, setup, &spec, "the Lorentz factor");
+            }
+            TermSpec::IntensityCurve { .. } => {
+                leave_term(
+                    codes,
+                    scope,
+                    setup,
+                    &spec,
+                    "the correction of the intensities",
+                );
+            }
+            TermSpec::Roughness { .. } => {
+                leave_term(codes, scope, setup, &spec, "the roughness of Suortti");
+            }
+            TermSpec::ModeAmplitudes { .. } => {
+                leave_term(codes, scope, setup, &spec, "displacement modes");
+            }
+            TermSpec::MagneticDomains { .. }
+            | TermSpec::MagneticLines { .. }
+            | TermSpec::SatelliteSize { .. } => {
+                leave_term(codes, scope, setup, &spec, "a magnetic part");
+            }
+            TermSpec::Oriented { .. }
+            | TermSpec::HklFactors { .. }
+            | TermSpec::Harmonics { .. } => {
+                leave_term(codes, scope, setup, &spec, "the texture");
+            }
+            TermSpec::Turbostratic { .. } => {
+                leave_term(codes, scope, setup, &spec, "turbostratic layers");
+            }
+            TermSpec::Extinction { .. } if is_of_times && flight::is_written_extinction(&spec) => {
+                terms.push(spec);
+            }
+            TermSpec::Extinction { .. } | TermSpec::BeckerCoppens { .. } => {
+                leave_term(codes, scope, setup, &spec, "extinction");
+            }
+        }
+    }
+    if specimens > 1 {
+        let reason = "two arrangements of the specimen at once";
+        codes.leave(here("specimen"), reason, Loss::Curve);
+    }
+
+    if is_of_times {
+        control.job = -1;
+        control.uni = 1;
+        factor = TIMES;
+    } else if let Some(ilo @ (2 | 4)) = ilo {
+        control.ilo = ilo;
+        optics.mu_r = number(thickness);
+        optics.second_mu_r = number(second_thickness.unwrap_or(0.0));
+        optics.rpolarz = number(1.0);
+        optics.cthm = number((1.0 - polarization) / polarization);
+        factor *= if is_neutron { NEUTRON } else { 0.5 };
+    } else {
+        // Only the common arrangements and one other have a law for a specimen about the axis.
+        let is_common = ilo.is_none();
+        if is_common && !is_neutron && (about_axis || polarization <= 0.0) {
+            control.ilo = 3;
+            optics.rpolarz = number(1.0 - polarization);
+            factor *= 0.5;
+        } else {
+            control.ilo = ilo.unwrap_or(0);
+            if control.ilo != -1 && !is_neutron {
+                optics.cthm = number((1.0 - polarization) / polarization);
+                factor *= 0.5 / polarization;
+            }
+            if is_neutron {
+                factor *= NEUTRON;
+            }
+        }
+        if optics.mu_r.get() != 0.0 && !matches!(control.ilo, 0 | 3) {
+            let reason = "a capillary has no place beside this arrangement";
+            codes.leave(here("muR"), reason, Loss::Curve);
+        }
+    }
+    if range.sent0.get() != 0.0 && (control.ilo != 0 || is_neutron) {
+        let reason = "Sent0 acts only for X-rays and Ilo 0";
+        codes.leave(here("overflow_below"), reason, Loss::Curve);
+    }
+    if microabsorption.is_some() && (is_neutron || !matches!(control.ilo, 0 | 3)) {
+        let reason = "the program reads it only for X-rays on a plate";
+        codes.leave(here("roughness"), reason, Loss::Curve);
+    }
+
+    if !is_of_times {
+        lines(setup, codes, &here, &mut optics);
+    }
+    if let Some(second) = setup.lines.get(1) {
+        let mut ratio = second.weight / setup.lines[0].weight * ratio_of_lines;
+        if control.ilo == 4
+            && let Some(second) = second_thickness.filter(|second| *second != 0.0)
+        {
+            ratio *= thickness / second;
+        }
+        optics.ratio = number(if has_second_widths { -ratio } else { ratio });
+    }
+    let wavelength = own(codes, "wavelength");
+    if codes.has(&wavelength) {
+        let now = codes.value(&wavelength);
+        optics.lambda1 = number(now);
+        if setup.lines.len() < 2 {
+            optics.lambda2 = number(now);
+        } else if !codes.is_fixed(&wavelength) && !wavelength_of_second {
+            let reason = "the second line keeps its wavelength in the program";
+            codes.leave(&wavelength, reason, Loss::Refinement);
+        }
+        if codes.is_fixed(&wavelength) {
+            codes.claim(&wavelength);
+        } else {
+            shifts.lambda = codes.scaled(&wavelength, 1.0);
+        }
+    }
+    let second = own(codes, "wavelength2");
+    if codes.has(&second) {
+        optics.lambda2 = number(codes.constant(&second, "the second wavelength"));
+    }
+
+    let flight = (bank.as_ref()).map(|bank| flight::law(bank, setup, scope, codes));
+    if let Some(bank) = &bank {
+        control.npr = flight::npr(bank.pulse);
+    } else {
+        shifts.zero = codes.scaled(&own(codes, "zero"), 1.0);
+    }
+    let displacement = own(codes, "displacement");
+    if let Some(radius) = setup.radius_mm {
+        if about_axis && codes.is_active(&displacement) {
+            codes.claim(&displacement);
+            let reason = "a plate off the axis moves the lines by another law here";
+            codes.leave(&displacement, reason, Loss::Curve);
+        } else if about_axis {
+            codes.claim(&displacement);
+        } else {
+            shifts.sycos = codes.scaled(&displacement, -360.0 / (PI * radius));
+        }
+    }
+    for term in &setup.terms {
+        if let Some(TermSpec::Offset { radius_mm }) = term.spec() {
+            let gain = 180.0 / (PI * radius_mm);
+            let [across, along] = ["offset_across", "offset_along"].map(|name| own(codes, name));
+            if about_axis {
+                shifts.sycos = codes.scaled(&across, gain);
+                shifts.sysin = codes.scaled(&along, -gain);
+            } else {
+                codes.claim(&across);
+                codes.claim(&along);
+            }
+        }
+    }
+    if about_axis {
+        for term in &terms {
+            if let TermSpec::PhaseShift {
+                phase,
+                cos_2theta: false,
+            } = term
+            {
+                let name = format!("{}/shift_cos_theta", phases[*phase].name);
+                let name = scope.name(codes, &name);
+                if codes.is_active(&name) {
+                    let reason = "the program has another law of the angle here";
+                    codes.leave(name, reason, Loss::Curve);
+                }
+            }
+        }
+    }
+
+    let kept = &setup.data.two_theta;
+    let [low, high] = [kept.first(), kept.last()].map(|x| x.copied().unwrap_or(0.0));
+    range.min = number(low);
+    range.max = number(high);
+    optics.bkpos = number(centre([low, high]));
+    optics.wdt = number(60.0);
+
+    let whole = source.measured.get(&member.name).unwrap_or(&setup.data);
+    let mut steps: Vec<f64> = whole.two_theta.windows(2).map(|x| x[1] - x[0]).collect();
+    steps.sort_by(f64::total_cmp);
+    range.step = number(steps.get(steps.len() / 2).copied().unwrap_or(0.0));
+    control.iwg = match &setup.weighting {
+        None => 0,
+        Some(Weighting::Sqrt) => 0,
+        Some(Weighting::Likelihood) => 1,
+        Some(Weighting::Unit) => 2,
+        Some(Weighting::Shelx { .. } | Weighting::Common | Weighting::Chi2) => {
+            let reason = "the program has no such weights; those of the data are taken";
+            codes.leave(here("weighting"), reason, Loss::Refinement);
+            0
+        }
+    };
+    let with_sigma = !matches!(setup.weighting, Some(Weighting::Sqrt));
+    let name = file("dat");
+    files.push((
+        name.clone(),
+        columns(source.title, whole, [low, high], with_sigma, is_of_times),
+    ));
+    let excluded = source.excluded.get(&member.name);
+    let excluded = (excluded.into_iter().flatten()).filter(|[from, to]| *to > low && *from < high);
+    let excluded = excluded.map(|ends| at(ends.map(number))).collect();
+    let background = background(setup, codes, scope, [low, high]);
+
+    let pattern = Pattern {
+        active: at(true),
+        weight: (!is_alone).then(|| at(number(member.weight))),
+        control: at(control),
+        data: (!is_alone).then(|| at(name)),
+        resolution,
+        output: at(PatternOutput {
+            prf: 3,
+            ins: 10,
+            ..PatternOutput::default()
+        }),
+        points: None,
+        optics: at(optics),
+        ratio: Param::default(),
+        flight,
+        energy: None,
+        range: at(range),
+        background,
+        excluded,
+        scattering: Vec::new(),
+        shifts,
+        microabsorption,
+        plot: None,
+        is_list: false,
+        weights: None,
+    };
+    let plan = Plan {
+        scope,
+        setup,
+        phases,
+        is_neutron,
+        factor,
+        terms,
+        has_second_widths,
+        flight: bank,
+    };
+    Ok((pattern, plan))
+}
+
+fn centre([low, high]: [f64; 2]) -> f64 {
+    let middle = f64::midpoint(low, high);
+    if middle == 0.0 { 1.0 } else { middle }
+}
+
+fn lines(setup: &Setup, codes: &mut Codes, here: &dyn Fn(&str) -> String, optics: &mut Optics) {
+    let first = setup.wavelength();
+    optics.lambda1 = number(first);
+    optics.lambda2 = number(setup.lines.get(1).map_or(first, |line| line.wavelength));
+    if setup.lines.len() > 2 {
+        let reason = "a pattern has two lines at most";
+        codes.leave(here("lines"), reason, Loss::Curve);
+    }
+    if setup.lines.iter().any(|line| line.width != 0.0) {
+        let reason = "a line of the radiation has no width of its own in the program";
+        codes.leave(here("lines"), reason, Loss::Curve);
+    }
+}
+
+/// `Ins` 10.
+/// Without the points beyond the ends, for the terms of the background go over the whole file.
+fn columns(
+    title: &str,
+    curve: &Curve,
+    [low, high]: [f64; 2],
+    with_sigma: bool,
+    is_of_times: bool,
+) -> String {
+    let title: String = title.lines().next().unwrap_or("").into();
+    let mut text = format!(
+        "XYDATA\nINTER 1.0 1.0 0 0.0\nTITLE {title}\nCOLUMNS {} intensity{}\n!\n\
+         END\n",
+        if is_of_times { "time" } else { "two-theta" },
+        if with_sigma { " sigma" } else { "" }
+    );
+    let sigma = curve.sigma.as_ref().filter(|_| with_sigma);
+    for (i, (x, y)) in curve.two_theta.iter().zip(&curve.intensity).enumerate() {
+        if !(low..=high).contains(x) {
+            continue;
+        }
+        let _ = match sigma {
+            Some(sigma) => writeln!(text, "{x:.6} {y:?} {:?}", sigma[i]),
+            None => writeln!(text, "{x:.6} {y:?}"),
+        };
+    }
+    text
+}
+
+/// Coefficients by powers of `t` of the Chebyshev polynomial of the first kind and that order.
+fn chebyshev(order: usize) -> Vec<f64> {
+    let (mut last, mut own) = (vec![1.0], vec![0.0, 1.0]);
+    if order == 0 {
+        return last;
+    }
+    for _ in 1..order {
+        let mut next = vec![0.0; own.len() + 1];
+        for (i, c) in own.iter().enumerate() {
+            next[i + 1] += 2.0 * c;
+        }
+        for (i, c) in last.iter().enumerate() {
+            next[i] -= c;
+        }
+        last = std::mem::replace(&mut own, next);
+    }
+    own
+}
+
+fn background(setup: &Setup, codes: &mut Codes, scope: Scope, ends: [f64; 2]) -> Background {
+    let own = |codes: &Codes, name: &str| {
+        let name = format!("pattern/background/{name}");
+        scope.name(codes, &name)
+    };
+    let leave = |codes: &mut Codes, what: &str, reason: &str, loss: Loss| {
+        codes.leave(format!("{what} of {}", scope.pattern), reason, loss);
+    };
+    if setup.background_filter.is_some() {
+        let reason = "not written by this version";
+        leave(codes, "the filtered background", reason, Loss::Curve);
+    }
+    if setup.background_least.is_some() {
+        let reason = "not written by this version";
+        leave(codes, "the least background", reason, Loss::Refinement);
+    }
+    let count = setup.background_terms;
+    let mut polynomial: Vec<String> = Vec::new();
+    for i in 0..count {
+        polynomial.push(own(codes, &i.to_string()));
+    }
+    let [low, high] = ends;
+    // Powers of 2θ/Bkpos − 1, as linear combinations of the terms of the project.
+    let powers = |codes: &mut Codes, most: usize| -> Vec<Param> {
+        let slope = 2.0 * centre(ends) / (high - low).max(1.0e-9);
+        let start = (2.0 * centre(ends) - low - high) / (high - low).max(1.0e-9);
+        debug_assert!(start.abs() < 1.0e-9 || centre(ends) == 1.0);
+        let mut rows = vec![Vec::new(); most];
+        for (i, name) in polynomial.iter().enumerate() {
+            for (j, c) in chebyshev(i).into_iter().enumerate() {
+                if c != 0.0 && j < most {
+                    rows[j].push((name.clone(), c * slope.powi(j as i32)));
+                }
+            }
+        }
+        rows.iter().map(|row| codes.sum(row)).collect()
+    };
+    let specs: Vec<Option<BackgroundSpec>> = setup
+        .background_parts
+        .iter()
+        .map(|part| part.spec())
+        .collect();
+    if specs.len() > 1 {
+        let reason = "the program has one kind of background in a pattern";
+        leave(codes, "the background", reason, Loss::Curve);
+    }
+    let too_many = |codes: &mut Codes, most: usize| {
+        if count > most {
+            let reason =
+                format!("{count} terms, where the program has {most} beside the other part");
+            codes.leave(
+                format!("the background of {}", scope.pattern),
+                reason,
+                Loss::Curve,
+            );
+        }
+    };
+    match specs.into_iter().next() {
+        None => {
+            if count > CHEBYSHEV {
+                too_many(codes, CHEBYSHEV);
+            }
+            let mut terms: Vec<Param> = polynomial.iter().map(|n| codes.scaled(n, 1.0)).collect();
+            terms.resize(CHEBYSHEV, Param::default());
+            Background::Chebyshev(terms)
+        }
+        Some(Some(BackgroundSpec::Points {
+            points,
+            interpolation,
+        })) => {
+            let mut made = Vec::new();
+            for (n, [x, _]) in points.iter().enumerate() {
+                let mut terms = vec![(own(codes, &format!("point{}", n + 1)), 1.0)];
+                let t = ((2.0 * x - low - high) / (high - low).max(1.0e-9)).clamp(-1.0, 1.0);
+                for (i, name) in polynomial.iter().enumerate() {
+                    let term = (i as f64 * t.acos()).cos();
+                    if codes.is_active(name) {
+                        terms.push((name.clone(), term));
+                    } else {
+                        codes.claim(name);
+                    }
+                }
+                made.push(Point {
+                    two_theta: number(*x),
+                    value: codes.sum(&terms),
+                });
+            }
+            let is_curved = polynomial.iter().skip(2).any(|name| codes.is_active(name));
+            let is_spline = matches!(interpolation, Interpolation::Spline);
+            if is_curved && !is_spline {
+                let reason = "between points the program draws lines, without the polynomial";
+                leave(codes, "the background", reason, Loss::Curve);
+            } else if is_curved {
+                let reason = "the polynomial beside the points is written into them";
+                leave(codes, "the background", reason, Loss::Curve);
+            }
+            if made.len() == 1 {
+                let mut other = made[0];
+                other.two_theta = number(points[0][0] + 1.0);
+                made.push(other);
+            }
+            if is_spline && made.len() <= 5 {
+                let reason = "the program takes a spline only through more than five points";
+                leave(codes, "the background", reason, Loss::Curve);
+            }
+            match is_spline {
+                true => Background::Spline(made),
+                false => Background::Linear(made),
+            }
+        }
+        Some(Some(BackgroundSpec::Debye { distances, .. })) => {
+            too_many(codes, POWERS);
+            if distances.len() > POWERS {
+                let reason = "more than six distances";
+                leave(codes, "the background", reason, Loss::Curve);
+            }
+            let mut amplitudes = Vec::new();
+            let mut lengths = Vec::new();
+            for n in 1..=distances.len() {
+                let [size, length] =
+                    ["debye", "distance"].map(|kind| own(codes, &format!("{kind}{n}")));
+                amplitudes.push(codes.scaled(&size, 1.0));
+                lengths.push(codes.scaled(&length, 1.0));
+            }
+            amplitudes.resize(POWERS, Param::default());
+            lengths.resize(POWERS, Param::default());
+            Background::Debye {
+                polynomial: powers(codes, POWERS),
+                amplitudes,
+                distances: lengths,
+            }
+        }
+        Some(Some(BackgroundSpec::Inverse { at, terms })) => {
+            too_many(codes, 9);
+            if terms > 3 {
+                let reason = "more than three inverse powers";
+                leave(codes, "the background", reason, Loss::Curve);
+            }
+            let mut all = powers(codes, 9);
+            for n in 1..=terms {
+                let name = own(codes, &format!("inverse{n}"));
+                all.push(codes.scaled(&name, at.powi(n as i32)));
+            }
+            all.resize(12, Param::default());
+            Background::Polynomial(all)
+        }
+        Some(other) => {
+            let what = match other {
+                Some(BackgroundSpec::Measured { .. }) => "the measured background",
+                Some(BackgroundSpec::Peaks(_)) => "the humps of the background",
+                _ => "a part of the background",
+            };
+            for part in &setup.background_parts {
+                for parameter in part.parameters() {
+                    let name = scope.name(codes, &parameter.name);
+                    codes.claim(&name);
+                }
+            }
+            leave(codes, what, "not written by this version", Loss::Curve);
+            let mut terms: Vec<Param> = polynomial.iter().map(|n| codes.scaled(n, 1.0)).collect();
+            terms.resize(CHEBYSHEV, Param::default());
+            Background::Chebyshev(terms)
+        }
+    }
+}
+
+/// The width parameters of the program are those of the full width, ours variances.
+pub const WIDTH: f64 = 1.0 / VARIANCE;
+
+/// The program adds the divergence of the file to that of the phases, which here have all of it.
+fn without_divergence(text: &str) -> String {
+    let is_divergence = |line: &str| {
+        let word = line.split_whitespace().next().unwrap_or_default();
+        word.eq_ignore_ascii_case("ASYM")
+    };
+    let line = |line: &str| {
+        let kept = if is_divergence(line) {
+            "ASYM 0.0 0.0"
+        } else {
+            line
+        };
+        format!("{kept}\n")
+    };
+    text.lines().map(line).collect()
+}

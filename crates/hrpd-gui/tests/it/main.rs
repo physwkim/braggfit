@@ -3,6 +3,7 @@ mod azint;
 mod cell;
 mod change;
 mod common;
+mod control_file;
 mod create;
 mod crystal;
 mod draw;

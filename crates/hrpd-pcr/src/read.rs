@@ -2431,16 +2431,9 @@ fn own_shifts(lines: &mut Lines, control: &ContributionControl) -> Result<Vec<Pa
     coded(lines, "shifts", &["Zero_ph", "SyCos_ph", "SySin_ph"])
 }
 
-fn shift_blocks(lines: &mut Lines, blocks: &mut Vec<Block>) -> Result<()> {
-    let names = ["Shift1", "Shift2", "Shift3"];
-    let (shifts, model) = coded_with(lines, "shifts", &names, "ModS")?;
-    blocks.push(Block::Shifts(shifts, model));
-    let counts: &[usize] = match model.item {
-        1 | -1 => {
-            blocks.push(Block::Plain(lines.numbers("axis of shifts", &AXIS, 0)?));
-            &[]
-        }
-        -10..=-2 => return conditions(lines, "selected shifts", model.item, blocks),
+/// Numbers with codes on each line of a model of generalised shifts.
+pub(crate) fn shift_counts(model: i32) -> &'static [usize] {
+    match model {
         101 => &[6, 5, 5, 5],
         102 | -102 => &[4, 5, 4],
         103 => &[3, 6],
@@ -2448,24 +2441,60 @@ fn shift_blocks(lines: &mut Lines, blocks: &mut Vec<Block>) -> Result<()> {
         108..=112 => &[2, 3],
         113 | 114 => &[1, 2],
         _ => &[],
-    };
-    coded_blocks(lines, "generalised shifts", counts, blocks)
+    }
 }
 
-fn size_blocks(lines: &mut Lines, model: At<i32>, blocks: &mut Vec<Block>) -> Result<()> {
-    let counts: &[usize] = match model.item {
-        1 | -1 => {
-            blocks.push(Block::Plain(lines.numbers("axis of size", &AXIS, 0)?));
-            &[]
-        }
-        ..=-2 => return conditions(lines, "selected sizes", model.item, blocks),
+pub(crate) fn size_counts(model: i32) -> &'static [usize] {
+    match model {
         15 => &[6, 3],
         16 => &[6, 1],
         17 | 20 => &[5],
         18 | 19 | 22 => &[6],
         21 => &[6, 2],
         _ => &[],
-    };
+    }
+}
+
+/// Of the strain models of `Str` 1 and 4.
+pub(crate) fn strain_counts(str: i32, model: i32) -> &'static [usize] {
+    match (str, model) {
+        (4, 1) => &[5, 1],
+        (4, 4) => &[4, 4],
+        (4, 5 | 11) => &[4, 2],
+        (4, 6 | 8 | 12) => &[4, 1],
+        (4, 7 | 9 | 10) => &[4, 3],
+        (4, 13) => &[5],
+        (4, 14) => &[4],
+        (_, 1) => &[5, 5, 5],
+        (_, 2 | -2) => &[5, 4],
+        (_, 3) => &[6],
+        (_, 4..=7) => &[4],
+        (_, 8..=12) => &[3],
+        (_, 13 | 14) => &[2],
+        _ => &[],
+    }
+}
+
+fn shift_blocks(lines: &mut Lines, blocks: &mut Vec<Block>) -> Result<()> {
+    let names = ["Shift1", "Shift2", "Shift3"];
+    let (shifts, model) = coded_with(lines, "shifts", &names, "ModS")?;
+    blocks.push(Block::Shifts(shifts, model));
+    match model.item {
+        1 | -1 => blocks.push(Block::Plain(lines.numbers("axis of shifts", &AXIS, 0)?)),
+        -10..=-2 => return conditions(lines, "selected shifts", model.item, blocks),
+        _ => {}
+    }
+    let counts = shift_counts(model.item);
+    coded_blocks(lines, "generalised shifts", counts, blocks)
+}
+
+fn size_blocks(lines: &mut Lines, model: At<i32>, blocks: &mut Vec<Block>) -> Result<()> {
+    match model.item {
+        1 | -1 => blocks.push(Block::Plain(lines.numbers("axis of size", &AXIS, 0)?)),
+        ..=-2 => return conditions(lines, "selected sizes", model.item, blocks),
+        _ => {}
+    }
+    let counts = size_counts(model.item);
     coded_blocks(lines, "size model", counts, blocks)
 }
 
@@ -2491,30 +2520,9 @@ fn strain_blocks(
     }
     let quartic = matches!(str, 1 | -1) && model != 0;
     if quartic {
-        let counts: &[usize] = match model {
-            1 => &[5, 5, 5],
-            2 | -2 => &[5, 4],
-            3 => &[6],
-            4..=7 => &[4],
-            8..=12 => &[3],
-            13 | 14 => &[2],
-            _ => &[],
-        };
-        coded_blocks(lines, STRAIN, counts, blocks)?;
+        coded_blocks(lines, STRAIN, strain_counts(str, model), blocks)?;
     } else if str == 4 && model != 0 {
-        let counts: &[usize] = match model {
-            1 => &[5, 1],
-            2 | -2 => &[5, 4],
-            3 => &[6],
-            4 => &[4, 4],
-            5 | 11 => &[4, 2],
-            6 | 8 | 12 => &[4, 1],
-            7 | 9 | 10 => &[4, 3],
-            13 => &[5],
-            14 => &[4],
-            _ => &[],
-        };
-        coded_blocks(lines, STRAIN, counts, blocks)?;
+        coded_blocks(lines, STRAIN, strain_counts(str, model), blocks)?;
         if model == 1 {
             let above = lines.numbers("line after the strain", &AXIS, 2)?;
             let reason = "not read: the program takes the Lorentzian strain from the line after it";

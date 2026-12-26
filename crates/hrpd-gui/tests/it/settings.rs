@@ -1,9 +1,11 @@
 //! What a model can be given besides its parameters, set as a person does it.
 
 use hrpd_engine::{
-    BackgroundSpec, Part, Phase, PulseShape, Quantity, Setup, TermSpec, TimeOfFlight, Weighting,
+    BackgroundSpec, ExtraSize, HklRule, HklShift, Part, Phase, PulseShape, Quantity, Setup,
+    TermSpec, TimeOfFlight, Weighting,
 };
 use hrpd_project::Command;
+use serde_json::json;
 
 use crate::common::{folder, project, save, times, two_patterns};
 use crate::reach::{changes, chooses, enters, magnetic};
@@ -201,4 +203,128 @@ fn a_bank_has_symmetric_peaks_and_keeps_its_values_at_another_angle() {
     );
     assert_eq!((bank(&screen).two_theta, zero(&screen)), (120.0, 7.0));
     pictured(&mut screen, &field("pulse"), "settings-times");
+}
+
+#[test]
+fn rules_of_a_size_come_and_go_one_by_one() {
+    let mut screen = opened("settings-size");
+    chooses(
+        &mut screen,
+        "Add correction",
+        "Size of the crystallites, quadratic",
+    );
+    let extra = |screen: &Screen| match setup(screen).terms[0].spec() {
+        Some(TermSpec::Size { extra, .. }) => extra,
+        other => panic!("{other:?}"),
+    };
+    let listed = |coefficients, modulus, remainder| {
+        ExtraSize::Listed(HklRule::new(coefficients, modulus, remainder).unwrap())
+    };
+    for _ in 0..extra(&screen).len() {
+        let remove = "Remove part 1 first: correction 1";
+        changes(&mut screen, remove, |s| {
+            s.reach(remove);
+            s.click(remove);
+        });
+    }
+    assert_eq!(extra(&screen), []);
+    let add = "Add part first: correction 1";
+    chooses(&mut screen, add, "rule of hkl as FullProf lists it");
+    chooses(&mut screen, add, "needles");
+    let place = "first: correction 1/size/extra/0/listed";
+    enters(
+        &mut screen,
+        &format!("n1 n2 n3 {place}/coefficients"),
+        "0 1 0",
+    );
+    enters(&mut screen, &format!("n4 {place}/modulus"), "3");
+    enters(&mut screen, &format!("n5 {place}/remainder"), "2");
+    let needles = ExtraSize::Needle([0, 0, 1]);
+    assert_eq!(extra(&screen), [listed([0, 1, 0], 3, 2), needles]);
+    let params = &screen.session().view().snapshot.params;
+    assert!(
+        params.contains_key("first/g/size_rule1"),
+        "{:?}",
+        params.keys()
+    );
+    pictured(&mut screen, add, "settings-size");
+}
+
+#[test]
+fn a_shift_by_a_listed_form_is_added() {
+    let mut screen = opened("settings-shift");
+    chooses(&mut screen, "Add correction", "Shifts by direction or rule");
+    let shifts = |screen: &Screen| match setup(screen).terms[0].spec() {
+        Some(TermSpec::HklShifts { shifts, .. }) => shifts,
+        other => panic!("{other:?}"),
+    };
+    let count = shifts(&screen).len();
+    let add = "Add shift first: correction 1";
+    chooses(&mut screen, add, "squares of hkl as FullProf lists it");
+    let field = format!("six factors first: correction 1/hkl_shifts/shifts/{count}/listed_form");
+    enters(&mut screen, &field, "0 0 1 0 0 2");
+    assert_eq!(shifts(&screen).len(), count + 1);
+    assert_eq!(
+        shifts(&screen)[count],
+        HklShift::ListedForm([0, 0, 1, 0, 0, 2])
+    );
+}
+
+#[test]
+fn an_asymmetry_leaves_the_numbers_of_a_shape() {
+    let mut screen = opened("settings-asymmetry");
+    let shape = "shape first: shape";
+    for (name, field, text) in [
+        ("triple pseudo voigt", "offset first: shape/offset", "0.004"),
+        ("numerical", "angles first: shape/angles", "20 100"),
+    ] {
+        chooses(&mut screen, shape, name);
+        enters(&mut screen, field, text);
+        let before = json!(setup(&screen).shape);
+        chooses(&mut screen, shape, &format!("{name}, asymmetric"));
+        enters(
+            &mut screen,
+            "asymmetry below first: shape/asymmetry_below",
+            "50",
+        );
+        let mut after = json!(setup(&screen).shape);
+        assert_eq!(after["asymmetry_below"], 50.0);
+        assert!(after["asymmetry"].is_array());
+        pictured(&mut screen, shape, &format!("asymmetry-{}", &name[..3]));
+        for field in ["asymmetry", "asymmetry_below"] {
+            after.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn a_plate_with_a_rough_surface_has_a_mu_r() {
+    let mut screen = opened("settings-rough");
+    chooses(&mut screen, "Add correction", "Rough surface, Suortti");
+    changes(&mut screen, "μR", |s| {
+        s.reach("Add μR");
+        s.click("Add μR");
+    });
+    enters(&mut screen, "μR first: correction 2/capillary/mu_r", "0.4");
+    let specs: Vec<_> = setup(&screen)
+        .terms
+        .iter()
+        .filter_map(|t| t.spec())
+        .collect();
+    assert!(matches!(
+        specs[..],
+        [
+            TermSpec::Roughness { .. },
+            TermSpec::Capillary { mu_r: 0.4 }
+        ]
+    ));
+    assert!(!screen.sees("Add μR"));
+    assert!(screen.sees("μR of the plate"));
+    assert!(!screen.sees("Absorption in a capillary"));
+    pictured(
+        &mut screen,
+        "μR first: correction 2/capillary/mu_r",
+        "settings-rough",
+    );
 }

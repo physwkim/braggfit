@@ -8,7 +8,7 @@ use crate::model::{Contribution, Flight, FlightProfile, Param};
 use crate::read::{IABSCOR, IKEDA_CARPENTER, THOMPSON_COX_HASTINGS, TWO_SPECTRA};
 
 /// The program's intensities over ours at the same scale.
-const INTENSITY: f64 = 0.01;
+pub const INTENSITY: f64 = 0.01;
 
 type Field = fn(&FlightProfile) -> Param;
 

@@ -1,6 +1,6 @@
 //! A control file as a project of `hrpd`.
 
-mod anisotropy;
+pub(crate) mod anisotropy;
 mod background;
 pub(crate) mod bns;
 mod commands;
@@ -10,6 +10,7 @@ mod density;
 mod domains;
 mod energy;
 mod flight;
+pub(crate) use flight::INTENSITY as TIMES;
 mod helix;
 mod layers;
 mod links;
@@ -32,7 +33,7 @@ mod specimen;
 mod spline;
 mod sums;
 mod superspace;
-mod symmetry;
+pub(crate) mod symmetry;
 mod texture;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +57,7 @@ use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, anisotropy};
 pub(crate) use anisotropy::{Crystal, listed_image, quartic_terms};
 use links::{Links, Move, Unit};
+pub(crate) use magnetic::{cis, triplet};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use objects::Shell;
 use reflections::Known;
@@ -63,7 +65,8 @@ use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
 pub(crate) use rigid::{Matrix, Vector, apply, between, cross, dot, sum, times, turn, z_place};
 use specimen::Specimen;
-use spline::{Corners, Spline};
+use spline::Corners;
+pub(crate) use spline::Spline;
 use superspace::{Site, superspace};
 pub(crate) use superspace::{average, in_space, members, standard};
 pub(crate) use symmetry::written;
@@ -294,11 +297,11 @@ fn add(issues: &mut Vec<Issue>, issue: Issue) {
 }
 
 /// FWHM² to variance.
-const VARIANCE: f64 = 1.0 / (8.0 * LN_2);
+pub(crate) const VARIANCE: f64 = 1.0 / (8.0 * LN_2);
 /// B to U.
-const DISPLACEMENT: f64 = 1.0 / (8.0 * PI * PI);
+pub(crate) const DISPLACEMENT: f64 = 1.0 / (8.0 * PI * PI);
 /// Order of the U_ij of a project.
-const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
+pub(crate) const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 pub(crate) const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 /// The engine's, for site symmetry.
 pub(crate) const TOLERANCE: f64 = 1.0e-4;
@@ -306,7 +309,7 @@ pub(crate) const TOLERANCE: f64 = 1.0e-4;
 const DEUTERIUM: f64 = 6.671;
 /// Whose f₀ in the table of the engine is far from that of the program: International Tables C,
 /// table 6.1.1.4, and for O²⁻ a curve of another source.
-const OTHER_CURVES: [&str; 5] = ["H", "H1-", "O2-", "Ru4+", "Bi5+"];
+pub(crate) const OTHER_CURVES: [&str; 5] = ["H", "H1-", "O2-", "Ru4+", "Bi5+"];
 
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
@@ -315,7 +318,7 @@ const MARKER: &str = "ZE";
 const RESOLUTION: &str = "resolution.irf";
 const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
-const NEUTRON: f64 = 0.005;
+pub(crate) const NEUTRON: f64 = 0.005;
 
 fn is_rough(given: Microabsorption) -> bool {
     [given.p0, given.cp].into_iter().any(is_active)
@@ -3283,12 +3286,14 @@ fn atoms(
             log.note(line, label, reason);
             Some(kind)
         };
+        // Of a neutron pattern the length says all.
+        let has_all = form.is_some() || given.is_some() && setting.is_neutron();
         let of_moment = atom.moment.as_ref().and_then(|_| element(atom));
         let written = shell
             .as_ref()
             .map_or(atom.kind.as_str(), |shell| shell.element);
         let known = of_moment.or_else(|| species(written));
-        let Some(kind) = known.or_else(|| form.as_ref().and_then(|_| guess())) else {
+        let Some(kind) = known.or_else(|| has_all.then(&mut guess).flatten()) else {
             let reason = format!("{:?} is not a known kind of atom", atom.kind);
             log.fatal(line, label, reason);
             continue;

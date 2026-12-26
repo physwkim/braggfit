@@ -207,6 +207,19 @@ too: what has a codeword moves within the limits of the file, the rest stays, wi
 annealing. Random trials become an annealing within the same limits. With `Ipr` −1 or −2 the points of the profile come
 along from the `.spr` file beside it. `hrpd rietveld` refines the same file from its values.
 
+The other way, `hrpd pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR file for FullProf, with the present values,
+what is refined, ties and limits as codewords, and the names of our parameters as comments. Beside it come the measured
+points and, where a phase needs one, its list of reflections. Powder patterns of one wavelength (or two lines) are
+written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le Bail;
+not yet energies and lists of a crystal. Moments are written with matrices or basis functions under the operators they obey, and
+otherwise atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale. The form factors, f′ and
+f″ and the scattering lengths are ours, so the curve is ours too. What the file cannot say is printed. If the curve would differ by it, nothing is written unless `--anyway` is
+given: a thin or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together, displacement waves, sizes and strains without a counterpart there.
+In the window it is "PCR file for FullProf…" in the menu "Export", which tells what the file lacks before it asks for a
+name; for a client the tool `export` with the kind `pcr`.
+What only changes a refinement, as restraints or the atoms of a rigid body, which are written free, is named and written.
+A file that is there already with other contents, as after a refinement, is not written over.
+
 A PCR file that calculates the list of a crystal (`Cry` 4) becomes a project without data. A note has the command of
 `hrpd simulate-crystal` with the range of angles and, for flipping ratios, the orientation and the beam.
 

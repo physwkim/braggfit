@@ -47,7 +47,8 @@ pub fn press<T>(harness: &mut Harness<'_, T>, at: Rect, button: PointerButton) {
 }
 
 pub struct Screen {
-    pub harness: Harness<'static, App>,
+    /// Boxed: a test that opens several windows would run out of stack.
+    pub harness: Box<Harness<'static, App>>,
     /// Given in turn to whoever asks for files.
     pub picks: Arc<Mutex<Vec<Vec<PathBuf>>>>,
     /// The name for a new file that the last question came with.
@@ -101,7 +102,7 @@ impl Screen {
             });
         harness.step();
         Self {
-            harness,
+            harness: Box::new(harness),
             picks,
             offered,
         }

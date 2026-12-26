@@ -40,6 +40,7 @@ use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::bragg::fitted;
+use hrpd_project::control_file::ControlFile;
 use hrpd_project::given::Given;
 use hrpd_project::moments::{problems_of, without_form_factors};
 use hrpd_project::notes::sorted;
@@ -244,6 +245,17 @@ enum Action {
         /// Write a file instead; in .html or .tex a report without the points and reflections
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Write the powder refinement as a control file of FullProf, with its data and the other files
+    /// it reads beside it. What such a file cannot say is listed.
+    Pcr {
+        input: PathBuf,
+        /// The control file; the others get its name with another ending
+        #[arg(long)]
+        out: PathBuf,
+        /// Also where the calculated curve of the written file differs from ours
+        #[arg(long)]
+        anyway: bool,
     },
     /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, SCHAKAL,
     /// STRUPLO, or one that reads magnetic CIF.
@@ -1666,6 +1678,13 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, text)?,
                 None => std::io::stdout().write_all(text.as_bytes())?,
+            }
+        }
+        Action::Pcr { input, out, anyway } => {
+            let made = ControlFile::new(&open(input)?.1.snapshot(), out, *anyway)?;
+            made.write(false)?;
+            for left in &made.left {
+                eprintln!("{left}");
             }
         }
         Action::Draw {
