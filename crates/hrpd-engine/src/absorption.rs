@@ -234,7 +234,15 @@ pub(crate) fn hollow_transmission(
         each.map(|(t, w)| [t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t) * w])
             .collect()
     };
-    let (turns, rings) = (nodes(u, w), nodes(v, q));
+    // The slope by the inner radius grows as a logarithm there: denser at the ends.
+    let rings: Vec<[f64; 2]> = (v.iter().zip(q))
+        .map(|(v, q)| {
+            let t = 0.5 * (1.0 + v);
+            let place = t.powi(3) * (10.0 + t * (6.0 * t - 15.0));
+            [place, 30.0 * (t * (1.0 - t)).powi(2) * q]
+        })
+        .collect();
+    let turns = nodes(u, w);
     // Weight, path and -∂path/∂inner about the circle of radius r, and path and ∂path/∂inner in
     // the walls.
     let about = |r: f64, add: &mut dyn FnMut(f64, [f64; 4])| {
@@ -299,6 +307,11 @@ pub(crate) fn hollow_transmission(
     let mut edges = vec![inner, 1.0];
     for radius in [inner, bore] {
         edges.extend(overlaps.map(|shade| (radius / shade.sin()).clamp(inner, 1.0)));
+    }
+    if bore < inner {
+        // Of the hollow for one way and the bore for the other.
+        let across = inner * inner + bore * bore - 2.0 * inner * bore * two_theta.cos();
+        edges.push((across.sqrt() / two_theta.sin()).clamp(inner, 1.0));
     }
     edges.sort_by(f64::total_cmp);
     for (&low, &high) in edges.iter().zip(&edges[1..]) {
