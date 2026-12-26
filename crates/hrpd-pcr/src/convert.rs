@@ -73,8 +73,8 @@ use specimen::Specimen;
 use spline::Corners;
 pub(crate) use spline::Spline;
 pub(crate) use superspace::{
-    Keepers, average, axial, fixed, group as group_of, in_space, members, polar,
-    repeats as repeats_of, scalar, standard, tensor, wave_directions,
+    Harmonic, Keepers, Matrix as WaveMatrix, average, axial, group as group_of, in_space, members,
+    names_of, polar, repeats as repeats_of, scalar, standard, tensor, wave_directions,
 };
 use superspace::{Site, superspace};
 pub(crate) use symmetry::written;

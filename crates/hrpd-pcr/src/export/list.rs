@@ -371,8 +371,13 @@ fn file(
         satellites.retain(|satellite| *satellite != 0);
     }
     // The waves of a modulated phase have their order there, and no vectors in the file.
-    let by_order = has_vectors && phases[0].modulated.is_some();
-    let fourth = if has_vectors { 4 } else { 3 };
+    let waves = (phases[0].modulated.as_ref()).filter(|_| has_vectors);
+    let numbers = waves.map(|own| (own.numbers(), own.waves().count()));
+    let fourth = match &numbers {
+        Some((_, waves)) => 3 + waves,
+        None if has_vectors => 4,
+        None => 3,
+    };
     let is_white = listing.shortest.is_some();
     let ends = match (is_white, listing.has_partial) {
         (true, _) => ",4f12.6",
@@ -408,7 +413,7 @@ fn file(
         };
         let _ = writeln!(text, "{:?} {:?}", optics[0], optics[1]);
     }
-    if has_vectors && !by_order {
+    if has_vectors && numbers.is_none() {
         let _ = writeln!(text, "{}", satellites.len());
         for (place, satellite) in satellites.iter().enumerate() {
             let vector = vector(&phases[0], *satellite)
@@ -420,10 +425,15 @@ fn file(
     for line in &lines {
         let of = line.of;
         text += &indices(of);
-        if has_vectors {
+        if let Some((numbers, waves)) = &numbers {
+            let orders = numbers.orders(of.satellite);
+            let orders = orders.ok_or("a satellite beyond the order of the waves")?;
+            for order in &orders[..*waves] {
+                let _ = write!(text, "{order:5}");
+            }
+        } else if has_vectors {
             let place = satellites.binary_search(&of.satellite);
-            let place = place.map_or(0, |place| place as i32 + 1);
-            let number = if by_order { of.satellite } else { place };
+            let number = place.map_or(0, |place| place as i32 + 1);
             let _ = write!(text, "{number:5}");
         }
         text += &line.values;

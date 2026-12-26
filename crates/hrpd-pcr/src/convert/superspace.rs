@@ -183,10 +183,10 @@ pub fn number(superspace: &Superspace, counts: &[i32]) -> Option<u32> {
 
 /// One of the harmonics that the amplitudes of the atoms belong to.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Harmonic {
-    orders: Orders,
+pub struct Harmonic {
+    pub orders: Orders,
     /// Its place in the lists of an atom, from 1.
-    number: usize,
+    pub number: usize,
 }
 
 /// The operations that keep one site.
@@ -224,15 +224,9 @@ impl<'a> Keepers<'a> {
         directions(&sum)
     }
 
-    /// That of one harmonic of a structure with a single wave vector.
-    pub fn of_harmonic<const M: usize>(&self, n: usize, matrix: Matrix) -> Vec<(usize, [f64; M])> {
-        let orders = [n as i32, 0, 0];
-        fixed(self.wave::<M>(&[Harmonic { orders, number: n }], matrix))
-    }
-
     /// The same of harmonics that they take to each other. Each has M components, its cosines
     /// before its sines.
-    fn wave<const M: usize>(&self, set: &[Harmonic], matrix: Matrix) -> Vec<(usize, Vec<f64>)> {
+    pub fn wave<const M: usize>(&self, set: &[Harmonic], matrix: Matrix) -> Vec<(usize, Vec<f64>)> {
         let half = M / 2;
         let all = M * set.len();
         let mut sum = vec![0.0; all * all];
@@ -263,7 +257,7 @@ impl<'a> Keepers<'a> {
     }
 
     /// The first `count` harmonics, those together that the operations take to each other.
-    fn sets(&self, all: &[Harmonic], count: usize) -> Result<Vec<Vec<Harmonic>>, String> {
+    pub fn sets(&self, all: &[Harmonic], count: usize) -> Result<Vec<Vec<Harmonic>>, String> {
         let mut sets: Vec<Vec<Harmonic>> = Vec::new();
         for first in &all[..count] {
             if sets.iter().flatten().any(|own| own == first) {
@@ -323,13 +317,6 @@ fn of(orders: Orders, member: &Operation) -> String {
         .map(|(n, _)| n.to_string())
         .collect();
     own.join(" ")
-}
-
-/// Directions of N components each.
-pub fn fixed<const N: usize>(free: Vec<(usize, Vec<f64>)>) -> Vec<(usize, [f64; N])> {
-    let own =
-        |(pivot, direction): (usize, Vec<f64>)| (pivot, std::array::from_fn(|i| direction[i]));
-    free.into_iter().map(own).collect()
 }
 
 /// What an operation makes of a component, by row and column.
@@ -833,7 +820,7 @@ fn put<T: Copy, const N: usize>(
 }
 
 /// Of the components of some harmonics, for each its cosines before its sines.
-fn names_of(set: &[Harmonic], prefix: &str, parts: &[&str]) -> Vec<String> {
+pub fn names_of(set: &[Harmonic], prefix: &str, parts: &[&str]) -> Vec<String> {
     let mut names = Vec::new();
     for Harmonic { number, .. } in set {
         for term in ["c", "s"] {

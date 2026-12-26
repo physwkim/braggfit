@@ -1094,19 +1094,85 @@ fn with_waves(name: &str, head: &str, phase: &str, values: &str) -> PathBuf {
     folder
 }
 
+/// Two waves that a mirror exchanges, and of the iron in the mirror's general place.
+const TWO: &str = "[phase.modulated]\nwave = [0.23, 0.1, 0]\nfurther_waves = [[-0.23, 0.1, 0]]\n\
+                   operations = [\"-x1,1/2+x2,1/2-x3,x5,x4,1\", \"-x1,-x2,-x3,-x4,-x5,1\"]\n";
+const MOVED: &str = "[[phase.modulated.atoms]]\nsite = \"Fe1\"\n";
+
 #[test]
-fn a_second_wave_vector_is_refused() {
-    let two = "[phase.modulated]\nwave = [0.23, 0.1, 0]\nfurther_waves = [[-0.23, 0.1, 0]]\n\
-               period = { incommensurate = { order = 1 } }\n\
-               operations = [\"-x1,1/2+x2,1/2-x3,x5,x4,1\", \"-x1,-x2,-x3,-x4,-x5,1\"]\n\
-               [[phase.modulated.atoms]]\nsite = \"Fe1\"\n\
-               position = [{ cosine = [0.01, 0, 0], sine = [0, 0.01, 0] }]\n";
+fn waves_of_two_vectors_come_back() {
     let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
-    let folder = with_waves("two-waves", &neutrons, two, "");
+    let phase = format!(
+        "{TWO}period = {{ incommensurate = {{ order = 2 }} }}\n{MOVED}\
+         position = [{{ cosine = [0.01, 0, 0], sine = [0, 0.01, 0] }}, \
+         {{ cosine = [0, 0.004, 0], sine = [0.02, 0, 0.01] }}]\noccupancy = [[0.1, 0.05]]\n"
+    );
+    let free = "\"c/Fe1/y_s1\" = { value = 0.012, refine = true }\n\
+                \"c/kx\" = { value = 0.24, refine = true }\n";
+    let (ours, back) = modulated("two-waves", &neutrons, &phase, free);
+    same_curve(&ours, &back);
+    let written = std::fs::read_to_string(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("control-two-waves/w.pcr"),
+    )
+    .unwrap();
+    let is_short = |line: &str| line.starts_with("Fe1 ") && line.contains(" -2 ");
+    assert!(written.lines().any(is_short), "{written}");
+    for name in ["c/Fe1/y_s1", "c/kx"] {
+        assert!(is_free(&back, name), "{name}");
+        assert!((back.params[name].value - ours.params[name].value).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn chosen_satellites_come_back() {
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let several = format!(
+        "{TWO}period = {{ incommensurate = {{ order = 2 }} }}\nsatellites = [[1, 0], [1, 1]]\n\
+         {MOVED}position = [{{ cosine = [0.01, 0, 0], sine = [0, 0.01, 0] }}]\n"
+    );
+    let one = format!(
+        "{}satellites = [[1], [3]]\n{MOVED}\
+         position = [{{ cosine = [0.01, 0, 0] }}, {{}}, {{ sine = [0, 0.02, 0] }}]\n",
+        MODULATED.replace("order = 2", "order = 3")
+    );
+    for (name, phase) in [("chosen-of-two", several), ("chosen-of-one", one)] {
+        let (ours, back) = modulated(name, &neutrons, &phase, "");
+        same_curve(&ours, &back);
+        let known = |own: &Snapshot| {
+            let phase = &own.experiment.patterns[0].setup.phases[0];
+            let numbers = phase.modulated.as_ref().unwrap().numbers();
+            let wanted = numbers.wanted().map(|n| numbers.orders(n));
+            wanted.collect::<Vec<_>>()
+        };
+        assert_eq!(known(&ours), known(&back), "{name}");
+    }
+}
+
+#[test]
+fn a_wave_without_its_satellites_is_refused() {
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let phase =
+        format!("{MODULATED}satellites = [[2]]\n{MOVED}position = [{{ cosine = [0.01, 0, 0] }}]\n");
+    let folder = with_waves("wave-alone", &neutrons, &phase, "");
     let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "x.pcr"]);
     let said = String::from_utf8(refused.stderr).unwrap();
     assert!(
-        !refused.status.success() && said.contains("wave vector"),
+        !refused.status.success() && said.contains("satellites are left out"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_atom_with_more_harmonics_than_the_program_reads_is_refused() {
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let waves = ["{ cosine = [0.01, 0, 0] }"; 5].join(", ");
+    let model = MODULATED.replace("order = 2", "order = 5");
+    let phase = format!("{model}{MOVED}position = [{waves}]\n");
+    let folder = with_waves("five-harmonics", &neutrons, &phase, "");
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "x.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("no more than 4 of such an atom"),
         "{said}"
     );
 }
