@@ -39,4 +39,6 @@ mod window;
 
 #[path = "../../../hrpd-io/tests/support/nxazint.rs"]
 mod nxazint;
+mod tools;
+
 mod waves;

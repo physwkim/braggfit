@@ -181,6 +181,8 @@ pub enum Request {
     /// Shows the parameters that match.
     Parameters(String),
     SideBySide,
+    /// Shows the list of peaks.
+    Peaks,
 }
 
 struct Picked {
@@ -1088,6 +1090,7 @@ impl App {
                     self.look_into(Side::All);
                 }
                 Request::SideBySide => self.go_beside(),
+                Request::Peaks => self.look_into(Side::Peaks),
             }
         }
     }
