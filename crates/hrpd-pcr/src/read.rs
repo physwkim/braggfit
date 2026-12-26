@@ -1086,7 +1086,10 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern], cry: i32) -> R
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
         0 | 2 | -2 | 3 | -3 | 4 | 5 | 1 | -1 | 6 | -6 | 7 | -7 | 10 | -10 => None,
-        15 | -15 => Some("commensurate modulated structures are"),
+        15 | -15 => Some(
+            "commensurate modulated structures, which the program itself has given up, are written \
+             in superspace, as Jbt 7; so they are",
+        ),
         _ => Some("this kind of phase is"),
     };
     if let Some(kind) = kind {

@@ -484,7 +484,9 @@ impl<'a> Maker<'a> {
             return Err(kind.refuse("neither neutrons nor X-rays"));
         }
         if is_timed && !is_neutron {
-            return Err(kind.refuse("X-rays over times of flight are not converted"));
+            return Err(kind.refuse(
+                "the program takes X-rays over times of flight for those of one wavelength",
+            ));
         }
         let named = block
             .line("PROFILE_FUNCTION")
