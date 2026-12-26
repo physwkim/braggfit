@@ -10,6 +10,7 @@ mod density;
 mod domains;
 mod energy;
 mod flight;
+pub(crate) use flight::INTENSITY as TIMES;
 mod helix;
 mod layers;
 mod links;
@@ -3285,12 +3286,14 @@ fn atoms(
             log.note(line, label, reason);
             Some(kind)
         };
+        // Of a neutron pattern the length says all.
+        let has_all = form.is_some() || given.is_some() && setting.is_neutron();
         let of_moment = atom.moment.as_ref().and_then(|_| element(atom));
         let written = shell
             .as_ref()
             .map_or(atom.kind.as_str(), |shell| shell.element);
         let known = of_moment.or_else(|| species(written));
-        let Some(kind) = known.or_else(|| form.as_ref().and_then(|_| guess())) else {
+        let Some(kind) = known.or_else(|| has_all.then(&mut guess).flatten()) else {
             let reason = format!("{:?} is not a known kind of atom", atom.kind);
             log.fatal(line, label, reason);
             continue;

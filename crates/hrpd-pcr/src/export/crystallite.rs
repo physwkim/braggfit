@@ -5,6 +5,7 @@ use hrpd_engine::{ExtraSize, HklShift, SizeShape, TermSpec, laue_class};
 use super::codes::Codes;
 use super::pattern::{Plan, leave_term};
 use super::{Loss, at, number};
+use crate::convert::VARIANCE;
 use crate::convert::anisotropy::Crystal;
 use crate::convert::anisotropy::inverse::{Correlation, Law};
 use crate::model::{Block, Contribution, Param};
@@ -29,6 +30,17 @@ pub fn kinds(plans: &[Plan], places: &[Option<usize>]) -> (i32, i32) {
     let is_of = |place: usize| move |term: &TermSpec| matches!(term, TermSpec::HklShifts { phase, .. } if *phase == place);
     let shifted = there().any(|(plan, place)| plan.terms.iter().any(is_of(place)));
     (strain.map_or(0, |(_, kind)| kind), i32::from(shifted))
+}
+
+/// What the written phase has of the reflections of the whole phase.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    /// One of each family that the space group does not extinguish.
+    Families,
+    /// All but the opposite ones, of moments with the period of the cell.
+    Halves,
+    /// None with whole indices.
+    Satellites,
 }
 
 struct Writer<'a, 'b, 'c> {
@@ -169,7 +181,11 @@ impl Writer<'_, '_, '_> {
                 .constant(&own, "a part of the size beside another");
         }
         let name = self.own(name);
-        made.widths.lor_siz = self.codes.scaled(&name, 1.0);
+        let size = self.codes.scaled(&name, 1.0);
+        match &mut made.flight {
+            Some(flight) => flight.l_size = size,
+            None => made.widths.lor_siz = size,
+        }
         Some((model, vec![axis]))
     }
 
@@ -279,6 +295,63 @@ impl Writer<'_, '_, '_> {
             made.anisotropic.push(Block::Pairs(vec![share]));
         }
     }
+
+    /// Widths and shifts of single reflections.
+    fn single(&mut self, listed: Listed, made: &mut Contribution) {
+        let mut terms = self.plan.terms.iter();
+        let Some((term, reflections)) = terms.find_map(|term| match term {
+            TermSpec::Single {
+                phase, reflections, ..
+            } if *phase == self.place => Some((term, reflections)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let is_of_times = self.plan.flight.is_some();
+        if !is_of_times && made.control.item.npr != 7 {
+            self.leave(term, "the widths of single reflections");
+            return;
+        }
+        let group = self.plan.phases[self.place].space_group();
+        for &hkl in reflections {
+            let [h, k, l] = hkl;
+            let there = match listed {
+                Listed::Satellites => continue,
+                Listed::Halves => self.crystal.halves(hkl),
+                Listed::Families if group.is_systematically_absent(hkl) == Ok(true) => continue,
+                Listed::Families => self.crystal.listed(hkl).into_iter().collect(),
+            };
+            if there.is_empty() {
+                let what = format!("the width of {h} {k} {l} of {}", self.plan.scope.pattern);
+                let reason = "which of the equivalent reflections the program lists is not known";
+                for kind in ["variance", "lorentzian", "shift", "rise", "fall"] {
+                    let name = self.own(&format!("{kind}_{h}_{k}_{l}"));
+                    self.codes.claim(&name);
+                }
+                self.codes.leave(what, reason, Loss::Curve);
+                continue;
+            }
+            let variance = if is_of_times { 1.0 } else { VARIANCE.recip() };
+            let mut numbers: Vec<Param> =
+                [("variance", variance), ("lorentzian", 1.0), ("shift", 1.0)]
+                    .map(|(kind, gain)| {
+                        let name = self.own(&format!("{kind}_{h}_{k}_{l}"));
+                        self.codes.scaled(&name, gain)
+                    })
+                    .to_vec();
+            for kind in ["rise", "fall"] {
+                let name = self.own(&format!("{kind}_{h}_{k}_{l}"));
+                numbers.push(self.codes.scaled(&name, 1.0));
+            }
+            for hkl in there {
+                let indices = hkl.map(|i| number(f64::from(i)));
+                let indices = indices.into_iter().chain([number(0.0)]).collect();
+                let line = Block::Special(at(indices), numbers.clone());
+                made.anisotropic.push(line);
+                made.control.item.nsp_ref += 1;
+            }
+        }
+    }
 }
 
 fn lines(numbers: &[Param], counts: &[usize]) -> Vec<Block> {
@@ -295,7 +368,7 @@ fn lines(numbers: &[Param], counts: &[usize]) -> Vec<Block> {
 /// After the shape, whose number tells whether a strain has a share.
 pub fn crystallite(
     plan: &Plan,
-    place: usize,
+    (place, reflections): (usize, Listed),
     (strain, shifts): (i32, i32),
     made: &mut Contribution,
     codes: &mut Codes,
@@ -313,6 +386,7 @@ pub fn crystallite(
     }
     writer.size(made);
     writer.strain(strain, made);
+    writer.single(reflections, made);
     let mut terms = plan.terms.iter();
     if let Some(term) =
         terms.find(|term| matches!(term, TermSpec::DirectedStrain { phase, .. } if *phase == place))

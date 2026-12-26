@@ -2,7 +2,7 @@
 
 pub(crate) mod inverse;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{LN_2, PI};
 
 use phasesmith_crystallography::SpaceGroup;
@@ -421,11 +421,7 @@ fn is_listed(hkl: [i32; 3], rotations: &[Rotation]) -> Option<bool> {
 
 /// The one of the equivalent reflections that the program lists, where that is known.
 pub fn listed_image(hkl: [i32; 3], group: &SpaceGroup, cell: [f64; 6]) -> [i32; 3] {
-    let crystal = Crystal::new(group, cell);
-    let rotations = crystal.rotations();
-    let mut images = rotations.iter().map(|rotation| image(hkl, rotation));
-    let own = images.find(|image| is_listed(*image, rotations) == Some(true));
-    own.unwrap_or(hkl)
+    Crystal::new(group, cell).listed(hkl).unwrap_or(hkl)
 }
 
 /// How many coefficients the program's strain of fourth order has for a Laue class.
@@ -674,6 +670,17 @@ impl Crystal {
     /// Of the Laue class.
     pub fn rotations(&self) -> &[Rotation] {
         &self.rotations
+    }
+
+    /// The equivalent reflections, one of each pair h and -h: those listed without symmetry.
+    pub fn halves(&self, hkl: [i32; 3]) -> BTreeSet<[i32; 3]> {
+        let images = self.rotations.iter().map(|rotation| image(hkl, rotation));
+        images.filter(|[h, k, l]| [*l, *h, *k] >= [0; 3]).collect()
+    }
+
+    pub fn listed(&self, hkl: [i32; 3]) -> Option<[i32; 3]> {
+        let mut images = self.rotations.iter().map(|rotation| image(hkl, rotation));
+        images.find(|image| is_listed(*image, &self.rotations) == Some(true))
     }
 
     /// `cell` is a, b, c, α, β, γ.

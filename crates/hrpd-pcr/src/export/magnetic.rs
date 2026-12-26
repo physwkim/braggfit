@@ -11,7 +11,7 @@ use phasesmith_crystallography::Rational;
 use phasesmith_workflows::SiteCoordinateModel;
 
 use super::codes::Codes;
-use super::crystallite::{crystallite, kinds as of_crystallites};
+use super::crystallite::{Listed, crystallite, kinds as of_crystallites};
 use super::pattern::{Plan, Scope};
 use super::phase::{Settled, contribution, reciprocal, site_names, upstream};
 use super::scattering::Kinds;
@@ -1312,8 +1312,13 @@ pub fn phase(
 
     let mut commands = Vec::new();
     let mut contributions = Vec::new();
-    let mut has_shifts = false;
+    let mut has_more = false;
     let (strain, by_class) = of_crystallites(plans, &places);
+    let reflections = if nvk == 0 {
+        Listed::Halves
+    } else {
+        Listed::Satellites
+    };
     for (i, (plan, place)) in plans.iter().zip(&places).enumerate() {
         let Some(place) = *place else {
             contributions.push(None);
@@ -1328,9 +1333,16 @@ pub fn phase(
             commands.push(at(format!("DLIM {} {d:?}", i + 1)));
         }
         let (mut own, limit) = contribution(plan, place, 1.0, codes, &mut settled[i])?;
-        crystallite(plan, place, (strain, by_class), &mut own, codes);
+        crystallite(
+            plan,
+            (place, reflections),
+            (strain, by_class),
+            &mut own,
+            codes,
+        );
         own.control.item.irf = if nvk == 0 { 0 } else { -1 };
-        has_shifts |= own.control.item.ph_shift != 0;
+        let own_lines = &own.control.item;
+        has_more |= own_lines.ph_shift != 0 || own_lines.nsp_ref != 0;
         below[i].push(limit);
         contributions.push(Some(own));
     }
@@ -1350,7 +1362,7 @@ pub fn phase(
             ..PhaseControl::default()
         }),
         atz: number(0.0),
-        extra: (by_class != 0 || plans.len() == 1 && has_shifts).then(|| {
+        extra: (by_class != 0 || plans.len() == 1 && has_more).then(|| {
             at(PhaseExtra {
                 sol: by_class,
                 ..PhaseExtra::default()

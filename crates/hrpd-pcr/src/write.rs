@@ -157,7 +157,12 @@ impl Display for Pcr {
         writeln!(f, "{}", self.refined.item)?;
         for p in patterns.iter().filter(|p| !p.is_list) {
             let (shifts, two_theta) = match (&p.flight, &p.energy) {
-                (Some(flight), _) => (flight.law.values().to_vec(), Some(flight.two_theta)),
+                (Some(flight), _) => {
+                    let law = flight.law.values();
+                    // The program reads no term of 1/d where it reads a second law.
+                    let count = law.len() - usize::from(flight.thermal.is_some());
+                    (law[..count].to_vec(), Some(flight.two_theta))
+                }
                 (_, Some(energy)) => (energy.law.values().to_vec(), Some(energy.two_theta)),
                 _ => (p.shifts.values().to_vec(), None),
             };
@@ -757,7 +762,12 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
                     line(f, pairs(&[term.coefficient]))?;
                 }
             }
-            Block::Special(hkl, own) => line(f, hkl.item.iter().copied().chain(pairs(own)))?,
+            Block::Special(hkl, own) => {
+                for index in &hkl.item {
+                    write!(f, " {}", index.get())?;
+                }
+                line(f, pairs(own))?;
+            }
         }
     }
     Ok(())

@@ -384,3 +384,91 @@ fn moments_by_basis_functions_come_back() {
         "{written}"
     );
 }
+
+#[test]
+fn two_banks_come_back() {
+    let text = include_str!("../../hrpd-pcr/tests/data/flight.pcr");
+    from_a_control_file("banks", text, "capillary");
+}
+
+/// A project of one bank in backscattering, with the lines given for the bank and the phase.
+fn of_times(name: &str, bank: &str, phase: &str, values: &str) -> PathBuf {
+    let model = format!(
+        "[data]\nfile = \"t.xye\"\nsampling = \"point\"\n[instrument]\nradiation = \"neutron\"\n{bank}\
+         [model]\nbackground_terms = 3\n{PHASE}{phase}[parameters]\n\
+         \"c/scale\" = {{ value = 200.0, refine = true }}\n\"pattern/background/0\" = 50.0\n\
+         \"pattern/sigma1\" = 30.0\n\"pattern/sigma2\" = {{ value = 8.0, refine = true }}\n\
+         \"pattern/gamma1\" = 3.0\n\"pattern/zero\" = 2.5\n{values}"
+    )
+    .replace("anomalous = \"table\"\n", "");
+    let folder = made(name, &model);
+    let points: Vec<String> = (0..3001)
+        .map(|i| format!("{} 100 10\n", 6000 + 5 * i))
+        .collect();
+    std::fs::write(folder.join("t.xye"), points.concat()).unwrap();
+    folder
+}
+
+const BACK: &str = "two_theta = 150.0\ndif_c = 6000.0\n";
+
+#[test]
+fn extinction_and_single_reflections_over_times_come_back() {
+    let bank = format!(
+        "[instrument.time_of_flight]\n{BACK}pulse = \"back_to_back\"\n\
+         absorption = {{ cylinder = {{ mu_r = 0.0, per_angstrom = 0.1 }} }}\n"
+    );
+    let phase = "extinction = { model = \"sabine\" }\nsingle = [[0, 1, 2], [1, 1, 0]]\n";
+    let values = "\"pattern/alpha1\" = 0.2\n\"pattern/beta0\" = 0.03\n\"c/extinction\" = 5.0\n\
+                  \"c/variance_0_1_2\" = 900.0\n\"c/shift_1_1_0\" = 12.0\n";
+    let folder = of_times("single", &bank, phase, values);
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+    assert!(back.params["c/extinction"].value > 4.9);
+    assert!(
+        back.params
+            .keys()
+            .any(|name| name.starts_with("c/variance_"))
+    );
+
+    let text = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
+    assert!(!text.contains(" 1.0 1.0 0.0 0.0"), "indices are integers");
+}
+
+#[test]
+fn two_spectra_come_back() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"crossover\"\n");
+    let values = "\"pattern/difC_e\" = 5990.0\n\"pattern/zero_e\" = 1.5\n\
+                  \"pattern/crossover\" = 1.2\n\"pattern/crossover_width\" = 2.0\n\
+                  \"pattern/alpha1_e\" = 0.2\n\"pattern/alpha1_t\" = 0.1\n\
+                  \"pattern/beta0_e\" = 0.03\n\"pattern/beta0_t\" = 0.04\n";
+    let folder = of_times("spectra", &bank, "", values);
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+}
+
+#[test]
+fn the_pulse_of_ikeda_and_carpenter_comes_back() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"ikeda_carpenter\"\n");
+    let values = "\"pattern/alpha0\" = 0.1\n\"pattern/alpha1\" = 0.2\n\
+                  \"pattern/beta0\" = 0.03\n\"pattern/kappa\" = 40.0\n";
+    let folder = of_times("ikeda", &bank, "", values);
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+}
+
+#[test]
+fn extinction_of_nuclei_and_moments_together_is_refused() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n");
+    let moments = atom("Fe", "moments = [{ real = [2, 1, -0.5] }]");
+    let phase = format!(
+        "extinction = {{ model = \"sabine\" }}\n[phase.magnetic]\nwaves = [[0, 0, 0]]\n{OPERATIONS}{moments}"
+    );
+    let folder = of_times("both", &bank, &phase, "\"c/extinction\" = 5.0\n");
+    std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("c/extinction"),
+        "{said}"
+    );
+}

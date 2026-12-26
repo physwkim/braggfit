@@ -2,6 +2,7 @@
 
 mod codes;
 mod crystallite;
+mod flight;
 mod group;
 mod magnetic;
 mod pattern;

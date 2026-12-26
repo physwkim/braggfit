@@ -3,14 +3,14 @@ use std::fmt::Write as _;
 
 use hrpd_engine::{
     BackgroundSpec, Interpolation, LorentzLaw, Member, Phase, Radiation, Sampling, Setup, TermSpec,
-    Weighting,
+    TimeOfFlight, Weighting,
 };
 
 use hrpd_io::Pattern as Curve;
 
 use super::codes::Codes;
-use super::{ExportError, Files, Loss, Source, at, number};
-use crate::convert::{NEUTRON, VARIANCE};
+use super::{ExportError, Files, Loss, Source, at, flight, number};
+use crate::convert::{NEUTRON, TIMES, VARIANCE};
 use crate::model::{
     Background, Microabsorption, Optics, Param, Pattern, PatternControl, PatternOutput, Point,
     Range, Shifts,
@@ -57,6 +57,7 @@ pub struct Plan<'a> {
     pub terms: Vec<TermSpec>,
     /// `U`, `V` and `W` of the second line are given.
     pub has_second_widths: bool,
+    pub flight: Option<TimeOfFlight>,
 }
 
 /// A term left with its parameters.
@@ -131,6 +132,8 @@ pub fn pattern<'a>(
     let mut ratio_of_lines = 1.0;
     let mut wavelength_of_second = false;
     let mut specimens = 0;
+    let bank = TimeOfFlight::of(setup);
+    let is_of_times = bank.is_some();
 
     for term in &setup.terms {
         let Some(spec) = term.spec() else {
@@ -216,14 +219,18 @@ pub fn pattern<'a>(
             TermSpec::ResolutionFile {
                 text, res, bank, ..
             } => {
-                if *bank != 0 {
+                let text = if is_of_times {
+                    flight::bank_alone(text, *bank)
+                } else if *bank == 0 {
+                    without_divergence(text)
+                } else {
                     leave_term(codes, scope, setup, &spec, "the resolution file");
                     continue;
-                }
+                };
                 let name = file("irf");
                 control.res = *res;
                 resolution = Some(at(name.clone()));
-                files.push((name, without_divergence(text)));
+                files.push((name, text));
             }
             TermSpec::Wavelength => {}
             TermSpec::LineWavelength { line: 1 } => wavelength_of_second = true,
@@ -255,13 +262,13 @@ pub fn pattern<'a>(
             | TermSpec::DirectedStrain { .. }
             | TermSpec::HarmonicStrain { .. }
             | TermSpec::Size { .. }
-            | TermSpec::HklShifts { .. } => terms.push(spec),
-            TermSpec::TimeOfFlight(..)
-            | TermSpec::EnergyDispersive(..)
+            | TermSpec::HklShifts { .. }
+            | TermSpec::Single { .. } => terms.push(spec),
+            TermSpec::TimeOfFlight(..) => {}
+            TermSpec::EnergyDispersive(..)
             | TermSpec::Intensities(..)
-            | TermSpec::PairDistribution(..)
-            | TermSpec::Single { .. } => {
-                let reason = "only powder patterns of one wavelength are written by this version";
+            | TermSpec::PairDistribution(..) => {
+                let reason = "only powder patterns of one wavelength or of times are written by this version";
                 codes.leave(here("data"), reason, Loss::File);
             }
             TermSpec::LineAbsorption { .. }
@@ -327,6 +334,9 @@ pub fn pattern<'a>(
             TermSpec::Turbostratic { .. } => {
                 leave_term(codes, scope, setup, &spec, "turbostratic layers");
             }
+            TermSpec::Extinction { .. } if is_of_times && flight::is_written_extinction(&spec) => {
+                terms.push(spec);
+            }
             TermSpec::Extinction { .. } | TermSpec::BeckerCoppens { .. } => {
                 leave_term(codes, scope, setup, &spec, "extinction");
             }
@@ -337,7 +347,11 @@ pub fn pattern<'a>(
         codes.leave(here("specimen"), reason, Loss::Curve);
     }
 
-    if let Some(ilo @ (2 | 4)) = ilo {
+    if is_of_times {
+        control.job = -1;
+        control.uni = 1;
+        factor = TIMES;
+    } else if let Some(ilo @ (2 | 4)) = ilo {
         control.ilo = ilo;
         optics.mu_r = number(thickness);
         optics.second_mu_r = number(second_thickness.unwrap_or(0.0));
@@ -375,7 +389,9 @@ pub fn pattern<'a>(
         codes.leave(here("roughness"), reason, Loss::Curve);
     }
 
-    lines(setup, codes, &here, &mut optics);
+    if !is_of_times {
+        lines(setup, codes, &here, &mut optics);
+    }
     if let Some(second) = setup.lines.get(1) {
         let mut ratio = second.weight / setup.lines[0].weight * ratio_of_lines;
         if control.ilo == 4
@@ -406,7 +422,12 @@ pub fn pattern<'a>(
         optics.lambda2 = number(codes.constant(&second, "the second wavelength"));
     }
 
-    shifts.zero = codes.scaled(&own(codes, "zero"), 1.0);
+    let flight = (bank.as_ref()).map(|bank| flight::law(bank, setup, scope, codes));
+    if let Some(bank) = &bank {
+        control.npr = flight::npr(bank.pulse);
+    } else {
+        shifts.zero = codes.scaled(&own(codes, "zero"), 1.0);
+    }
     let displacement = own(codes, "displacement");
     if let Some(radius) = setup.radius_mm {
         if about_axis && codes.is_active(&displacement) {
@@ -475,7 +496,7 @@ pub fn pattern<'a>(
     let name = file("dat");
     files.push((
         name.clone(),
-        columns(source.title, whole, [low, high], with_sigma),
+        columns(source.title, whole, [low, high], with_sigma, is_of_times),
     ));
     let excluded = source.excluded.get(&member.name);
     let excluded = (excluded.into_iter().flatten()).filter(|[from, to]| *to > low && *from < high);
@@ -496,7 +517,7 @@ pub fn pattern<'a>(
         points: None,
         optics: at(optics),
         ratio: Param::default(),
-        flight: None,
+        flight,
         energy: None,
         range: at(range),
         background,
@@ -516,6 +537,7 @@ pub fn pattern<'a>(
         factor,
         terms,
         has_second_widths,
+        flight: bank,
     };
     Ok((pattern, plan))
 }
@@ -541,11 +563,18 @@ fn lines(setup: &Setup, codes: &mut Codes, here: &dyn Fn(&str) -> String, optics
 
 /// `Ins` 10.
 /// Without the points beyond the ends, for the terms of the background go over the whole file.
-fn columns(title: &str, curve: &Curve, [low, high]: [f64; 2], with_sigma: bool) -> String {
+fn columns(
+    title: &str,
+    curve: &Curve,
+    [low, high]: [f64; 2],
+    with_sigma: bool,
+    is_of_times: bool,
+) -> String {
     let title: String = title.lines().next().unwrap_or("").into();
     let mut text = format!(
-        "XYDATA\nINTER 1.0 1.0 0 0.0\nTITLE {title}\nCOLUMNS two-theta intensity{}\n!\n\
+        "XYDATA\nINTER 1.0 1.0 0 0.0\nTITLE {title}\nCOLUMNS {} intensity{}\n!\n\
          END\n",
+        if is_of_times { "time" } else { "two-theta" },
         if with_sigma { " sigma" } else { "" }
     );
     let sigma = curve.sigma.as_ref().filter(|_| with_sigma);

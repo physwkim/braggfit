@@ -8,13 +8,13 @@ use phasesmith_crystallography::UnitCell;
 use phasesmith_workflows::SiteCoordinateModel;
 
 use super::codes::Codes;
-use super::crystallite::{crystallite, kinds as of_crystallites};
+use super::crystallite::{Listed, crystallite, kinds as of_crystallites};
 use super::group::named;
 use super::magnetic;
 use super::pattern::{Plan, Scope, leave_term};
 use super::scattering::Kinds;
 use super::shape::{limit, shape};
-use super::{ExportError, Files, Loss, at, constant, number};
+use super::{ExportError, Files, Loss, at, constant, flight, number};
 use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, tensors};
 use crate::model::{
     Atom, Beta, Cell, Contribution, ContributionControl, Orientation, Param, Phase, PhaseControl,
@@ -134,7 +134,7 @@ fn phase(
     };
     let mut commands = Vec::new();
     let mut contributions = Vec::new();
-    let mut has_shifts = false;
+    let mut has_more = false;
     let (strain, by_class) = of_crystallites(plans, &places);
     for (i, (plan, place)) in plans.iter().zip(&places).enumerate() {
         let Some(place) = *place else {
@@ -149,9 +149,16 @@ fn phase(
             }
         }
         let (mut own, limit) = contribution(plan, place, points, codes, &mut settled[i])?;
-        crystallite(plan, place, (strain, by_class), &mut own, codes);
+        crystallite(
+            plan,
+            (place, Listed::Families),
+            (strain, by_class),
+            &mut own,
+            codes,
+        );
         own.control.item.irf = list.as_ref().map_or(0, |(irf, _)| *irf);
-        has_shifts |= own.control.item.ph_shift != 0;
+        let own_lines = &own.control.item;
+        has_more |= own_lines.ph_shift != 0 || own_lines.nsp_ref != 0;
         below[i].push(limit);
         contributions.push(Some(own));
     }
@@ -166,7 +173,7 @@ fn phase(
             ..PhaseControl::default()
         }),
         atz: number(atz),
-        extra: (by_class != 0 || is_alone && has_shifts).then(|| {
+        extra: (by_class != 0 || is_alone && has_more).then(|| {
             at(PhaseExtra {
                 sol: by_class,
                 ..PhaseExtra::default()
@@ -260,7 +267,13 @@ pub fn contribution(
         anisotropic: Vec::new(),
         list: None,
     };
-    let below = shape(plan, place, &mut made, codes);
+    let below = match &plan.flight {
+        None => shape(plan, place, &mut made, codes),
+        Some(bank) => {
+            flight::profile(bank, plan, (phase, points), &mut made, codes);
+            None
+        }
+    };
     let is_none = constant(1.0);
     made.shape.pref1 = is_none;
     let mut textured = 1.0;
