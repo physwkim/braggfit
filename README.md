@@ -1424,7 +1424,7 @@ sigma_over_d2/d² + sigma_times_d d and the Lorentzian FWHM gamma0 + gamma1 d + 
 before version 31 is sigma_over_d2. The pulse rises with alpha0 + alpha1/d + alphaQ/√d and falls with beta0 + beta1/d⁴ +
 betaQ/d² (back to back), or has the alpha0, alpha1, beta0 and kappa of Ikeda and Carpenter; `crossover` has a second
 set for epithermal neutrons, whose names end in `_e`; `symmetric` has neither rise nor fall (Npr = 7), for long pulses. Start with sigma1 and the rates near those of the instrument: a
-peak below a third of a bin is refused. GSAS files of times are not read.
+peak below a third of a bin is refused. An `.instprm` file of GSAS-II for times of flight is not read.
 
 White X-rays with a detector that measures energies at a fixed angle have energies (keV) in place of angles
 (`load_energies` in a project):
