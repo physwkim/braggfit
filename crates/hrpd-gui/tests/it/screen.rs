@@ -192,17 +192,30 @@ impl Screen {
 
     /// Nothing runs, everything is answered and the curves are those of the present model.
     pub fn settle(&mut self) {
-        self.until("rest", |screen| {
-            let session = screen.session();
-            let wanted = session.wanted();
-            !session.pending()
-                && session.view().running().is_none()
-                && wanted.revision == session.view().snapshot.revision
-                && session.shown().is_some_and(|shown| shown.wanted == wanted)
-        });
-        for _ in 0..4 {
-            self.harness.step();
+        loop {
+            self.until("rest", Self::rests);
+            for _ in 0..4 {
+                self.harness.step();
+            }
+            // These frames may have asked for something.
+            if self.rests() {
+                return;
+            }
         }
+    }
+
+    fn rests(&self) -> bool {
+        let session = self.session();
+        let wanted = session.wanted();
+        // What a tool works out on a thread of its own shows a spinner until it is there.
+        let mut waits = self
+            .harness
+            .query_all_by_role(egui::accesskit::Role::ProgressIndicator);
+        !session.pending()
+            && session.view().running().is_none()
+            && wanted.revision == session.view().snapshot.revision
+            && session.shown().is_some_and(|shown| shown.wanted == wanted)
+            && waits.next().is_none()
     }
 
     pub fn opened(name: &str, input: &Path, size: [f32; 2]) -> Self {
