@@ -1720,7 +1720,7 @@ pub enum Axis {
 
 /// Widths and shifts of single reflections. Without an axis they do not count.
 fn single(
-    reader: &mut Reader,
+    blocks: &[&Block],
     axis: Option<Axis>,
     group: &SpaceGroup,
     crystal: &Crystal,
@@ -1733,8 +1733,10 @@ fn single(
     let is_own = is_magnetic(phase) && member.contribution.list.is_none();
     let may_stand = is_own || phase.superspace.is_some() || member.contribution.list.is_some();
     let mut chosen: Vec<[i32; 3]> = Vec::new();
-    while let Some(Block::Special(indices, own)) = reader.blocks.clone().next() {
-        reader.blocks.next();
+    for block in blocks {
+        let Block::Special(indices, own) = block else {
+            continue;
+        };
         if active(own).is_none() {
             continue;
         }
@@ -1878,27 +1880,13 @@ pub fn anisotropy(
         refine_size_share(member, links);
     }
     lines.extend(strain(&mut reader, crystal, member, axis, links, log));
-    lines.extend(single(
-        &mut reader,
-        axis,
-        group,
-        crystal,
-        member,
-        links,
-        log,
-    ));
-    for block in reader.blocks {
+    let left: Vec<&Block> = reader.blocks.collect();
+    lines.extend(single(&left, axis, group, crystal, member, links, log));
+    for block in left {
         let line = match block {
-            Block::Plain(values) => values
-                .item
-                .iter()
-                .any(|v| v.get() != 0.0)
-                .then_some(values.line),
-            Block::Coded(params)
-            | Block::Shifts(params, _)
-            | Block::Pairs(params)
-            | Block::Special(_, params) => active(params).map(|p| p.line),
-            Block::Texture(..) => None,
+            Block::Coded(params) | Block::Shifts(params, _) => active(params).map(|p| p.line),
+            // An axis, a rule or a share whose widths or shifts are all zero.
+            Block::Plain(_) | Block::Pairs(_) | Block::Special(..) | Block::Texture(..) => None,
         };
         if let Some(line) = line {
             log.drop(
