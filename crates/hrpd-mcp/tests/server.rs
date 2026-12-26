@@ -1045,6 +1045,47 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
 }
 
 #[test]
+fn a_le_bail_fit_beside_a_list_says_that_it_is_left_out() {
+    let mut experiment = Experiment::clone(&project(900, 20).snapshot().experiment);
+    let first = Member {
+        name: "crystal".into(),
+        ..experiment.patterns[0].clone()
+    };
+    experiment.patterns[0].name = "powder".into();
+    experiment.patterns.insert(0, first);
+    let shared = Project::new(experiment).unwrap();
+    let place = Place::new("lebail-beside-list", Some(shared.clone()));
+    let path = place.root.join("list.hkl");
+    std::fs::write(&path, "1 0 0 25 1\n0 1 0 36 2\n1 1 0 30 1\n").unwrap();
+    let load = Command::LoadIntensityList {
+        pattern: "crystal".into(),
+        path,
+        list: ListFile::new(IntensityFormat::Columns),
+        wavelength: None,
+    };
+    shared.execute(load).unwrap();
+    let client = place.client();
+    let settings = json!([{ "name": "powder/background/0", "refine": true }]);
+    let base = client.set(shared.snapshot().revision, settings).unwrap();
+    let asked = json!({ "base_revision": base, "method": "le_bail" });
+    client.call("refine", asked).unwrap();
+    let _ = shared.job().unwrap().wait();
+    let result = client.call("get_result", json!({})).unwrap();
+    let names: Vec<&Value> = (result["patterns"].as_array().unwrap().iter())
+        .map(|own| &own["name"])
+        .collect();
+    assert_eq!(names, ["powder"], "{result}");
+    let notes = result["notes"].to_string();
+    assert!(
+        notes.contains("crystal is left out of the Le Bail fit"),
+        "{result}"
+    );
+    for pattern in ["powder", "crystal"] {
+        client.raw("plot", json!({ "pattern": pattern })).unwrap();
+    }
+}
+
+#[test]
 fn the_cif_of_a_joint_fit_has_a_block_for_each_pattern() {
     let mut experiment = Experiment::clone(&project(900, 20).snapshot().experiment);
     let mut second = Member {

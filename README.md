@@ -1350,7 +1350,8 @@ They share the structure and cell of every `[[phase]]`; instrument, zero, backgr
 each pattern, as `n/zero` and `n/PbSO4/scale`. An entry `"n/PbSO4/a"` in `[parameters]` gives the pattern its own
 value, which can be free, fixed or tied to the shared one: `{ tie = "0.999 * {PbSO4/a}" }`. `patterns = ["n"]` under a
 `[[phase]]` leaves it out of the others, as for a phase that only one temperature or one sample has. The esds of unequally
-weighted patterns stay those of the data. Neutron scattering lengths come from
+weighted patterns stay those of the data. `hrpd lebail` leaves out the lists of intensities and G(r), which have no
+lines to take intensities from: a note says so, and what only they have keeps its value. Neutron scattering lengths come from
 [periodictable](THIRD-PARTY-NOTICES.md); `lengths = { Li1 = -2.22 }` under `[[phase]]` sets them by atom (fm), and
 `Gd1 = [6.5, -13.82]` gives an absorber its imaginary part too, with either sign, for one wavelength. Nuclei with
 a resonance near thermal energies (Sm, Eu, Gd, Cd and some isotopes) are refused without one, except in a Le Bail
@@ -1864,9 +1865,8 @@ whatever the number of points or reflections, so at equal weights a pattern with
 count once. The result tells the cost of each pattern too: one that stays high while the others are low speaks against
 the structure or that pattern. Search for moments with several patterns in the same way; one of X-rays needs
 `atoms = true` there. The extinction of each crystal is then searched where it has limits, as `n/A/extinction` for
-that of the pattern `n`, and one without them stays at its value. The patterns with lines are fitted by Le Bail together, those that
-are lists are left out of this. `[[stage]]` cannot do so: where one of the patterns is a list, fit the others in an input of
-their own and enter the values. All this goes beyond FullProf, which searches with one pattern, and was checked on synthetic data only.
+that of the pattern `n`, and one without them stays at its value. The patterns with lines are fitted by Le Bail together, by
+`[[stage]]` too, and those that are lists are left out of this. All this goes beyond FullProf, which searches with one pattern, and was checked on synthetic data only.
 
 Some lists give reflections that were not observed as a value about 0 with a tiny σ. While the model is rough such lines
 outweigh all others and lead the search astray; `equal = true` in `overlap` then lets every intensity count alike.

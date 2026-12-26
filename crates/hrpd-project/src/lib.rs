@@ -10,6 +10,7 @@ pub mod axis;
 pub mod azint;
 pub mod background;
 pub mod beside;
+mod beside_lines;
 pub mod bragg;
 pub mod calibration;
 mod cell;
@@ -2438,12 +2439,16 @@ fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
         deviance: outcome.deviance,
         restraints: outcome.restraints.clone(),
         covariance: outcome.covariance.clone(),
-        extracted: bragg::extracted(outcome),
-        overlapped: bragg::overlapped(outcome),
+        extracted: bragg::extracted(&from.experiment, outcome),
+        overlapped: bragg::overlapped(&from.experiment, outcome),
     }));
     let members = &mut Arc::make_mut(&mut next.experiment).patterns;
-    for (member, fitted) in members.iter_mut().zip(&outcome.patterns) {
-        member.setup.phases.clone_from(&fitted.phases);
+    for member in members {
+        // One that the fit left out has none.
+        let mut fitted = outcome.patterns.iter();
+        if let Some(fitted) = fitted.find(|fitted| fitted.name == member.name) {
+            member.setup.phases.clone_from(&fitted.phases);
+        }
     }
     mirror::settle(&mut next);
     next

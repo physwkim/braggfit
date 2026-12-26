@@ -12,6 +12,7 @@ use super::{
     text, words,
 };
 use crate::Snapshot;
+use crate::beside_lines::local_name;
 use crate::moments::{entries, largest};
 
 /// Solutions whose costs differ by less than this part explain the data equally well.
@@ -72,21 +73,6 @@ pub(super) fn local(all: &Params, start: &Snapshot, member: usize) -> Params {
         |(key, param): (&String, &Param)| Some((local_name(key, start, member)?, param.clone()));
     local.extend(all.iter().filter_map(own));
     local
-}
-
-/// The name that the pattern alone has for `name`, where it is of nothing but this pattern.
-pub(super) fn local_name(name: &str, start: &Snapshot, member: usize) -> Option<String> {
-    let Member {
-        name: own, setup, ..
-    } = &start.experiment.patterns[member];
-    let rest = name.strip_prefix(own)?.strip_prefix('/')?;
-    let phase = rest.split('/').next();
-    Some(
-        match setup.phases.iter().any(|own| phase == Some(&*own.name)) {
-            true => rest.to_owned(),
-            false => format!("pattern/{rest}"),
-        },
-    )
 }
 
 fn told(phase: &Phase, values: &BTreeMap<String, f64>) -> Result<Vec<FoundMoment>, String> {

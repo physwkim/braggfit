@@ -751,6 +751,27 @@ fn powder_and_crystal() -> PathBuf {
 }
 
 #[test]
+fn a_le_bail_fit_beside_a_crystal_shows_that_it_is_left_out() {
+    let mut screen = Screen::opened("", &powder_and_crystal(), SIZES[0]);
+    screen.click("method");
+    screen.click("Le Bail");
+    let before = screen.session().view().snapshot.params["crystal/sulfate/scale"].value;
+    refines(&mut screen, |s| s.click("Refine"));
+    let after = screen.session().view().snapshot.params["crystal/sulfate/scale"].value;
+    assert_eq!(before, after);
+    screen.click_part("1 note");
+    screen.until("the note", |s| {
+        s.sees("crystal is left out of the Le Bail fit")
+    });
+    assert!(screen.session().shown().unwrap().curves.is_ok());
+    pictures(&mut screen, "lebail-beside-crystal");
+    screen.click("pattern");
+    screen.click("crystal");
+    screen.settle();
+    pictures(&mut screen, "lebail-beside-the-crystal");
+}
+
+#[test]
 fn a_powder_and_a_crystal_are_searched_together_in_the_window() {
     let mut screen = Screen::opened("", &powder_and_crystal(), SIZES[0]);
     screen.tool("Search for a structure");

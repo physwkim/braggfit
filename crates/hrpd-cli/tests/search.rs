@@ -175,8 +175,19 @@ fn two_patterns_are_searched_for_one_structure() {
         text.replace("[search]", "[search]\npattern = \"powder\""),
     )
     .unwrap();
+    let left_out = "note: two is left out of the Le Bail fit: a list of intensities";
     let (code, said) = hrpd(&["search".as_ref(), &input]);
-    assert!(code == 1 && said.contains("leave out the stages"), "{said}");
+    assert!(code == 0 && said.contains(left_out), "{said}");
+    let (_, best) = said.split_once("== solution 1: ").unwrap();
+    let cost = best.split_once("cost ").unwrap().1.split(' ').next();
+    assert!(cost.unwrap().parse::<f64>().unwrap() < 0.05, "{said}");
+
+    let curves = folder.join("curves.txt");
+    let (code, said) = hrpd(&["lebail".as_ref(), &input, "--calc".as_ref(), &curves]);
+    assert!(code == 0 && said.contains(left_out), "{said}");
+    assert!(!said.contains("wR(F²)"), "{said}");
+    let made = |name: &str| folder.join(format!("curves-{name}.txt")).exists();
+    assert_eq!((made("powder"), made("two")), (true, false));
 }
 
 #[test]
