@@ -1177,7 +1177,8 @@ gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` 
 files alone, to simulate from given steps.
 `hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase
 has between two angles, equivalents and satellites each for itself, as a list for `[data.intensities]` with
-`format = "columns"`; the values are F² of the cell, at a scale of 1, with extinction. `--wavelength` takes another than
+`format = "columns"`; the values are F² of the cell, at a scale of 1, with extinction; an anisotropic one and magnetic domains
+count too, though a powder pattern refuses both. `--wavelength` takes another than
 the pattern's, and `--phase` chooses among several. With `--counts 10000` for the strongest the values have Poisson noise
 and σ, else σ is 0, which needs `weighting = "unit"`.
 `--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios of the main reflections instead, for a field along a, b, c, and

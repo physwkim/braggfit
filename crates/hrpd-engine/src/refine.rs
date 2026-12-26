@@ -19,7 +19,7 @@ use crate::restraints::Covariance;
 use crate::terms::{Condition, HeldBackground, beyond};
 use crate::tie::Resolved;
 use crate::tof::Bank;
-use crate::{EngineError, Phase, RFactors, Weighting};
+use crate::{EngineError, IntensityList, Phase, RFactors, Weighting};
 
 /// A share of a mixture this near to 0 or 1 is held there.
 const AT_THE_EDGE: f64 = 1.0e-5;
@@ -93,6 +93,11 @@ pub fn is_scale(name: &str) -> bool {
 fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError> {
     let mut phases = setup.phases.iter();
     if phases.any(|p| p.atoms().is_empty() && p.intensities.is_none() && !p.lebail) {
+        return Ok(());
+    }
+    // The flat stand-in of a project without data, too.
+    let flat = setup.data.intensity.windows(2).all(|two| two[0] == two[1]);
+    if flat && IntensityList::of(setup).is_none() {
         return Ok(());
     }
     let model = Model::new(setup)?;

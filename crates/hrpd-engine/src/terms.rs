@@ -1001,35 +1001,30 @@ pub(crate) struct Terms {
     paired: Option<Arc<Paired>>,
 }
 
+/// Refuses what a crystal alone has: only its own reflections, one by one, can tell it.
+pub(crate) fn nothing_of_a_crystal(setup: &Setup) -> Result<(), EngineError> {
+    if IntensityList::of(setup).is_some_and(|list| list.kind == ListKind::Crystal) {
+        return Ok(());
+    }
+    let said = setup.terms.iter().find_map(|term| match term.spec()? {
+        TermSpec::Extinction {
+            model: ExtinctionModel::Anisotropic,
+            ..
+        } => Some("an extinction that depends on the direction needs the intensities of a crystal"),
+        TermSpec::MagneticDomains { .. } => {
+            Some("magnetic domains need the intensities of a crystal")
+        }
+        _ => None,
+    });
+    said.map_or(Ok(()), |said| Err(EngineError::Unsupported(said.into())))
+}
+
 impl Terms {
     pub fn new(setup: &Setup, floor: f64) -> Result<Self, EngineError> {
         let x = &setup.data.two_theta;
         let ends = [x[0], x[x.len() - 1]];
         if let Some(weighting) = setup.weighting {
             weighting.check(setup)?;
-        }
-        let directional = |term: &Arc<dyn Term>| {
-            matches!(
-                term.spec(),
-                Some(TermSpec::Extinction {
-                    model: ExtinctionModel::Anisotropic,
-                    ..
-                })
-            )
-        };
-        let crystal = IntensityList::of(setup).is_some_and(|list| list.kind == ListKind::Crystal);
-        if !crystal && setup.terms.iter().any(directional) {
-            return Err(EngineError::Unsupported(
-                "an extinction that depends on the direction needs the intensities of a crystal"
-                    .into(),
-            ));
-        }
-        let of_domains =
-            |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::MagneticDomains { .. }));
-        if !crystal && setup.terms.iter().any(of_domains) {
-            return Err(EngineError::Unsupported(
-                "magnetic domains need the intensities of a crystal".into(),
-            ));
         }
         for term in &setup.terms {
             if let Some(own @ TermSpec::MagneticDomains { .. }) = term.spec() {

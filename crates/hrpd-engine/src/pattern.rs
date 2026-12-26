@@ -59,7 +59,7 @@ use crate::tails::Pulse;
 use crate::terms::{
     AXIAL, Broadening, Condition, Divergence, Effect, FixedAngle, Parameter, Peaks as ShapePeaks,
     Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails,
-    Term, TermSpec, Terms, Widths, beyond,
+    Term, TermSpec, Terms, Widths, beyond, nothing_of_a_crystal,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -4546,6 +4546,8 @@ impl<'a> Model<'a> {
         intensities: &Intensities,
         wanted: &[String],
     ) -> Result<Evaluation, EngineError> {
+        // Not when the model is made: a crystal can be simulated from one without its list.
+        nothing_of_a_crystal(self.setup)?;
         let is_ratio = self
             .terms
             .list()

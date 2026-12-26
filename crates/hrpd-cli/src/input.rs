@@ -4433,6 +4433,7 @@ mod tests {
                          form_factor = { table = [[0, 1], [0.5, 0.4], [2, 0.02]] }\n\
                          moments = [{ real = [1, 0, 0] }]";
             let snapshot = two(&format!("{phase}\n{rest}"))?.snapshot();
+            hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
             let names = snapshot.params.keys();
             let names = names.filter(|name| name.contains("/domain"));
             Ok::<Vec<String>, Error>(names.cloned().collect())

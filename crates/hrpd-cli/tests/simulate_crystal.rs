@@ -128,6 +128,36 @@ fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
 }
 
 #[test]
+fn a_model_with_what_a_crystal_alone_has_is_simulated() {
+    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal-alone"));
+    std::fs::create_dir_all(&place.0).unwrap();
+    let made = |change: &dyn Fn(String) -> String| {
+        let text = change(input("", 2.0, 0.5));
+        std::fs::write(place.0.join("model.toml"), text).unwrap();
+        rows(&place.made("made.hkl", &[]).unwrap())
+    };
+    let plain = made(&|text| text);
+    let weakened = made(&|text| {
+        let own = "[phase.magnetic]\n";
+        let of = "[phase.extinction]\nmodel = \"anisotropic\"\n[phase.magnetic]\n";
+        text.replace(own, of) + "\"g/extinction11\" = 0.05\n"
+    });
+    assert_eq!(plain.len(), weakened.len());
+    let less = |other: &[Vec<f64>]| {
+        let pairs = plain.iter().zip(other);
+        pairs.filter(|(a, b)| b[4] < 0.99 * a[4]).count()
+    };
+    assert!(less(&weakened) > 0, "no extinction");
+    // Moments along one line are their own domain of the other sense.
+    let shared = made(&|text| {
+        let same = "magnetic_domains = [{ rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], conjugate = true }]";
+        let own = "[phase.magnetic]\n";
+        text.replace(own, &format!("{same}\n{own}")) + "\"g/domain2\" = 0.3\n"
+    });
+    assert_eq!(plain, shared);
+}
+
+#[test]
 fn an_orientation_is_compared_with_the_cell_of_the_parameters() {
     let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("oriented"));
     std::fs::create_dir_all(&place.0).unwrap();

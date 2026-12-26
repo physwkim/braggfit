@@ -1338,8 +1338,19 @@ pub(super) mod tests {
         let mut bare = own.phases[0].clone();
         bare.magnetic = None;
         assert!(new(&bare, &DOMAINS).contains("no magnetic structure"));
-        for other in [setup.clone(), list(setup, ListKind::Powder, all)] {
-            assert!(Model::new(&with_domains(other, &DOMAINS)).is_err());
+        for (other, why) in [
+            (
+                setup.clone(),
+                "magnetic domains need the intensities of a crystal",
+            ),
+            (
+                list(setup, ListKind::Powder, all),
+                "a list of intensities cannot have",
+            ),
+        ] {
+            let other = with_domains(other, &DOMAINS);
+            let said = initial_parameters(&other).and_then(|params| calculate(&other, &params));
+            assert!(said.unwrap_err().to_string().contains(why));
         }
         let mut params = initial_parameters(&with_domains(own.clone(), &DOMAINS)).unwrap();
         for (name, _) in SHARES {
