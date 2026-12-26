@@ -1145,7 +1145,7 @@ fn shifts(
             }
             if rules.len() > 1 {
                 let reason = "each rule holds for its reflections; the program looks at no rule \
-                              behind one whose sum of indices is below its n5";
+                              behind one whose sum of indices is 0";
                 log.note(line, "hkl-dependent shifts", reason);
             }
             let mut written: Vec<String> = (rules.iter())
