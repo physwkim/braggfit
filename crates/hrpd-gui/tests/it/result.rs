@@ -265,3 +265,20 @@ fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
     screen.settle();
     assert!(!screen.sees("F(000)"));
 }
+
+#[test]
+fn a_map_needs_no_refinement() {
+    let path = folder("map-first").join("p.json");
+    save(&crate::common::project(3000), &path);
+    let mut screen = Screen::opened("map-first", &path, SIZES[0]);
+    screen.drawer("Result");
+    assert!(screen.sees("Nothing was refined yet."));
+    screen.reach("Density");
+    screen.click("Density");
+    screen.settle();
+    screen.reach("Calculate map");
+    screen.click("Calculate map");
+    screen.until("map", |s| s.session().place().density.is_some());
+    screen.settle();
+    screen.picture("result-map-first");
+}
