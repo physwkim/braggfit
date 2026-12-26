@@ -765,6 +765,8 @@ struct SetModel {
     /// have to be the space group of the phase. `period` is {"incommensurate": {"order": 1}},
     /// with satellites up to that order, or {"commensurate": {"phase": 0}}, with x₄ = k·r + phase
     /// and k fixed. Only numbers that these operations leave free become parameters (g/Mn1/x_c1).
+    /// `form_factor` and `multipoles` of a `moment` are as in `magnetic`, the same all along the
+    /// wave, with the coefficients g/Mn1/multipole_2_0 that the symmetry at every x₄ allows.
     modulated: Option<Value>,
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,

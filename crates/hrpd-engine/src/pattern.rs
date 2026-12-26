@@ -7231,6 +7231,7 @@ mod tests {
             crenel: None,
             moment: Some(ModulatedMoment {
                 form_factor: atoms[0].form_factor.clone(),
+                multipoles: Vec::new(),
                 mean: [0.5, 0.3, -1.1],
                 waves: vec![Harmonic {
                     cosine: [1.2, -0.7, 2.1],
@@ -7262,6 +7263,41 @@ mod tests {
             period: crate::Period::Incommensurate { order: 2 },
             atoms: vec![one, two],
         });
+        setup
+    }
+
+    /// Orbitals, a multipole of odd order and an isotropic part for the moment of Pb1.
+    fn dense(mut setup: Setup) -> Setup {
+        let modulated = setup.phases[0].modulated.as_mut().unwrap();
+        let moment = modulated.atoms[0].moment.as_mut().unwrap();
+        let coefficient = |m, real, imaginary| crate::OrbitalCoefficient { m, real, imaginary };
+        moment.form_factor.curve = crate::MagneticCurve::Orbitals(Box::new(crate::Orbitals {
+            degree: 2,
+            radial: crate::OrbitalRadial::Hydrogen {
+                shell: 3,
+                zeta: 3.0,
+            },
+            coefficients: vec![coefficient(0, 1.0, None), coefficient(2, 0.3, Some(0.3))],
+            s: None,
+            axes: None,
+        }));
+        moment.multipoles = vec![
+            crate::Multipole::Slater {
+                slater: crate::SlaterMultipole {
+                    order: 3,
+                    power: 4,
+                    zeta: 5.0,
+                },
+            },
+            crate::Multipole::Isotropic {
+                isotropic: crate::RadialTerm {
+                    weight: 1.0,
+                    order: 2,
+                    gaussians: [[1.1, 18.0], [1.4, 7.0], [0.4, 2.6]],
+                    constant: 0.002,
+                },
+            },
+        ];
         setup
     }
 
@@ -7395,6 +7431,11 @@ mod tests {
             (magnetic, 3 + 9 + 3 + 2 + 6 + 3 + 18),
             (modulated(Radiation::Neutron), nuclear + 3 + 6),
             (modulated(X_RAYS), nuclear),
+            (
+                dense(modulated(Radiation::Neutron)),
+                nuclear + 3 + 6 + 3 + 7 + 1 + 1,
+            ),
+            (dense(modulated(X_RAYS)), nuclear),
         ];
         std::thread::scope(|scope| {
             for (setup, parameters) in &cases {
@@ -7403,12 +7444,15 @@ mod tests {
         });
     }
 
-    /// Shells start from a uniform density, where nothing depends on a direction.
+    /// Shells and multipoles start from a density where nothing depends on a direction.
     pub(super) fn uneven(setup: &Setup) -> Params {
         let mut params = initial_parameters(setup).unwrap();
-        let coefficients = params
-            .iter_mut()
-            .filter(|(name, _)| name.contains("/shell_"));
+        let coefficients = params.iter_mut().filter(|(name, _)| {
+            ["/shell_", "/multipole_"]
+                .iter()
+                .any(|own| name.contains(own))
+                && !name.contains("_zeta_")
+        });
         for (i, (_, coefficient)) in coefficients.enumerate() {
             coefficient.value = 0.3 * (1.7 * i as f64 + 0.4).sin();
         }

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use hrpd_engine::{Modulated, Phase, Radiation};
 use hrpd_magnetic::Satellite;
 use hrpd_project::Snapshot;
-use hrpd_project::magnetic::form_factor;
+use hrpd_project::magnetic::{form_factor, multipoles};
 use serde_json::{Value, json};
 
 use hrpd_project::structures;
@@ -43,6 +43,10 @@ pub fn read(
         if let Some(factor) = atom.pointer_mut("/moment/form_factor") {
             let read = form_factor(factor.take(), &table);
             *factor = json!(read.map_err(|error| format!("modulated: {error}"))?);
+        }
+        if let Some(terms) = atom.pointer_mut("/moment/multipoles") {
+            let read = multipoles(terms.take(), &table);
+            *terms = json!(read.map_err(|error| format!("modulated: {error}"))?);
         }
     }
     let read = serde_json::from_value(given);
@@ -83,6 +87,7 @@ pub fn examples() -> Vec<Value> {
                 "position": [{ "cosine": [0.01, 0.0, 0.0], "sine": [0.0, 0.02, 0.0] }],
                 "moment": {
                     "form_factor": ion,
+                    "multipoles": { "table": "ions.txt", "ion": "Mn3+", "orders": [2] },
                     "mean": [0.0, 0.0, 0.0],
                     "waves": [{ "cosine": [3.0, 0.0, 0.0], "sine": [0.0, 3.0, 0.0] }],
                 },

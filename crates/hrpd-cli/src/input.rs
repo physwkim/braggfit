@@ -1793,6 +1793,18 @@ fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
     move |path| ion_table(&directory.join(path))
 }
 
+/// The form factor and multipoles of an atom with a moment.
+fn read_density(atom: &mut toml::Value, directory: &Path) -> Result<(), Error> {
+    if let Some(own) = atom.get_mut("form_factor") {
+        read_form_factor(own, directory)?;
+    }
+    if let Some(own) = atom.get_mut("multipoles") {
+        let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
+        *own = toml::Value::try_from(found)?;
+    }
+    Ok(())
+}
+
 fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
     let found = form_factor(serde_json::to_value(&*own)?, read_table(directory))?;
     *own = toml::Value::try_from(found)?;
@@ -1833,9 +1845,8 @@ fn with_form_factors(
 fn modulated(mut entry: toml::Table, directory: &Path) -> Result<Modulated, Error> {
     let atoms = entry.get_mut("atoms").and_then(|v| v.as_array_mut());
     for atom in atoms.into_iter().flatten() {
-        let moment = atom.get_mut("moment");
-        if let Some(own) = moment.and_then(|moment| moment.get_mut("form_factor")) {
-            read_form_factor(own, directory)?;
+        if let Some(moment) = atom.get_mut("moment") {
+            read_density(moment, directory)?;
         }
     }
     Ok(entry.try_into()?)
@@ -1852,13 +1863,7 @@ fn magnetic(
         .filter_map(|(_, atoms)| atoms.as_array_mut())
         .flatten();
     for atom in atoms {
-        if let Some(own) = atom.get_mut("form_factor") {
-            read_form_factor(own, directory)?;
-        }
-        if let Some(own) = atom.get_mut("multipoles") {
-            let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
-            *own = toml::Value::try_from(found)?;
-        }
+        read_density(atom, directory)?;
     }
     let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
     for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {

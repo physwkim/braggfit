@@ -3167,6 +3167,7 @@ fn wavy(setup: &mut Setup, occupancy: [f64; 2], position: Harmonic, moment: Opti
             crenel: None,
             moment: moment.map(|wave| ModulatedMoment {
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 mean: [0.0; 3],
                 waves: vec![wave],
             }),
@@ -3205,6 +3206,41 @@ const MODULATED: Case = Case {
         ("pattern/background/1", -15.0),
     ],
     ..RIETVELD
+};
+
+/// The moments of the wave with a density that is not the same in all directions.
+const DENSE_WAVE: Case = Case {
+    prepare: |setup| {
+        (MODULATED.prepare)(setup);
+        let modulated = setup.phases[0].modulated.as_mut().unwrap();
+        let moment = modulated.atoms[0].moment.as_mut().unwrap();
+        moment.multipoles = vec![Multipole::Integral(RadialTerm {
+            weight: 1.0,
+            order: 2,
+            gaussians: [[3.0, 18.0], [4.0, 7.0], [1.2, 2.6]],
+            constant: 0.002,
+        })];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/kz", 0.3112),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/x_c1", 0.01),
+        ("g/Pb1/x_s1", 0.02),
+        ("g/Pb1/mx_c1", 3.0),
+        ("g/Pb1/my_s1", -2.0),
+        ("g/Pb1/multipole_2_0", 0.5),
+        ("g/Pb1/multipole_2_2+", -0.3),
+        ("g/Pb1/multipole_2_2-", 0.4),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..MODULATED
 };
 
 fn short_ranged(setup: &mut Setup) {
@@ -3441,6 +3477,7 @@ fn helix_recovers_the_truth() {
 #[test]
 fn modulated_neutrons_recovers_the_truth() {
     recovers_the_truth(&MODULATED);
+    recovers_the_truth(&DENSE_WAVE);
 }
 
 #[test]

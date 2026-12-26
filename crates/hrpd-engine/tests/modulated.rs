@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Control, Crenel, DisplacementWave, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom,
-    MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase,
-    RadialTerm, Radiation, Sampling, Setup, State, Weighting, calculate, initial_parameters,
-    lebail, observed_intensities,
+    MagneticCurve, MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment, Moments,
+    Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, RadialTerm, Radiation,
+    Sampling, Setup, SlaterMultipole, State, Weighting, calculate, initial_parameters, lebail,
+    observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -98,6 +99,16 @@ fn setup(phase: Phase, radiation: &Radiation) -> Setup {
 const X_RAYS: Radiation = Radiation::XRay { polarization: 0.5 };
 
 fn pattern(phase: Phase, radiation: &Radiation, scale: f64) -> Vec<f64> {
+    pattern_of(phase, radiation, scale, |_| None)
+}
+
+/// With other values than those a setup starts from, by the last part of a name.
+fn pattern_of(
+    phase: Phase,
+    radiation: &Radiation,
+    scale: f64,
+    other: impl Fn(&str) -> Option<f64>,
+) -> Vec<f64> {
     let name = format!("{}/scale", phase.name);
     let setup = setup(phase, radiation);
     let mut params = initial_parameters(&setup).unwrap();
@@ -107,7 +118,47 @@ fn pattern(phase: Phase, radiation: &Radiation, scale: f64) -> Vec<f64> {
     for name in ["pattern/X", "pattern/Y"] {
         params.get_mut(name).unwrap().value = 0.0;
     }
+    for (name, param) in &mut params {
+        let last = name.rsplit('/').next().unwrap();
+        param.value = other(last).unwrap_or(param.value);
+    }
     calculate(&setup, &params).unwrap().calculated
+}
+
+/// Orbitals with a multipole of an odd order, whose transform has an imaginary part.
+fn density() -> (MagneticFormFactor, Vec<Multipole>) {
+    let orbitals = Orbitals {
+        degree: 2,
+        radial: OrbitalRadial::Slater {
+            power: 2,
+            zeta: 4.0,
+        },
+        coefficients: [(0, 1.0, None), (1, 0.6, Some(0.4))]
+            .map(|(m, real, imaginary)| OrbitalCoefficient { m, real, imaginary })
+            .into(),
+        s: None,
+        axes: None,
+    };
+    let slater = SlaterMultipole {
+        order: 3,
+        power: 4,
+        zeta: 5.0,
+    };
+    let mut form_factor = form_factor();
+    form_factor.curve = MagneticCurve::Orbitals(Box::new(orbitals));
+    (form_factor, vec![Multipole::Slater { slater }])
+}
+
+/// Of the multipoles of [`density`], which start from 0.
+fn uneven(last: &str) -> Option<f64> {
+    let m = last.strip_prefix("multipole_3_")?;
+    Some(match m {
+        "0" => 0.5,
+        "1+" => -0.4,
+        "2-" => 0.7,
+        "3+" => 0.3,
+        _ => 0.1,
+    })
 }
 
 fn compare(own: &[f64], other: &[f64], limit: f64) {
@@ -143,6 +194,7 @@ fn waves() -> Vec<ModulatedAtom> {
             ],
             moment: Some(ModulatedMoment {
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 mean: [0.5, 0.0, -1.1],
                 waves: vec![harmonic([1.2, -0.7, 2.1], [0.4, 1.5, -0.3])],
             }),
@@ -184,13 +236,31 @@ fn at(waves: &[Harmonic], x4: f64) -> [f64; 3] {
 /// k = (0, 0, 1/3): the waves written out atom by atom in a cell three times as long.
 #[test]
 fn a_commensurate_wave_is_a_supercell() {
+    is_a_supercell(waves(), form_factor(), Vec::new());
+}
+
+#[test]
+fn a_density_goes_with_every_moment_of_a_commensurate_wave() {
+    let (form_factor, multipoles) = density();
+    let mut waves = waves();
+    let moment = waves[0].moment.as_mut().unwrap();
+    moment.form_factor = form_factor.clone();
+    moment.multipoles = multipoles.clone();
+    is_a_supercell(waves, form_factor, multipoles);
+}
+
+fn is_a_supercell(
+    waves: Vec<ModulatedAtom>,
+    form_factor: MagneticFormFactor,
+    multipoles: Vec<Multipole>,
+) {
     const PHASE: f64 = 0.07;
     let mut modulated = average();
     modulated.modulated = Some(Modulated {
         operations: Vec::new(),
         wave: [0.0, 0.0, 1.0 / 3.0],
         period: Period::Commensurate { phase: PHASE },
-        atoms: waves(),
+        atoms: waves.clone(),
     });
     let mut atoms = Vec::new();
     let mut moments = Vec::new();
@@ -203,7 +273,7 @@ fn a_commensurate_wave_is_a_supercell() {
             let mut tensor = STILL;
             place[2] += cell as f64;
             let x4 = place[2] / 3.0 + PHASE;
-            if let Some(own) = waves().iter().find(|own| own.site == LABELS[site]) {
+            if let Some(own) = waves.iter().find(|own| own.site == LABELS[site]) {
                 let shift = at(&own.position, x4);
                 (0..3).for_each(|i| place[i] += shift[i]);
                 let fillings = own.occupancy.iter().map(|&[c, s]| harmonic([c; 3], [s; 3]));
@@ -230,8 +300,8 @@ fn a_commensurate_wave_is_a_supercell() {
                         name: format!("m{cell}"),
                         site: label.clone(),
                         image: "x,y,z".into(),
-                        form_factor: form_factor(),
-                        multipoles: Vec::new(),
+                        form_factor: form_factor.clone(),
+                        multipoles: multipoles.clone(),
                         moments: vec![FourierMoment {
                             real: std::array::from_fn(|i| moment.mean[i] + wave[i]),
                             imaginary: [0.0; 3],
@@ -255,8 +325,8 @@ fn a_commensurate_wave_is_a_supercell() {
     });
     for (radiation, supercell) in [(Radiation::Neutron, magnetic), (X_RAYS, supercell)] {
         compare(
-            &pattern(modulated.clone(), &radiation, 1.0),
-            &pattern(supercell, &radiation, 1.0 / 9.0),
+            &pattern_of(modulated.clone(), &radiation, 1.0, uneven),
+            &pattern_of(supercell, &radiation, 1.0 / 9.0, uneven),
             1.0e-6,
         );
     }
@@ -380,6 +450,7 @@ fn a_wave_of_moments_alone_is_that_of_a_magnetic_phase() {
         atoms: vec![ModulatedAtom {
             moment: Some(ModulatedMoment {
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 mean: [0.0; 3],
                 waves: vec![moment],
             }),
@@ -411,6 +482,65 @@ fn a_wave_of_moments_alone_is_that_of_a_magnetic_phase() {
         &pattern(magnetic, &Radiation::Neutron, 1.0),
         1.0e-9,
     );
+}
+
+/// The images that the operations make, each with its density turned.
+#[test]
+fn a_wave_of_moments_has_the_symmetry_of_a_magnetic_phase() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
+    let mut average = Phase::from_cif("g", &path).unwrap();
+    average.lengths = [("Pb1", 9.4), ("S1", 2.8), ("O1", 5.8)]
+        .map(|(label, b)| (label.to_string(), [b, 0.0].into()))
+        .into();
+    let operations = ["-x1+1/2,-x2,x3+1/2,x4+1/2", "-x1,x2+1/2,-x3+1/2,-x4"];
+    let operations = Vec::from(operations.map(String::from));
+    let wave = [0.0, 0.0, 0.29];
+    let moment = harmonic([1.2, -0.7, 2.1], [0.4, 1.5, -0.3]);
+    let (sin, cos) = (std::f64::consts::TAU * wave[2] * 0.31).sin_cos();
+    let of = |(form_factor, multipoles): (MagneticFormFactor, Vec<Multipole>)| {
+        let mut modulated = average.clone();
+        modulated.modulated = Some(Modulated {
+            operations: operations.clone(),
+            wave,
+            period: Period::Incommensurate { order: 1 },
+            atoms: vec![ModulatedAtom {
+                moment: Some(ModulatedMoment {
+                    form_factor: form_factor.clone(),
+                    multipoles: multipoles.clone(),
+                    mean: [0.0; 3],
+                    waves: vec![moment],
+                }),
+                ..atom("Pb1")
+            }],
+        });
+        let mut magnetic = average.clone();
+        magnetic.magnetic = Some(Magnetic {
+            nuclear: true,
+            waves: vec![wave],
+            operations: operations.clone(),
+            moments: Moments::Atoms(vec![MagneticAtom {
+                name: "m".into(),
+                site: "Pb1".into(),
+                image: "x,y,z".into(),
+                form_factor,
+                multipoles,
+                moments: vec![FourierMoment {
+                    real: std::array::from_fn(|i| moment.cosine[i] * cos + moment.sine[i] * sin),
+                    imaginary: std::array::from_fn(|i| {
+                        moment.sine[i] * cos - moment.cosine[i] * sin
+                    }),
+                }],
+                spherical: false,
+            }]),
+        });
+        [modulated, magnetic].map(|phase| pattern_of(phase, &Radiation::Neutron, 1.0, uneven))
+    };
+    let [spherical, other] = of((form_factor(), Vec::new()));
+    compare(&spherical, &other, 1.0e-9);
+    let [own, other] = of(density());
+    compare(&own, &other, 1.0e-9);
+    let away = own.iter().zip(&spherical).map(|(a, b)| (a - b).abs());
+    assert!(away.fold(0.0, f64::max) > 1.0);
 }
 
 fn own_names(setup: &Setup) -> Vec<String> {
@@ -452,6 +582,7 @@ fn symmetry_leaves_the_free_part_of_a_wave() {
     let with_moment = ModulatedAtom {
         moment: Some(ModulatedMoment {
             form_factor: form_factor(),
+            multipoles: Vec::new(),
             mean: [0.0; 3],
             waves: vec![along(1.4)],
         }),

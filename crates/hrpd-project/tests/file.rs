@@ -658,6 +658,13 @@ fn modulated() -> Modulated {
                     ion: Some("Mn3+".into()),
                     curve: MagneticCurve::Table(vec![[0.0, 1.0], [0.1 + 0.2, 0.6], [2.0, 0.01]]),
                 },
+                multipoles: vec![Multipole::Slater {
+                    slater: SlaterMultipole {
+                        order: 3,
+                        power: 4,
+                        zeta: 0.1 + 0.2,
+                    },
+                }],
                 mean: [0.5, 0.0, 0.1 + 0.2],
                 waves: vec![harmonic([1.0, 0.0, 0.0], [0.0, 2.0, 0.0])],
             }),

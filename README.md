@@ -598,7 +598,9 @@ beside `form_factor`, for an atom or a site of basis vectors: 1 + Σ C y with th
 allows (mean square 1), whose form factor has iˡ C ⟨jₗ⟩ y(Q) added to it (Brown, International Tables C, 6.1.2). The orders
 are 2, 4 and 6 and the coefficients are the parameters `<phase>/<name>/multipole_<l>_<m>`, from 0. On a cubic site the one
 of order 4 is C = 0.4364 (5γ/2 − 1) with the share γ of the electrons in e_g (Weiss & Freeman, J. Phys. Chem. Solids 10
-(1959) 147). The direction of the moment is the same in the whole atom. Atoms of modulated structures have none.
+(1959) 147). The direction of the moment is the same in the whole atom. The moment of a modulated atom takes the same
+settings; its density is the same all along the wave, under the symmetry that the site has at every x₄. FullProf has no
+such density for a wave.
 
 `multipoles` may also be a list, whose entries are such a table, `{ isotropic = { table = "…", ion = "Mn3+", orders = [2] } }`
 for C ⟨jₗ⟩ without a direction (parameter `isotropic_<l>`), or `{ slater = { order = 3, power = 4, zeta = 8 } }` for

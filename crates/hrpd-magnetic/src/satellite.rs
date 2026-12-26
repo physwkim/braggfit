@@ -8,7 +8,7 @@ use crate::operation::{turn, turn_moment};
 use crate::superspace::Member;
 use crate::{
     Displacement, LENGTH_PER_MAGNETON, ModulatedAtom, ModulatedParameter, ModulatedStructure,
-    Satellite, Strength, Window,
+    NoShapes, Satellite, Shapes, Strength, Window,
 };
 use num_complex::Complex64;
 use std::f64::consts::{PI, TAU};
@@ -29,18 +29,18 @@ impl ModulatedStructure {
         reflection: &Satellite,
         lengths: impl Fn(usize, f64) -> (Complex64, Complex64),
     ) -> Strength {
-        self.evaluate_with(reflection, lengths, &[], |_, _| None)
+        self.evaluate_with(reflection, lengths, NoShapes::NONE, NoShapes::NONE)
     }
 
-    /// `spread` gives what the nuclear amplitude of an atom is multiplied by for a scattering
-    /// vector with these indices. The atom has as many parameters there as `counts` says; the
-    /// derivatives by them follow the others.
+    /// The magnetic form factor of an atom has `density` added, and its nuclear amplitude is
+    /// multiplied by `spread`. The derivatives by the parameters of these follow the others in this
+    /// order.
     pub fn evaluate_with(
         &self,
         reflection: &Satellite,
         lengths: impl Fn(usize, f64) -> (Complex64, Complex64),
-        counts: &[usize],
-        spread: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
+        density: Shapes<impl Fn(usize, [f64; 3]) -> Option<Aspherical>>,
+        spread: Shapes<impl Fn(usize, [f64; 3]) -> Option<Aspherical>>,
     ) -> Strength {
         let indices = (reflection.hkl, reflection.order);
         let q = self.vector(indices);
@@ -64,8 +64,10 @@ impl ModulatedStructure {
         };
         let mut total = Amplitude::default();
         let mut total_by = vec![Amplitude::default(); square_by.len()];
-        let mut total_by_spread = vec![Amplitude::default(); counts.iter().sum()];
-        let mut first_spread = 0;
+        let of_densities: usize = density.counts.iter().sum();
+        let of_spreads: usize = spread.counts.iter().sum();
+        let mut total_by_shape = vec![Amplitude::default(); of_densities + of_spreads];
+        let (mut by_densities, mut by_spreads) = total_by_shape.split_at_mut(of_densities);
         for (number, atom) in self.model.atoms.iter().enumerate() {
             let own: Vec<(usize, ModulatedPart)> = self
                 .parameters()
@@ -76,26 +78,29 @@ impl ModulatedStructure {
                     _ => None,
                 })
                 .collect();
-            let scattering = Scattering {
-                length: lengths(number, 0.25 * square),
-                form_factor: atom
-                    .magnetism
-                    .as_ref()
-                    .map_or((0.0, 0.0), |m| m.form_factor.at(0.25 * square)),
-            };
-            let count = counts.get(number).copied().unwrap_or(0);
-            let by_spread = &mut total_by_spread[first_spread..][..count];
-            first_spread += count;
+            let length = lengths(number, 0.25 * square);
+            let form_factor =
+                (atom.magnetism.as_ref()).map_or((0.0, 0.0), |m| m.form_factor.at(0.25 * square));
+            let by_density = of_atom(&mut by_densities, density.counts, number);
+            let by_spread = of_atom(&mut by_spreads, spread.counts, number);
             for member in &self.members {
+                let turned = turn(q, &member.rotation);
+                let density = (density.at)(number, turned);
+                let beyond = density.as_ref().map_or(Complex64::ZERO, |own| own.value);
                 let image = Image {
                     atom,
                     member,
                     share: self.shares[number],
-                    scattering,
+                    scattering: Scattering {
+                        length,
+                        form_factor: (form_factor.0 + beyond, form_factor.1),
+                    },
                     own: &own,
-                    spread: spread(number, turn(q, &member.rotation)),
+                    density,
+                    spread: (spread.at)(number, turned),
                 };
-                self.add_image(&place, &image, &mut total, &mut total_by, by_spread);
+                let by_shape = [&mut *by_density, &mut *by_spread];
+                self.add_image(&place, &image, &mut total, &mut total_by, by_shape);
             }
         }
 
@@ -104,8 +109,8 @@ impl ModulatedStructure {
             q,
             square,
             &total.moment,
-            self.parameters().iter().zip(&total_by).zip(&square_by).map(
-                |((parameter, total), square)| Change {
+            (self.parameters().iter().zip(&total_by).zip(&square_by))
+                .map(|((parameter, total), square)| Change {
                     cause: match *parameter {
                         ModulatedParameter::Cell(p) => Cause::Cell(p),
                         ModulatedParameter::Wave(axis) => Cause::Index(unit(axis, order)),
@@ -113,15 +118,19 @@ impl ModulatedStructure {
                     },
                     square: *square,
                     total: &total.moment,
-                },
-            ),
+                })
+                .chain(total_by_shape.iter().map(|total| Change {
+                    cause: Cause::Structure,
+                    square: 0.0,
+                    total: &total.moment,
+                })),
         );
         let nuclear = |by: &Amplitude| {
             let real = (total.real.conj() * by.real).re;
             let imaginary = (total.imaginary.conj() * by.imaginary).re;
             2.0 * (real + imaginary)
         };
-        let none = std::iter::repeat_n(0.0, total_by_spread.len());
+        let none = std::iter::repeat_n(0.0, total_by_shape.len());
         let scale = f64::from(reflection.multiplicity);
         let magneton = LENGTH_PER_MAGNETON * LENGTH_PER_MAGNETON;
         let spacing = square.sqrt().recip();
@@ -135,11 +144,9 @@ impl ModulatedStructure {
             // The mean over ±q, which leaves no product of the two parts.
             intensity: scale
                 * (total.real.norm_sqr() + total.imaginary.norm_sqr() + magneton * magnetic),
-            intensity_by: total_by
-                .iter()
+            intensity_by: (total_by.iter().chain(&total_by_shape))
                 .zip(magnetic_by)
                 .map(|(by, magnetic)| scale * (nuclear(by) + magneton * magnetic))
-                .chain(total_by_spread.iter().map(|by| scale * nuclear(by)))
                 .collect(),
         }
     }
@@ -205,7 +212,7 @@ impl ModulatedStructure {
         image: &Image,
         total: &mut Amplitude,
         total_by: &mut [Amplitude],
-        total_by_spread: &mut [Amplitude],
+        [by_density, by_spread]: [&mut [Amplitude]; 2],
     ) {
         let Image {
             atom,
@@ -213,6 +220,7 @@ impl ModulatedStructure {
             share,
             scattering,
             own,
+            ref density,
             ref spread,
         } = *image;
         let indices = (place.satellite.hkl, place.satellite.order);
@@ -243,9 +251,19 @@ impl ModulatedStructure {
             nuclear: bare * by,
             ..Part::default()
         };
+        let moment_only = Part {
+            nuclear: Complex64::ZERO,
+            ..whole
+        };
+        let (none, one) = (Complex64::ZERO, Complex64::ONE);
+        if let Some(density) = density {
+            for (target, by) in by_density.iter_mut().zip(&density.by_own) {
+                target.add(none, *by, &moment_only);
+            }
+        }
         if let Some(spread) = spread {
-            for (target, by) in total_by_spread.iter_mut().zip(&spread.by_own) {
-                target.add(length, factor, &spread_by(*by));
+            for (target, by) in by_spread.iter_mut().zip(&spread.by_own) {
+                target.add(length, one, &spread_by(*by));
             }
         }
 
@@ -261,7 +279,10 @@ impl ModulatedStructure {
                         target.add_times(by.into(), scattering, &moved(widened));
                     }
                     if let Some(spread) = spread {
-                        target.add(length, factor, &spread_by(spread.by_cell[p]));
+                        target.add(length, one, &spread_by(spread.by_cell[p]));
+                    }
+                    if let Some(density) = density {
+                        target.add(none, density.by_cell[p], &moment_only);
                     }
                     if p < 3 {
                         // lengths[i]/lengths[j] in the turned moment.
@@ -269,7 +290,7 @@ impl ModulatedStructure {
                             nuclear: Complex64::ZERO,
                             moment: along(p, mean.whole.moment[p]),
                         });
-                        let share = Complex64::from(factor / lengths[p]);
+                        let share = factor / lengths[p];
                         add(&mut target.moment, -share, &before.moment);
                         target.moment[p] += share * whole.moment[p];
                     }
@@ -285,7 +306,11 @@ impl ModulatedStructure {
                     }
                     if let Some(spread) = spread {
                         let by = change.iter().zip(spread.by_index).map(|(c, by)| by * c);
-                        target.add(length, factor, &spread_by(by.sum()));
+                        target.add(length, one, &spread_by(by.sum()));
+                    }
+                    if let Some(density) = density {
+                        let by = change.iter().zip(density.by_index).map(|(c, by)| by * c);
+                        target.add(none, by.sum(), &moment_only);
                     }
                     for (change, shifted) in change.iter().zip(&mean.shifted) {
                         let by = Complex64::new(0.0, TAU * change);
@@ -295,7 +320,8 @@ impl ModulatedStructure {
                 ModulatedParameter::Atom { .. } => continue,
             }
             let change = 0.25 * place.square_by[i];
-            total_by[i].add(change * length_slope, change * factor_slope, &whole);
+            let slope = Complex64::from(change * factor_slope);
+            total_by[i].add(change * length_slope, slope, &whole);
         }
         for (&(i, part), changed) in own.iter().zip(&mean.own) {
             let target = &mut total_by[i];
@@ -641,14 +667,15 @@ struct Image<'a> {
     share: f64,
     scattering: Scattering,
     own: &'a [(usize, ModulatedPart)],
+    density: Option<Aspherical>,
     spread: Option<Aspherical>,
 }
 
-/// Each with its derivative by s².
+/// Each with its derivative by s², the second without that of the density.
 #[derive(Clone, Copy)]
 struct Scattering {
     length: (Complex64, Complex64),
-    form_factor: (f64, f64),
+    form_factor: (Complex64, f64),
 }
 
 struct Node {
@@ -703,11 +730,21 @@ struct Amplitude {
     moment: Moments,
 }
 
+/// Takes the next ones, which are those of this atom.
+fn of_atom<'a>(
+    all: &mut &'a mut [Amplitude],
+    counts: &[usize],
+    atom: usize,
+) -> &'a mut [Amplitude] {
+    let count = counts.get(atom).copied().unwrap_or(0);
+    all.split_off_mut(..count).unwrap_or_default()
+}
+
 impl Amplitude {
-    fn add(&mut self, length: Complex64, factor: f64, part: &Part) {
+    fn add(&mut self, length: Complex64, factor: Complex64, part: &Part) {
         self.real += length.re * part.nuclear;
         self.imaginary += length.im * part.nuclear;
-        add(&mut self.moment, Complex64::from(factor), &part.moment);
+        add(&mut self.moment, factor, &part.moment);
     }
 
     fn add_times(&mut self, by: Complex64, scattering: Scattering, part: &Part) {

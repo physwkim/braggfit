@@ -30,6 +30,24 @@ pub struct Aspherical {
     pub by_own: Vec<Complex64>,
 }
 
+/// What has an [`Aspherical`] for an atom and a scattering vector as that atom sees it, with the
+/// number of parameters that each atom has there.
+#[derive(Clone, Copy)]
+pub struct Shapes<'a, F> {
+    pub counts: &'a [usize],
+    pub at: F,
+}
+
+/// Of no atom.
+pub type NoShapes = Shapes<'static, fn(usize, [f64; 3]) -> Option<Aspherical>>;
+
+impl NoShapes {
+    pub const NONE: Self = Shapes {
+        counts: &[],
+        at: |_, _| None,
+    };
+}
+
 /// What the spin of the neutrons brings in at k = 0, for h = k_f − k_i and F = Σ exp(2πi h·r).
 /// The derivatives are in the order of [`Strength::intensity_by`].
 #[derive(Clone, Debug, PartialEq)]

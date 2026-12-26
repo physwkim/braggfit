@@ -230,6 +230,7 @@ pub(super) fn read(
         highest[1] = highest[1].max(waves.len());
         let moment = (mean != [0.0; 3] || !waves.is_empty()).then(|| ModulatedMoment {
             form_factor: constant(),
+            multipoles: Vec::new(),
             mean,
             waves: waves.iter().map(|own| vector(own)).collect(),
         });
