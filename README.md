@@ -223,7 +223,9 @@ displacement waves, sizes and strains without a counterpart there.
 
 FullProf has the height of a peak at each point and not the mean over a bin, so W (Sig-1 over times) of the file holds
 the width of the bins as well, as a W refined in FullProf does. For peaks of Gaussian and Voigt form this holds to 0.1 %
-up to bins of about a quarter of the FWHM; other shapes with long tails lose more.
+up to bins of about a quarter of the FWHM; other shapes with long tails lose more. Of more than two lines of the
+radiation two are written, with the mean wavelengths, the ratio and the mean width of those they stand for; the message
+names them.
 
 In the window it is "PCR file for FullProf…" in the menu "Export", which tells what the file lacks before it asks for a
 name; for a client the tool `export` with the kind `pcr`.

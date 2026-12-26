@@ -311,6 +311,51 @@ fn a_bin_as_wide_as_the_peaks_is_refused_with_the_difference() {
 }
 
 #[test]
+fn two_lines_on_a_plate_are_written() {
+    let lines = "[[instrument.line]]\nwavelength = 1.5406\nweight = 1.0\n\
+                 [[instrument.line]]\nwavelength = 1.5444\nweight = 0.5\n\
+                 [specimen.plate]\nmu_per_cm = 1000.0\n";
+    let model = format!("{HEAD}{lines}{PHASE}{VALUES}").replace("wavelength = 1.2\n", "");
+    let folder = made(
+        "two-lines",
+        &model.replace("[model]\nbackground_terms = 4\n", ""),
+    );
+    // Just outside the excluded region, and at its edge once the file has rounded it.
+    let data = std::fs::read_to_string(folder.join("d.xye")).unwrap();
+    let edge = data
+        .lines()
+        .find(|l| l.starts_with("61 ") || l.starts_with("61.0"));
+    let edge = edge.unwrap();
+    let moved = format!("61.00000000000001 {}", edge.split_once(' ').unwrap().1);
+    std::fs::write(folder.join("d.xye"), data.replace(edge, &moved)).unwrap();
+    let said = done(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    assert!(apart(&said) <= 0.1, "{said}");
+}
+
+#[test]
+fn of_more_lines_two_are_offered() {
+    let lines: String = [(1.5405, 3.0), (1.5411, 1.0), (1.5444, 2.0)]
+        .iter()
+        .map(|(at, weight)| format!("[[instrument.line]]\nwavelength = {at}\nweight = {weight}\n"))
+        .collect();
+    let model = format!("{HEAD}{lines}{PHASE}{VALUES}").replace("wavelength = 1.2\n", "");
+    let folder = made(
+        "lines",
+        &model.replace("[model]\nbackground_terms = 4\n", ""),
+    );
+    let args = ["pcr", "p.toml", "--out", "w.pcr"];
+    let said = String::from_utf8(run(HRPD, &folder, &args).stderr).unwrap();
+    let two = "1.540650 Å and 1.544400 Å with the ratio 0.5000";
+    assert!(said.contains(two) && apart(&said) > 0.1, "{said}");
+    done(HRPD, &folder, &[&args[..], &["--anyway"]].concat());
+    done(CONVERT, &folder, &["convert", "w.pcr", "--out", "back"]);
+    let back = snapshot(&folder.join("back/project.toml"));
+    let lines = &back.experiment.patterns[0].setup.lines;
+    assert_eq!(lines.len(), 2);
+    assert!((lines[0].wavelength - 1.54065).abs() < 1e-6, "{lines:?}");
+}
+
+#[test]
 fn a_bin_goes_into_the_width_over_times() {
     let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n");
     let folder = of_times("time-bins", &bank, "", "");
