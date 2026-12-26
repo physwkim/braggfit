@@ -51,7 +51,7 @@ use hrpd_project::{
 };
 
 use hrpd_cli::input::{self, Error, Input};
-use hrpd_cli::{eprintln, folder, open, open_structure, print, println};
+use hrpd_cli::{ModeAlone, eprintln, folder, open, open_structure, print, println};
 
 #[derive(Parser)]
 #[command(
@@ -286,6 +286,8 @@ enum Action {
         /// Draw the moments of this magnetic domain, counted from 1 [default: the first]
         #[arg(long, value_name = "NUMBER")]
         domain: Option<usize>,
+        #[command(flatten)]
+        mode: ModeAlone,
     },
     /// List distances and angles in a project, an input or a CIF, with esds by the fit that a saved
     /// project ends in, or else by those in the CIF.
@@ -1432,16 +1434,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 true => Quantity::Displacement,
                 false => Quantity::Moment,
             };
-            let irreps = irreps.as_deref().map(|path| {
-                let text = hrpd_io::text(path).map_err(|error| error.to_string());
-                let read = text.and_then(|text| magnetic::Irreps::parse(&text));
-                read.map_err(|error| format!("{}: {error}", path.display()))
-            });
-            let sublattices = sublattices.as_deref().unwrap_or_default();
-            let own = magnetic::Own {
-                irreps: irreps.transpose()?,
-                sublattices: magnetic::parse_positions(sublattices)?,
-            };
+            let own = hrpd_cli::own(irreps.as_deref(), sublattices.as_deref())?;
             let found = magnetic::choices(&phase, position, *wave, quantity, &own)?;
             print!("{}", magnetic::listed(&found));
         }
@@ -1656,8 +1649,10 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             map,
             envelopes,
             domain,
+            mode,
         } => {
             let look = Look {
+                mode: mode.read()?,
                 envelopes: *envelopes,
                 domain: *domain,
                 map: map.clone(),

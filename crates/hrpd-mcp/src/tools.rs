@@ -71,7 +71,7 @@ use crate::simulate::{simulated, simulated_crystal};
 use crate::site_waves::{AskModulatedSite, modulated_sites};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
 use crate::structure::fragment::{FragmentOf, fragment};
-use crate::structure::{self, Along, Eye, Part, Shown as Drawn, Sight, Volume};
+use crate::structure::{self, Along, Basis, Eye, Mode, Part, Shown as Drawn, Sight, Volume};
 use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
@@ -1073,6 +1073,9 @@ struct AskedStructure {
     displacements: bool,
     /// Å for 1 Å; the longest arrow has 2 Å if left out.
     displacement_length: Option<f64>,
+    /// What one symmetry mode or one representation alone does to the atoms, as `displacements` of
+    /// a structure without the others.
+    mode: Option<AskedMode>,
     /// Labels or elements of the atoms in the middle of polyhedra; their corners are the atoms
     /// bound to them, also those of bonds left out.
     #[serde(default)]
@@ -1083,6 +1086,63 @@ struct AskedStructure {
     width: Option<u32>,
     /// Pixels, 200 to 2000; 700 if left out.
     height: Option<u32>,
+}
+
+/// Give one of the two.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedMode {
+    /// Names of amplitudes of the phase, such as ["Q1"] for the parameter <phase>/amplitude_Q1.
+    /// Each has its value, or 1 where that is 0, and the others are 0.
+    #[serde(default)]
+    amplitudes: Vec<String>,
+    /// Displacements that a wave vector allows in one representation, whatever the model has.
+    representation: Option<AskedBasis>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedBasis {
+    /// Propagation vector in reciprocal lattice units.
+    k: [f64; 3],
+    /// From 1, in the order of the tool representations.
+    number: usize,
+    /// Labels; all atoms if left out.
+    #[serde(default)]
+    atoms: Vec<String>,
+    /// From 1, in the order of the tool representations with `displacements`, for one atom. Each
+    /// has the coefficient 1. If left out the first one of each orbit.
+    #[serde(default)]
+    vectors: Vec<usize>,
+    /// As for the tool representations.
+    irreps: Option<irreps::Source>,
+    /// As for the tool representations, for one atom.
+    #[serde(default)]
+    sublattices: Vec<[f64; 3]>,
+}
+
+impl AskedMode {
+    fn read(self, server: &Server) -> Result<Mode, String> {
+        match (self.amplitudes.is_empty(), self.representation) {
+            (false, None) => Ok(Mode::Amplitudes(self.amplitudes)),
+            (true, Some(own)) => {
+                let irreps = own
+                    .irreps
+                    .map(|source| source.read(|path| text(server, path)));
+                Ok(Mode::Representation(Basis {
+                    wave: own.k,
+                    number: own.number,
+                    atoms: own.atoms,
+                    vectors: own.vectors,
+                    own: magnetic::Own {
+                        irreps: irreps.transpose()?,
+                        sublattices: own.sublattices,
+                    },
+                }))
+            }
+            _ => Err("a mode is given by `amplitudes` or by `representation`".into()),
+        }
+    }
 }
 
 impl AskedStructure {
@@ -1101,7 +1161,7 @@ impl AskedStructure {
             moments: self.moments.unwrap_or(known.moments),
             moment_length: self.moment_length,
             envelopes: self.envelopes,
-            displacements: self.displacements,
+            displacements: self.displacements || self.mode.is_some(),
             displacement_length: self.displacement_length,
             polyhedra: self.polyhedra.clone(),
         })
@@ -1625,6 +1685,9 @@ struct AskedDrawing {
     envelopes: bool,
     /// Number of the magnetic domain whose moments are drawn, from 1; the first if left out.
     domain: Option<usize>,
+    /// What one symmetry mode or one representation alone does to the atoms, drawn as
+    /// displacements. Without bonds and map.
+    mode: Option<AskedMode>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1641,8 +1704,8 @@ struct AskedBonds {
 }
 
 impl AskedDrawing {
-    fn read(self) -> Look {
-        Look {
+    fn read(self, server: &Server) -> Result<Look, String> {
+        Ok(Look {
             cells: self.cells,
             arrows: self.arrows,
             length: self.length,
@@ -1650,7 +1713,8 @@ impl AskedDrawing {
             map: self.map,
             envelopes: self.envelopes,
             domain: self.domain,
-        }
+            mode: self.mode.map(|own| own.read(server)).transpose()?,
+        })
     }
 }
 
@@ -2211,14 +2275,14 @@ impl Server {
     ) -> Result<(u64, structure::Structure, structure::Choice), String> {
         let (project, phase) = (self.project()?, asked.phase.as_deref());
         let choice = asked.choice()?;
-        let (revision, phase) = match (asked.best_run, asked.running, asked.revision) {
+        let mode = asked.mode.clone().map(|own| own.read(self)).transpose()?;
+        let (snapshot, values) = match (asked.best_run, asked.running, asked.revision) {
             (true, true, _) | (true, _, Some(_)) | (_, true, Some(_)) => {
                 return Err("give one of revision, best_run and running".into());
             }
             (false, true, None) => {
                 let reached = reached(&project)?;
-                let values = &reached.values;
-                (values.revision, magnetic::phase(values, phase)?)
+                (reached.values, BTreeMap::new())
             }
             (true, false, None) => {
                 if asked.surface.is_some() {
@@ -2229,18 +2293,16 @@ impl Server {
                     .map(|job| job.status());
                 let search = search.ok_or("there was no search")?;
                 let best = structure::best(&search).ok_or("no run is done yet")?;
-                let phase = structure::placed(&search.snapshot, &best.values, phase)?;
-                (search.snapshot.revision, phase)
+                let values = best.values.clone();
+                (Arc::clone(&search.snapshot), values)
             }
-            (false, false, revision) => {
-                let snapshot = shown(&project, revision)?;
-                (snapshot.revision, magnetic::phase(&snapshot, phase)?)
-            }
+            (false, false, revision) => (shown(&project, revision)?, BTreeMap::new()),
         };
-        let mut found = structure::structure(&phase, &choice)?;
+        let revision = snapshot.revision;
+        let mut found = structure::drawn(&snapshot, &values, phase, mode.as_ref(), &choice)?;
         found.knows(&choice)?;
         if let Some(own) = &asked.surface {
-            found.draw(self.volume(own, revision, &phase.name)?, own.level)?;
+            found.draw(self.volume(own, revision, &found.phase)?, own.level)?;
         }
         Ok((revision, found, choice))
     }
@@ -2544,7 +2606,7 @@ impl Server {
             if asked.pattern.is_some() {
                 return Err("a drawing is of a phase, not of a pattern".into());
             }
-            let look = asked.drawing.clone().unwrap_or_default().read();
+            let look = asked.drawing.clone().unwrap_or_default().read(self)?;
             let phase = asked.phase.as_deref();
             let target = self.folders.output().join(&asked.path);
             let made = drawing::drawing(&project, asked.revision, phase, &look, &target)?;

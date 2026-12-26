@@ -1106,6 +1106,12 @@ cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds
 of a modulated phase do to its atoms. `--envelopes` adds to `.fst` the ellipses that moments go round from cell to cell, which FullProf Studio
 draws for atoms with one wave only; in the window it is a box beside that button. `--domain 2` draws the moments of that magnetic domain of the phase,
 1 being the first; in the window it is the field "domain" above. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
+What symmetry lets the atoms do is drawn one part at a time, with the model as it is: `--amplitudes Q1` shows what this mode alone does,
+from where all amplitudes are 0, and is drawn for 1 where the amplitude is 0. `--wave 0,0,0.5 --representation 2` shows the displacements of
+one representation of a wave vector, numbered as `hrpd representations` does with `--displacements`, with the coefficient 1 for the first basis
+vector of each orbit, or for `--atoms Pb --vectors 1,3`. Over MCP `structure` and `export` of `drawing` take it as `mode`. In the window
+"Draw this representation" stands under the basis vectors, and the 3D view has a list of the amplitudes beside the name of the phase;
+"Export these arrows…" writes the file.
 `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
 drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
 Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it leaves out is printed.

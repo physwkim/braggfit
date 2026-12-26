@@ -1,5 +1,6 @@
 //! Work done through the widgets.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,9 +9,11 @@ use std::time::{Duration, Instant};
 use eframe::App as _;
 use egui::pos2;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use hrpd_engine::{BackgroundSpec, Sides};
+use hrpd_engine::{BackgroundSpec, Formula, Sides, State};
 use hrpd_gui::session::{Action, Session, Subject};
+use hrpd_mcp::drawing;
 use hrpd_mcp::stack::Look;
+use hrpd_mcp::structure::{Choice, Mode, drawn};
 use hrpd_project::background;
 use hrpd_project::combine::{Combination, How, Scaling};
 use hrpd_project::stack::Stack;
@@ -1607,8 +1610,97 @@ fn the_representations_of_a_wave_vector_are_listed() {
         assert!(screen.sees("the displacement in the cell"));
         assert!(!screen.sees("Use this representation"));
         screen.picture("displacements");
+        let draw = "Draw this representation g";
+        screen.reach(draw);
+        screen.click(draw);
+        let solid = |s: &Screen| {
+            s.harness
+                .state()
+                .solid
+                .structure()
+                .map(|own| own.pointers.len())
+        };
+        screen.until("arrows", |s| solid(s).is_some_and(|count| count > 0));
+        let moved = "what moves the atoms in 3D";
+        let shown = |s: &Screen| s.node(moved).value().unwrap();
+        assert_eq!(shown(&screen), "representation 1 of (0 0 0)");
+        screen.picture("one-representation");
+        screen.click(moved);
+        screen.click("the model");
+        screen.until("the model", |s| solid(s) == Some(0));
+        assert!(!screen.sees(moved));
         assert_eq!(screen.session().view().snapshot.revision, before);
     }
+}
+
+#[test]
+fn what_symmetry_lets_atoms_do_is_drawn_without_neutrons_too() {
+    let path = folder("one-mode").join("p.json");
+    let mut setup = setup(300, 1.0);
+    let names = vec!["Q1".into(), "Q2".into()];
+    let term = hrpd_engine::TermSpec::ModeAmplitudes { phase: 0, names };
+    setup.terms.push(term.build(&setup.phases).unwrap());
+    let project = Project::new(setup).unwrap();
+    for (name, tie) in [
+        ("g/Pb1/x", "0.15 + 0.05 * {g/amplitude_Q1}"),
+        ("g/S1/z", "0.8 - 0.02 * {g/amplitude_Q2}"),
+    ] {
+        let state = State::Tied(Formula::parse(tie).unwrap());
+        let name = name.into();
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    save(&project, &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    let before = screen.session().view().snapshot.revision;
+    screen.click("1 Data");
+    let title = "Displacements by symmetry of g";
+    screen.reach(title);
+    screen.click(title);
+    screen.reach("wave vector k g");
+    screen.typed("wave vector k g", "0 0 1/2");
+    assert!(!screen.sees("Use this representation"));
+    screen.reach("Draw this representation g");
+    screen.picture("one-mode-asked");
+    screen.click("Draw this representation g");
+    let solid = |s: &Screen| {
+        s.harness
+            .state()
+            .solid
+            .structure()
+            .map(|own| own.pointers.len())
+    };
+    screen.until("arrows", |s| solid(s).is_some_and(|count| count > 0));
+
+    let moved = "what moves the atoms in 3D";
+    screen.click(moved);
+    screen.click("Q1");
+    let mode = Mode::Amplitudes(vec!["Q1".into()]);
+    let choice = Choice {
+        displacements: true,
+        ..Choice::default()
+    };
+    let snapshot = project.snapshot();
+    let known = drawn(&snapshot, &BTreeMap::new(), None, Some(&mode), &choice).unwrap();
+    screen.until("one mode", |s| {
+        s.harness.state().solid.structure() == Some(&known)
+    });
+    screen.picture("one-mode");
+    screen.click("Q2");
+    screen.until("two modes", |s| {
+        solid(s).is_some_and(|count| count > known.pointers.len())
+    });
+    assert_eq!(screen.node(moved).value().unwrap(), "Q1, Q2 alone");
+    let written = path.with_file_name("modes.vesta");
+    screen.pick(&written);
+    screen.click("Export these arrows…");
+    screen.until("the file", |_| written.exists());
+    let look = drawing::Look {
+        mode: Some(Mode::Amplitudes(vec!["Q1".into(), "Q2".into()])),
+        ..drawing::Look::default()
+    };
+    let own = drawing::drawing(&project, None, None, &look, &written).unwrap();
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), own.text);
+    assert_eq!(screen.session().view().snapshot.revision, before);
 }
 
 fn structure(screen: &Screen) -> hrpd_engine::Magnetic {

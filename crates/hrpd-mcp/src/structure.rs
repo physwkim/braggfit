@@ -17,9 +17,12 @@ use crate::drawing::{self, Arrows, LONGEST, arrow_at, repeat};
 use crate::magnetic;
 
 pub mod fragment;
+mod mode;
 pub(crate) mod shapes;
 mod surface;
 
+pub(crate) use mode::{Alone, alone};
+pub use mode::{Basis, Mode, amplitudes, drawn};
 pub use surface::{Cut, Surface, Volume};
 
 /// Of an element that the table does not have.
@@ -498,10 +501,19 @@ impl Rule {
 }
 
 pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
-    choice.check()?;
     let moments = arrows::moments(phase)?;
     let shifts = arrows::displacements(phase)?;
-    let once = drawing::atoms(phase, &moments, &shifts);
+    with_arrows(phase, &moments, &shifts, choice)
+}
+
+fn with_arrows(
+    phase: &Phase,
+    moments: &[Arrow],
+    shifts: &[Arrow],
+    choice: &Choice,
+) -> Result<Structure, String> {
+    choice.check()?;
+    let once = drawing::atoms(phase, moments, shifts);
     if once.is_empty() {
         return Err(format!("phase {} has no atoms", phase.name));
     }
@@ -514,7 +526,7 @@ pub fn structure(phase: &Phase, choice: &Choice) -> Result<Structure, String> {
         Some(Part::Cells(cells)) => whole(cells),
         Some(Part::Range(range)) => range,
         None => {
-            let waves: Vec<&Arrow> = moments.iter().chain(&shifts).collect();
+            let waves: Vec<&Arrow> = moments.iter().chain(shifts).collect();
             let waves = whole([0, 1, 2].map(|axis| repeat(&waves, axis)));
             Some(waves).filter(few).unwrap_or(whole([1; 3]))
         }

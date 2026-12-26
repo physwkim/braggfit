@@ -21,6 +21,8 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
+use hrpd_mcp::magnetic::Own;
+use hrpd_mcp::structure::{Basis, Choice, Mode, drawn};
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::background;
@@ -3687,6 +3689,57 @@ fn a_drawing_goes_out_with_what_was_asked() {
         ),
     ] {
         let refused = client.call("export", asked).unwrap_err();
+        assert!(refused.contains(about), "{refused}");
+    }
+}
+
+#[test]
+fn one_mode_is_drawn_alone() {
+    let shared = project(300, 5);
+    let place = Place::new("one-mode", Some(shared.clone()));
+    let client = place.client();
+    let of = |atoms: Value, vectors: Value| {
+        json!({ "representation":
+            { "k": [0.0, 0.0, 0.5], "number": 1, "atoms": atoms, "vectors": vectors } })
+    };
+    let known = Mode::Representation(Basis {
+        wave: [0.0, 0.0, 0.5],
+        number: 1,
+        atoms: vec!["Pb1".into()],
+        vectors: vec![2],
+        own: Own::default(),
+    });
+    let mode = of(json!(["Pb1"]), json!([2]));
+    let found = client.call("structure", json!({ "mode": mode })).unwrap();
+    let choice = Choice {
+        displacements: true,
+        ..Choice::default()
+    };
+    let snapshot = shared.snapshot();
+    let made = drawn(&snapshot, &BTreeMap::new(), None, Some(&known), &choice).unwrap();
+    assert!(!made.pointers.is_empty());
+    let told = serde_json::to_value(made.told(&choice, None).unwrap()).unwrap();
+    for (key, value) in told.as_object().unwrap() {
+        assert_eq!(&found[key], value, "{key}");
+    }
+
+    let asked = json!({ "kind": "drawing", "path": "one.vesta", "drawing": { "mode": mode } });
+    client.call("export", asked).unwrap();
+    let written = std::fs::read_to_string(place.root.join("project/one.vesta")).unwrap();
+    let look = Look {
+        mode: Some(known),
+        ..Look::default()
+    };
+    let own = drawing(&shared, None, None, &look, Path::new("one.vesta")).unwrap();
+    assert_eq!(written, own.text);
+
+    for (mode, about) in [
+        (json!({}), "`amplitudes` or by `representation`"),
+        (json!({ "amplitudes": ["Q1"] }), "no amplitudes"),
+        (of(json!([]), json!([1])), "name one atom"),
+    ] {
+        let refused = client.call("structure", json!({ "mode": mode }));
+        let refused = refused.unwrap_err();
         assert!(refused.contains(about), "{refused}");
     }
 }

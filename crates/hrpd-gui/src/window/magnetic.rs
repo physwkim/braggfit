@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
-use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Multipole, Phase};
+use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Multipole, Phase, Radiation};
 use hrpd_mcp::magnetic::{self as shared, Choices, Irreps, Moment, Own, Quantity, Wanted};
+use hrpd_mcp::structure::{Basis, Mode};
 use hrpd_project::{Command, Snapshot, forms};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
@@ -130,27 +131,17 @@ impl Structures {
                 remove(ui, desk, phase);
             }
             Ok(None) => {
-                state.typed_waves(ui, desk, phase);
-                let waves = match state.k.trim() {
-                    "" => None,
-                    waves => Some(shared::parse_waves(waves)),
-                };
-                match waves {
-                    None => {}
-                    Some(Err(reason)) => {
-                        ui.label(colored(reason, desk.colors.critical));
+                let words = "along a*, b* and c*, a second one after a semicolon. The model \
+                             changes when a representation or a moment is given below";
+                if let Some(start) = state.typed_waves(ui, desk, phase, words) {
+                    state.representations(ui, desk, phase, &start, requests);
+                    heading(ui, "Moments by atom");
+                    if start.waves.len() > 1 {
+                        let words = "The moment is that of the first wave vector; the others \
+                                     start at zero";
+                        ui.label(colored(words, desk.colors.muted));
                     }
-                    Some(Ok(waves)) => {
-                        let start = shared::started(waves);
-                        state.representations(ui, desk, phase, &start, requests);
-                        heading(ui, "Moments by atom");
-                        if start.waves.len() > 1 {
-                            let words = "The moment is that of the first wave vector; the others \
-                                         start at zero";
-                            ui.label(colored(words, desk.colors.muted));
-                        }
-                        another_atom(ui, desk, phase, &start);
-                    }
+                    another_atom(ui, desk, phase, &start);
                 }
             }
             Ok(Some(now)) => {
@@ -163,6 +154,28 @@ impl Structures {
                     state.representations(ui, desk, &now.phase, &now.magnetic, requests);
                 });
                 remove(ui, desk, phase);
+            }
+        });
+    }
+}
+
+impl Structures {
+    /// For a phase that takes no moments here.
+    pub fn displacements(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        phase: &Phase,
+        requests: &mut Vec<Request>,
+    ) {
+        let state = self.phases.entry(phase.name.clone()).or_default();
+        state.quantity = Quantity::Displacement;
+        let title = format!("Displacements by symmetry of {}", phase.name);
+        CollapsingHeader::new(title).show(ui, |ui| {
+            let words = "along a*, b* and c*, a second one after a semicolon. What symmetry \
+                         allows is drawn in 3D and leaves the model as it is";
+            if let Some(start) = state.typed_waves(ui, desk, phase, words) {
+                state.representations(ui, desk, phase, &start, requests);
             }
         });
     }
@@ -184,7 +197,14 @@ impl State {
         }
     }
 
-    fn typed_waves(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
+    /// A structure with the wave vectors that are typed and no moments yet.
+    fn typed_waves(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        phase: &Phase,
+        about: &str,
+    ) -> Option<Magnetic> {
         ui.horizontal(|ui| {
             caption(ui, desk.colors, "wave vector k");
             let edit = TextEdit::singleline(&mut self.k).desired_width(150.0);
@@ -192,9 +212,17 @@ impl State {
             let words = format!("wave vector k {}", phase.name);
             name(ui.ctx(), response.id, &words);
         });
-        let words = "along a*, b* and c*, a second one after a semicolon. The model changes when a representation or a moment is \
-                     given below";
-        ui.label(colored(words, desk.colors.muted));
+        ui.label(colored(about, desk.colors.muted));
+        if self.k.trim().is_empty() {
+            return None;
+        }
+        match shared::parse_waves(&self.k) {
+            Ok(waves) => Some(shared::started(waves)),
+            Err(reason) => {
+                ui.label(colored(reason, desk.colors.critical));
+                None
+            }
+        }
     }
 
     fn representations(
@@ -219,9 +247,13 @@ impl State {
         }
         pick(ui, desk, "atom", &of(phase), &labels, &mut self.site);
         let mut shifts = self.quantity == Quantity::Displacement;
-        let response = ui.checkbox(&mut shifts, "displacements in place of moments");
-        let words = format!("displacements in place of moments {}", phase.name);
-        name(ui.ctx(), response.id, &words);
+        let moments =
+            phase.modulated.is_none() && radiation(desk, phase) == Some(Radiation::Neutron);
+        if moments {
+            let response = ui.checkbox(&mut shifts, "displacements in place of moments");
+            let words = format!("displacements in place of moments {}", phase.name);
+            name(ui.ctx(), response.id, &words);
+        }
         self.quantity = match shifts {
             true => Quantity::Displacement,
             false => Quantity::Moment,
@@ -274,9 +306,6 @@ impl State {
             self.representation,
             &mut self.vector,
         );
-        if shifts {
-            return;
-        }
         ui.horizontal_wrapped(|ui| {
             caption(ui, desk.colors, "use basis vectors");
             for index in 0..chosen.vectors.len() {
@@ -291,6 +320,31 @@ impl State {
                 };
             }
         });
+        if shifts {
+            let button = egui::Button::new("Draw this representation");
+            let button = ui.add_enabled(!self.vectors.is_empty(), button);
+            let words = format!("Draw this representation {}", phase.name);
+            name(ui.ctx(), button.id, &words);
+            let about = "The chosen basis vectors alone, each with the coefficient 1, as arrows \
+                         on the atoms in 3D. The model stays as it is";
+            let button = button.on_hover_text(about);
+            if button
+                .on_disabled_hover_text("Choose a basis vector")
+                .clicked()
+                && let Some((Asked { own: Ok(own), .. }, _)) = &self.found
+            {
+                let basis = Basis {
+                    wave: k,
+                    number: self.representation + 1,
+                    atoms: vec![labels[self.site].clone()],
+                    vectors: self.vectors.iter().map(|index| index + 1).collect(),
+                    own: own.clone(),
+                };
+                let mode = Mode::Representation(basis);
+                requests.push(Request::Draw(phase.name.clone(), mode));
+            }
+            return;
+        }
         ui.horizontal(|ui| {
             caption(ui, desk.colors, "first coefficient");
             let edit = TextEdit::singleline(&mut self.start).desired_width(60.0);
@@ -418,6 +472,13 @@ fn density_of(magnetic: &Magnetic, label: &str) -> Option<(MagneticFormFactor, V
         Moments::Modes(_) => None,
     }
     .map(|own| (own.form_factor.clone(), own.multipoles.clone()))
+}
+
+fn radiation(desk: &Desk<'_>, phase: &Phase) -> Option<Radiation> {
+    let mut all = desk.view.snapshot.experiment.patterns.iter();
+    let has = |own: &Phase| own.name == phase.name;
+    let found = all.find(|own| own.setup.phases.iter().any(has));
+    found.map(|own| own.setup.radiation)
 }
 
 fn remove(ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {

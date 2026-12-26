@@ -1,6 +1,7 @@
 //! What the `hrpd` command and other front ends share.
 
 pub mod input;
+mod mode;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use hrpd_project::moments::without_form_factors;
 use hrpd_project::{Command, Origin, Project, Reply, Search, is_project};
 
 use crate::input::{Error, Input};
+pub use crate::mode::{ModeAlone, own};
 
 /// The macros of std panic when the reader has gone, as `head` does. A run goes on without one, for
 /// the files it still has to write.

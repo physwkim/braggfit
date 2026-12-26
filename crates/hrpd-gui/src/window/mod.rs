@@ -55,6 +55,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::Reader;
 use hrpd_mcp::magnetic::Irreps;
+use hrpd_mcp::structure::Mode;
 use hrpd_mcp::view::{Across, Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
@@ -186,6 +187,8 @@ pub enum Request {
     SideBySide,
     /// Shows the list of peaks.
     Peaks,
+    /// Shows a phase in 3D with what this alone does to it.
+    Draw(String, Mode),
 }
 
 struct Picked {
@@ -1143,6 +1146,10 @@ impl App {
                 }
                 Request::SideBySide => self.go_beside(),
                 Request::Peaks => self.look_into(Side::Peaks),
+                Request::Draw(phase, mode) => {
+                    self.solid.draw(phase, mode);
+                    self.middle = Middle::Structure;
+                }
             }
         }
     }
@@ -1869,6 +1876,13 @@ impl App {
                 self.solid.bar(ui, view, shown, &self.session);
                 if ui.button("Save picture…").clicked() {
                     self.save_picture(ui.ctx());
+                }
+                if let Some(export) = self.solid.alone() {
+                    let button = ui.button("Export these arrows…");
+                    let about = "for VESTA or FullProf Studio: the atoms and what this mode does";
+                    if button.on_hover_text(about).clicked() {
+                        self.ask(ui.ctx(), Purpose::Export(export));
+                    }
                 }
             });
             let revision = view.snapshot.revision;

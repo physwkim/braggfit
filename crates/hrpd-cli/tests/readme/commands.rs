@@ -8,7 +8,7 @@ mod nxazint;
 use nxazint::Azint;
 
 /// Input files by name, without the ending: phases, wavelength and what else they have.
-const MODELS: [(&str, &str); 9] = [
+const MODELS: [(&str, &str); 10] = [
     ("edge", "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n"),
     ("far", "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n"),
     (
@@ -27,6 +27,11 @@ const MODELS: [(&str, &str); 9] = [
          period = { incommensurate = { order = 1 } }\noperations = [\"x1,x2,x3,x4,1\"]\n\
          [[phase.modulated.atoms]]\nsite = \"Mn1\"\n\
          position = [{ cosine = [0.02, 0, 0], sine = [0, 0, 0] }]\n",
+    ),
+    (
+        "modes",
+        "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\namplitudes = [\"Q1\"]\n[parameters]\n\
+         \"PbSO4/O1/x\" = { tie = \"0.32 + 0.7 * {PbSO4/amplitude_Q1}\" }\n",
     ),
     ("solve", SEARCH),
     ("faulted", FAULTED),
@@ -378,6 +383,18 @@ const OPTIONS: &[(&str, &str)] = &[
     (
         "--along u,v,w",
         "hrpd density model.h5 --moment --along 1,0,0",
+    ),
+    (
+        "--amplitudes Q1",
+        "hrpd draw modes.toml --out modes.vesta @",
+    ),
+    (
+        "--wave 0,0,0.5 --representation 2",
+        "hrpd draw pbso4.toml --out one.vesta @",
+    ),
+    (
+        "--atoms Pb --vectors 1,3",
+        "hrpd draw pbso4.toml --out one.vesta --wave 0,0,0.5 --representation 1 @",
     ),
     (
         "--arrows displacements",
@@ -776,7 +793,7 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     // The model has the nuclear reflections of the cold one, and satellites besides.
     run("cp model.xye cold.xye && cp A.cif Mn1.cif");
     run(
-        "cp pbso4.xye sample.xye && cp pbso4.xye can.xye && cp pbso4.xye solve.xye && cp pbso4.xye faulted.xye",
+        "cp pbso4.xye sample.xye && cp pbso4.xye can.xye && cp pbso4.xye modes.xye && cp pbso4.xye solve.xye && cp pbso4.xye faulted.xye",
     );
     write("data/nist660c/100a.xye", &points(20.0, 5000));
     run(
