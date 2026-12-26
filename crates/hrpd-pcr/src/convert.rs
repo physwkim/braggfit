@@ -1548,7 +1548,28 @@ fn optics(
     let mut constant = 1.0;
     let mut rough = pattern.microabsorption.filter(|&given| is_rough(given));
     if let Some(ignored) = rough.filter(|_| !matches!(ilo, -2 | -1 | 0 | 3)) {
-        let reason = format!("has no effect in the program with Ilo = {ilo}");
+        let mut reason = format!("has no effect in the program with Ilo = {ilo}");
+        let of = match specimen {
+            Specimen::Film => Some("specimen.film"),
+            Specimen::Common | Specimen::VariableSlit if !round => Some("specimen.plate"),
+            Specimen::FixedIncidence(_) => {
+                reason += "; [specimen.fixed_incidence] has the `roughness` of Suortti, of two \
+                           other numbers";
+                None
+            }
+            _ => None,
+        };
+        let left = 1.0 - ignored.p0.item.value.get();
+        if let Some(table) = of.filter(|_| left > 0.0) {
+            let c = ignored.cp.item.value.get() / left;
+            let tau = ignored.tau.item.value.get();
+            write!(
+                reason,
+                "; `roughness = {{ c = {c}, tau = {tau} }}` under [{}] takes it up",
+                setting.table(table)
+            )
+            .expect("a String");
+        }
         log.note(ignored.p0.line, "P0 Cp Tau", reason);
         rough = None;
     }
