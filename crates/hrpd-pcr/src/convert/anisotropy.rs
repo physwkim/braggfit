@@ -10,7 +10,7 @@ use phasesmith_crystallography::SpaceGroup;
 use super::links::{Links, Unit};
 use super::magnetic::is_magnetic;
 use super::rigid::cross;
-use super::{Log, Member, SizeShare, VARIANCE, is_active};
+use super::{Log, Member, OwnStrain, SizeShare, VARIANCE, is_active};
 use crate::model::{Block, Coded, Param};
 use crate::text::{At, Number};
 
@@ -1599,6 +1599,26 @@ const HARMONIC_STRAIN: f64 = 0.5;
 /// Those of Str 3, and of Str 1 without a model.
 const GENERAL_STRAINS: usize = 12;
 
+/// The lines that the control file would have for the strain.
+fn strain_blocks(own: &OwnStrain, line: usize) -> Vec<Block> {
+    let at = |item| At { line, item };
+    let count = match own.str {
+        4 => harmonics_of_strain(own.model).map_or(0, |(_, places)| places.len()),
+        _ => quartic(own.model).map_or(0, <[_]>::len),
+    };
+    let mut blocks = vec![Block::Coded(
+        own.terms[..count].iter().copied().map(at).collect(),
+    )];
+    if own.str == 4 && own.model == 1 {
+        blocks.push(Block::Plain(At {
+            line,
+            item: Vec::new(),
+        }));
+    }
+    blocks.push(Block::Pairs(vec![at(own.lorentzian)]));
+    blocks
+}
+
 fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -1613,8 +1633,11 @@ fn strain(
     };
     let owner = &member.name;
     let contribution = member.contribution;
-    let kind = member.phase.control.item.str;
     let At { line, item: model } = contribution.strain_model;
+    let own = member.size_share.and_then(|share| share.strain);
+    let (kind, model) = own.map_or((member.phase.control.item.str, model), |own| {
+        (own.str, own.model)
+    });
     let sample = contribution.sample;
     let three = [sample.str1, sample.str2, sample.str3];
     let refuse = |reason: &str, log: &mut Log| {
@@ -1996,7 +2019,13 @@ pub(super) fn anisotropy(
     if lines.iter().any(|line| line.starts_with("size = ")) {
         refine_size_share(member, links);
     }
-    lines.extend(strain(&mut reader, crystal, member, axis, links, log));
+    let own = member.size_share.and_then(|share| share.strain);
+    let beside = own.map(|own| strain_blocks(&own, member.phase.control.line));
+    let mut beside = beside.as_deref().map(|blocks| Reader {
+        blocks: blocks.iter().collect::<Vec<_>>().into_iter(),
+    });
+    let of_strain = beside.as_mut().unwrap_or(&mut reader);
+    lines.extend(strain(of_strain, crystal, member, axis, links, log));
     let left: Vec<&Block> = reader.blocks.collect();
     lines.extend(single(&left, axis, group, crystal, member, links, log));
     for block in left {

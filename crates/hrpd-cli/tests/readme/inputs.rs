@@ -424,6 +424,11 @@ const PIECES: &[Entry] = &[
         "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"",
     ),
     (
+        "broadening.<phase> = { harmonic_strain = { start = 1e-3, order = 4, mixing = 0 } }",
+        &[("<phase>", "PbSO4")],
+        "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"",
+    ),
+    (
         "form_factors.<phase> = { … }",
         &[
             ("<phase>", "PbSO4"),

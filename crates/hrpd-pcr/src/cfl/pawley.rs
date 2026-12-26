@@ -12,9 +12,9 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, MagneticOperations, RefinedWidth, SampleWidth, SampleWidths,
-    SizeShare, asked_for, average, constants, in_space, listed_image, members, quartic_terms,
-    space_group, standard, wave_directions,
+    BackgroundPeak, Crystal, Folded, MagneticOperations, OwnStrain, RefinedWidth, SampleWidth,
+    SampleWidths, SizeShare, asked_for, average, constants, in_space, listed_image, members,
+    quartic_terms, space_group, standard, wave_directions,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -243,6 +243,17 @@ enum Law {
     Axial([f64; 3]),
 }
 
+impl Law {
+    /// `Str` of the control file.
+    fn kind(self) -> i32 {
+        match self {
+            Self::Quartic => 1,
+            Self::Harmonics => 4,
+            Self::Axial(_) => 0,
+        }
+    }
+}
+
 /// A strain that depends on the direction.
 #[derive(Clone, Copy)]
 struct Strain {
@@ -344,6 +355,9 @@ struct Phase<'a> {
 impl Phase<'_> {
     /// `Str` of the control file, which all patterns of the phase share.
     fn generalised(&self) -> i32 {
+        if self.has_several_laws() {
+            return 0;
+        }
         let mut sizes = self.sizes.values();
         let has_form = sizes.any(Size::is_quadratic);
         match (has_form, self.strains.values().next().map(|own| own.law)) {
@@ -357,25 +371,21 @@ impl Phase<'_> {
 
     /// With `Str` for the quartic strain of one pattern, every other has the lines too.
     fn strain_of(&self, p: usize) -> Option<Strain> {
+        if self.has_several_laws() {
+            let own = self.strains.get(&p).copied();
+            return own.filter(|own| matches!(own.law, Law::Axial(_)));
+        }
         let others = self.strains.values().find(|own| own.law == Law::Quartic);
         self.strains.get(&p).or(others).copied()
     }
 
-    /// `Str` is one for all patterns of the phase.
-    fn has_one_law(&self) -> Result<(), Issue> {
-        let mut own = self.strains.values();
-        let Some(first) = own.next() else {
-            return Ok(());
-        };
-        let refuse = |line, reason| Err(Issue::new(line, "Aniso_STRAIN", reason));
-        let kind = |law: Law| std::mem::discriminant(&law);
-        if let Some(other) = own.find(|own| kind(own.law) != kind(first.law)) {
-            return refuse(
-                other.line,
-                "another model than in the pattern before; a control file has one for a phase",
-            );
-        }
-        Ok(())
+    /// `Str` is one for all patterns of the phase: strains of several kinds go beside the control
+    /// file, but for those along an axis.
+    fn has_several_laws(&self) -> bool {
+        let mut kinds = self.strains.values().map(|own| own.law.kind());
+        kinds
+            .next()
+            .is_some_and(|first| kinds.any(|kind| kind != first))
     }
 }
 
@@ -2320,7 +2330,6 @@ impl Maker<'_> {
     }
 
     fn harmonics_of_strain(&mut self, index: usize) -> Result<(), Issue> {
-        self.phases[index].has_one_law()?;
         for (p, strain) in self.phases[index].strains.clone() {
             if strain.law != Law::Harmonics {
                 continue;
@@ -2509,7 +2518,7 @@ impl Maker<'_> {
     /// file takes.
     fn directed_shares(&mut self) {
         for index in 0..self.phases.len() {
-            if self.phases[index].generalised() == -1 {
+            if self.phases[index].generalised() == -1 || self.phases[index].has_several_laws() {
                 for &p in &self.phases[index].patterns {
                     (self.made.sizes).insert((index + 1, p), SizeShare::default());
                 }
@@ -2521,6 +2530,7 @@ impl Maker<'_> {
                     gaussian: self.model.values[&key],
                     refined: None,
                     form: None,
+                    strain: None,
                     satellites: match size.shape {
                         Shape::Rules { satellites, .. } => satellites,
                         _ => None,
@@ -3217,6 +3227,24 @@ impl Maker<'_> {
             }
             let share = self.row(place, &[DIRECTED_STRAIN_SHARE]);
             self.push(line, share.pairs());
+        } else if let Some(&strain) = self.phases[index].strains.get(&p) {
+            let coded = |name: &str| Coded {
+                value: Number::new(self.model.value(place, name)).unwrap_or_default(),
+                code: Number::new(self.code(place, name)).unwrap_or_default(),
+            };
+            let mut terms = [Coded::default(); 15];
+            for (i, term) in terms.iter_mut().enumerate().take(strain.count) {
+                *term = coded(&format!("STR{}", i + 1));
+            }
+            let own = OwnStrain {
+                str: strain.law.kind(),
+                model: strain.model,
+                terms,
+                lorentzian: coded(DIRECTED_STRAIN_SHARE),
+            };
+            if let Some(share) = self.made.sizes.get_mut(&(index + 1, p)) {
+                share.strain = Some(own);
+            }
         }
     }
 

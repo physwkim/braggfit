@@ -836,6 +836,75 @@ fn a_quadratic_size_acts_beside_every_strain_by_direction() {
 }
 
 #[test]
+fn every_pattern_has_a_strain_model_of_its_own() {
+    let start = FILE.find("PATTERN_One 1").unwrap();
+    let end = FILE.find("PHASE_Salt").unwrap();
+    let second = FILE[start..end]
+        .replace("_One", "_Two")
+        .replace("Two 1", "Two 2");
+    let harmonics: &[_] = &[("strain_0_0", 15.0), ("strain_2_0", 5.0_f64.sqrt())];
+    let laws = [
+        ("Spherical_Harmonics Lorentz_Fract 0.3 30 10", harmonics),
+        (
+            "Uniaxial_Strain Axis 0 0 1 Lorentz_Fract 0.3 12.0",
+            &[("strain1", 12.0)],
+        ),
+        (
+            "Quartic_Form Lorentz_Fract 0.3 0.5 0.7 0.9",
+            &[("s400", 0.5), ("s040", 0.7), ("s004", 0.9)],
+        ),
+    ];
+    for (i, j) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
+        let own = |p: usize, i: usize| {
+            let law = laws[i].0;
+            format!("  PH_PATTERN {p}\n    Aniso_STRAIN {law}\n  END_PH_PATTERN\n")
+        };
+        let [first, other] = [own(1, i), own(2, j)];
+        let of_phase = format!("  Spgr P m m m\n  Contributes_to_patterns 1 2\n{first}{other}");
+        let text = with(FILE, "5.6 5.6 5.6 90 90 90", ORTHORHOMBIC);
+        let text = with(&text, "  Spgr F m -3 m\n", &of_phase);
+        let both = format!("{second}PHASE_Salt\n  Cell");
+        let text = with(&text, "PHASE_Salt\n  Cell", &both);
+        let made = rewritten(&ordered(&text, "", "VARY STR1")).unwrap();
+        assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
+        let pcr = Pcr::parse(&made.text).unwrap().pcr;
+        let data = "10 0.05 60\n".to_owned() + &"100 101 99 100 98\n".repeat(201);
+        let inputs = [0, 1].map(|p| Input {
+            data: Some(pcr.data(p, &data).unwrap()),
+            size_shares: (made.sizes.iter())
+                .filter(|own| own.0.1 == p)
+                .map(|((phase, _), share)| (*phase, *share))
+                .collect(),
+            ..Input::default()
+        });
+        let made = convert_with(&pcr, &inputs, &Options::default()).unwrap();
+        let file = made.files.iter().find(|file| file.0 == "project.toml");
+        let project = Project(file.unwrap().1.parse().unwrap());
+        for (p, i) in [(1, i), (2, j)] {
+            let owner = format!("p{p}/Salt/");
+            project.is(&format!("{owner}strain_mixing"), 0.3);
+            for (at, (name, value)) in laws[i].1.iter().enumerate() {
+                project.is(&format!("{owner}{name}"), *value);
+                assert_eq!(
+                    project.is_free(&format!("{owner}{name}")),
+                    at == 0,
+                    "{p} {name}"
+                );
+            }
+            let is_strain = |name: &str| {
+                let name = name.strip_prefix(&owner).unwrap_or("");
+                name.starts_with("strain") || name.starts_with('s') && name.len() == 4
+            };
+            let all = project.0["parameters"].as_table().unwrap();
+            let count = (all.iter())
+                .filter(|(name, _)| is_strain(name) && !name.ends_with("mixing"))
+                .count();
+            assert_eq!(count, [2, 1, 6][i], "all of the law, none of the other");
+        }
+    }
+}
+
+#[test]
 fn a_quartic_strain_needs_its_laue_class_only_where_it_is_open() {
     let line = "  Spgr F m -3 m\n  Aniso_STRAIN Quartic_Form 0.5 0.7\n";
     let project = Project::of(&with(FILE, "  Spgr F m -3 m\n", line));

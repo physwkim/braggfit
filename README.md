@@ -262,7 +262,7 @@ One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts, sizes and strains that
-depend on the direction (quadratic, platelet, needle, by rules with the sets of planes, axes and satellites, harmonics; quartic, along an axis, harmonics), satellites of
+depend on the direction (quadratic, platelet, needle, by rules with the sets of planes, axes and satellites, harmonics; quartic, along an axis, harmonics, another law in each pattern where the file says so), satellites of
 up to three wave vectors with the operators of a superspace group, of one also with its symbol (`Pnma(0,0,g)0s0`), magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
 Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are (magnetic and nuclear satellites too, where an operation reverses time and shifts the waves alone), single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Components of wave vectors that
@@ -472,7 +472,10 @@ that holds is the only one that counts, and one whose sum is 0 ends the search. 
 `<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. `"satellites"` among them stands for every
 satellite of a modulated phase. They are refused where the choice of
 FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
-manual gives its rules for h k l alone and says nothing of satellites. A fit with `texture_order` prints the texture index and the lowest density of the
+manual gives its rules for h k l alone and says nothing of satellites.
+With several patterns the strains, `size` and `shifts` can be those of one alone, in place of those of the phase:
+`broadening.<phase> = { harmonic_strain = { start = 1e-3, order = 4, mixing = 0 } }` under `[[pattern]]`, where one strain replaces all
+that the phase has. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
 
