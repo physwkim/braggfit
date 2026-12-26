@@ -248,6 +248,7 @@ pub fn pattern<'a>(
             | TermSpec::March { .. }
             | TermSpec::TextureMixture { .. }
             | TermSpec::SmallestSpacing { .. }
+            | TermSpec::SmallestMagneticSpacing { .. }
             | TermSpec::OverallDisplacement { .. }
             | TermSpec::Strain { .. }
             | TermSpec::CorrelatedStrain { .. }
@@ -314,7 +315,6 @@ pub fn pattern<'a>(
                 leave_term(codes, scope, setup, &spec, "displacement modes");
             }
             TermSpec::MagneticDomains { .. }
-            | TermSpec::SmallestMagneticSpacing { .. }
             | TermSpec::MagneticLines { .. }
             | TermSpec::SatelliteSize { .. } => {
                 leave_term(codes, scope, setup, &spec, "a magnetic part");

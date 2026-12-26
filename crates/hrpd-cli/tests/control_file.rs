@@ -53,6 +53,10 @@ fn same(ours: &Snapshot, back: &Snapshot) {
         let is_free = |state: &State| matches!(state, State::Free { .. });
         assert_eq!(is_free(&param.state), is_free(&own.state), "{name}");
     }
+    same_curve(ours, back);
+}
+
+fn same_curve(ours: &Snapshot, back: &Snapshot) {
     let [ours, back] =
         [ours, back].map(|project| calculate_all(&*project.experiment, &project.params).unwrap());
     assert_eq!(ours.len(), back.len());
@@ -275,4 +279,108 @@ fn a_table_of_form_factors_comes_back() {
     let folder = made("table", &format!("{HEAD}{PHASE}{table}{VALUES}"));
     let (ours, back) = comes_back(&folder, "plate");
     same(&ours, &back);
+}
+
+const MOMENTS: &str = "data_c\n_cell_length_a 5.2\n_cell_length_b 7.4\n_cell_length_c 6.1\n\
+                        _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+                        _symmetry_space_group_name_H-M 'P 1 21/c 1'\nloop_\n_atom_site_label\n\
+                        _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                        _atom_site_fract_z\n_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n\
+                        Fe1 Fe3+ 0.21 0.13 0.34 1 0.004\nO1 O2- 0.4 0.3 0.05 1 0.005\n";
+/// Made up.
+const ION: &str = "form_factor = { table = [[0, 1], [0.2, 0.8], [0.5, 0.3], [0.9, 0.05]], \
+                   ion = \"Fe3+\" }\n";
+
+/// A project with neutrons, whose phase has these moments.
+fn with_moments(name: &str, magnetic: &str, more: &str) -> PathBuf {
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let phase = "[[phase]]\nname = \"c\"\ncif = \"c.cif\"\n[phase.magnetic]\n";
+    let values = (VALUES.replace("value = 1e-3", "value = 1.0")).replace("4.759", "5.2");
+    let folder = made(name, &format!("{neutrons}{phase}{magnetic}{values}{more}"));
+    std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+    folder
+}
+
+fn moments_come_back(name: &str, magnetic: &str, free: &[(&str, f64)]) -> (PathBuf, Arc<Snapshot>) {
+    let line = |(name, value): &(&str, f64)| {
+        format!("\"c/{name}\" = {{ value = {value:?}, refine = true }}\n")
+    };
+    let free: String = free.iter().map(line).collect();
+    let folder = with_moments(name, magnetic, &free);
+    let (ours, back) = comes_back(&folder, "capillary");
+    same_curve(&ours, &back);
+    let count = |project: &Snapshot| {
+        let all = project.params.values();
+        all.filter(|param| matches!(param.state, State::Free { .. }))
+            .count()
+    };
+    assert_eq!(count(&ours), count(&back), "{:?}", back.params);
+    (folder, back)
+}
+
+fn atom(name: &str, moments: &str) -> String {
+    format!("[[phase.magnetic.moments.atoms]]\nname = \"{name}\"\nsite = \"Fe1\"\n{ION}{moments}\n")
+}
+
+const OPERATIONS: &str = "operations = [\"x,y,z,1\", \"x,-y+1/2,z+1/2,-1\"]\n";
+/// Turns a wave along c around.
+const OPPOSITE: &str = "operations = [\"x,y,z,1\", \"-x,y+1/2,-z+1/2,-1\"]\n";
+
+#[test]
+fn moments_under_operators_come_back() {
+    let moments = atom("Fe", "moments = [{ real = [2, 1, -0.5] }]");
+    let magnetic = format!("waves = [[0.5, 0, 0]]\n{OPERATIONS}{moments}");
+    let free = [("Fe/mx", 2.0), ("Fe/mz", -0.5)];
+    let (_, back) = moments_come_back("commensurate", &magnetic, &free);
+    let phases = &back.experiment.patterns[0].setup.phases;
+    assert!(phases[0].magnetic.is_none() && phases[1].magnetic.is_some());
+}
+
+#[test]
+fn moments_along_a_wave_come_back() {
+    let moments = atom(
+        "Fe",
+        "moments = [{ real = [2, 1, -0.5], imaginary = [0, 1.5, 0.4] }]",
+    );
+    let magnetic = format!("nuclear = false\nwaves = [[0, 0, 0.23]]\n{OPPOSITE}{moments}");
+    moments_come_back("wave", &magnetic, &[("Fe/mx", 2.0), ("Fe/iy", 1.5)]);
+}
+
+#[test]
+fn moments_by_angles_come_back() {
+    let moments = atom(
+        "Fe",
+        "moments = [{ real = { size = 3.8, theta = 70, phi = 30 } }]",
+    );
+    let magnetic = format!("waves = [[0, 0, 0]]\n{OPERATIONS}{moments}");
+    let free = [("Fe/size", 3.8), ("Fe/theta", 70.0)];
+    moments_come_back("angles", &magnetic, &free);
+}
+
+#[test]
+fn moments_without_operators_come_back() {
+    let one = atom("A", "moments = [{ real = [2, 0, 0] }]");
+    let two = atom(
+        "B",
+        "image = \"-x,-y,-z\"\nmoments = [{ real = [0, 0, 1.5] }]",
+    );
+    let magnetic = format!("waves = [[0, 0, 0]]\n{one}{two}");
+    moments_come_back("alone", &magnetic, &[("A/mx", 2.0), ("B/mz", 1.5)]);
+}
+
+#[test]
+fn moments_by_basis_functions_come_back() {
+    let magnetic = format!(
+        "waves = [[0, 0, 0.23]]\n[[phase.magnetic.moments.modes]]\nname = \"Fe\"\n\
+         site = \"Fe1\"\nimages = [\"x,y,z\", \"x,-y+1/2,z+1/2\"]\n{ION}modes = [\n\
+         {{ wave = 0, amplitudes = [[[1, 0], [0, 0], [0, 0]], [[0, 0.5], [0, 0], [0, 0]]], real = 2 }},\n\
+         {{ wave = 0, amplitudes = [[[0, 0], [1, 0], [0, 0]], [[0, 0], [0.3, -0.7], [0, 0]]], real = 1 }}]\n"
+    );
+    let free = [("Fe/c1", 2.0), ("Fe/c2", 1.0)];
+    let (folder, _) = moments_come_back("functions", &magnetic, &free);
+    let written = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
+    assert!(
+        written.contains("BASR") && written.contains("BASI"),
+        "{written}"
+    );
 }

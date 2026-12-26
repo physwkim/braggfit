@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use hrpd_engine::{
-    EngineError, FormFactor, Phase, TabulatedLength, anomalous_factors, form_factor, read_filled,
-    tabulated_length,
+    EngineError, FormFactor, MagneticCurve, Moments, Phase, TabulatedLength, anomalous_factors,
+    form_factor, read_filled, tabulated_length,
 };
 use phasesmith_crystallography::PreparedXrayScattering;
 
@@ -48,9 +48,51 @@ pub struct Kinds {
     all: Vec<Kind>,
     /// By phase and label.
     of: BTreeMap<(String, String), usize>,
+    moments: Vec<Carrier>,
+}
+
+/// A magnetic form factor.
+struct Carrier {
+    name: String,
+    curve: MagneticCurve,
+    /// By pattern.
+    is_there: Vec<bool>,
+    /// The phases and names of the magnetic atoms that have it.
+    of: Vec<(String, String)>,
 }
 
 impl Kinds {
+    pub fn magnetic_name(&self, phase: &str, atom: &str) -> &str {
+        let has = |own: &&Carrier| own.of.iter().any(|(p, a)| p == phase && a == atom);
+        self.moments.iter().find(has).map_or("", |own| &own.name)
+    }
+
+    fn magnetic_lines(&self, pattern: usize, shortest: f64) -> Vec<At<Scattering>> {
+        let there = || self.moments.iter().filter(|own| own.is_there[pattern]);
+        let is_table = there().any(|own| plain(&own.curve).is_none());
+        let line = |own: &Carrier| {
+            let form = match plain(&own.curve).filter(|_| !is_table) {
+                Some(row) => Form::Gaussians(at(row.map(number).to_vec())),
+                None => {
+                    let given = match &own.curve {
+                        MagneticCurve::Table(given) => given.as_slice(),
+                        _ => &[],
+                    };
+                    let points = points(shortest, given, |s| strength(&own.curve, s));
+                    Form::Table(points)
+                }
+            };
+            at(Scattering {
+                name: own.name.clone(),
+                dfp: number(0.0),
+                dfpp: number(0.0),
+                ity: 1,
+                form,
+            })
+        };
+        there().map(line).collect()
+    }
+
     pub fn name(&self, phase: &str, label: &str) -> &str {
         let at = self.of.get(&(phase.into(), label.into()));
         at.map_or("", |&at| &self.all[at].name)
@@ -106,13 +148,9 @@ impl Kinds {
                 }
             },
         });
-        lines.collect()
+        let magnetic = self.magnetic_lines(pattern, shortest);
+        lines.chain(magnetic).collect()
     }
-}
-
-/// Whether the program has this curve under this name.
-fn is_known(name: &str, key: &str) -> bool {
-    !OTHER_CURVES.contains(&key) && species(name).as_deref() == Some(key)
 }
 
 fn points(shortest: f64, given: &[[f64; 2]], height: impl Fn(f64) -> f64) -> Vec<At<[Number; 2]>> {
@@ -135,6 +173,41 @@ fn points(shortest: f64, given: &[[f64; 2]], height: impl Fn(f64) -> f64) -> Vec
     (0..POINTS).map(point).collect()
 }
 
+/// `A a B b C c D`, if that is all of it.
+fn plain(curve: &MagneticCurve) -> Option<[f64; 7]> {
+    let MagneticCurve::Integrals(terms) = curve else {
+        return None;
+    };
+    let [term] = terms.as_slice() else {
+        return None;
+    };
+    let [[a, x], [b, y], [c, z]] = term.gaussians;
+    let w = term.weight;
+    // The program uses the first two alone where the third is 0.
+    let is_whole = b != 0.0 || c == 0.0 && term.constant == 0.0;
+    (term.order == 0 && is_whole).then_some([w * a, x, w * b, y, w * c, z, w * term.constant])
+}
+
+fn strength(curve: &MagneticCurve, s: f64) -> f64 {
+    match curve {
+        MagneticCurve::Integrals(terms) => {
+            let each = terms.iter().map(|term| {
+                let sum = term.gaussians.iter().map(|[a, x]| a * (-x * s * s).exp());
+                let sum = sum.sum::<f64>() + term.constant;
+                term.weight * sum * if term.order == 0 { 1.0 } else { s * s }
+            });
+            each.sum()
+        }
+        MagneticCurve::Table(points) => between(points, s, 2),
+        MagneticCurve::Slater(_) | MagneticCurve::Orbitals(_) => 1.0,
+    }
+}
+
+/// Whether the program has this curve under this name.
+fn is_known(name: &str, key: &str) -> bool {
+    !OTHER_CURVES.contains(&key) && species(name).as_deref() == Some(key)
+}
+
 fn height(curve: &Curve, s: f64) -> f64 {
     match curve {
         Curve::Table(key) => PreparedXrayScattering::new([key.as_str()])
@@ -144,22 +217,89 @@ fn height(curve: &Curve, s: f64) -> f64 {
             let terms = terms.iter().map(|[a, b]| a * (-b * s * s).exp());
             constant + terms.sum::<f64>()
         }
-        Curve::Own(FormFactor::Table(points)) => between(points, s),
+        Curve::Own(FormFactor::Table(points)) => between(points, s, 1),
     }
 }
 
-/// The natural spline of the calculation through the points, level beyond.
-fn between(points: &[[f64; 2]], s: f64) -> f64 {
-    let at: Vec<f64> = points.iter().map(|[x, _]| *x).collect();
+/// The natural spline of the calculation through the points, in this power of s, level beyond.
+fn between(points: &[[f64; 2]], s: f64, power: i32) -> f64 {
+    let at: Vec<f64> = points.iter().map(|[x, _]| x.powi(power)).collect();
     let heights: Vec<f64> = points.iter().map(|[_, y]| *y).collect();
     let Some(ends) = at.first().zip(at.last()) else {
         return 0.0;
     };
-    let x = s.clamp(*ends.0, *ends.1);
+    let x = s.powi(power).clamp(*ends.0, *ends.1);
     match Spline::new(&at) {
         Some(spline) if at.len() > 1 => spline.height(&heights, x),
         _ => heights[0],
     }
+}
+
+fn moments(plans: &[Plan], codes: &mut Codes) -> Vec<Carrier> {
+    let mut made: Vec<Carrier> = Vec::new();
+    for (pattern, plan) in plans.iter().enumerate().filter(|(_, plan)| plan.is_neutron) {
+        for phase in plan.phases.iter().filter(|phase| !phase.lebail) {
+            let own = phase.magnetic.as_ref().map(|magnetic| &magnetic.moments);
+            let atoms: Vec<_> = match own {
+                None => Vec::new(),
+                Some(Moments::Atoms(all)) => (all.iter())
+                    .map(|own| (&own.name, &own.site, &own.form_factor, &own.multipoles))
+                    .collect(),
+                Some(Moments::Modes(all)) => (all.iter())
+                    .map(|own| (&own.name, &own.site, &own.form_factor, &own.multipoles))
+                    .collect(),
+            };
+            for (name, site, factor, multipoles) in atoms {
+                let what = format!("the magnetic form factor of {}/{name}", phase.name);
+                let is_density = matches!(
+                    factor.curve,
+                    MagneticCurve::Slater(_) | MagneticCurve::Orbitals(_)
+                );
+                if is_density || !multipoles.is_empty() {
+                    let reason = "a density of the moment is not written by this version";
+                    codes.leave(what, reason, Loss::Curve);
+                }
+                let of = (phase.name.clone(), name.clone());
+                match made.iter_mut().find(|own| own.curve == factor.curve) {
+                    Some(own) => {
+                        own.is_there[pattern] = true;
+                        own.of.push(of);
+                    }
+                    None => {
+                        let mut is_there = vec![false; plans.len()];
+                        is_there[pattern] = true;
+                        made.push(Carrier {
+                            name: magnetic_name(factor.ion.as_deref(), element(phase, site), &made),
+                            curve: factor.curve.clone(),
+                            is_there,
+                            of: vec![of],
+                        });
+                    }
+                }
+            }
+        }
+    }
+    made
+}
+
+fn element(phase: &Phase, site: &str) -> String {
+    let sites = phase.sites();
+    let own = sites.iter().find(|own| own.label == site);
+    own.map(|own| own.element.to_ascii_uppercase())
+        .unwrap_or_default()
+}
+
+/// `MFE3` of `Fe3+`, or a free name of as many characters.
+fn magnetic_name(ion: Option<&str>, element: String, taken: &[Carrier]) -> String {
+    let is_free = |name: &String| !taken.iter().any(|own| own.name == *name);
+    let ion = ion.unwrap_or_default().trim_end_matches('+');
+    let is_ion = ion.ends_with(|c: char| c.is_ascii_digit())
+        && ion.len() <= 3
+        && ion.chars().all(|c| c.is_ascii_alphanumeric());
+    let own = is_ion.then(|| format!("M{}", ion.to_ascii_uppercase()));
+    let of_element = (0..10).flat_map(|n| ["M", "J"].map(|letter| format!("{letter}{element}{n}")));
+    let mut names = own.into_iter().chain(of_element);
+    names.find(is_free).unwrap_or_default()
 }
 
 struct Species {
@@ -256,7 +396,8 @@ pub fn kinds(plans: &[Plan], codes: &mut Codes) -> Result<Kinds, ExportError> {
     let mut order = Vec::new();
     for (at, plan) in plans.iter().enumerate() {
         for phase in plan.phases {
-            if phase.lebail || phase.intensities.is_some() {
+            let has_nuclei = phase.magnetic.as_ref().is_none_or(|own| own.nuclear);
+            if phase.lebail || phase.intensities.is_some() || !has_nuclei {
                 continue;
             }
             let atoms = in_cif(phase)?;
@@ -277,6 +418,7 @@ pub fn kinds(plans: &[Plan], codes: &mut Codes) -> Result<Kinds, ExportError> {
     let mut kinds = Kinds {
         all: Vec::new(),
         of: BTreeMap::new(),
+        moments: moments(plans, codes),
     };
     for key in order {
         let Some((element, powers)) = found.remove(&key) else {

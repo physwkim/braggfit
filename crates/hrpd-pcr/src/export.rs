@@ -3,6 +3,7 @@
 mod codes;
 mod crystallite;
 mod group;
+mod magnetic;
 mod pattern;
 mod phase;
 mod scattering;

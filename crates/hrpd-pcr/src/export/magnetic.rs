@@ -1,0 +1,1411 @@
+use std::f64::consts::PI;
+
+use hrpd_engine::{
+    FourierMoment, Magnetic, MagneticAtom, MagneticSite, MomentForm, Moments, Phase as Known,
+    SphericalAxes, TermSpec, centring, centring_vectors, identity_first,
+};
+use hrpd_magnetic::Operation;
+use nalgebra::DMatrix;
+use num_complex::Complex64;
+use phasesmith_crystallography::Rational;
+use phasesmith_workflows::SiteCoordinateModel;
+
+use super::codes::Codes;
+use super::crystallite::{crystallite, kinds as of_crystallites};
+use super::pattern::{Plan, Scope};
+use super::phase::{Settled, contribution, reciprocal, site_names, upstream};
+use super::scattering::Kinds;
+use super::{ExportError, Loss, at, constant, number};
+use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, tensors};
+use crate::convert::{cis, triplet};
+use crate::model::{
+    Atom, Beta, Moment, MomentSymmetry, Param, Phase, PhaseControl, PhaseExtra, Site, Symmetry,
+};
+use crate::text::At;
+
+const AXES: [&str; 3] = ["x", "y", "z"];
+const PARTS: [&str; 6] = ["mx", "my", "mz", "ix", "iy", "iz"];
+/// In the order of the program.
+const ANGLES: [&str; 6] = ["size", "phi", "theta", "isize", "iphi", "itheta"];
+const FUNCTIONS: usize = 9;
+const OPERATORS: usize = 48;
+const MATRICES: usize = 4;
+/// Of a moment in μB, or of a place in parts of the cell.
+const CLOSE: f64 = 1.0e-6;
+
+type Rotation = [[i32; 3]; 3];
+type Vector = [Complex64; 3];
+
+struct Operator {
+    rotation: Rotation,
+    translation: [f64; 3],
+}
+
+/// What one real coefficient gives to every place.
+struct Function {
+    name: String,
+    value: f64,
+    by_place: Vec<Vector>,
+}
+
+/// The moments of one atom on one wave.
+struct Carrier {
+    /// Position in the sites of the phase.
+    site: usize,
+    name: String,
+    wave: usize,
+    /// The operator that brings the site to each place, which is not brought back into the cell.
+    places: Vec<Operator>,
+    functions: Vec<Function>,
+    /// The six names where the coefficients are sizes and angles, of the first place.
+    angles: Option<[String; 6]>,
+}
+
+struct Written {
+    carrier: usize,
+    place: usize,
+    fold: f64,
+    set: i32,
+    values: Vec<Param>,
+    has_beta: bool,
+    is_spherical: bool,
+}
+
+struct Layout {
+    symbol: String,
+    /// 0 where there are no lines of symmetry.
+    isy: i32,
+    symmetry: Option<Symmetry>,
+    atoms: Vec<Written>,
+}
+
+fn moved(own: &Operator, xyz: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| {
+        let turned = (0..3).map(|j| f64::from(own.rotation[i][j]) * xyz[j]);
+        turned.sum::<f64>() + own.translation[i]
+    })
+}
+
+/// The whole cells from one place to another, if they are the same but for these.
+fn cells(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 3]> {
+    let apart = [0, 1, 2].map(|i| to[i] - from[i]);
+    let whole = apart.map(f64::round);
+    let is_same = (0..3).all(|i| (apart[i] - whole[i]).abs() < TOLERANCE);
+    is_same.then_some(whole)
+}
+
+fn dot(k: [f64; 3], x: [f64; 3]) -> f64 {
+    k.iter().zip(x).map(|(k, x)| k * x).sum()
+}
+
+fn is_near(a: Vector, b: Vector) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).norm() < CLOSE)
+}
+
+fn is_opposite_to_itself(k: [f64; 3]) -> bool {
+    k.iter()
+        .all(|x| (2.0 * x - (2.0 * x).round()).abs() < CLOSE)
+}
+
+fn scaled(by: Complex64, v: Vector) -> Vector {
+    v.map(|x| by * x)
+}
+
+fn turned(rotation: &Rotation, v: Vector) -> Vector {
+    [0, 1, 2].map(|i| (0..3).map(|j| f64::from(rotation[i][j]) * v[j]).sum())
+}
+
+fn determinant(r: &Rotation) -> i32 {
+    r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+        - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
+}
+
+impl Carrier {
+    /// The moments at a place, by function.
+    fn at(&self, xyz: [f64; 3], k: [f64; 3], place: [f64; 3]) -> Option<(usize, Vec<Vector>)> {
+        let found = self.places.iter().enumerate();
+        let mut found = found.filter_map(|(j, own)| Some((j, cells(moved(own, xyz), place)?)));
+        let (j, away) = found.next()?;
+        let turn = cis(-dot(k, away));
+        let all = self.functions.iter();
+        Some((j, all.map(|f| scaled(turn, f.by_place[j])).collect()))
+    }
+
+    fn has(&self, place: usize) -> bool {
+        let mut all = self.functions.iter().flat_map(|f| f.by_place[place]);
+        all.any(|x| x.norm() > CLOSE)
+    }
+
+    fn by_angles(&self, names: &[String; 6], codes: &mut Codes) -> Vec<Param> {
+        names.iter().map(|name| codes.scaled(name, 1.0)).collect()
+    }
+
+    /// The six components at a place.
+    fn components(&self, moments: &[Vector], codes: &mut Codes) -> Vec<Param> {
+        let part = |f: fn(&Complex64) -> f64, i: usize| -> Vec<(usize, f64)> {
+            let all = moments.iter().enumerate().map(|(n, own)| (n, f(&own[i])));
+            all.filter(|(_, gain)| gain.abs() > CLOSE * 1.0e-3)
+                .collect()
+        };
+        let mut made = Vec::new();
+        for f in [(|x| x.re) as fn(&Complex64) -> f64, |x| x.im] {
+            for i in 0..3 {
+                let terms = part(f, i);
+                let value = terms
+                    .iter()
+                    .map(|(n, gain)| gain * self.functions[*n].value);
+                let value = value.sum();
+                let named = terms.iter();
+                let named: Vec<_> = named
+                    .map(|(n, gain)| (self.functions[*n].name.clone(), *gain))
+                    .collect();
+                made.push(codes.linear(value, &named));
+            }
+        }
+        made
+    }
+}
+
+/// An operation with what it does to every wave: the sign of k and the turns it adds.
+#[derive(Clone)]
+struct Member {
+    rotation: Rotation,
+    translation: [f64; 3],
+    reverses_time: bool,
+    waves: Vec<(i32, [f64; 3])>,
+}
+
+impl Member {
+    fn new(own: &Operation, waves: &[[f64; 3]]) -> Option<Self> {
+        let r = own.rotation;
+        let signs = waves.iter().map(|k| {
+            // k·R⁻¹ = ±k is k = ±k·R.
+            let by = [0, 1, 2].map(|j| (0..3).map(|i| k[i] * f64::from(r[i][j])).sum::<f64>());
+            let whole = |sign: f64| {
+                let mut apart = by.iter().zip(k).map(|(a, b)| a - sign * b);
+                apart.all(|x| (x - x.round()).abs() < 1.0e-4)
+            };
+            [1, -1].into_iter().find(|s| whole(f64::from(*s)))
+        });
+        let signs: Option<Vec<i32>> = signs.collect();
+        let made = Self {
+            rotation: r,
+            translation: own.translation,
+            reverses_time: own.reverses_time,
+            waves: signs?.into_iter().map(|sign| (sign, [0.0; 3])).collect(),
+        };
+        Some(made.reduced())
+    }
+
+    fn reduced(mut self) -> Self {
+        for i in 0..3 {
+            let away = (self.translation[i] + CLOSE).floor();
+            self.translation[i] -= away;
+            for (_, along) in &mut self.waves {
+                along[i] -= away;
+            }
+        }
+        self
+    }
+
+    fn after(&self, first: &Self) -> Self {
+        let rotation = [0, 1, 2].map(|i| {
+            [0, 1, 2].map(|j| {
+                let sum = (0..3).map(|k| self.rotation[i][k] * first.rotation[k][j]);
+                sum.sum()
+            })
+        });
+        let own = Operator {
+            rotation: self.rotation,
+            translation: self.translation,
+        };
+        let waves = self.waves.iter().zip(&first.waves);
+        let waves = waves.map(|((sign, along), (other, before))| {
+            let along = [0, 1, 2].map(|i| along[i] + f64::from(*sign) * before[i]);
+            (sign * other, along)
+        });
+        let made = Self {
+            rotation,
+            translation: moved(&own, first.translation),
+            reverses_time: self.reverses_time != first.reverses_time,
+            waves: waves.collect(),
+        };
+        made.reduced()
+    }
+
+    fn is_like(&self, other: &Self) -> bool {
+        self.rotation == other.rotation
+            && self.reverses_time == other.reverses_time
+            && cells(self.translation, other.translation).is_some()
+    }
+
+    fn image(&self, wave: usize, k: [f64; 3], lengths: [f64; 3], moment: Vector) -> Vector {
+        let (sign, along) = self.waves[wave];
+        let axial = determinant(&self.rotation) * if self.reverses_time { -1 } else { 1 };
+        let moment = moment.map(|x| if sign < 0 { x.conj() } else { x });
+        let turn = cis(-dot(k, along)) * f64::from(axial);
+        [0, 1, 2].map(|i| {
+            let row = (0..3).map(|j| {
+                let unit = f64::from(self.rotation[i][j]) * lengths[i] / lengths[j];
+                unit * moment[j]
+            });
+            turn * row.sum::<Complex64>()
+        })
+    }
+}
+
+fn closed(generators: &[String], waves: &[[f64; 3]]) -> Option<Vec<Member>> {
+    let read = |text: &String| {
+        let own = Operation::parse(text).ok()?;
+        if !own.extra.is_empty() {
+            return None;
+        }
+        Member::new(&own, waves)
+    };
+    let given: Vec<Member> = generators.iter().map(read).collect::<Option<_>>()?;
+    let mut all = vec![Member::new(&Operation::parse("x,y,z").ok()?, waves)?];
+    let mut next = 0;
+    while next < all.len() {
+        for own in &given {
+            let product = own.after(&all[next]);
+            if !all.iter().any(|known| known.is_like(&product)) {
+                all.push(product);
+            }
+        }
+        next += 1;
+    }
+    Some(all)
+}
+
+/// The parameters of the components of one wave, with the moment that one of each gives.
+fn free_components(
+    names: &[(usize, String)],
+    keeping: &[&Member],
+    wave: usize,
+    k: [f64; 3],
+    lengths: [f64; 3],
+    values: [f64; 6],
+) -> Vec<(String, f64, Vector)> {
+    let vector = |v: [f64; 6]| [0, 1, 2].map(|i| Complex64::new(v[i], v[i + 3]));
+    // The mean over the operations that keep the place is the projector onto what they allow.
+    let mut mean = DMatrix::<f64>::zeros(6, 6);
+    for column in 0..6 {
+        let unit: [f64; 6] = std::array::from_fn(|i| f64::from(u8::from(i == column)));
+        for own in keeping {
+            let image = own.image(wave, k, lengths, vector(unit));
+            for i in 0..3 {
+                mean[(i, column)] += image[i].re / keeping.len() as f64;
+                mean[(i + 3, column)] += image[i].im / keeping.len() as f64;
+            }
+        }
+    }
+    let pivots: Vec<usize> = names.iter().map(|(pivot, _)| *pivot).collect();
+    let rows = DMatrix::from_fn(pivots.len(), 6, |i, j| mean[(pivots[i], j)]);
+    let inverse = (!pivots.is_empty())
+        .then(|| rows.pseudo_inverse(1.0e-6).ok())
+        .flatten();
+    let Some(inverse) = inverse else {
+        return Vec::new();
+    };
+    let free = &mean * inverse;
+    let own = names.iter().enumerate().map(|(n, (pivot, name))| {
+        let direction = std::array::from_fn(|i| free[(i, n)]);
+        (name.clone(), values[*pivot], vector(direction))
+    });
+    own.collect()
+}
+
+fn suffixed(name: &str, wave: usize) -> String {
+    if wave == 0 {
+        name.into()
+    } else {
+        format!("{name}_{}", wave + 1)
+    }
+}
+
+/// What the engine makes of the moments, before anything is said in the words of the program.
+struct Reader<'a> {
+    scope: Scope<'a>,
+    phase: &'a Known,
+    magnetic: &'a Magnetic,
+    labels: Vec<String>,
+}
+
+impl Reader<'_> {
+    fn name(&self, codes: &Codes, atom: &str, own: &str) -> String {
+        let atom = atom.replace('/', "_");
+        let full = format!("{}/{atom}/{own}", self.phase.name);
+        self.scope.name(codes, &full)
+    }
+
+    fn site(&self, label: &str) -> Option<usize> {
+        self.labels.iter().position(|own| own == label)
+    }
+
+    /// Without the functions that give nothing and stay so.
+    fn kept(&self, functions: Vec<Function>, codes: &mut Codes) -> Vec<Function> {
+        let is_there = |f: &Function, codes: &Codes| {
+            let gives = f.by_place.iter().flatten().any(|x| x.norm() > CLOSE);
+            gives && (f.value != 0.0 || !codes.is_fixed(&f.name))
+        };
+        let mut kept = Vec::new();
+        for own in functions {
+            if is_there(&own, codes) {
+                kept.push(own);
+            } else {
+                codes.claim(&own.name);
+            }
+        }
+        kept
+    }
+
+    fn of_modes(&self, own: &MagneticSite, codes: &mut Codes) -> Option<Vec<Carrier>> {
+        let site = self.site(&own.site)?;
+        let places = || -> Option<Vec<Operator>> {
+            let read = |text: &String| {
+                let own = Operation::parse(text).ok()?;
+                Some(Operator {
+                    rotation: own.rotation,
+                    translation: own.translation,
+                })
+            };
+            own.images.iter().map(read).collect()
+        };
+        let mut made = Vec::new();
+        for (wave, k) in self.magnetic.waves.iter().enumerate() {
+            let is_alone = is_opposite_to_itself(*k);
+            let mut functions = Vec::new();
+            for (n, mode) in own.modes.iter().enumerate() {
+                if mode.wave != wave {
+                    continue;
+                }
+                let parts = [
+                    ("c", mode.real, Complex64::ONE),
+                    ("s", mode.imaginary, Complex64::I),
+                ];
+                for (letter, given, unit) in parts {
+                    let name = self.name(codes, &own.name, &format!("{letter}{}", n + 1));
+                    let value = if codes.has(&name) {
+                        codes.value(&name)
+                    } else {
+                        given
+                    };
+                    let by_place = mode.amplitudes.iter().map(|vector| {
+                        vector.map(|[re, im]| {
+                            let whole = unit * Complex64::new(re, im);
+                            if is_alone { whole.re.into() } else { whole }
+                        })
+                    });
+                    functions.push(Function {
+                        name,
+                        value,
+                        by_place: by_place.collect(),
+                    });
+                }
+            }
+            let functions = self.kept(functions, codes);
+            if !functions.is_empty() {
+                made.push(Carrier {
+                    site,
+                    name: own.name.clone(),
+                    wave,
+                    places: places()?,
+                    functions,
+                    angles: None,
+                });
+            }
+        }
+        Some(made)
+    }
+
+    fn of_atom(
+        &self,
+        own: &MagneticAtom,
+        members: &[Member],
+        codes: &mut Codes,
+    ) -> Option<Vec<Carrier>> {
+        let site = self.site(&own.site)?;
+        let xyz = self.phase.sites()[site].xyz;
+        let image = Operation::parse(&own.image).ok()?;
+        let cell = self.phase.cell();
+        let lengths = [cell[0], cell[1], cell[2]];
+        let waves = &self.magnetic.waves;
+        let start = Operator {
+            rotation: image.rotation,
+            translation: image.translation,
+        };
+        let from = moved(&start, xyz);
+        let reach = |member: &Member| {
+            let own = Operator {
+                rotation: member.rotation,
+                translation: member.translation,
+            };
+            moved(&own, from)
+        };
+        // One member for every place, that of the identity first.
+        let mut leaders: Vec<&Member> = Vec::new();
+        let mut keeping: Vec<(&Member, [f64; 3])> = Vec::new();
+        for member in members {
+            let place = reach(member);
+            if let Some(away) = cells(from, place) {
+                keeping.push((member, away));
+            }
+            let is_new = leaders
+                .iter()
+                .all(|known| cells(reach(known), place).is_none());
+            if is_new {
+                leaders.push(member);
+            }
+        }
+        let places = || -> Vec<Operator> {
+            let all = leaders.iter().map(|member| {
+                let own = Operator {
+                    rotation: member.rotation,
+                    translation: member.translation,
+                };
+                let rotation = [0, 1, 2].map(|i| {
+                    [0, 1, 2].map(|j| {
+                        let sum = (0..3).map(|k| member.rotation[i][k] * start.rotation[k][j]);
+                        sum.sum()
+                    })
+                });
+                Operator {
+                    rotation,
+                    translation: moved(&own, start.translation),
+                }
+            });
+            all.collect()
+        };
+        // As seen from the place itself, without the cells between.
+        let keeping: Vec<Member> = (keeping.into_iter())
+            .map(|(member, away)| {
+                let mut own = member.clone();
+                for (_, along) in &mut own.waves {
+                    *along = [0, 1, 2].map(|i| along[i] - away[i]);
+                }
+                own
+            })
+            .collect();
+        let keeping: Vec<&Member> = keeping.iter().collect();
+        let mut made = Vec::new();
+        for (wave, k) in waves.iter().enumerate() {
+            let given = own.moments.get(wave)?;
+            let (free, angles) = match own.form {
+                MomentForm::Components => {
+                    let named = PARTS.iter().enumerate().filter_map(|(i, part)| {
+                        let name = self.name(codes, &own.name, &suffixed(part, wave));
+                        codes.has(&name).then_some((i, name))
+                    });
+                    let named: Vec<(usize, String)> = named.collect();
+                    let mut values = parts(given);
+                    for (i, name) in &named {
+                        values[*i] = codes.value(name);
+                    }
+                    (
+                        free_components(&named, &keeping, wave, *k, lengths, values),
+                        None,
+                    )
+                }
+                MomentForm::Spherical => {
+                    let names = ANGLES.map(|part| {
+                        let part = suffixed(part, wave);
+                        self.name(codes, &own.name, &part)
+                    });
+                    (self.fixed(own, wave, codes)?, Some(names))
+                }
+                MomentForm::Helix => (self.fixed(own, wave, codes)?, None),
+            };
+            let functions = free.into_iter().map(|(name, value, moment)| Function {
+                name,
+                value,
+                by_place: (leaders.iter())
+                    .map(|member| {
+                        let image = member.image(wave, *k, lengths, moment);
+                        if is_opposite_to_itself(*k) {
+                            image.map(|x| x.re.into())
+                        } else {
+                            image
+                        }
+                    })
+                    .collect(),
+            });
+            let functions = self.kept(functions.collect(), codes);
+            if functions.is_empty() {
+                for name in angles.iter().flatten() {
+                    codes.claim(name);
+                }
+                continue;
+            }
+            made.push(Carrier {
+                site,
+                name: own.name.clone(),
+                wave,
+                places: places(),
+                functions,
+                // The program measures them from c, which has to be at right angles to a and b.
+                angles: angles.filter(|_| cell[3] == 90.0 && cell[4] == 90.0),
+            });
+        }
+        Some(made)
+    }
+
+    /// The components of sizes and angles, as six functions without a parameter.
+    fn fixed(
+        &self,
+        own: &MagneticAtom,
+        wave: usize,
+        codes: &Codes,
+    ) -> Option<Vec<(String, f64, Vector)>> {
+        let axes = SphericalAxes::new(self.phase.cell()).ok()?;
+        let given = parts(own.moments.get(wave)?);
+        let value = |part: &str| {
+            let name = self.name(codes, &own.name, &suffixed(part, wave));
+            codes.has(&name).then(|| codes.value(&name))
+        };
+        let components = if own.form == MomentForm::Helix {
+            let names = ["size", "isize", "theta", "phi", "chi"];
+            let known: Option<Vec<f64>> = names.iter().map(|part| value(part)).collect();
+            known.map(|known| {
+                axes.helix_components(hrpd_magnetic::Helix {
+                    sizes: [known[0], known[1]],
+                    theta: known[2],
+                    phi: known[3],
+                    chi: known[4],
+                })
+            })
+        } else {
+            let part = |names: [&str; 3], given: [f64; 3]| {
+                let Some(size) = value(names[0]) else {
+                    return given;
+                };
+                axes.components(hrpd_engine::Spherical {
+                    size,
+                    theta: value(names[1]).unwrap_or(0.0),
+                    phi: value(names[2]).unwrap_or(0.0),
+                })
+            };
+            Some([
+                part(["size", "theta", "phi"], [given[0], given[1], given[2]]),
+                part(["isize", "itheta", "iphi"], [given[3], given[4], given[5]]),
+            ])
+        };
+        let [real, imaginary] = components?;
+        let units = (0..6).map(|i| {
+            let unit = if i < 3 { Complex64::ONE } else { Complex64::I };
+            let vector = std::array::from_fn(|j| if j == i % 3 { unit } else { Complex64::ZERO });
+            let value = if i < 3 { real[i] } else { imaginary[i - 3] };
+            (String::new(), value, vector)
+        });
+        Some(units.filter(|(_, value, _)| *value != 0.0).collect())
+    }
+}
+
+fn parts(given: &FourierMoment) -> [f64; 6] {
+    let ([a, b, c], [d, e, f]) = (given.real, given.imaginary);
+    [a, b, c, d, e, f]
+}
+
+/// One operator for every rotation of the group.
+fn operators(phase: &Known) -> Vec<Operator> {
+    let mut made: Vec<Operator> = Vec::new();
+    for own in identity_first(phase.space_group()) {
+        let rotation = own.rotation().map(|row| row.map(i32::from));
+        if made.iter().all(|known| known.rotation != rotation) {
+            made.push(Operator {
+                rotation,
+                translation: own.translation().map(Rational::as_f64),
+            });
+        }
+    }
+    made
+}
+
+fn letter(shifts: &[[f64; 3]]) -> Option<char> {
+    ['P', 'A', 'B', 'C', 'I', 'F'].into_iter().find(|letter| {
+        let Ok(own) = centring(*letter) else {
+            return false;
+        };
+        let own: Vec<[f64; 3]> = (own.iter())
+            .map(|own| own.translation().map(Rational::as_f64))
+            .filter(|t| cells([0.0; 3], *t).is_none())
+            .collect();
+        let has = |t: &[f64; 3]| own.iter().any(|own| cells(*own, *t).is_some());
+        // The generators of F are fewer than its vectors.
+        let whole = own.len() + usize::from(*letter == 'F' && own.len() == 2);
+        whole == shifts.len() && (shifts.iter().filter(|t| has(t)).count() == own.len())
+    })
+}
+
+/// The moments of a carrier from its first place on, by operator and function.
+struct Course {
+    start: usize,
+    fold: f64,
+    moments: Vec<Vec<Vector>>,
+}
+
+struct Frame<'a> {
+    sites: &'a [[f64; 3]],
+    waves: &'a [[f64; 3]],
+}
+
+impl Frame<'_> {
+    /// Which operators reach the moments of every carrier, and nothing else, evenly.
+    fn courses(
+        &self,
+        carriers: &[Carrier],
+        all: Vec<Operator>,
+        shifts: &[[f64; 3]],
+    ) -> Option<(Vec<Operator>, Vec<Course>)> {
+        let starts: Vec<usize> = (carriers.iter())
+            .map(|own| (0..own.places.len()).find(|place| own.has(*place)))
+            .collect::<Option<_>>()?;
+        let reach = |own: &Carrier, start: usize, by: &Operator| {
+            let xyz = self.sites[own.site];
+            own.at(
+                xyz,
+                self.waves[own.wave],
+                moved(by, moved(&own.places[start], xyz)),
+            )
+        };
+        let used = all.into_iter().filter(|by| {
+            let mut each = carriers.iter().zip(&starts);
+            each.all(|(own, start)| reach(own, *start, by).is_some_and(|(place, _)| own.has(place)))
+        });
+        let used: Vec<Operator> = used.collect();
+        if used.is_empty() || used.len() > OPERATORS {
+            return None;
+        }
+        let mut courses = Vec::new();
+        for (own, start) in carriers.iter().zip(&starts) {
+            let k = self.waves[own.wave];
+            let mut hits = vec![0usize; own.places.len()];
+            let mut moments = Vec::new();
+            for by in &used {
+                let (place, first) = reach(own, *start, by)?;
+                hits[place] += 1;
+                for shift in shifts {
+                    let beyond = Operator {
+                        rotation: by.rotation,
+                        translation: [0, 1, 2].map(|i| by.translation[i] + shift[i]),
+                    };
+                    let (place, there) = reach(own, *start, &beyond)?;
+                    hits[place] += 1;
+                    let turn = cis(-dot(k, *shift));
+                    let mut both = first.iter().zip(&there);
+                    if !both.all(|(a, b)| is_near(scaled(turn, *a), *b)) {
+                        return None;
+                    }
+                }
+                moments.push(first);
+            }
+            let fold = hits[*start];
+            let is_even = (0..hits.len()).all(|place| {
+                if own.has(place) {
+                    hits[place] == fold
+                } else {
+                    hits[place] == 0
+                }
+            });
+            if !is_even {
+                return None;
+            }
+            courses.push(Course {
+                start: *start,
+                fold: fold as f64,
+                moments,
+            });
+        }
+        Some((used, courses))
+    }
+}
+
+/// The letter of a lattice, the operators beside it and its translations.
+type Way<'a> = (char, Vec<Operator>, &'a [[f64; 3]]);
+type Turned = (Rotation, Complex64);
+
+/// The turn by which one set of moments is the other under a matrix, if there is one.
+fn turn_of(matrix: &Rotation, from: &[Vector], to: &[Vector]) -> Option<Complex64> {
+    let images: Vec<Vector> = from.iter().map(|v| turned(matrix, *v)).collect();
+    let pairs = || images.iter().flatten().zip(to.iter().flatten());
+    let (a, b) = pairs().max_by(|a, b| a.0.norm().total_cmp(&b.0.norm()))?;
+    if a.norm() < CLOSE {
+        return None;
+    }
+    let turn = b / a;
+    let is_all = pairs().all(|(a, b)| (turn * a - b).norm() < CLOSE);
+    (is_all && (turn.norm() - 1.0).abs() < CLOSE).then_some(turn)
+}
+
+/// The sign goes into the matrix.
+fn signed(matrix: Rotation, turn: Complex64) -> Turned {
+    if (turn + 1.0).norm() < CLOSE {
+        (matrix.map(|row| row.map(|x| -x)), Complex64::ONE)
+    } else {
+        (matrix, turn)
+    }
+}
+
+/// From moments that each lie along one axis, the columns of a matrix one by one.
+fn by_columns(rotation: &Rotation, from: &[Vector], to: &[Vector]) -> Option<Turned> {
+    let mut columns: [Option<Vector>; 3] = [None; 3];
+    for (own, image) in from.iter().zip(to) {
+        let along: Vec<usize> = (0..3).filter(|i| own[*i].norm() > CLOSE).collect();
+        let [axis] = along[..] else {
+            return None;
+        };
+        columns[axis] = Some(image.map(|x| x / own[axis]));
+    }
+    let first = (columns.iter().flatten().flatten()).find(|x| x.norm() > CLOSE)?;
+    let turn = first / first.norm();
+    let mut matrix = *rotation;
+    for (j, column) in columns.iter().enumerate() {
+        for (i, x) in column.iter().flatten().enumerate() {
+            let x = x / turn;
+            let whole = x.re.round();
+            if (x - whole).norm() > CLOSE || whole.abs() > 1.0 {
+                return None;
+            }
+            matrix[i][j] = whole as i32;
+        }
+    }
+    let turn = turn_of(&matrix, from, to)?;
+    Some(signed(matrix, turn))
+}
+
+fn matrices(operators: &[Operator], course: &Course) -> Option<Vec<Turned>> {
+    let from = &course.moments[0];
+    let each = operators.iter().zip(&course.moments).map(|(by, to)| {
+        let whole = turn_of(&by.rotation, from, to).map(|turn| signed(by.rotation, turn));
+        whole.or_else(|| by_columns(&by.rotation, from, to))
+    });
+    each.collect()
+}
+
+fn fits(set: &[Turned], course: &Course) -> bool {
+    let from = &course.moments[0];
+    set.iter().zip(&course.moments).all(|((matrix, turn), to)| {
+        let mut both = from.iter().zip(to);
+        both.all(|(a, b)| is_near(scaled(*turn, turned(matrix, *a)), *b))
+    })
+}
+
+/// `MSYM u,v,w, phase`
+fn moment_line((matrix, turn): &Turned) -> At<String> {
+    let text = triplet(matrix, [0.0; 3]).replace('x', "u");
+    let text = text.replace('y', "v").replace('z', "w");
+    let phase = (-turn.arg() / (2.0 * PI)).rem_euclid(1.0);
+    let phase = if phase < CLOSE || phase > 1.0 - CLOSE {
+        0.0
+    } else {
+        phase
+    };
+    at(format!("MSYM {text}, {phase:?}"))
+}
+
+fn operator_lines(operators: &[Operator]) -> Vec<At<String>> {
+    let text = |own: &Operator| {
+        let within = own.translation.map(|x| (x + CLOSE).rem_euclid(1.0) - CLOSE);
+        triplet(&own.rotation, within)
+    };
+    (operators.iter())
+        .map(|own| at(format!("SYMM {}", text(own))))
+        .collect()
+}
+
+fn with_matrices(
+    carriers: &[Carrier],
+    operators: &[Operator],
+    courses: &[Course],
+    symbol: &str,
+    codes: &mut Codes,
+) -> Option<Layout> {
+    let mut sets: Vec<Vec<Turned>> = Vec::new();
+    let mut chosen = Vec::new();
+    for course in courses {
+        let known = sets.iter().position(|set| fits(set, course));
+        let set = match known {
+            Some(set) => set,
+            None => {
+                sets.push(matrices(operators, course)?);
+                sets.len() - 1
+            }
+        };
+        chosen.push(set as i32 + 1);
+    }
+    if sets.len() > MATRICES {
+        return None;
+    }
+    let lines = (0..operators.len())
+        .map(|s| sets.iter().map(|set| moment_line(&set[s])).collect())
+        .collect();
+    let mut both = carriers.iter().zip(courses);
+    let by_angles = both.all(|(own, course)| own.angles.is_some() && course.start == 0);
+    let atoms = carriers.iter().zip(courses).zip(chosen).enumerate();
+    let atoms = atoms.map(|(i, ((own, course), set))| Written {
+        carrier: i,
+        place: course.start,
+        fold: course.fold,
+        set,
+        values: match &own.angles {
+            Some(names) if by_angles => own.by_angles(names, codes),
+            _ => own.components(&course.moments[0], codes),
+        },
+        has_beta: true,
+        is_spherical: by_angles,
+    });
+    Some(Layout {
+        symbol: symbol.into(),
+        isy: -1,
+        atoms: atoms.collect(),
+        symmetry: Some(Symmetry {
+            header: at([operators.len() as i32, 1, 1]),
+            operators: operator_lines(operators),
+            moments: Some(MomentSymmetry::Matrices {
+                count: sets.len() as i32,
+                lines,
+            }),
+        }),
+    })
+}
+
+fn with_functions(
+    carriers: &[Carrier],
+    operators: &[Operator],
+    courses: &[Course],
+    symbol: &str,
+    codes: &mut Codes,
+) -> Option<Layout> {
+    // By operator.
+    let mut functions: Vec<Vec<Vector>> = Vec::new();
+    let mut places = Vec::new();
+    for (own, course) in carriers.iter().zip(courses) {
+        let mut taken: Vec<usize> = Vec::new();
+        for n in 0..own.functions.len() {
+            let course: Vec<Vector> = course.moments.iter().map(|all| all[n]).collect();
+            let same = |(at, known): (usize, &Vec<Vector>)| {
+                let mut both = known.iter().zip(&course);
+                (!taken.contains(&at) && both.all(|(a, b)| is_near(*a, *b))).then_some(at)
+            };
+            let place = functions.iter().enumerate().find_map(same);
+            taken.push(place.unwrap_or(functions.len()));
+            if place.is_none() {
+                functions.push(course);
+            }
+        }
+        places.push(taken);
+    }
+    let count = functions.len();
+    if count > FUNCTIONS {
+        return None;
+    }
+    let is_real = (functions.iter().flatten().flatten()).all(|x| x.im.abs() < CLOSE);
+    let line = |s: usize, word: &str, part: fn(&Complex64) -> f64| {
+        let numbers = functions.iter().flat_map(|own| own[s]);
+        let numbers = numbers.map(|x| format!(" {:.6}", part(&x) + 0.0));
+        at(format!("{word} {}", numbers.collect::<String>()))
+    };
+    let lines = (0..operators.len()).map(|s| {
+        let mut own = vec![line(s, "BASR", |x| x.re)];
+        if !is_real {
+            own.push(line(s, "BASI", |x| x.im));
+        }
+        own
+    });
+    let lines = lines.collect();
+    let mut atoms = Vec::new();
+    for (i, (own, course)) in carriers.iter().zip(courses).enumerate() {
+        let mut values = vec![Param::default(); FUNCTIONS];
+        for (n, function) in own.functions.iter().enumerate() {
+            let named = [(function.name.clone(), 1.0)];
+            values[places[i][n]] = codes.linear(function.value, &named);
+        }
+        atoms.push(Written {
+            carrier: i,
+            place: course.start,
+            fold: course.fold,
+            set: 1,
+            values,
+            has_beta: false,
+            is_spherical: false,
+        });
+    }
+    Some(Layout {
+        symbol: symbol.into(),
+        isy: -2,
+        atoms,
+        symmetry: Some(Symmetry {
+            header: at([operators.len() as i32, 1, 1]),
+            operators: operator_lines(operators),
+            moments: Some(MomentSymmetry::Basis {
+                ireps: if is_real { 1 } else { -1 },
+                imaginary: at(vec![0; count]),
+                lines,
+            }),
+        }),
+    })
+}
+
+/// Every place an atom of its own.
+fn one_by_one(carriers: &[Carrier], codes: &mut Codes) -> Layout {
+    let by_angles =
+        (carriers.iter()).all(|own| own.angles.is_some() && own.has(0) && own.places.len() == 1);
+    let mut atoms = Vec::new();
+    for (i, own) in carriers.iter().enumerate() {
+        for place in (0..own.places.len()).filter(|place| own.has(*place)) {
+            let values = match &own.angles {
+                Some(names) if by_angles => own.by_angles(names, codes),
+                _ => {
+                    let moments: Vec<Vector> =
+                        own.functions.iter().map(|f| f.by_place[place]).collect();
+                    own.components(&moments, codes)
+                }
+            };
+            atoms.push(Written {
+                carrier: i,
+                place,
+                fold: 1.0,
+                set: 1,
+                values,
+                has_beta: true,
+                is_spherical: by_angles,
+            });
+        }
+    }
+    let line = moment_line(&([[1, 0, 0], [0, 1, 0], [0, 0, 1]], Complex64::ONE));
+    Layout {
+        symbol: "P -1".into(),
+        isy: -1,
+        atoms,
+        symmetry: Some(Symmetry {
+            header: at([1, 1, 1]),
+            operators: vec![at("SYMM x,y,z".into())],
+            moments: Some(MomentSymmetry::Matrices {
+                count: 1,
+                lines: vec![vec![line]],
+            }),
+        }),
+    }
+}
+
+fn layout(phase: &Known, carriers: &[Carrier], frame: &Frame, codes: &mut Codes) -> Layout {
+    let has_tensors = phase.sites().iter().any(|site| site.u_aniso.is_some());
+    let shifts = centring_vectors(phase.space_group());
+    let centred = letter(&shifts).filter(|letter| *letter != 'P');
+    let mut ways: Vec<Way> = Vec::new();
+    if let Some(letter) = centred {
+        ways.push((letter, operators(phase), &shifts));
+    }
+    let mut every = operators(phase);
+    let first = every.len();
+    for shift in &shifts {
+        for n in 0..first {
+            every.push(Operator {
+                rotation: every[n].rotation,
+                translation: [0, 1, 2].map(|i| every[n].translation[i] + shift[i]),
+            });
+        }
+    }
+    ways.push(('P', every, &[]));
+    let mut reached = Vec::new();
+    for (letter, all, shifts) in ways {
+        let found = frame.courses(carriers, all, shifts);
+        reached.extend(found.map(|(own, courses)| (format!("{letter} -1"), own, courses)));
+    }
+    for (symbol, own, courses) in &reached {
+        if let Some(made) = with_matrices(carriers, own, courses, symbol, codes) {
+            return made;
+        }
+    }
+    for (symbol, own, courses) in reached.iter().filter(|_| !has_tensors) {
+        if let Some(made) = with_functions(carriers, own, courses, symbol, codes) {
+            return made;
+        }
+    }
+    one_by_one(carriers, codes)
+}
+
+/// `Nvk`, `Vek` by wave, and the lines of the waves.
+fn waves(
+    magnetic: &Magnetic,
+    phase: &str,
+    scope: Scope,
+    codes: &mut Codes,
+) -> (i32, Vec<i32>, Vec<[Param; 3]>) {
+    let given = &magnetic.waves;
+    let count = given.len() as i32;
+    if given.iter().flatten().all(|x| *x == 0.0) && count == 1 {
+        return (0, vec![0], Vec::new());
+    }
+    let all_alone = given.iter().all(|k| is_opposite_to_itself(*k));
+    let numbers = given.iter().zip(1..).map(|(k, n)| match count {
+        1 => 0,
+        _ if all_alone || is_opposite_to_itself(*k) => n,
+        _ => -n,
+    });
+    let numbers = numbers.collect();
+    let lines = given.iter().enumerate().map(|(w, k)| {
+        [0, 1, 2].map(|i| {
+            let own = suffixed(["kx", "ky", "kz"][i], w);
+            let name = scope.name(codes, &format!("{phase}/{own}"));
+            if codes.has(&name) {
+                codes.scaled(&name, 1.0)
+            } else {
+                constant(k[i])
+            }
+        })
+    });
+    let lines = lines.collect();
+    (if all_alone { count } else { -count }, numbers, lines)
+}
+
+fn atom(
+    phase: &Known,
+    scope: Scope,
+    own: &Carrier,
+    written: Written,
+    (label, kind, wave): (String, &str, i32),
+    codes: &mut Codes,
+) -> Result<Atom, ExportError> {
+    let group = phase.space_group();
+    let site = &phase.sites()[own.site];
+    let prefix = format!("{}/{}", phase.name, site.label.replace('/', "_"));
+    let named = |codes: &Codes, name: &str| scope.name(codes, &format!("{prefix}/{name}"));
+    let place = &own.places[written.place];
+    let turn = place.rotation.map(|row| row.map(f64::from));
+    let model = SiteCoordinateModel::new(group, site.xyz, TOLERANCE).map_err(upstream)?;
+    let free = directions::<3>(model.basis());
+    let start = moved(place, site.xyz);
+    let [x, y, z] = [0, 1, 2].map(|i| {
+        let terms: Vec<(String, f64)> = (free.iter())
+            .map(|(axis, direction)| {
+                let rate = (0..3).map(|j| turn[i][j] * direction[j]).sum();
+                (named(codes, AXES[*axis]), rate)
+            })
+            .collect();
+        codes.linear(start[i], &terms)
+    });
+    let share = 1.0 / written.fold;
+    let occ = codes.linear(site.occupancy * share, &[(named(codes, "occ"), share)]);
+    let mut biso = Param::default();
+    let mut beta = Beta::default();
+    if let Some(tensor) = site.u_aniso {
+        let reciprocal = reciprocal(phase.cell());
+        let unit = INDICES.map(|(i, j)| 2.0 * PI * PI * reciprocal[i] * reciprocal[j]);
+        // β′ = R β Rᵀ, with an element off the diagonal twice in the sum.
+        let part = |(a, b): (usize, usize), k: usize| {
+            let (i, j) = INDICES[k];
+            let once = turn[a][i] * turn[b][j];
+            let other = if i == j { 0.0 } else { turn[a][j] * turn[b][i] };
+            (once + other) * unit[k]
+        };
+        let free = tensors(group, site.xyz);
+        let own_u = |k: usize, codes: &Codes| {
+            let name = named(codes, COMPONENTS[k]);
+            if codes.has(&name) {
+                codes.value(&name)
+            } else {
+                tensor[k]
+            }
+        };
+        let current: [f64; 6] = std::array::from_fn(|k| {
+            let mut value = 0.0;
+            let mut has_one = false;
+            for (pivot, direction) in &free {
+                if codes.has(&named(codes, COMPONENTS[*pivot])) {
+                    value += own_u(*pivot, codes) * direction[k];
+                    has_one = true;
+                }
+            }
+            if has_one { value } else { tensor[k] }
+        });
+        let mut value = |place: (usize, usize)| {
+            let terms = free.iter().map(|(pivot, direction)| {
+                let rate = (0..6).map(|k| part(place, k) * direction[k]).sum();
+                (named(codes, COMPONENTS[*pivot]), rate)
+            });
+            let terms: Vec<(String, f64)> = terms.collect();
+            let now = (0..6).map(|k| part(place, k) * current[k]).sum();
+            (now, codes.linear(now, &terms))
+        };
+        let beside = [(0, 1), (0, 2), (1, 2)].map(|place| value(place).0);
+        beta = Beta {
+            b11: value((0, 0)).1,
+            b22: value((1, 1)).1,
+            b33: value((2, 2)).1,
+            ..Beta::default()
+        };
+        if beside.iter().any(|x| x.abs() > CLOSE) {
+            let what = format!("the displacements of {prefix}");
+            let reason = "a magnetic atom has only \u{3b2}11, \u{3b2}22 and \u{3b2}33";
+            codes.leave(what, reason, Loss::Curve);
+        }
+    } else {
+        biso = codes.scaled(&named(codes, "uiso"), 1.0 / DISPLACEMENT);
+    }
+    let mut values = written.values;
+    values.push(Param::default());
+    Ok(Atom {
+        label,
+        kind: kind.into(),
+        site: Site { x, y, z, biso, occ },
+        numbers: at([0; 3]),
+        beta: written.has_beta.then_some(beta),
+        object: None,
+        density: None,
+        rigid: None,
+        moment: Some(Moment {
+            numbers: at([written.set, wave]),
+            values,
+            spherical: written.is_spherical,
+        }),
+        modulation: None,
+    })
+}
+
+fn labels(carriers: &[Carrier], atoms: &[Written]) -> Vec<String> {
+    let mut made: Vec<String> = Vec::new();
+    for own in atoms {
+        let plain = carriers[own.carrier].name.split_whitespace();
+        let plain: String = plain.collect();
+        let mut label: String = plain.chars().take(6).collect();
+        let mut n = 1;
+        while made.contains(&label) {
+            n += 1;
+            let ending = n.to_string();
+            label = plain.chars().take(6 - ending.len()).collect::<String>() + &ending;
+        }
+        made.push(label);
+    }
+    made
+}
+
+/// The moments of a phase as one of the program without nuclei, or nothing where it has none.
+pub fn phase(
+    name: &str,
+    plans: &[Plan],
+    kinds: &Kinds,
+    codes: &mut Codes,
+    below: &mut [Vec<Option<f64>>],
+    settled: &mut [Settled],
+) -> Result<Option<Phase>, ExportError> {
+    let places: Vec<Option<usize>> = (plans.iter())
+        .map(|plan| {
+            let own = plan.phases.iter().position(|phase| phase.name == name)?;
+            plan.phases[own].magnetic.as_ref().map(|_| own)
+        })
+        .collect();
+    let first = plans.iter().zip(&places).find_map(|(plan, place)| {
+        let own = &plan.phases[(*place)?];
+        Some((plan, own, own.magnetic.as_ref()?))
+    });
+    let Some((plan, known, magnetic)) = first else {
+        return Ok(None);
+    };
+    let what = format!("the moments of {name}");
+    if !magnetic.has_moments() {
+        return Ok(None);
+    }
+    let reader = Reader {
+        scope: plan.scope,
+        phase: known,
+        magnetic,
+        labels: known.sites().into_iter().map(|site| site.label).collect(),
+    };
+    let mut carriers = Vec::new();
+    let mut is_read = true;
+    match &magnetic.moments {
+        Moments::Atoms(atoms) => match closed(&magnetic.operations, &magnetic.waves) {
+            Some(members) => {
+                for own in atoms {
+                    let made = reader.of_atom(own, &members, codes);
+                    is_read &= made.is_some();
+                    carriers.extend(made.into_iter().flatten());
+                }
+            }
+            None => is_read = false,
+        },
+        Moments::Modes(sites) => {
+            for own in sites {
+                let made = reader.of_modes(own, codes);
+                is_read &= made.is_some();
+                carriers.extend(made.into_iter().flatten());
+            }
+        }
+    }
+    if !is_read {
+        codes.leave(&what, "their symmetry cannot be written", Loss::Curve);
+        return Ok(None);
+    }
+    if !magnetic.nuclear {
+        // Atoms without moments add nothing to the curve.
+        for (i, site) in known.sites().iter().enumerate() {
+            if carriers.iter().all(|own| own.site != i) {
+                let mut names = site_names(plan.scope, known, &site.label, codes);
+                if names.any(|own| !codes.is_fixed(&own)) {
+                    let what = format!("{name}/{}", site.label);
+                    let reason = "an atom without a moment in a phase of moments alone";
+                    codes.leave(what, reason, Loss::Refinement);
+                }
+                for own in site_names(plan.scope, known, &site.label, codes) {
+                    codes.claim(&own);
+                }
+            }
+        }
+    }
+    let sees = |plan: &Plan| plan.is_neutron;
+    let places: Vec<Option<usize>> = (places.iter().zip(plans))
+        .map(|(place, plan)| place.filter(|_| sees(plan)))
+        .collect();
+    if carriers.is_empty() || places.iter().all(Option::is_none) {
+        for own in &carriers {
+            let names = own.functions.iter().map(|f| &f.name);
+            for name in names.chain(own.angles.iter().flatten()) {
+                codes.claim(name);
+            }
+        }
+        waves(magnetic, name, plan.scope, codes);
+        codes.leave(
+            &what,
+            "no pattern sees them, or all are zero",
+            Loss::Refinement,
+        );
+        return Ok(None);
+    }
+    for own in &carriers {
+        let names = own.functions.iter().map(|f| &f.name);
+        for own in names.filter(|name| !name.is_empty()) {
+            if plans.iter().any(|plan| {
+                let of_pattern = format!("{}/{own}", plan.scope.pattern);
+                !plan.scope.is_alone && codes.has(&of_pattern)
+            }) {
+                let reason = "one pattern has moments of its own";
+                codes.leave(own.as_str(), reason, Loss::Curve);
+            }
+        }
+    }
+
+    let sites: Vec<[f64; 3]> = known.sites().iter().map(|site| site.xyz).collect();
+    let frame = Frame {
+        sites: &sites,
+        waves: &magnetic.waves,
+    };
+    let layout = layout(known, &carriers, &frame, codes);
+    leave_angles(&carriers, &layout, known, magnetic, plan.scope, codes);
+    let (nvk, numbers, lines) = waves(magnetic, name, plan.scope, codes);
+    let labels = labels(&carriers, &layout.atoms);
+    let is_spherical = layout.atoms.iter().all(|own| own.is_spherical);
+    let mut atoms = Vec::new();
+    for (written, label) in layout.atoms.into_iter().zip(labels) {
+        let own = &carriers[written.carrier];
+        let kind = kinds.magnetic_name(name, &own.name);
+        let wave = numbers[own.wave];
+        atoms.push(atom(
+            known,
+            plan.scope,
+            own,
+            written,
+            (label, kind, wave),
+            codes,
+        )?);
+    }
+
+    let mut commands = Vec::new();
+    let mut contributions = Vec::new();
+    let mut has_shifts = false;
+    let (strain, by_class) = of_crystallites(plans, &places);
+    for (i, (plan, place)) in plans.iter().zip(&places).enumerate() {
+        let Some(place) = *place else {
+            contributions.push(None);
+            continue;
+        };
+        for term in &plan.terms {
+            let d = match term {
+                TermSpec::SmallestMagneticSpacing { phase, d } if *phase == place => d,
+                TermSpec::SmallestSpacing { phase, d } if *phase == place && !magnetic.nuclear => d,
+                _ => continue,
+            };
+            commands.push(at(format!("DLIM {} {d:?}", i + 1)));
+        }
+        let (mut own, limit) = contribution(plan, place, 1.0, codes, &mut settled[i])?;
+        crystallite(plan, place, (strain, by_class), &mut own, codes);
+        own.control.item.irf = if nvk == 0 { 0 } else { -1 };
+        has_shifts |= own.control.item.ph_shift != 0;
+        below[i].push(limit);
+        contributions.push(Some(own));
+    }
+    let title = if magnetic.nuclear {
+        format!("{name} magnetic")
+    } else {
+        name.into()
+    };
+    Ok(Some(Phase {
+        name: at(title),
+        commands,
+        control: at(PhaseControl {
+            jbt: if is_spherical { -1 } else { 1 },
+            str: strain,
+            isy: layout.isy,
+            nvk,
+            ..PhaseControl::default()
+        }),
+        atz: number(0.0),
+        extra: (by_class != 0 || plans.len() == 1 && has_shifts).then(|| {
+            at(PhaseExtra {
+                sol: by_class,
+                ..PhaseExtra::default()
+            })
+        }),
+        contributions,
+        bonds: Vec::new(),
+        space_group: at(layout.symbol),
+        symmetry: layout.symmetry,
+        group: None,
+        time_reversal: None,
+        superspace: None,
+        atoms,
+        modes: None,
+        user: Vec::new(),
+        waves: lines,
+        restraints: Vec::new(),
+        sizes: Vec::new(),
+    }))
+}
+
+/// Sizes and angles that were written as the components they give.
+fn leave_angles(
+    carriers: &[Carrier],
+    layout: &Layout,
+    phase: &Known,
+    magnetic: &Magnetic,
+    scope: Scope,
+    codes: &mut Codes,
+) {
+    if layout.atoms.iter().all(|own| own.is_spherical) {
+        return;
+    }
+    let Moments::Atoms(atoms) = &magnetic.moments else {
+        return;
+    };
+    let is_there = |name: &str| carriers.iter().any(|own| own.name == name);
+    let by_angles = atoms
+        .iter()
+        .filter(|own| own.form != MomentForm::Components && is_there(&own.name));
+    for own in by_angles {
+        let mut is_free = false;
+        for wave in 0..magnetic.waves.len() {
+            for part in ANGLES.iter().chain(&["chi"]) {
+                let part = suffixed(part, wave);
+                let atom = own.name.replace('/', "_");
+                let name = scope.name(codes, &format!("{}/{atom}/{part}", phase.name));
+                is_free |= !codes.is_fixed(&name);
+                codes.claim(&name);
+            }
+        }
+        if is_free {
+            let what = format!("the angles of {}/{}", phase.name, own.name);
+            let reason = "written as the components they give, fixed";
+            codes.leave(what, reason, Loss::Refinement);
+        }
+    }
+}

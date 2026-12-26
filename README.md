@@ -210,10 +210,11 @@ along from the `.spr` file beside it. `hrpd rietveld` refines the same file from
 The other way, `hrpd pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR file for FullProf, with the present values,
 what is refined, ties and limits as codewords, and the names of our parameters as comments. Beside it come the measured
 points and, where a phase needs one, its list of reflections. Powder patterns of one wavelength (or two lines) are
-written, X-rays and neutrons, with any number of phases and patterns, Rietveld or Le Bail; not yet moments, times of
-flight, energies and lists of a crystal. The form factors, f′ and f″ and the scattering lengths are ours, so the curve is
-ours too. What the file cannot say is printed. If the curve would differ by it, nothing is written unless `--anyway` is
-given: a thin or transparent plate, a film, roughness by Suortti, extinction, sizes and strains without a counterpart there.
+written, X-rays and neutrons, with any number of phases and patterns, Rietveld or Le Bail; not yet times of flight,
+energies and lists of a crystal. Moments are written with matrices or basis functions under the operators they obey, and
+otherwise atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale. The form factors, f′ and
+f″ and the scattering lengths are ours, so the curve is ours too. What the file cannot say is printed. If the curve would differ by it, nothing is written unless `--anyway` is
+given: a thin or transparent plate, a film, roughness by Suortti, extinction, displacement waves, sizes and strains without a counterpart there.
 What only changes a refinement, as restraints or the atoms of a rigid body, which are written free, is named and written.
 A file that is there already with other contents, as after a refinement, is not written over.
 

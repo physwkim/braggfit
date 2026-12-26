@@ -10,7 +10,8 @@ use phasesmith_workflows::SiteCoordinateModel;
 use super::codes::Codes;
 use super::crystallite::{crystallite, kinds as of_crystallites};
 use super::group::named;
-use super::pattern::{Plan, leave_term};
+use super::magnetic;
+use super::pattern::{Plan, Scope, leave_term};
 use super::scattering::Kinds;
 use super::shape::{limit, shape};
 use super::{ExportError, Files, Loss, at, constant, number};
@@ -23,7 +24,7 @@ use crate::text::Number;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
 
-fn upstream(error: impl std::fmt::Display) -> EngineError {
+pub fn upstream(error: impl std::fmt::Display) -> EngineError {
     EngineError::Unsupported(error.to_string())
 }
 
@@ -44,9 +45,19 @@ pub fn phases(
     let mut settled: Vec<Settled> = plans.iter().map(|_| Settled::default()).collect();
     let mut made = Vec::new();
     for name in names {
-        let (phase, list) = phase(name, plans, kinds, codes, &mut below, &mut settled)?;
-        made.push(phase);
-        files.extend(list.map(|text| (format!("{stem}{}.hkl", made.len()), text)));
+        let of_name = || plans.iter().flat_map(|plan| plan.phases);
+        let has_nuclei = (of_name().filter(|phase| phase.name == name))
+            .all(|own| own.lebail || own.magnetic.as_ref().is_none_or(|own| own.nuclear));
+        if has_nuclei {
+            let (phase, list) = phase(name, plans, kinds, codes, &mut below, &mut settled)?;
+            made.push(phase);
+            files.extend(list.map(|text| (format!("{stem}{}.hkl", made.len()), text)));
+        }
+        let is_lebail = of_name().any(|phase| phase.name == name && phase.lebail);
+        if !is_lebail {
+            let moments = magnetic::phase(name, plans, kinds, codes, &mut below, &mut settled)?;
+            made.extend(moments);
+        }
     }
     for ((settled, below), plan) in settled.iter_mut().zip(&below).zip(plans) {
         settled.asy_lim = limit(below, plan.scope.pattern, codes);
@@ -83,7 +94,10 @@ fn phase(
         codes.leave(name, reason, Loss::Curve);
     }
     let parts = [
-        ("the magnetic structure", first.magnetic.is_some()),
+        (
+            "the magnetic structure",
+            first.magnetic.is_some() && is_lebail,
+        ),
         ("the modulation", first.modulated.is_some()),
         ("the stacking faults", first.faults.is_some()),
         ("the shells of the atoms", !first.shells.is_empty()),
@@ -209,7 +223,7 @@ fn listed(phase: &Known, codes: &mut Codes) -> Option<(i32, String)> {
     Some((if has_areas { 2 } else { 1 }, text))
 }
 
-fn contribution(
+pub fn contribution(
     plan: &Plan,
     place: usize,
     points: f64,
@@ -384,14 +398,22 @@ fn cell(plan: &Plan, phase: &Known, codes: &mut Codes) -> Result<Cell, ExportErr
     })
 }
 
+/// The parameters an atom may have.
+pub fn site_names(
+    scope: Scope,
+    phase: &Known,
+    label: &str,
+    codes: &Codes,
+) -> std::vec::IntoIter<String> {
+    let label = label.replace('/', "_");
+    let own = ["x", "y", "z", "occ", "uiso"].into_iter().chain(COMPONENTS);
+    let own = own.map(|own| scope.name(codes, &format!("{}/{label}/{own}", phase.name)));
+    own.collect::<Vec<_>>().into_iter()
+}
+
 fn claim_atoms(plan: &Plan, phase: &Known, codes: &mut Codes) {
     for site in phase.sites() {
-        let label = site.label.replace('/', "_");
-        let own = ["x", "y", "z", "occ", "uiso"].into_iter().chain(COMPONENTS);
-        for own in own {
-            let name = plan
-                .scope
-                .name(codes, &format!("{}/{label}/{own}", phase.name));
+        for name in site_names(plan.scope, phase, &site.label, codes) {
             codes.claim(&name);
         }
     }
@@ -497,7 +519,7 @@ fn labels(phase: &Known) -> BTreeMap<String, String> {
     made
 }
 
-fn reciprocal([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [f64; 3] {
+pub fn reciprocal([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [f64; 3] {
     let [ca, cb, cg] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
     let [sa, sb, sg] = [alpha, beta, gamma].map(|angle| angle.to_radians().sin());
     let volume = (1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg).sqrt();
