@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Experiment, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
+use hrpd_project::change::Layout;
 use hrpd_project::groups::{self, Group};
 use hrpd_project::peaks::PeakEdit;
 use hrpd_project::steps::grouped;
@@ -290,6 +291,7 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             pattern,
             path,
             frame,
+            layout,
             time_of_flight,
             ..
         } => {
@@ -298,13 +300,31 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
                 None => "data",
             };
             let frame = frame.map_or_else(String::new, |frame| format!(" frame {frame}"));
-            format!("{what} of {pattern} from {}{frame}", path.display())
+            format!(
+                "{what} of {pattern} from {}{frame}{}",
+                path.display(),
+                laid(layout)
+            )
         }
-        Command::LoadEnergies { pattern, path, .. } => {
-            format!("energies of {pattern} from {}", path.display())
+        Command::LoadEnergies {
+            pattern,
+            path,
+            layout,
+            ..
+        } => {
+            format!(
+                "energies of {pattern} from {}{}",
+                path.display(),
+                laid(layout)
+            )
         }
-        Command::LoadPairs { pattern, path, .. } => {
-            format!("G(r) of {pattern} from {}", path.display())
+        Command::LoadPairs {
+            pattern,
+            path,
+            layout,
+            ..
+        } => {
+            format!("G(r) of {pattern} from {}{}", path.display(), laid(layout))
         }
         Command::SetLines { pattern, lines } => {
             let lines = lines.iter().map(crate::model::line_text);
@@ -637,6 +657,10 @@ pub fn shortened(name: &str, fits: impl Fn(&str) -> bool) -> Cow<'_, str> {
         }
     }
     with(kept).into()
+}
+
+fn laid(layout: &Option<Layout>) -> String {
+    layout.map_or_else(String::new, |layout| format!(" ({layout})"))
 }
 
 #[cfg(test)]

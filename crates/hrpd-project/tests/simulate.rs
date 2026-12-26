@@ -59,6 +59,7 @@ fn a_refinement_finds_the_model_and_a_chi2_of_one() {
         let load = Command::LoadData {
             pattern: "pattern".into(),
             path,
+            layout: None,
             frame: None,
             min: None,
             max: None,

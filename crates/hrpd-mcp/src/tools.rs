@@ -298,6 +298,11 @@ struct LoadData {
     path: PathBuf,
     /// Of an NXazint1d file with more than one, from 1.
     frame: Option<usize>,
+    /// How the file is laid out, where it does not show it, as in change_pattern:
+    /// "fullprof:INS[,BANK]" with FullProf's number of the format (14: banks of time, intensity and
+    /// σ of ISIS), "gsas-times:BANK" or "columns:X,Y[,SIGMA]".
+    #[serde(rename = "as")]
+    layout: Option<String>,
     /// The pattern whose data these replace; not needed when there is only one.
     pattern: Option<String>,
     /// Leaves out the points below this 2θ, time or energy.
@@ -1642,6 +1647,11 @@ struct Export {
     reference: Option<String>,
     /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections and pairs, all if left out.
     phase: Option<String>,
+    /// For reflections in .pow: not as the manual of XLENS has it, but as FullProf writes it, with the
+    /// sum over the reflections of a group in the place of its root, the groups numbered from 1
+    /// and no widths.
+    #[serde(default)]
+    fullprof_pow: bool,
     /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
@@ -2736,7 +2746,11 @@ impl Server {
             Kind::Reflections => {
                 let phase = asked.phase.as_deref();
                 let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
-                reflections::file_text(&project, asked.revision, &found, &asked.path)?
+                let layout = match asked.fullprof_pow {
+                    true => reflections::Pow::FullProf,
+                    false => reflections::Pow::Manual,
+                };
+                reflections::file_text(&project, asked.revision, &found, &asked.path, layout)?
             }
         };
         let path = self.folders.write_text(&asked.path, &text)?;
@@ -2870,7 +2884,14 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let snapshot = server.project()?.snapshot();
+            let layout: Option<change::Layout> =
+                asked.layout.as_deref().map(str::parse).transpose()?;
             if let Some(list) = asked.intensity_list {
+                if layout.is_some() {
+                    return Err(
+                        "`as` is of a pattern: `format` of the list says how it is read".into(),
+                    );
+                }
                 if asked.time_of_flight.is_some() || asked.energy_dispersive.is_some() {
                     return Err("a list of intensities has no detector".into());
                 }
@@ -2924,6 +2945,7 @@ impl Server {
                 Some(TermSpec::EnergyDispersive(detector)) => Command::LoadEnergies {
                     pattern,
                     path,
+                    layout,
                     min,
                     max,
                     detector,
@@ -2931,6 +2953,7 @@ impl Server {
                 Some(TermSpec::PairDistribution(pairs)) => Command::LoadPairs {
                     pattern,
                     path,
+                    layout,
                     min,
                     max,
                     pairs,
@@ -2938,6 +2961,7 @@ impl Server {
                 detector => Command::LoadData {
                     pattern,
                     path,
+                    layout,
                     frame: asked.frame,
                     min,
                     max,
@@ -2954,7 +2978,7 @@ impl Server {
             let mut patterns = snapshot.experiment.patterns.iter();
             let own = patterns.find(|own| own.name == at);
             let notes = match own {
-                Some(own) if angles => azint::notes(&read, asked.frame, &own.setup),
+                Some(own) if angles => azint::notes(&read, asked.frame, layout, &own.setup),
                 _ => snapshot.notes().to_vec(),
             };
             answer(&Changed {
@@ -4485,7 +4509,13 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let base = asked.base_revision;
-            answer(&server.start(base, Command::Index(Box::new(asked.into())))?)
+            let file = asked.cells_file.clone();
+            let mut index = hrpd_project::index::Index::from(asked);
+            if let Some(path) = file {
+                let path = server.folders.input(Path::new(&path));
+                index.cells.extend(hrpd_project::index::cells_of(&path)?);
+            }
+            answer(&server.start(base, Command::Index(Box::new(index)))?)
         })
         .await
     }

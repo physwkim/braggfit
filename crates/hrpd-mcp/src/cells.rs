@@ -135,6 +135,8 @@ pub struct Index {
     /// Only refines these cells on the peaks and judges them, without a search: each a, b, c in Å,
     /// then α, β, γ in degrees. The systems and limits do not count then.
     pub cells: Option<Vec<[f64; 6]>>,
+    /// A summary of CRYSFIRE (.sum) with further ones.
+    pub cells_file: Option<String>,
     /// For the method of zones: planes of the reciprocal lattice to start from instead of looking
     /// for them, each the d of two reflections in Å and the angle between their reciprocal
     /// vectors in degrees.

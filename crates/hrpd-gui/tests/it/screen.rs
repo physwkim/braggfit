@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::Key;
+use egui::{PointerButton, Rect};
 use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
 use egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, wgpu};
@@ -28,6 +29,21 @@ pub fn card() -> WgpuSetup {
         Ok(card.clone())
     }));
     WgpuSetup::CreateNew(setup)
+}
+
+/// In one frame: with one for each event, as `Node::click` has them, an answer of another thread
+/// may move what is aimed at before the button goes down.
+pub fn press<T>(harness: &mut Harness<'_, T>, at: Rect, button: PointerButton) {
+    let pos = at.center();
+    let events = &mut harness.input_mut().events;
+    events.push(egui::Event::PointerMoved(pos));
+    events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }));
+    harness.step();
 }
 
 pub struct Screen {
@@ -206,11 +222,16 @@ impl Screen {
             .is_some()
     }
 
+    /// Clicks in the middle of a place of the last frame.
+    pub fn press(&mut self, at: Rect) {
+        press(&mut self.harness, at, PointerButton::Primary);
+    }
+
     #[track_caller]
     pub fn click(&mut self, label: &str) {
         self.wait_for(label, false);
-        self.harness.get_by_label(label).click();
-        self.harness.step();
+        let at = self.harness.get_by_label(label).rect();
+        self.press(at);
         self.harness.step();
     }
 
@@ -226,10 +247,10 @@ impl Screen {
     /// The only button of that name, where other things have it too.
     #[track_caller]
     pub fn click_button(&mut self, label: &str) {
-        self.harness
-            .get_by_role_and_label(egui::accesskit::Role::Button, label)
-            .click();
-        self.harness.run_steps(2);
+        let role = egui::accesskit::Role::Button;
+        let at = self.harness.get_by_role_and_label(role, label).rect();
+        self.press(at);
+        self.harness.step();
     }
 
     /// Opens a part of the drawer, whatever is open now.
@@ -252,8 +273,9 @@ impl Screen {
     #[track_caller]
     pub fn click_part(&mut self, part: &str) {
         self.wait_for(part, true);
-        self.harness.get_by_label_contains(part).click();
-        self.harness.run_steps(2);
+        let at = self.harness.get_by_label_contains(part).rect();
+        self.press(at);
+        self.harness.step();
     }
 
     /// Scrolls to something on the right, and goes through the steps and then the tools if it is in
@@ -342,4 +364,21 @@ impl Screen {
         let path = folder.join(format!("{name}-{}x{}.png", size.0, size.1));
         image.save(path).unwrap();
     }
+}
+
+/// The button goes down by as much as a line that comes in above it.
+#[test]
+fn a_click_lands_where_the_layout_moves_at_once() {
+    let mut harness = Harness::new_ui_state(
+        |ui, (frames, clicks): &mut (u32, u32)| {
+            *frames += 1;
+            ui.add_space(f32::from(*frames as u16 % 2) * 144.0);
+            *clicks += u32::from(ui.button("aim").clicked());
+        },
+        (0, 0),
+    );
+    harness.run_steps(3);
+    let at = harness.get_by_label("aim").rect();
+    press(&mut harness, at, PointerButton::Primary);
+    assert_eq!(harness.state().1, 1);
 }

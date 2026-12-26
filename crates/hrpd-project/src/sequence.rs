@@ -15,6 +15,7 @@ use hrpd_io::{Loaded, Quantity, quantities};
 use serde::{Deserialize, Serialize};
 
 use crate::azint::{self, Frames, Item};
+use crate::beside_lines::with_lines;
 use crate::bragg::held;
 use crate::guard::guarded;
 use crate::job::End;
@@ -307,7 +308,11 @@ impl FileFit {
         let areas = snapshot.extracted();
         let curves = hrpd_engine::calculate_extracted(&*experiment, &snapshot.params, areas)
             .map_err(|error| error.to_string())?;
-        for (fitted, own) in outcome.patterns.iter_mut().zip(curves) {
+        for (member, own) in experiment.patterns.iter().zip(curves) {
+            let mut patterns = outcome.patterns.iter_mut();
+            let Some(fitted) = patterns.find(|fitted| fitted.name == member.name) else {
+                continue;
+            };
             fitted.calculated = own.calculated;
             fitted.background = own.background;
         }
@@ -417,7 +422,14 @@ impl Sequence {
         steps: &[Together],
         snapshot: &Snapshot,
     ) -> Result<(), ProjectError> {
-        self.members(&snapshot.experiment)?;
+        let members = self.members(&snapshot.experiment)?;
+        let with_lines = with_lines(&snapshot.experiment);
+        let left_out = members.iter().find(|own| !with_lines.contains(own));
+        if let (Method::LeBail, false, Some(own)) = (self.method, with_lines.is_empty(), left_out) {
+            let name = &snapshot.experiment.patterns[*own].name;
+            let reason = format!("a Le Bail fit leaves out {name}, so its files change nothing");
+            return Err(ProjectError::Refused(reason));
+        }
         if !(self.rwp_factor.is_finite() && self.rwp_factor >= 1.0) {
             let reason = format!(
                 "the factor of Rwp for a warning is 1 or more, not {}",

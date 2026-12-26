@@ -55,6 +55,21 @@ fn the_cell_of_a_pattern_is_found() {
         "{said}"
     );
     assert_eq!(said.matches("not explained").count(), 1, "{said}");
+    let line = |volume: f64, cell: &str| {
+        format!("20 60.1 {volume} 1.00 P ONE/log 1Jan20 02:40:54 Hex__1 {cell} 90 90 120 oxide\n")
+    };
+    let cells = [
+        line(121.03, "4.7744 4.7744 6.13"),
+        line(120.80, "4.77 4.77 6.13"),
+    ];
+    std::fs::write(folder.join("found.sum"), cells.concat()).unwrap();
+    let given = ["--try-file", "found.sum", "--compare", "0"];
+    let done = hrpd(&folder, &[&["index", "a.toml"], &given[..]].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(
+        said.contains("1 cells") && said.contains("(given)"),
+        "{said}"
+    );
     let zones = ["--methods", "zones", "--systems", "orthorhombic"];
     let given = ["--zone", "2.385 6.13 90", "--compare", "0"];
     let done = hrpd(

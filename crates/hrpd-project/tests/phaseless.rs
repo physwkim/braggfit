@@ -87,6 +87,7 @@ fn times_and_energies_can_be_loaded_and_refined() {
     let times = Command::LoadData {
         pattern: pattern(),
         path: path.clone(),
+        layout: None,
         frame: None,
         min: None,
         max: None,
@@ -95,6 +96,7 @@ fn times_and_energies_can_be_loaded_and_refined() {
     let energies = Command::LoadEnergies {
         pattern: pattern(),
         path: path.clone(),
+        layout: None,
         min: None,
         max: None,
         detector: EnergyDispersive::new(14.0),

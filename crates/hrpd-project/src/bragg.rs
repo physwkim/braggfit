@@ -1,9 +1,13 @@
 use std::sync::Arc;
 
-use hrpd_engine::{EngineError, Experiment, Extracted, Observed, Outcome, Params, esd_of_sum};
+use hrpd_engine::{
+    Calculation, EngineError, Experiment, Extracted, Fitted, Member, Observed, Outcome, Params,
+    esd_of_sum,
+};
 use hrpd_search::{Overlap, clusters, sums, write_intensities};
 
 use crate::axis::Axis;
+use crate::beside_lines::{Apart, with_lines};
 use crate::{Joint, Method, Snapshot, guarded};
 
 /// Rietveld's partition of the data among the reflections, with the Bragg R of each phase, by
@@ -30,16 +34,24 @@ pub fn partition(
 pub(crate) fn as_fitted(experiment: &Arc<Experiment>, method: Method) -> Arc<Experiment> {
     let mut experiment = Arc::clone(experiment);
     if method == Method::LeBail {
-        let patterns = &mut Arc::make_mut(&mut experiment).patterns;
-        let phases = patterns.iter_mut().flat_map(|own| &mut own.setup.phases);
+        let of_lines = with_lines(&experiment);
+        let patterns = Arc::make_mut(&mut experiment).patterns.iter_mut();
+        // Those without lines are left out, unless there is nothing else.
+        let taken = patterns.enumerate();
+        let taken = taken.filter(|(i, _)| of_lines.is_empty() || of_lines.contains(i));
+        let phases = taken.flat_map(|(_, own)| &mut own.setup.phases);
         phases.for_each(|phase| phase.lebail = true);
     }
     experiment
 }
 
 /// The names of the refined parameters that a fit by `method` holds, because the intensities that
-/// alone would determine them are taken from the data.
+/// alone would determine them are taken from the data, or because only patterns that it leaves out
+/// have them.
 pub(crate) fn held(snapshot: &Snapshot, method: Method) -> Result<Vec<String>, EngineError> {
+    if let Some(apart) = Apart::of(snapshot, method)? {
+        return Ok(apart.held(snapshot, held(&apart.snapshot, method)?));
+    }
     let experiment = as_fitted(&snapshot.experiment, method);
     let mut phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
     if method == Method::Rietveld && !phases.any(|phase| phase.lebail) {
@@ -49,20 +61,47 @@ pub(crate) fn held(snapshot: &Snapshot, method: Method) -> Result<Vec<String>, E
     Ok(refused.into_keys().collect())
 }
 
+/// What a fit made of each pattern, `None` of one that it left out.
+pub fn fitted<'a>(
+    experiment: &'a Experiment,
+    fit: &'a Outcome,
+) -> impl Iterator<Item = (&'a Member, Option<&'a Fitted>)> {
+    let of = |name: &str| fit.patterns.iter().find(|own| own.name == *name);
+    let members = experiment.patterns.iter();
+    members.map(move |member| (member, of(&member.name)))
+}
+
+/// The patterns that a fit by `method` left out, with what the structure gives of them at its end.
+pub fn left_out<'a>(
+    experiment: &'a Experiment,
+    method: Method,
+    fit: &'a Outcome,
+) -> Result<Vec<(&'a Member, Calculation)>, EngineError> {
+    if fitted(experiment, fit).all(|(_, own)| own.is_some()) {
+        return Ok(Vec::new());
+    }
+    let taken = extracted(experiment, fit);
+    let seen = as_fitted(&Arc::new(experiment.clone()), method);
+    let all = hrpd_engine::calculate_extracted(&*seen, &fit.params, &taken)?;
+    let others = fitted(experiment, fit).zip(all);
+    let others = others.filter(|((_, own), _)| own.is_none());
+    Ok(others.map(|((member, _), own)| (member, own)).collect())
+}
+
 /// The intensities that a fit took from the data, by pattern. Empty when it took none. Without
 /// their covariances, which would be most of a project file.
 #[must_use]
-pub fn extracted(fit: &Outcome) -> Vec<Vec<Extracted>> {
-    match fit.patterns.iter().all(|own| own.extracted.is_empty()) {
-        true => Vec::new(),
-        false => (fit.patterns.iter())
-            .map(|own| own.extracted.iter().map(alone).collect())
-            .collect(),
+pub fn extracted(experiment: &Experiment, fit: &Outcome) -> Vec<Vec<Extracted>> {
+    if fit.patterns.iter().all(|own| own.extracted.is_empty()) {
+        return Vec::new();
     }
+    let all = fitted(experiment, fit);
+    all.map(|(_, own)| (own.iter().flat_map(|own| &own.extracted).map(alone)).collect())
+        .collect()
 }
 
 /// The sums over those of [`extracted`] that overlap as a search has it if nothing else is said.
-pub(crate) fn overlapped(fit: &Outcome) -> Vec<Vec<Joint>> {
+pub(crate) fn overlapped(experiment: &Experiment, fit: &Outcome) -> Vec<Vec<Joint>> {
     let of = |list: &[Extracted]| -> Vec<Joint> {
         let found = clusters(list, Overlap::default().within).into_iter();
         let found = found.filter(|members| members.len() > 1);
@@ -73,7 +112,10 @@ pub(crate) fn overlapped(fit: &Outcome) -> Vec<Vec<Joint>> {
             })
             .collect()
     };
-    let found: Vec<_> = fit.patterns.iter().map(|own| of(&own.extracted)).collect();
+    let found = fitted(experiment, fit);
+    let found: Vec<_> = found
+        .map(|(_, own)| own.map_or_else(Vec::new, |own| of(&own.extracted)))
+        .collect();
     match found.iter().all(Vec::is_empty) {
         true => Vec::new(),
         false => found,

@@ -9,6 +9,7 @@ use hrpd_engine::{
     Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
+use hrpd_project::change::Layout;
 use hrpd_project::create::Monochromator;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Snapshot, calibration, mirror};
@@ -28,6 +29,8 @@ pub struct Model {
     pub range: String,
     /// Of a file with more than one, for new data.
     frame: String,
+    /// How the file of new data is laid out, if anything is typed: a [`Layout`].
+    layout: String,
     loads: Option<Loads>,
     bank: BankForm,
     /// The scattering angle of the detector of the energies to load.
@@ -619,6 +622,7 @@ impl Model {
         Self {
             range: String::new(),
             frame: String::new(),
+            layout: String::new(),
             loads: None,
             energies: String::new(),
             pairs: PairsForm::default(),
@@ -770,7 +774,7 @@ impl Model {
             Axis::Distance => Some("all, or 1.5 to 20"),
             Axis::Number => None,
         };
-        hint.map(|hint| {
+        if let Some(hint) = hint {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, "");
                 if ui.button("Load data…").clicked() {
@@ -784,11 +788,28 @@ impl Model {
                     let response = response.on_hover_text(about);
                     name(ui.ctx(), response.id, "frame of new data");
                 }
-            })
-        });
+            });
+            self.read_as(ui, desk);
+        }
         if let Some(other) = load {
             self.load(member, other, requests);
         }
+    }
+
+    fn read_as(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "read as");
+            let edit = egui::TextEdit::singleline(&mut self.layout);
+            let hint = "what it shows, or fullprof:14,2";
+            let response = ui.add(edit.hint_text(hint).desired_width(210.0));
+            let about = format!(
+                "How the file is laid out, where it does not show it: {}. INS is FullProf's number \
+                 of the format, 14 for the banks of times, intensities and σ of ISIS",
+                Layout::FORMS
+            );
+            let response = response.on_hover_text(about);
+            name(ui.ctx(), response.id, "layout of new data");
+        });
     }
 
     fn range(&mut self, ui: &mut Ui, hint: &str) {
@@ -836,6 +857,7 @@ impl Model {
                 super::desk::caption(ui, desk.colors, "range");
                 self.range(ui, hint);
             });
+            self.read_as(ui, desk);
         }
         let phases: Vec<_> = setup.phases.iter().map(|p| p.name.clone()).collect();
         let chosen = match self.loads {
@@ -878,12 +900,18 @@ impl Model {
                         .map_err(|_| format!("frame: {text} is no number"))?,
                 ),
             };
-            Ok((other, frame, model::range(range)?))
+            let layout = match self.layout.trim() {
+                "" => None,
+                _ if whole => None,
+                text => Some(text.parse::<Layout>()?),
+            };
+            Ok((other, (frame, layout), model::range(range)?))
         });
         requests.push(match wanted {
-            Ok((other, frame, [min, max])) => Request::Files(Purpose::Data {
+            Ok((other, (frame, layout), [min, max])) => Request::Files(Purpose::Data {
                 pattern: member.name.clone(),
                 frame,
+                layout,
                 min,
                 max,
                 other,
