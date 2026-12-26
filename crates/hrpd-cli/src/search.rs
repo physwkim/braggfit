@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use hrpd_cli::input::{Error, Input};
 use hrpd_cli::{open, open_to_search, print, println, search_of};
-use hrpd_project::search::Found;
+use hrpd_project::search::{Found, SpreadIn};
 use hrpd_project::{Command as Request, End, Method, Project, Reply, Search};
 
 use crate::{factors, note_missing_factors, of_engine, stages};
@@ -91,7 +91,6 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     if !fitted && !stages(staged, &project, Method::LeBail, None, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
-    let atoms_stay = (search.moments.as_ref()).is_some_and(|own| !own.atoms);
     let found = searched(&project, search)?;
     of_engine(&found.warnings, &project.snapshot().experiment);
     let several = found.patterns.len() > 1;
@@ -105,8 +104,12 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         }
         println!("{} intensities", own.observed);
     }
-    let unit = if atoms_stay { "μB" } else { "Å" };
     for (index, candidate) in found.candidates.iter().enumerate() {
+        let unit = match candidate.spread_in {
+            SpreadIn::Angstrom => "Å",
+            SpreadIn::Magneton => "μB",
+            SpreadIn::Range => "of the range",
+        };
         println!(
             "== solution {}: {} of {} runs  cost {:.4}  spread {:.3} {unit}",
             index + 1,

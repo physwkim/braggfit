@@ -1,4 +1,5 @@
 mod made;
+mod made_moments;
 
 use std::sync::Arc;
 
@@ -13,10 +14,8 @@ use hrpd_search::{
     domain_shares, extinctions, search_joint, search_several_joint,
 };
 
-use made::{
-    ABOUT_B, EXACT, OVERLAP, Values, areas, free, in_the_cell, known, over_a_list, right_angled,
-    truth, turning, with_domains,
-};
+use made::{EXACT, OVERLAP, Values, areas, free, in_the_cell, known, truth};
+use made_moments::{ABOUT_B, over_a_list, right_angled, turning, with_domains};
 
 fn component(hkl: [i32; 3], satellite: i32) -> Component {
     Component {

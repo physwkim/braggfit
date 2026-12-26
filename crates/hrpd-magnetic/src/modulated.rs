@@ -167,6 +167,7 @@ pub struct Satellite {
     pub multiplicity: u32,
 }
 
+#[derive(Clone)]
 pub struct ModulatedStructure {
     pub(crate) model: ModulatedModel,
     pub(crate) cell: Cell,

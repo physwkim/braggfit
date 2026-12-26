@@ -438,8 +438,9 @@ fn centres(keepers: &[&Member], position: [f64; 3]) -> Option<Vec<f64>> {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ModulatedModel {
-    own: Vec<Own>,
+    pub(crate) own: Vec<Own>,
     /// As given, with an atom for every site of the phase.
     template: magnetic::ModulatedModel,
     wave: Vec<Tied>,
@@ -840,10 +841,45 @@ impl ModulatedModel {
             atom.occupancy = site.occupancy;
             atom.displacement = of_crate(site.displacement);
         }
-        for (site, part, tied) in &self.raw {
-            *coefficient(&mut model.atoms[*site], *part) = tied.at(own);
+        for (site, atom) in model.atoms.iter_mut().enumerate() {
+            self.put(site, atom, own);
         }
         magnetic::ModulatedStructure::new(model).map_err(refusal)
+    }
+
+    /// Gives the atom of a site the coefficients of its waves.
+    pub(crate) fn put(&self, site: usize, atom: &mut magnetic::ModulatedAtom, own: &[f64]) {
+        for (_, part, tied) in self.raw.iter().filter(|raw| raw.0 == site) {
+            *coefficient(atom, *part) = tied.at(own);
+        }
+    }
+
+    /// Of `atoms`, every coefficient that is not fixed by the symmetry: whether it is the centre of
+    /// a crenel, the parameters it follows, and its value.
+    pub(crate) fn coefficients(
+        &self,
+        atoms: &[magnetic::ModulatedAtom],
+    ) -> impl Iterator<Item = (bool, &[(usize, f64)], f64)> {
+        self.raw.iter().map(|(site, part, tied)| {
+            let value = *coefficient(&mut atoms[*site].clone(), *part);
+            (matches!(part, ModulatedPart::Centre), &*tied.by, value)
+        })
+    }
+
+    /// The sites whose waves have some of these parameters; `None` if one of them is of no wave.
+    pub(crate) fn touched(&self, own: impl Iterator<Item = usize>) -> Option<Vec<usize>> {
+        let mut found = Vec::new();
+        for i in own {
+            let with = |raw: &&(usize, ModulatedPart, Tied)| raw.2.by.iter().any(|by| by.0 == i);
+            let sites: Vec<usize> = self.raw.iter().filter(with).map(|raw| raw.0).collect();
+            if sites.is_empty() {
+                return None;
+            }
+            found.extend(sites);
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
     }
 
     fn at(&self, cell: [f64; 6], sites: &[SiteNow], own: &[f64]) -> Result<Now, EngineError> {

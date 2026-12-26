@@ -751,7 +751,7 @@ pub(crate) struct Densities {
     cell: [f64; 6],
     metric: Option<Metric>,
     each: Vec<Option<Density>>,
-    counts: Vec<usize>,
+    pub(crate) counts: Vec<usize>,
 }
 
 impl Densities {
@@ -769,7 +769,7 @@ impl Densities {
         }
     }
 
-    fn at(&self, atom: usize, image: usize, q: [f64; 3]) -> Option<Aspherical> {
+    pub(crate) fn at(&self, atom: usize, image: usize, q: [f64; 3]) -> Option<Aspherical> {
         let density = self.each.get(atom)?.as_ref()?;
         Some(density.at(image, q, self.cell, self.metric.as_ref()?))
     }
