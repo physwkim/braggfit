@@ -443,3 +443,63 @@ fn a_quadratic_size_is_found_by_harmonics() {
         assert!(rwp < 1e-5, "{group}: {rwp:e}");
     }
 }
+
+/// Table 1 of Thompson, Reilly & Hastings (1987): Γ² = {A + [B l⁴ + C (h²l² + k²l²) + D h²k²] / N²}
+/// tan² θ in degrees, of which B and C are below 0.
+#[test]
+fn the_strain_of_lanthanum_nickel_has_parts_below_zero() {
+    let laws = [
+        StrainLaw::Uniform,
+        StrainLaw::L4,
+        StrainLaw::H2l2K2l2,
+        StrainLaw::H2k2,
+    ];
+    let table = [1.83, -1.80, -2.60, 1.60];
+    let cell = [5.017, 5.017, 3.982, 90.0, 90.0, 120.0];
+    let mut setup = sized("P 6/m m m", cell, SizeShape::Harmonics(0));
+    let parts = laws.map(|law| DirectedPart { law, start: 1.5e-3 });
+    let strain = DirectedStrain::new(0, &setup.phases[0], &parts, 0.0).unwrap();
+    setup.terms = vec![Arc::new(strain)];
+    // Γ² = 8 ln 2 (2 tan θ)² of the variance of Δd/d
+    let gain = 1.0e8 / (32.0 * std::f64::consts::LN_2 * 1.0_f64.to_degrees().powi(2));
+    let mut start = initial_parameters(&setup).unwrap();
+    start.get_mut("pattern/background/0").unwrap().value = 100.0;
+    let mut truth = start.clone();
+    let names = [1, 2, 3, 4].map(|i| format!("s/strain_variance{i}"));
+    for (name, value) in names.iter().zip(table) {
+        truth.get_mut(name).unwrap().value = gain * value;
+        start.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let exact = calculate(&setup, &truth).unwrap();
+    let of_phase = observed_intensities(&setup, &truth, &[]).unwrap().remove(0);
+    let mut own = of_phase.reflections.iter();
+    let basal = own.find(|r| r.hkl.map(f64::abs) == [0.0, 0.0, 2.0]);
+    // 0.03 is what A and B leave.
+    let deviation = (0.03 / (32.0 * std::f64::consts::LN_2)).sqrt().to_radians();
+    let expected = 0.5 * (2.0 * std::f64::consts::PI).sqrt() * deviation;
+    let found = basal.unwrap().strain.unwrap();
+    assert!(
+        (found / expected - 1.0).abs() < 1.0e-6,
+        "{found} {expected}"
+    );
+
+    Arc::make_mut(&mut setup.data).intensity = exact.calculated;
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for (name, value) in names.iter().zip(table) {
+        let found = outcome.params[name].value / gain;
+        assert!((found / value - 1.0).abs() < 1.0e-3, "{name} {found}");
+    }
+
+    let refused = |name: &str, value: f64| {
+        let mut params = truth.clone();
+        params.get_mut(name).unwrap().value = gain * value;
+        calculate(&setup, &params).unwrap_err().to_string()
+    };
+    let error = refused(&names[1], -1.9);
+    assert!(error.contains("negative along [0, 0, -1]"), "{error}");
+    refused(&names[0], -0.1);
+}

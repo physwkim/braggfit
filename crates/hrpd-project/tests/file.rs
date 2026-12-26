@@ -359,6 +359,7 @@ fn everything() -> Project {
                         StrainLaw::Cosine([0, 0, 1]),
                         StrainLaw::Uniform,
                         StrainLaw::L4,
+                        StrainLaw::H2l2K2l2,
                         StrainLaw::H2k2K2l2,
                         StrainLaw::H2k2PlusK2l2OverN2,
                         StrainLaw::H2k2,

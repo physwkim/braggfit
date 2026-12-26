@@ -585,10 +585,15 @@ pub enum StrainLaw {
     /// Δd/d goes with cos φ. FullProf Manual, strain model 7.
     Cosine([i32; 3]),
     /// The variance goes with l⁴ / (h² + k² + l²)². After Thompson, Reilly & Hastings,
-    /// J. Less-Common Met. 129 (1987) 105 for LaNi₅, as the next three.
+    /// J. Less-Common Met. 129 (1987) 105, eq. 14, for LaNi₅, as the next four. There the sum of
+    /// the parts is a variance, and single ones are below 0.
     #[serde(rename = "l4")]
     L4,
-    /// (h²k² + k²l²) / (h² + k² + l²)²
+    /// (h²l² + k²l²) / (h² + k² + l²)², the third part as derived there, eq. A4.
+    #[serde(rename = "h2l2_k2l2")]
+    H2l2K2l2,
+    /// (h²k² + k²l²) / (h² + k² + l²)², the third part as printed in eq. 14, which is not the same
+    /// for h and k.
     #[serde(rename = "h2k2_k2l2")]
     H2k2K2l2,
     /// h²k² + k²l² / (h² + k² + l²)², which grows with the order of a reflection. FullProf has it
@@ -601,6 +606,15 @@ pub enum StrainLaw {
 }
 
 impl StrainLaw {
+    /// Whether a part is a term of a polynomial, which only as a whole is a variance. That without
+    /// a common denominator would outgrow the others at high orders.
+    fn is_signed(self) -> bool {
+        matches!(
+            self,
+            Self::L4 | Self::H2l2K2l2 | Self::H2k2K2l2 | Self::H2k2
+        )
+    }
+
     /// The variance of Δd/d for one unit of the parameter, with its slopes by the cell.
     fn value(self, hkl: [f64; 3], metric: &Metric) -> (f64, [f64; 6]) {
         let [h2, k2, l2] = hkl.map(|i| i * i);
@@ -613,6 +627,7 @@ impl StrainLaw {
             }
             Self::Cosine(axis) => metric.cosine_squared(axis, hkl),
             Self::L4 => by_indices(l2 * l2),
+            Self::H2l2K2l2 => by_indices((h2 + k2) * l2),
             Self::H2k2K2l2 => by_indices(h2 * k2 + k2 * l2),
             Self::H2k2PlusK2l2OverN2 => (h2 * k2 + by_indices(k2 * l2).0, [0.0; 6]),
             Self::H2k2 => by_indices(h2 * k2),
@@ -643,6 +658,8 @@ pub struct DirectedStrain {
     rotations: Vec<Rotation>,
     parts: Vec<DirectedPart>,
     mixing: f64,
+    /// Factors of the parts where the variance must not be negative.
+    positive: Vec<([i32; 3], Vec<f64>)>,
 }
 
 impl DirectedStrain {
@@ -674,6 +691,16 @@ impl DirectedStrain {
                 return refuse("has the same law twice");
             }
         }
+        let rotations = phase.structure.space_group.rotations().to_vec();
+        let mut positive = Vec::new();
+        if parts.iter().any(|part| part.law.is_signed()) {
+            let metric = Metric::new(phase.cell());
+            for hkl in directions(phase)? {
+                let factor =
+                    |part: &DirectedPart| mean(part.law, hkl.map(f64::from), &rotations, &metric).0;
+                positive.push((hkl, parts.iter().map(factor).collect()));
+            }
+        }
         Ok(Self {
             spec: TermSpec::DirectedStrain {
                 phase: index,
@@ -682,11 +709,30 @@ impl DirectedStrain {
             },
             phase: index,
             name: phase.name.clone(),
-            rotations: phase.structure.space_group.rotations().to_vec(),
+            rotations,
             parts: parts.to_vec(),
             mixing,
+            positive,
         })
     }
+
+    fn names(&self) -> impl Iterator<Item = String> {
+        (1..=self.parts.len()).map(|i| format!("{}/strain_variance{i}", self.name))
+    }
+}
+
+/// The factor of a law over the equivalent reflections, with its slopes by the cell.
+fn mean(law: StrainLaw, hkl: [f64; 3], rotations: &[Rotation], metric: &Metric) -> (f64, [f64; 6]) {
+    let count = rotations.len() as f64;
+    let mut sum = (0.0, [0.0; 6]);
+    for rotation in rotations {
+        let (factor, by_cell) = law.value(image(hkl, rotation), metric);
+        sum.0 += factor / count;
+        for (by, slope) in sum.1.iter_mut().zip(by_cell) {
+            *by += slope / count;
+        }
+    }
+    sum
 }
 
 impl Term for DirectedStrain {
@@ -695,19 +741,33 @@ impl Term for DirectedStrain {
     }
 
     fn parameters(&self) -> Vec<Parameter> {
-        let part = |(i, part): (usize, &DirectedPart)| Parameter {
-            limits: [0.0, f64::INFINITY],
-            ..Parameter::new(
-                &format!("{}/strain_variance{}", self.name, i + 1),
-                part.start * part.start / UNIT,
-            )
+        let part = |(name, part): (String, &DirectedPart)| Parameter {
+            limits: match part.law.is_signed() {
+                true => [f64::NEG_INFINITY, f64::INFINITY],
+                false => [0.0, f64::INFINITY],
+            },
+            ..Parameter::new(&name, part.start * part.start / UNIT)
         };
         let mixing = Parameter {
             limits: [0.0, 1.0],
             ..Parameter::new(&format!("{}/strain_mixing", self.name), self.mixing)
         };
-        let parts = self.parts.iter().enumerate().map(part);
+        let parts = self.names().zip(&self.parts).map(part);
         parts.chain([mixing]).collect()
+    }
+
+    fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
+        let condition = |(hkl, factors): &([i32; 3], Vec<f64>)| Condition {
+            offset: 0.0,
+            terms: self.names().zip(factors.iter().copied()).collect(),
+            beside: Vec::new(),
+            slack: SLACK,
+            broken: format!(
+                "{}: the strain variance is negative along {hkl:?}",
+                self.name
+            ),
+        };
+        self.positive.iter().map(condition).collect()
     }
 
     fn sample(&self, ray: &Ray, values: &[f64], _is_resolved: bool) -> Option<Sample> {
@@ -725,21 +785,17 @@ impl Term for DirectedStrain {
         let metric = Metric::new(ray.cell);
         let (q, q_by_cell) = metric.q_squared(ray.hkl);
         // Δ(1/d²) = -2 (1/d²) Δd/d
-        let unit = 4.0 * q * q * UNIT / self.rotations.len() as f64;
+        let unit = 4.0 * q * q * UNIT;
         let mut variance = 0.0;
         let mut by_cell = [0.0; 6];
         let mut slopes = Vec::with_capacity(own.len());
         for (part, value) in self.parts.iter().zip(own) {
-            let mut mean = 0.0;
-            for rotation in &self.rotations {
-                let (factor, factor_by_cell) = part.law.value(image(ray.hkl, rotation), &metric);
-                mean += factor;
-                for (by, slope) in by_cell.iter_mut().zip(factor_by_cell) {
-                    *by += unit * value * slope;
-                }
+            let (factor, factor_by_cell) = mean(part.law, ray.hkl, &self.rotations, &metric);
+            for (by, slope) in by_cell.iter_mut().zip(factor_by_cell) {
+                *by += unit * value * slope;
             }
-            variance += unit * value * mean;
-            slopes.push(unit * mean);
+            variance += unit * value * factor;
+            slopes.push(unit * factor);
         }
         for (by, q_by) in by_cell.iter_mut().zip(q_by_cell) {
             *by += 2.0 * variance * q_by / q;
@@ -1280,10 +1336,11 @@ pub(crate) mod tests {
             StrainLaw::H2k2K2l2,
             StrainLaw::H2k2PlusK2l2OverN2,
             StrainLaw::H2k2,
+            StrainLaw::H2l2K2l2,
         ];
         let strain = directed(&phase("general.cif"), &laws);
         for mixing in [0.0, 0.3, 1.0] {
-            let values = [9.0, 140.0, 50.0, 2.0, 3.0, 4.0, mixing];
+            let values = [9.0, 140.0, 50.0, 2.0, 3.0, 4.0, -5.0, mixing];
             let widths = |ray: &Ray, v: &[f64]| strain.widths(ray, v).unwrap();
             check_at("variance", &RAY, &values, &|r, v| widths(r, v).variance);
             check_at("lorentzian", &RAY, &values, &|r, v| widths(r, v).lorentzian);
@@ -1325,6 +1382,7 @@ pub(crate) mod tests {
             (StrainLaw::H2k2K2l2, 40.0 / 196.0),
             (StrainLaw::H2k2PlusK2l2OverN2, 4.0 + 36.0 / 196.0),
             (StrainLaw::H2k2, 4.0 / 196.0),
+            (StrainLaw::H2l2K2l2, 45.0 / 196.0),
         ] {
             let found = at(&general, law, [1.0, 2.0, 3.0]);
             assert!((found - expected).abs() < 1e-12, "{law:?} {found}");

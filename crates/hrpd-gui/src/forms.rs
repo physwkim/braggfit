@@ -249,6 +249,7 @@ pub fn choices(label: &str) -> &'static [&'static str] {
         "law" => &[
             "uniform",
             "l4",
+            "h2l2_k2l2",
             "h2k2_k2l2",
             "h2k2_plus_k2l2_over_n2",
             "h2k2",

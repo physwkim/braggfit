@@ -640,8 +640,8 @@ struct SetModel {
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
     /// the component, with the symmetry of the phase. The parts of `directed_strain` add their
     /// variances of Δd/d, `strain_variance1`, …, by the angle φ to a lattice vector (`stretch`
-    /// cos⁴ φ, `cosine` cos² φ), `uniform` or by the indices as in LaNi5 (`l4`, `h2k2_k2l2`,
-    /// `h2k2_plus_k2l2_over_n2`, `h2k2`); `harmonic_strain` has Δd/d itself as
+    /// cos⁴ φ, `cosine` cos² φ), `uniform` or by the indices as in LaNi5 (`l4`, `h2l2_k2l2`,
+    /// `h2k2_k2l2`, `h2k2_plus_k2l2_over_n2`, `h2k2`); `harmonic_strain` has Δd/d itself as
     /// harmonics up to the even `order`; of these strains a phase takes one. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
