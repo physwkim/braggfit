@@ -216,6 +216,33 @@ fn shares_of_many_domains_take_further_lines() {
 }
 
 #[test]
+fn shares_beside_scales_become_scales() {
+    let head = "0.0000    1      0      0      0\n";
+    let film = |codes: &str| {
+        two_phases(0, |second| {
+            let second = with(second, head, "0.0000    1      0      0      2\n");
+            let scales = SCALES.replace("31.00       41.00", "71.00       81.00");
+            with(&second, &scales, &format!("4 0.25 0.75\n{codes}\n"))
+        })
+    };
+    let more = "   1   1   0    90.0     3.0   1   2\n   0   0   0     0.0";
+    let list = MIXED.replace("   0   0   0     0.0", more);
+    let conversion = convert(&film("71 81"), Some(&list), false).unwrap();
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    let intensities = &p["data"]["intensities"];
+    assert_eq!(intensities["domain_scales"].as_bool(), Some(true));
+    let unit = value(&p, "Oxide/scale") / 3.0;
+    near(value(&p, "Film/scale"), unit);
+    near(value(&p, "Film/scale2"), 3.0 * unit);
+    assert!(is_free(&p, "Film/scale") && is_free(&p, "Film/scale2"));
+    // With the shares held, one scale follows the other.
+    let conversion = convert(&film("71 0"), Some(&list), false).unwrap();
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    near(value(&p, "Film/scale2"), 3.0 * unit);
+    assert_ne!(is_free(&p, "Film/scale"), is_free(&p, "Film/scale2"));
+}
+
+#[test]
 fn powder_lines_have_half_the_factor_and_no_extinction() {
     let row = "   1   0   1   0   0   0   0   0   3   0   0   0   0 ";
     let thinned = with(

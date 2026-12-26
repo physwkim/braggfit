@@ -235,13 +235,8 @@ pub fn tables(
     if scales.any(|scale| has_half(scale, is_powder || is_flipping)) {
         toml.push_str("half_wavelength = true\n");
     }
-    match own_scales(setting, &domains) {
-        Ok(false) => {}
-        Ok(true) => toml.push_str("domain_scales = true\n"),
-        Err(line) => {
-            let reason = "shares of the domains in one phase and a scale for each in another";
-            log.fatal(line, "N_Domains", reason);
-        }
+    if has_own_scales(setting, &domains) {
+        toml.push_str("domain_scales = true\n");
     }
     let least_of = |m: &Member| m.contribution.orientation.item.rmu_b.get();
     let least = least_of(member);
@@ -825,22 +820,13 @@ fn value(param: Param) -> f64 {
     param.item.value.get()
 }
 
-/// Whether the domains of the list have a scale each. `Err` has the line of one with shares
-/// beside them.
-fn own_scales(setting: &Setting, domains: &[usize]) -> Result<bool, usize> {
-    let kind = |(member, count): (&Member, &usize)| {
-        let own = member.contribution.list.as_ref()?;
-        let line = own.domains.first().line;
-        (*count > 1).then_some((matches!(own.domains, DomainScales::Each(_)), line))
+/// Whether the domains of some phase of the list have a scale each.
+fn has_own_scales(setting: &Setting, domains: &[usize]) -> bool {
+    let is_own = |(member, count): (&Member, &usize)| {
+        let own = member.contribution.list.as_ref();
+        *count > 1 && own.is_some_and(|own| matches!(own.domains, DomainScales::Each(_)))
     };
-    let kinds: Vec<_> = (setting.phases.iter().zip(domains))
-        .filter_map(kind)
-        .collect();
-    let is_own = kinds.iter().any(|(is_own, _)| *is_own);
-    match kinds.iter().find(|(each, _)| is_own && !each) {
-        Some((_, line)) => Err(*line),
-        None => Ok(is_own),
-    }
+    setting.phases.iter().zip(domains).any(is_own)
 }
 
 fn has_half(scale: &ListScale, is_out: bool) -> bool {
@@ -941,6 +927,42 @@ pub fn scale(
 
 const TENSOR: [&str; 6] = ["11", "22", "33", "12", "13", "23"];
 
+/// The shares of the domains and their scale as a scale of each, where another phase of the list
+/// has such. What the scale and any of the shares can reach is flat in the scales, so straight
+/// lines at the values given are exact.
+fn as_scales(
+    name: &impl Fn(String) -> String,
+    (scale, shares): (Param, &[Param]),
+    unit: Unit,
+    links: &mut Links,
+    log: &mut Log,
+) {
+    let reason = "beside a phase with a scale for each domain, the shares become scales too; \
+                  FullProf calculates such a list, but its fit of the scales goes astray";
+    log.note(scale.line, "N_Domains", reason);
+    let own = |i: usize| match i {
+        0 => name("scale".into()),
+        _ => name(format!("scale{}", i + 1)),
+    };
+    let total = unit.of(value(scale));
+    let mut parts: Vec<f64> = shares.iter().map(|p| value(*p)).collect();
+    parts.push(1.0 - parts.iter().sum::<f64>());
+    for (i, part) in parts.iter().enumerate() {
+        links.set(own(i), total * part);
+    }
+    let last = shares.len();
+    for (i, share) in shares.iter().enumerate() {
+        let both = [(i, total), (last, -total)];
+        let moved =
+            both.map(|(i, by)| (own(i), Unit::meeting(by, value(*share), total * parts[i])));
+        links.refine_together(moved.into(), *share, log);
+    }
+    let by = unit.of(1.0);
+    let moved = parts.iter().enumerate();
+    let moved = moved.map(|(i, part)| (own(i), Unit::scale(by * part)));
+    links.refine_together(moved.collect(), scale, log);
+}
+
 /// The scale of each domain, or one scale and the shares of all domains but the first.
 fn domains(
     setting: &Setting,
@@ -969,6 +991,10 @@ fn domains(
             let rest = 1.0 - shares.iter().map(|p| value(*p)).sum::<f64>();
             if rest < 0.0 || shares.iter().any(|p| value(*p) < 0.0) {
                 log.fatal(scale.line, "Dom1", "domains need shares above zero");
+                return;
+            }
+            if has_own_scales(setting, &given.domains) {
+                as_scales(&name, (*scale, shares), unit, links, log);
                 return;
             }
             links.set(name(format!("twin{last}")), rest);
