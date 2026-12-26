@@ -110,6 +110,12 @@ pub fn read_at(pointer: &str, text: &str, now: &Value) -> Result<Value, String> 
     if of_molecule(pointer) {
         return Ok(json!(atoms(text)));
     }
+    if pointer.ends_with("/listed/signs") {
+        return match text.trim().is_empty() {
+            true => Ok(Value::Null),
+            false => read(text, &json!([0])),
+        };
+    }
     if !matches!(of_peak(pointer), Some((_, "fwhm" | "eta"))) {
         return read(text, now);
     }
@@ -197,6 +203,20 @@ pub fn with(whole: &Value, pointer: &str, value: Value) -> Value {
         *place = value;
     }
     whole
+}
+
+/// With an empty place for the signs that a listed size need not have.
+pub fn with_signs(spec: &Value) -> Value {
+    let mut spec = spec.clone();
+    let extra = spec
+        .pointer_mut("/size/extra")
+        .and_then(Value::as_array_mut);
+    for part in extra.into_iter().flatten() {
+        if let Some(Value::Object(rule)) = part.get_mut("listed") {
+            rule.entry("signs").or_insert(Value::Null);
+        }
+    }
+    spec
 }
 
 /// The kind of a correction or a background part: its only key, or all of it.

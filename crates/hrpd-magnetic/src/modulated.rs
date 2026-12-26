@@ -80,6 +80,10 @@ pub struct Vibration {
 /// only. The atom is there for x₄ from `centre` − `width`/2 to `centre` + `width`/2 alone; an atom
 /// of a commensurate structure on one of the ends counts half. Inside, t goes from −1 to 1, and order n of the
 /// Legendre polynomials Pₙ(t) is at n − 1 of each list.
+///
+/// Every operation that keeps the site has its image of the window, with what is in it, and the
+/// site is the mean over them: two that do not lie on each other are two atoms with half the
+/// occupancy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub centre: f64,
@@ -653,14 +657,6 @@ fn share(
         }
         Ok(())
     };
-    // Order n of the polynomials goes with (−1)ⁿ where x₄ is turned round.
-    let check_window = |what, order: usize, given: &[Complex64], turn: &Turning| {
-        check(what, given, &|member, _| {
-            let is_odd = member.waves[0][0] < 0 && order % 2 == 1;
-            let sign = if is_odd { -1.0 } else { 1.0 };
-            turn(member, given).into_iter().map(|c| sign * c).collect()
-        })
-    };
     let three = |v: &[Complex64]| [v[0], v[1], v[2]];
     let polar: &Turning =
         &|member, shift| turn_moment(&member.rotation, three(shift), [1.0; 3]).into();
@@ -705,20 +701,6 @@ fn share(
                 atom: number,
                 width,
             });
-        }
-        let is_kept = |(member, shift): &(&Member, Along)| {
-            let moved = shift[0] + f64::from(member.waves[0][0]) * centre - centre;
-            (moved - moved.round()).abs() < SAME_SITE
-        };
-        if !keepers.iter().all(is_kept) {
-            return Err(refused("window"));
-        }
-        for (i, shift) in window.shifts.iter().enumerate() {
-            check_window("displacement", i + 1, &shift.map(Complex64::from), polar)?;
-        }
-        for (i, u) in window.vibrations.iter().enumerate() {
-            let given = &u.map(Complex64::from)[..components];
-            check_window("displacement parameters", i + 1, given, tensor)?;
         }
     }
     if let Some(magnetism) = &atom.magnetism {

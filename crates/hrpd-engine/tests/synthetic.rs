@@ -860,6 +860,53 @@ const TEXTURED_CAPILLARY: Case = Case {
     ..TEXTURED_PLATE
 };
 
+fn in_harmonics(setup: &mut Setup, axis: TextureAxis) {
+    let phase = 0;
+    let texture = TermSpec::Harmonics {
+        phase,
+        order: 2,
+        axis,
+    };
+    setup.terms.push(texture.build(&setup.phases).unwrap());
+}
+
+/// At the one angle of a bank the poles turn with the index alone.
+const HARMONICS_OVER_TIMES: Case = Case {
+    prepare: |setup| {
+        (BACK_TO_BACK.prepare)(setup);
+        in_harmonics(setup, TextureAxis::Spindle);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/Pb1/uiso", 0.012),
+        ("g/texture_2_0", 0.3),
+        ("g/texture_2_2+", -0.2),
+        ("pattern/sigma1", 30.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const HARMONICS_OVER_ENERGIES: Case = Case {
+    prepare: |setup| {
+        (ENERGIES.prepare)(setup);
+        in_harmonics(setup, TextureAxis::ScatteringVector);
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/Pb1/uiso", 0.012),
+        ("g/texture_2_0", 0.3),
+        ("g/texture_2_2+", -0.2),
+        ("pattern/sigma1", 5.0e-4),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// Two preferred orientations in an anvil cell, among crystallites at random.
 const PRESSED: Case = Case {
     prepare: |setup| {
@@ -1975,6 +2022,12 @@ fn energies_recover_the_truth() {
     recovers_the_truth(&ENERGIES);
     recovers_the_truth(&SPECTRUM_CURVE);
     recovers_the_truth(&TIMES_CURVE);
+}
+
+#[test]
+fn harmonics_over_times_and_energies_recover_the_truth() {
+    recovers_the_truth(&HARMONICS_OVER_TIMES);
+    recovers_the_truth(&HARMONICS_OVER_ENERGIES);
 }
 
 #[test]

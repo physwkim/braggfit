@@ -1427,7 +1427,7 @@ struct PhaseFile {
     /// The cell holds one of the layers that lie on each other at random.
     turbostratic: Option<LayersEntry>,
     /// Even degree up to which harmonics describe the preferred orientation.
-    texture_order: Option<usize>,
+    texture_order: Option<OrderEntry>,
     strain: Option<StrainEntry>,
     correlated_strain: Option<CorrelatedStrainEntry>,
     directed_strain: Option<DirectedStrainEntry>,
@@ -1699,6 +1699,17 @@ struct LayersEntry {
     /// FWHM of its reflections in steps of the rods.
     #[serde(default)]
     broadening: f64,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum OrderEntry {
+    /// About the axis of the specimen.
+    Bare(usize),
+    With {
+        order: usize,
+        axis: TextureAxis,
+    },
 }
 
 #[derive(Deserialize)]
@@ -2347,8 +2358,12 @@ impl Input {
                     format!("{name}: {field} needs [specimen.capillary], [specimen.plate] or another with an axis")
                 })
             };
-            if let Some(order) = entry.texture_order.filter(|_| has_texture) {
-                let texture = Harmonics::new(index, phase, order, axis("texture_order")?)?;
+            if let Some(given) = entry.texture_order.filter(|_| has_texture) {
+                let (order, axis) = match given {
+                    OrderEntry::Bare(order) => (order, axis("texture_order")?),
+                    OrderEntry::With { order, axis } => (order, axis),
+                };
+                let texture = Harmonics::new(index, phase, order, axis)?;
                 terms.push(Arc::new(texture));
             }
             let smallest = own.data.smallest_d.as_ref();
@@ -4349,6 +4364,13 @@ mod tests {
             },
         ];
         assert_eq!(found.unwrap(), expected);
+        let found = of("texture_order = { order = 4, axis = \"scattering_vector\" }");
+        let expected = TermSpec::Harmonics {
+            phase: 0,
+            order: 4,
+            axis: TextureAxis::ScatteringVector,
+        };
+        assert_eq!(found.unwrap(), [expected]);
         let error = of("texture_order = 4").unwrap_err().to_string();
         assert!(
             error.starts_with("g: texture_order needs [specimen"),

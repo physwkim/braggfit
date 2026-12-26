@@ -432,7 +432,7 @@ directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }], m
 harmonic_strain = { start = 1e-3, order = 4, mixing = 0 }   # PbSO4/strain_0_0, …
 size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/size_…, PbSO4/size_mixing
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
-texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
+texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…], or { order = 6, axis = "scattering_vector" }
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 becker_coppens = { part = "type_1", mosaic = 500, path = 1.5 }   # in its place: PbSO4/extinction_mosaic
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
@@ -470,9 +470,11 @@ form of that degree in h k l. FullProf asks its rules of one of the equivalent r
 times these multiples of h², k², l², kl, hl and hk (`<phase>/shift_form1`), do the same. Of several `listed` ones the first
 that holds is the only one that counts, and one whose sum is 0 ends the search. `extra` takes rules of that kind too,
 `{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }`: the first that holds counts alone, even if its
-`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. They are refused where the choice of
+`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. With `signs = [1, 0, -1]` in it, h, k and l of that reflection
+must have these signs as well, 0 for an index of 0. They are refused where the choice of
 FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
-manual gives its rules for h k l alone and says nothing of satellites. A fit with `texture_order` prints the texture index and the lowest density of the
+manual gives its rules for h k l alone and says nothing of satellites. `texture_order` also works over times of
+flight and energies, at the one angle of the bank or detector; FullProf stops there. A fit with it prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
 
@@ -849,7 +851,9 @@ only for x₄ from `centre` − `width`/2 to `centre` + `width`/2, in periods, a
 crenel's `position` and `displacement` is multiplied by the Legendre polynomial P_n(t), where t goes from −1 to 1 across the
 crenel (Petříček, van der Lee and Evain, Acta Cryst. A51 (1995) 529). Its parameters are `crenel_centre`, `crenel_width`,
 `x_l1`, `uiso_l1` and so on. In a commensurate structure centre and width are no parameters, as cells enter and leave the
-crenel in steps, and where symmetry reverses x₄ at the atom it leaves only a few places for the centre.
+crenel in steps. Where the symmetry of the site moves the crenel, the site is the mean over the operations that keep it: with x₄
+reversed about 0 and a centre of 0.2 that is one atom of half the occupancy at 0.2 and one at −0.2, and where the two overlap they add
+up. On the few centres that the symmetry leaves in place there is one crenel, and `crenel_centre` is no parameter.
 
 Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
 
