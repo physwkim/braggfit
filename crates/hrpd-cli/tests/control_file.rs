@@ -607,6 +607,44 @@ fn a_list_of_two_phases_comes_back() {
     list_comes_back("mixed", &text, list);
 }
 
+/// The atoms with a moment have the nucleus as well, and the others are written beside them.
+#[test]
+fn nuclei_and_moments_of_one_list_come_back() {
+    let comes = |name: &str, magnetic: &str, atoms: &str, count: usize| {
+        let head = "[data]\nfile = \"a.int\"\nintensities = { format = \"fullprof\" }\n\
+                    [instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"c\"\n\
+                    cif = \"c.cif\"\nlengths = { Fe1 = [9.0, 0.5] }\n[phase.magnetic]\n";
+        let values = "[parameters]\n\"c/scale\" = { value = 2.0, refine = true }\n\
+                      \"c/Fe1/occ\" = 0.9\n\"c/Fe1/uiso\" = { value = 0.004, refine = true }\n\
+                      \"c/Fe/mx\" = { value = 2.0, refine = true }\n";
+        let folder = made(name, &format!("{head}{magnetic}{atoms}{values}"));
+        std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+        let wave = !magnetic.contains("[[0, 0, 0]]");
+        let list = if wave {
+            "Made up\n(4i4,2f8.1)\n 1.5 0 0\n 2\n 1 0.5 0 0\n 2 0 0 0\n   1   0   0   1    90.0     3.0\n   \
+             0   2   0   2    90.0     3.0\n   1   1   1   2   120.0     4.0\n   \
+             0   1   2   1    20.0     4.0\n"
+        } else {
+            "Made up\n(3i4,2f8.1)\n 1.5 0 0\n   1   0   0    90.0     3.0\n   \
+             0   2   0    90.0     3.0\n   1   1   1   120.0     4.0\n   0   1   2    20.0     4.0\n"
+        };
+        std::fs::write(folder.join("a.int"), list).unwrap();
+        let (ours, back) = comes_back(&folder, "capillary");
+        same_curve(&ours, &back);
+        let phases = &back.experiment.patterns[0].setup.phases;
+        assert_eq!(phases.len(), 1);
+        assert_eq!(phases[0].sites().len(), count);
+    };
+    let one = atom("Fe", "moments = [{ real = [2, 1, -0.5] }]");
+    let magnetic = format!("waves = [[0, 0, 0]]\n{OPERATIONS}");
+    // Two operators reach half of the iron and half of the oxygen.
+    comes("joined", &magnetic, &one, 4);
+    let magnetic = format!("waves = [[0.5, 0, 0]]\n{OPERATIONS}");
+    comes("joined-wave", &magnetic, &one, 4);
+    // The other three places of the iron have no moment.
+    comes("joined-one", "waves = [[0, 0, 0]]\n", &one, 8);
+}
+
 #[test]
 fn a_table_that_straight_lines_miss_is_named() {
     let height = |s: f64| 6.0 * (40.0 * s).sin() / (40.0 * s + 1e-9);

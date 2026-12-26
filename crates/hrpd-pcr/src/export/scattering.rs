@@ -56,6 +56,7 @@ pub struct Kinds {
 /// A magnetic form factor.
 struct Carrier {
     name: String,
+    element: String,
     curve: MagneticCurve,
     /// By pattern.
     is_there: Vec<bool>,
@@ -293,7 +294,9 @@ fn moments(plans: &[Plan], codes: &mut Codes) -> Vec<Carrier> {
                     codes.leave(what, reason, Loss::Curve);
                 }
                 let of = (phase.name.clone(), name.clone());
-                match made.iter_mut().find(|own| own.curve == factor.curve) {
+                let element = element(phase, site);
+                let same = |own: &&mut Carrier| own.curve == factor.curve && own.element == element;
+                match made.iter_mut().find(same) {
                     Some(own) => {
                         own.is_there[pattern] = true;
                         own.of.push(of);
@@ -302,7 +305,8 @@ fn moments(plans: &[Plan], codes: &mut Codes) -> Vec<Carrier> {
                         let mut is_there = vec![false; plans.len()];
                         is_there[pattern] = true;
                         made.push(Carrier {
-                            name: magnetic_name(factor.ion.as_deref(), element(phase, site), &made),
+                            name: magnetic_name(factor.ion.as_deref(), &element, &made),
+                            element,
                             curve: factor.curve.clone(),
                             is_there,
                             of: vec![of],
@@ -323,11 +327,14 @@ fn element(phase: &Phase, site: &str) -> String {
 }
 
 /// `MFE3` of `Fe3+`, or a free name of as many characters.
-fn magnetic_name(ion: Option<&str>, element: String, taken: &[Carrier]) -> String {
+fn magnetic_name(ion: Option<&str>, element: &str, taken: &[Carrier]) -> String {
     let is_free = |name: &String| !taken.iter().any(|own| own.name == *name);
     let ion = ion.unwrap_or_default().trim_end_matches('+');
     let is_ion = ion.ends_with(|c: char| c.is_ascii_digit())
         && ion.len() <= 3
+        && ion
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .eq_ignore_ascii_case(element)
         && ion.chars().all(|c| c.is_ascii_alphanumeric());
     let own = is_ion.then(|| format!("M{}", ion.to_ascii_uppercase()));
     let of_element = (0..10).flat_map(|n| ["M", "J"].map(|letter| format!("{letter}{element}{n}")));

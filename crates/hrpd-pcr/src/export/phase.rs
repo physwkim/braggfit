@@ -48,6 +48,27 @@ pub fn phases(
         let of_name = || plans.iter().flat_map(|plan| plan.phases);
         let has_nuclei = (of_name().filter(|phase| phase.name == name))
             .all(|own| own.lebail || own.magnetic.as_ref().is_none_or(|own| own.nuclear));
+        let (own, is_lebail) = (of_name().find(|own| own.name == name))
+            .map_or((None, false), |own| (own.magnetic.as_ref(), own.lebail));
+        let has_moments = !is_lebail && own.is_some_and(|own| own.nuclear && own.has_moments());
+        if has_moments {
+            let there = |plan: &&Plan| plan.phases.iter().any(|phase| phase.name == name);
+            let there = || plans.iter().filter(there);
+            let in_list = |plan: &Plan| plan.list.is_some() && plan.is_neutron;
+            if there().all(in_list) {
+                let of_all =
+                    magnetic::phase(name, true, plans, kinds, codes, &mut below, &mut settled)?;
+                if let Some(of_all) = of_all {
+                    let first = of_name().find(|own| own.name == name);
+                    first.into_iter().for_each(|own| leave_parts(own, codes));
+                    made.push(of_all);
+                    continue;
+                }
+            } else if there().any(in_list) {
+                let reason = "nuclei and moments in a list and in another pattern";
+                codes.leave(name, reason, Loss::File);
+            }
+        }
         if has_nuclei {
             let (phase, list) = phase(name, plans, kinds, codes, &mut below, &mut settled)?;
             made.push(phase);
@@ -55,7 +76,8 @@ pub fn phases(
         }
         let is_lebail = of_name().any(|phase| phase.name == name && phase.lebail);
         if !is_lebail {
-            let moments = magnetic::phase(name, plans, kinds, codes, &mut below, &mut settled)?;
+            let moments =
+                magnetic::phase(name, false, plans, kinds, codes, &mut below, &mut settled)?;
             made.extend(moments);
         }
     }
@@ -93,21 +115,7 @@ fn phase(
         let reason = "a Le Bail fit in one pattern and a structure in another";
         codes.leave(name, reason, Loss::Curve);
     }
-    let parts = [
-        (
-            "the magnetic structure",
-            first.magnetic.is_some() && is_lebail,
-        ),
-        ("the modulation", first.modulated.is_some()),
-        ("the stacking faults", first.faults.is_some()),
-        ("the shells of the atoms", !first.shells.is_empty()),
-        ("the listed intensities", first.intensities.is_some()),
-        ("the size of the particles", first.particle_um.is_some()),
-    ];
-    for (what, _) in parts.iter().filter(|(_, is_there)| *is_there) {
-        let what = format!("{what} of {name}");
-        codes.leave(what, "not written by this version", Loss::Curve);
-    }
+    leave_parts(first, codes);
     let list = listed(first, codes);
     let of_places = places.iter().zip(plans);
     let mut known = of_places.filter_map(|(at, plan)| Some(&plan.phases[(*at)?]));
@@ -197,6 +205,25 @@ fn phase(
         sizes: Vec::new(),
     };
     Ok((made, list.map(|(_, text)| text)))
+}
+
+fn leave_parts(phase: &Known, codes: &mut Codes) {
+    let name = &phase.name;
+    let parts = [
+        (
+            "the magnetic structure",
+            phase.magnetic.is_some() && phase.lebail,
+        ),
+        ("the modulation", phase.modulated.is_some()),
+        ("the stacking faults", phase.faults.is_some()),
+        ("the shells of the atoms", !phase.shells.is_empty()),
+        ("the listed intensities", phase.intensities.is_some()),
+        ("the size of the particles", phase.particle_um.is_some()),
+    ];
+    for (what, _) in parts.iter().filter(|(_, is_there)| *is_there) {
+        let what = format!("{what} of {name}");
+        codes.leave(what, "not written by this version", Loss::Curve);
+    }
 }
 
 /// Whether the line of a phase after `More` has something of a pattern.

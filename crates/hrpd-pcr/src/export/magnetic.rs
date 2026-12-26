@@ -38,6 +38,7 @@ const CLOSE: f64 = 1.0e-6;
 type Rotation = [[i32; 3]; 3];
 type Vector = [Complex64; 3];
 
+#[derive(Clone, Copy)]
 struct Operator {
     rotation: Rotation,
     translation: [f64; 3],
@@ -79,6 +80,8 @@ struct Layout {
     isy: i32,
     symmetry: Option<Symmetry>,
     atoms: Vec<Written>,
+    /// Those of the lines, with the translations of the letter.
+    operators: Vec<Operator>,
 }
 
 fn moved(own: &Operator, xyz: [f64; 3]) -> [f64; 3] {
@@ -623,6 +626,18 @@ fn operators(phase: &Known) -> Vec<Operator> {
     made
 }
 
+/// Each operator, then each with the first shift, and so on.
+fn with_shifts(operators: &[Operator], shifts: &[[f64; 3]]) -> Vec<Operator> {
+    let mut made = operators.to_vec();
+    for shift in shifts {
+        made.extend(operators.iter().map(|own| Operator {
+            rotation: own.rotation,
+            translation: [0, 1, 2].map(|i| own.translation[i] + shift[i]),
+        }));
+    }
+    made
+}
+
 fn letter(shifts: &[[f64; 3]]) -> Option<char> {
     ['P', 'A', 'B', 'C', 'I', 'F'].into_iter().find(|letter| {
         let Ok(own) = centring(*letter) else {
@@ -859,6 +874,7 @@ fn with_matrices(
     Some(Layout {
         symbol: symbol.into(),
         isy: -1,
+        operators: Vec::new(),
         atoms: atoms.collect(),
         symmetry: Some(Symmetry {
             header: at([operators.len() as i32, 1, 1]),
@@ -935,6 +951,7 @@ fn with_functions(
     Some(Layout {
         symbol: symbol.into(),
         isy: -2,
+        operators: Vec::new(),
         atoms,
         symmetry: Some(Symmetry {
             header: at([operators.len() as i32, 1, 1]),
@@ -978,6 +995,10 @@ fn one_by_one(carriers: &[Carrier], codes: &mut Codes) -> Layout {
     Layout {
         symbol: "P -1".into(),
         isy: -1,
+        operators: vec![Operator {
+            rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            translation: [0.0; 3],
+        }],
         atoms,
         symmetry: Some(Symmetry {
             header: at([1, 1, 1]),
@@ -990,7 +1011,13 @@ fn one_by_one(carriers: &[Carrier], codes: &mut Codes) -> Layout {
     }
 }
 
-fn layout(phase: &Known, carriers: &[Carrier], frame: &Frame, codes: &mut Codes) -> Layout {
+fn layout(
+    phase: &Known,
+    carriers: &[Carrier],
+    frame: &Frame,
+    has_nuclei: bool,
+    codes: &mut Codes,
+) -> Layout {
     let has_tensors = phase.sites().iter().any(|site| site.u_aniso.is_some());
     let shifts = centring_vectors(phase.space_group());
     let centred = letter(&shifts).filter(|letter| *letter != 'P');
@@ -998,33 +1025,112 @@ fn layout(phase: &Known, carriers: &[Carrier], frame: &Frame, codes: &mut Codes)
     if let Some(letter) = centred {
         ways.push((letter, operators(phase), &shifts));
     }
-    let mut every = operators(phase);
-    let first = every.len();
-    for shift in &shifts {
-        for n in 0..first {
-            every.push(Operator {
-                rotation: every[n].rotation,
-                translation: [0, 1, 2].map(|i| every[n].translation[i] + shift[i]),
-            });
-        }
-    }
+    let every = with_shifts(&operators(phase), &shifts);
     ways.push(('P', every, &[]));
     let mut reached = Vec::new();
     for (letter, all, shifts) in ways {
         let found = frame.courses(carriers, all, shifts);
-        reached.extend(found.map(|(own, courses)| (format!("{letter} -1"), own, courses)));
+        let made = |(own, courses): (Vec<Operator>, Vec<Course>)| {
+            let every = with_shifts(&own, shifts);
+            (format!("{letter} -1"), own, courses, every)
+        };
+        reached.extend(found.map(made));
     }
-    for (symbol, own, courses) in &reached {
+    for (symbol, own, courses, every) in &reached {
         if let Some(made) = with_matrices(carriers, own, courses, symbol, codes) {
-            return made;
+            return Layout {
+                operators: every.clone(),
+                ..made
+            };
         }
     }
-    for (symbol, own, courses) in reached.iter().filter(|_| !has_tensors) {
+    let has_functions = !has_tensors && !has_nuclei;
+    for (symbol, own, courses, every) in reached.iter().filter(|_| has_functions) {
         if let Some(made) = with_functions(carriers, own, courses, symbol, codes) {
-            return made;
+            return Layout {
+                operators: every.clone(),
+                ..made
+            };
         }
     }
     one_by_one(carriers, codes)
+}
+
+/// The nuclei that no atom with a moment has, by the operators of the lines. `None` if these do not
+/// reach them evenly, `Err` if two atoms with moments have the same one.
+fn nuclei(
+    phase: &Known,
+    carriers: &[Carrier],
+    layout: &Layout,
+) -> Result<Option<Vec<(Carrier, Written)>>, ()> {
+    let every = with_shifts(&operators(phase), &centring_vectors(phase.space_group()));
+    let is_spherical = layout.atoms.iter().all(|own| own.is_spherical);
+    let mut made = Vec::new();
+    for (site, own) in phase.sites().iter().enumerate() {
+        let mut places: Vec<Operator> = Vec::new();
+        for by in &every {
+            let there = moved(by, own.xyz);
+            if (places.iter()).all(|known| cells(moved(known, own.xyz), there).is_none()) {
+                places.push(*by);
+            }
+        }
+        // How often the operators bring one place to each.
+        let hits = |from: [f64; 3]| {
+            let mut hits = vec![0usize; places.len()];
+            for by in &layout.operators {
+                let there = moved(by, from);
+                let mut all = places.iter();
+                hits[all.position(|known| cells(moved(known, own.xyz), there).is_some())?] += 1;
+            }
+            let fold = hits.iter().copied().max()?;
+            let is_even = hits.iter().all(|n| *n == 0 || *n == fold);
+            is_even.then_some((hits, fold as f64))
+        };
+        let mut is_taken = vec![false; places.len()];
+        for atom in &layout.atoms {
+            let carrier = &carriers[atom.carrier];
+            if carrier.site != site {
+                continue;
+            }
+            let Some((hits, _)) = hits(moved(&carrier.places[atom.place], own.xyz)) else {
+                return Ok(None);
+            };
+            for (taken, _) in is_taken.iter_mut().zip(hits).filter(|(_, n)| *n > 0) {
+                if std::mem::replace(taken, true) {
+                    return Err(());
+                }
+            }
+        }
+        while let Some(place) = is_taken.iter().position(|taken| !taken) {
+            let Some((hits, fold)) = hits(moved(&places[place], own.xyz)) else {
+                return Ok(None);
+            };
+            for (taken, _) in is_taken.iter_mut().zip(hits).filter(|(_, n)| *n > 0) {
+                if std::mem::replace(taken, true) {
+                    return Ok(None);
+                }
+            }
+            let carrier = Carrier {
+                site,
+                name: own.label.clone(),
+                wave: 0,
+                places: places.clone(),
+                functions: Vec::new(),
+                angles: None,
+            };
+            let written = Written {
+                carrier: 0,
+                place,
+                fold,
+                set: 0,
+                values: Vec::new(),
+                has_beta: true,
+                is_spherical,
+            };
+            made.push((carrier, written));
+        }
+    }
+    Ok(Some(made))
 }
 
 /// `Nvk`, `Vek` by wave, and the lines of the waves.
@@ -1067,6 +1173,7 @@ fn atom(
     own: &Carrier,
     written: Written,
     (label, kind, wave): (String, &str, i32),
+    has_nuclei: bool,
     codes: &mut Codes,
 ) -> Result<Atom, ExportError> {
     let group = phase.space_group();
@@ -1130,14 +1237,16 @@ fn atom(
             let now = (0..6).map(|k| part(place, k) * current[k]).sum();
             (now, codes.linear(now, &terms))
         };
-        let beside = [(0, 1), (0, 2), (1, 2)].map(|place| value(place).0);
+        let beside = [(0, 1), (0, 2), (1, 2)].map(&mut value);
         beta = Beta {
             b11: value((0, 0)).1,
             b22: value((1, 1)).1,
             b33: value((2, 2)).1,
             ..Beta::default()
         };
-        if beside.iter().any(|x| x.abs() > CLOSE) {
+        if has_nuclei {
+            [beta.b12, beta.b13, beta.b23] = beside.map(|(_, param)| param);
+        } else if beside.iter().any(|(x, _)| x.abs() > CLOSE) {
             let what = format!("the displacements of {prefix}");
             let reason = "a magnetic atom has only \u{3b2}11, \u{3b2}22 and \u{3b2}33";
             codes.leave(what, reason, Loss::Curve);
@@ -1145,14 +1254,18 @@ fn atom(
     } else {
         biso = codes.scaled(&named(codes, "uiso"), 1.0 / DISPLACEMENT);
     }
+    // Beside nuclei a line of tensors is asked for by the atom, and takes the place of B.
+    let has_beta = written.has_beta && (!has_nuclei || site.u_aniso.is_some());
     let mut values = written.values;
-    values.push(Param::default());
+    if !values.is_empty() {
+        values.push(Param::default());
+    }
     Ok(Atom {
         label,
         kind: kind.into(),
         site: Site { x, y, z, biso, occ },
         numbers: at([0; 3]),
-        beta: written.has_beta.then_some(beta),
+        beta: has_beta.then_some(beta),
         object: None,
         density: None,
         rigid: None,
@@ -1182,9 +1295,11 @@ fn labels(carriers: &[Carrier], atoms: &[Written]) -> Vec<String> {
     made
 }
 
-/// The moments of a phase as one of the program without nuclei, or nothing where it has none.
+/// The moments of a phase as one of the program, with the nuclei or without, or nothing where it
+/// has none.
 pub fn phase(
     name: &str,
+    has_nuclei: bool,
     plans: &[Plan],
     kinds: &Kinds,
     codes: &mut Codes,
@@ -1292,7 +1407,33 @@ pub fn phase(
         sites: &sites,
         waves: &magnetic.waves,
     };
-    let layout = layout(known, &carriers, &frame, codes);
+    let mut layout = layout(known, &carriers, &frame, has_nuclei, codes);
+    if has_nuclei {
+        let alone = match nuclei(known, &carriers, &layout) {
+            Ok(None) => {
+                layout = one_by_one(&carriers, codes);
+                nuclei(known, &carriers, &layout)
+            }
+            alone => alone,
+        };
+        let Ok(alone) = alone else {
+            let reason = "an atom with moments of several waves would have several nuclei";
+            codes.leave(&what, reason, Loss::File);
+            return Ok(None);
+        };
+        for (carrier, written) in alone.into_iter().flatten() {
+            layout.atoms.push(Written {
+                carrier: carriers.len(),
+                ..written
+            });
+            carriers.push(carrier);
+        }
+        let is_zero = |k: &[f64; 3]| k.iter().all(|x| *x == 0.0);
+        if magnetic.waves.len() > 1 && magnetic.waves.iter().any(is_zero) {
+            let reason = "beside nuclei the program leaves out the moments of a listed 0 0 0";
+            codes.leave(&what, reason, Loss::Curve);
+        }
+    }
     leave_angles(&carriers, &layout, known, magnetic, plan.scope, codes);
     let (nvk, numbers, lines) = waves(magnetic, name, plan.scope, codes);
     let labels = labels(&carriers, &layout.atoms);
@@ -1300,14 +1441,28 @@ pub fn phase(
     let mut atoms = Vec::new();
     for (written, label) in layout.atoms.into_iter().zip(labels) {
         let own = &carriers[written.carrier];
-        let kind = kinds.magnetic_name(name, &own.name);
-        let wave = numbers[own.wave];
+        let site = &known.sites()[own.site];
+        let is_nucleus = written.set == 0;
+        let kind = if is_nucleus {
+            kinds.name(name, &site.label)
+        } else {
+            kinds.magnetic_name(name, &own.name)
+        };
+        if has_nuclei && !is_nucleus {
+            let element = site.element.to_ascii_uppercase();
+            if kinds.name(name, &site.label) != element {
+                let reason = "the program has one length for all magnetic atoms of an element";
+                codes.leave(format!("{name}/{}", site.label), reason, Loss::Curve);
+            }
+        }
+        let wave = if is_nucleus { 0 } else { numbers[own.wave] };
         atoms.push(atom(
             known,
             plan.scope,
             own,
             written,
             (label, kind, wave),
+            has_nuclei,
             codes,
         )?);
     }
@@ -1350,7 +1505,7 @@ pub fn phase(
         contributions.push(Some(own));
     }
     let domains = domains(plans, &places, name, codes);
-    let title = if magnetic.nuclear {
+    let title = if magnetic.nuclear && !has_nuclei {
         format!("{name} magnetic")
     } else {
         name.into()
@@ -1359,7 +1514,7 @@ pub fn phase(
         name: at(title),
         commands,
         control: at(PhaseControl {
-            jbt: if is_spherical { -1 } else { 1 },
+            jbt: if has_nuclei { 10 } else { 1 } * if is_spherical { -1 } else { 1 },
             str: strain,
             isy: layout.isy,
             nvk,

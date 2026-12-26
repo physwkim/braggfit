@@ -115,12 +115,6 @@ pub fn pattern<'a>(
         codes.leave(here("data"), reason, Loss::File);
     }
 
-    let has_moments = |own: &Phase| own.magnetic.as_ref().is_some_and(|own| own.nuclear);
-    if phases.iter().any(has_moments) {
-        let reason = "nuclei and moments of one list are not written by this version";
-        codes.leave(here("data"), reason, Loss::File);
-    }
-
     let mut absorption = None;
     let mut terms = Vec::new();
     for term in &setup.terms {
@@ -307,6 +301,9 @@ fn file(
     satellites.dedup();
     if !has_vectors {
         satellites.clear();
+    } else if satellites != [0] {
+        // The program wants the vectors of the phase, and 0 for a reflection without one.
+        satellites.retain(|satellite| *satellite != 0);
     }
     let fourth = if has_vectors { 4 } else { 3 };
     let is_white = listing.shortest.is_some();
@@ -357,8 +354,8 @@ fn file(
         let of = line.of;
         text += &indices(of);
         if has_vectors {
-            let place = satellites.binary_search(&of.satellite).unwrap_or_default();
-            let _ = write!(text, "{:5}", place + 1);
+            let place = satellites.binary_search(&of.satellite);
+            let _ = write!(text, "{:5}", place.map_or(0, |place| place + 1));
         }
         text += &line.values;
         let code = match is_powder {
