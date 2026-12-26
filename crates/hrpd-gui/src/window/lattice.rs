@@ -310,7 +310,7 @@ fn layers(ui: &mut Ui, desk: &Desk<'_>, phase: &str, origin: &mut String) {
         let button = ui.add_enabled(ready, Button::new("Make layers"));
         let button = button.on_hover_text(
             "Each plane of these atoms along c becomes a layer with the atoms nearest to it, and \
-             the phase a stack of them without a fault. The part Layers then takes the faults. \
+             the phase a stack of them without a fault. “Layers with faults…” then takes the faults. \
              One undo takes it back",
         );
         if button.clicked() {
