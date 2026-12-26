@@ -8,7 +8,7 @@ use crate::form::{Lattice, System};
 use crate::limits::Limits;
 use crate::merit::{Cell, Line, Rules, polish};
 use crate::reduce::{monoclinic, niggli, same_lattice};
-use crate::zones::{Known, Zone};
+use crate::zones::{Among, Known, Zone};
 use crate::{IndexError, dichotomy, form, refuse, trial, zones};
 
 /// What one method is to look for.
@@ -193,6 +193,7 @@ pub fn index(
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Cell>, IndexError> {
     let (mut lines, rest, zero) = divided(lines, options)?;
+    let known = options.zones.among(&lines)?;
     if options.methods.contains(&Method::Zones) {
         zones::reach(&mut lines, rest, zero, options, threads);
     }
@@ -205,6 +206,7 @@ pub fn index(
         lines: &lines,
         options,
         zero,
+        known,
         control,
         told,
         cells: Vec::new(),
@@ -286,6 +288,7 @@ struct Hunt<'a, 'b> {
     lines: &'a [Line],
     options: &'a Options,
     zero: f64,
+    known: Among,
     control: Control<'a>,
     told: &'b mut dyn FnMut(Stage),
     cells: Vec<Cell>,
@@ -322,7 +325,7 @@ impl Hunt<'_, '_> {
         let known = self.likely().cloned();
         if method == Method::Zones {
             let zeros = trial::zeros(self.lines, self.zero);
-            let (own, spare) = (&self.options.zones, self.options.impurities);
+            let (own, spare) = (&self.known, self.options.impurities);
             let found = zones::all(self.lines, &zeros, own, spare, self.control.threads);
             self.zones = (zeros, found);
         }

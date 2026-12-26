@@ -1,6 +1,9 @@
 //! The units of the parameters, by their names.
 
-use hrpd_engine::{Experiment, ExtinctionModel, Member, TermSpec, is_scale};
+use hrpd_engine::{
+    BeamAbsorption, Experiment, ExtinctionModel, Member, PulseShape, Setup, TermSpec, TimeOfFlight,
+    is_scale,
+};
 
 use crate::axis::Axis;
 
@@ -47,11 +50,15 @@ pub(crate) fn owner<'a>(experiment: &'a Experiment, name: &'a str) -> Option<Own
 #[must_use]
 pub fn unit(experiment: &Experiment, name: &str) -> Option<&'static str> {
     match owner(experiment, name)? {
-        Owner::Pattern(member, rest) => of_pattern(rest, Axis::of(&member.setup)),
+        Owner::Pattern(member, rest) => {
+            of_detector(rest, &member.setup).or_else(|| of_pattern(rest, Axis::of(&member.setup)))
+        }
         Owner::Phase(member, _, "extinction") => of_extinction(member, name),
         Owner::Phase(member, phase, rest) => {
             let axis = Axis::of(&member.setup);
-            of_phase(rest, axis).or_else(|| of_single(member, phase, rest, axis))
+            of_detector(rest, &member.setup)
+                .or_else(|| of_phase(rest, axis))
+                .or_else(|| of_single(member, phase, rest, axis))
         }
     }
 }
@@ -81,6 +88,52 @@ fn of_single(member: &Member, phase: &str, name: &str, axis: Axis) -> Option<&'s
         _ if is("lorentzian_") || is("shift_") => Some(width),
         _ => None,
     }
+}
+
+/// The pulse of a bank, the absorption by wavelength and the constants of a shape, which a phase
+/// can have of its own.
+fn of_detector(name: &str, setup: &Setup) -> Option<&'static str> {
+    let axis = Axis::of(setup);
+    match (name, axis) {
+        ("eta" | "eta_right" | "m" | "m_1" | "m_2", _) => return Some(""),
+        ("satellite_above" | "satellite_below" | "satellite_offset", _) => return Some(""),
+        ("eta_slope" | "eta_right_slope", Axis::Angle) => return Some("1/degree"),
+        ("eta_slope" | "eta_right_slope", Axis::Time) => return Some("1/angstrom"),
+        ("eta_slope" | "eta_right_slope", Axis::Energy) => return Some("1/keV"),
+        ("wider_U" | "wider_V" | "wider_W", Axis::Angle) => return Some(DEGREE2),
+        ("wider_U", Axis::Time) => return Some("us^2/angstrom^4"),
+        ("wider_V", Axis::Time) => return Some("us^2/angstrom^2"),
+        ("wider_W", Axis::Time) => return Some("us^2"),
+        ("wider_U", Axis::Energy) => return Some(""),
+        ("wider_V", Axis::Energy) => return Some("keV"),
+        ("wider_W", Axis::Energy) => return Some("keV^2"),
+        _ => {}
+    }
+    let bank = TimeOfFlight::of(setup)?;
+    let of_pulse = match (bank.pulse, name) {
+        (PulseShape::BackToBack, "alpha0" | "beta0") => "1/us",
+        (PulseShape::BackToBack, "alpha1") => "angstrom/us",
+        (PulseShape::BackToBack, "alphaQ") => "angstrom^0.5/us",
+        (PulseShape::BackToBack, "beta1") => "angstrom^4/us",
+        (PulseShape::BackToBack, "betaQ") => "angstrom^2/us",
+        (PulseShape::IkedaCarpenter, "alpha0" | "beta0") => "us",
+        (PulseShape::IkedaCarpenter, "alpha1") => "us/angstrom",
+        // 81.799 meV Å² over it and λ² has none.
+        (PulseShape::IkedaCarpenter, "kappa") => "meV",
+        (PulseShape::Crossover, "zero_e" | "alpha0_e" | "alpha0_t" | "beta0_e" | "beta0_t") => "us",
+        (PulseShape::Crossover, "difC_e" | "alpha1_e" | "beta1_e") => "us/angstrom",
+        (PulseShape::Crossover, "alpha1_t" | "beta1_t") => "us angstrom",
+        (PulseShape::Crossover, "crossover") => "1/angstrom",
+        (PulseShape::Crossover, "crossover_width") => "angstrom",
+        (_, "muR_per_A" | "muT_per_A") => "1/angstrom",
+        (_, "muT") => "",
+        (_, "absorption") => match bank.absorption? {
+            BeamAbsorption::Exponential { .. } => "1/angstrom^2",
+            _ => "1/angstrom",
+        },
+        _ => return None,
+    };
+    Some(of_pulse)
 }
 
 fn of_extinction(member: &Member, name: &str) -> Option<&'static str> {
@@ -139,11 +192,15 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
     if let Some(unit) = of_line(name, axis) {
         return Some(unit);
     }
-    let plain = ["background/", "spectrum/", "asymmetry_", "eta", "m_"];
+    let plain = ["background/", "spectrum/", "asymmetry_", "roughness_"];
     if name.starts_with("background/") && name.contains("distance") {
         return Some("angstrom");
     }
-    let on_axis = ["background/position", "background/fwhm"];
+    let on_axis = [
+        "background/position",
+        "background/fwhm",
+        "background/file_shift",
+    ];
     if on_axis.iter().any(|start| name.starts_with(start)) {
         return of_pattern("zero", axis);
     }
@@ -153,7 +210,6 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Angle, "thickness") => "mm",
         (Axis::Angle, "mu") => "1/cm",
         (Axis::Angle, _) if numbered(name, "mu") => "1/cm",
-        (Axis::Angle, "eta_slope") => "1/degree",
         (Axis::Time, "zero") => "us",
         (Axis::Time, "inner") => "",
         (Axis::Time, "difC") => "us/angstrom",
@@ -163,7 +219,7 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Energy, "gain2") => "1/keV",
         (Axis::Energy, "gain") => "",
         (Axis::Distance, "qdamp" | "qbroad") => "1/angstrom",
-        (_, "muR" | "mu_t" | "m" | "S_L" | "H_L" | "half_wavelength") => "",
+        (_, "muR" | "mu_t" | "S_L" | "H_L" | "half_wavelength") => "",
         _ if name == "wavelength" || numbered(name, "wavelength") => "angstrom",
         _ if numbered(name, "ratio") || numbered(name, "muR") => "",
         _ if plain.iter().any(|start| name.starts_with(start)) => "",
@@ -179,7 +235,13 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let Some((_, of_atom)) = name.rsplit_once('/') else {
         return Some(match name {
             _ if is_scale(name) => "",
-            "mu_t" | "S_L" | "H_L" | "kx" | "ky" | "kz" => "",
+            "mu_t" | "muR" | "inner" | "march" | "S_L" | "H_L" | "kx" | "ky" | "kz" => "",
+            _ if ["asymmetry_", "pole", "texture_"]
+                .iter()
+                .any(|s| name.starts_with(s)) =>
+            {
+                ""
+            }
             "a" | "b" | "c" => "angstrom",
             "delta1" | "diameter" if axis == Axis::Distance => "angstrom",
             "delta2" if axis == Axis::Distance => ANGSTROM2,
@@ -225,11 +287,15 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let wave = of_atom.split_once('_').map_or(of_atom, |(name, _)| name);
     let two = |letter: &str| numbered(wave, letter) && wave.len() == letter.len() + 2;
     Some(match wave {
-        "x" | "y" | "z" | "occ" | "crenel" | "shell" | "multipole" => "",
-        "radius" | "length" => "angstrom",
+        "x" | "y" | "z" | "occ" | "crenel" | "shell" => "",
+        "isotropic" | "orbital" => "",
+        _ if of_atom.starts_with("multipole_zeta") => "1/angstrom",
+        "zeta" => "1/angstrom",
+        "radius" | "length" | "distance" => "angstrom",
         "uiso" => ANGSTROM2,
         "mx" | "my" | "mz" | "ix" | "iy" | "iz" | "size" | "isize" => MOMENT,
-        "theta" | "phi" | "chi" | "itheta" | "iphi" => DEGREE,
+        "theta" | "phi" | "chi" | "itheta" | "iphi" | "angle" | "torsion" => DEGREE,
+        "multipole" => "",
         _ if two("u") || two("t") => ANGSTROM2,
         _ if two("l") => DEGREE2,
         _ if two("s") => "angstrom degree",

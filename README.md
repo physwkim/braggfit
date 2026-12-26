@@ -90,8 +90,8 @@ a Le Bail fit are saved with it, so that a reopened project shows its curves; a 
 `hrpd rietveld … --cycles fit.xy` writes the calculated pattern at the start and after every iteration as the refinement runs:
 `fit-0.xy`, `fit-1.xy` and so on, over all stages. Export, "Iterations of …" and `export` with the kind `cycles` write those of
 the last refinement as one table with a column for each.
-`hrpd sequence … --cycles fit.xy` does it for each file, `fit-2-0.xy` being the start of the second. Tick "keep those of
-every file" in Series, or give `run_sequence` `cycles`, to export those of a file afterwards.
+`hrpd sequence … --cycles fit.xy` does it for each file, `fit-2-0.xy` being the start of the second and `fit-0-0.xy` that of the
+stages before the files. Tick "keep those of every file" in Series, or give `run_sequence` `cycles`, to export those of a file afterwards.
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
@@ -811,7 +811,8 @@ not whole for satellites, `--twin` gives the law of a further domain, and `--rej
 its equivalents. For a rhombohedral lattice on hexagonal axes it counts what follows the obverse condition, the reverse one,
 both and neither, and gives the share of a domain in the reverse setting for each of the two twin laws, with the χ² that
 tells which one holds. The formats are those above, `sxd`, `denzo` (a `.x` file, of which
-spots that go on in the next image are left out), `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
+spots that go on in the next image are left out), `sca` (the merged list of Scalepack, with or without Friedel mates; one
+written with `no merge original index` is read as `"(3i4,25x,2f8.0)"` with `--skip` for the lines before its reflections), `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
 ILL), `d3` and any Fortran format of h k l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. With
 `--indices 4` `columns` and a Fortran format have h k l m, as Jana writes them, with m the order of the satellite of `--wave`;
 for up to three waves there are as many orders. `d3` has the flipping ratios of D3 (.fli, .bpbres), of one temperature and
@@ -1088,7 +1089,7 @@ for which these dictionaries have no names. Over MCP it is `export` of `archive`
 `hrpd archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg` writes the same as a structure report for people:
 tables of the crystal, the measurement, the refinement, the atoms, the distances and the angles, with the plot of each fit and the
 number of points and reflections in place of their lists. The file stands alone, a picture given is put into it. An ending `.tex` gives
-the report for LaTeX: it has no plots of its own, and it names the picture (PNG, JPEG or PDF), which stays beside it. The title and the
+the report for LaTeX: the plots are drawn in it with TikZ, and it names the picture (PNG, JPEG or PDF), which stays beside it. The title and the
 authors are those of `--with`. Over MCP the picture is `picture`, in the window it is chosen together with the CIF.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many

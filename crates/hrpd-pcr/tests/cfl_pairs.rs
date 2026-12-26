@@ -112,6 +112,25 @@ fn later_lines_overrule_earlier_ones() {
 }
 
 #[test]
+fn equal_atoms_share_each_coordinate_by_itself() {
+    let phase = "Cell 5 6 7 80 90 100\nSpgr P 1\nAtom O1 O 0.1 0.2 0.3 0.8 1.0\n\
+                 Atom O2 O 0.1 0.2 0.3 0.8 1.0\nequal xyz O1 O2\n";
+    let p = project(&made(&one("", phase)).unwrap());
+    let own = p["parameters"].as_table().unwrap();
+    let tied = own.iter().filter(|(_, own)| own.get("tie").is_some());
+    let tied: Vec<_> = tied
+        .map(|(name, own)| (&**name, own["tie"].as_str().unwrap()))
+        .collect();
+    for (n, (name, to)) in ["x", "y", "z"].iter().zip(&tied) {
+        assert!(
+            name.ends_with(&format!("/O2/{n}")) && to.ends_with(&format!("/O1/{n}")),
+            "{tied:?}"
+        );
+    }
+    assert_eq!(tied.len(), 3);
+}
+
+#[test]
 fn equal_values_follow_the_first() {
     let made = made(&one(
         "",

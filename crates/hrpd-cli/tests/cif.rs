@@ -110,6 +110,8 @@ fn a_report_has_the_title_the_tables_and_the_picture() {
     assert!(!html.contains("own.svg\""));
     let latex = run("own.png", "report.tex").unwrap();
     assert!(latex.contains("Lead\\_1 \\& H"), "{latex}");
+    let drawn = ["\\usepackage{tikz}", "\\begin{tikzpicture}", "\\draw[own"];
+    assert!(drawn.iter().all(|own| latex.contains(own)));
     assert!(latex.contains("{own.png}") && latex.ends_with("\\end{document}\n"));
     for (picture, out, why) in [
         ("own.svg", "report.cif", ".html or .tex"),

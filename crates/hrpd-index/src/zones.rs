@@ -31,6 +31,8 @@ const SAME: f64 = 5.0e-3;
 const BESIDE: usize = 5;
 /// The least rank of a zone that is taken for one of the cell.
 const SOUND: f64 = 15.0;
+/// The place of a line may be given wrong by this part of itself.
+const OFF: f64 = 0.01;
 /// How many times the lines that were asked for are used where one zone holds nearly all.
 const FURTHER: usize = 3;
 
@@ -68,6 +70,40 @@ impl Known {
         }
         Ok(())
     }
+
+    pub(crate) fn among(&self, lines: &[Line]) -> Result<Among, IndexError> {
+        let nearest = |at: f64| {
+            let off = |i: &usize| (lines[*i].place - at).abs();
+            let near = (0..lines.len()).min_by(|a, b| off(a).total_cmp(&off(b)));
+            match near.filter(|i| off(i) <= OFF * at) {
+                Some(i) => Ok(i),
+                None => refuse(format!(
+                    "a zone is to be spanned by a line at {at}, and none of the first {} is there",
+                    lines.len()
+                )),
+            }
+        };
+        let pair = |[one, two]: &[f64; 2]| {
+            let pair = [nearest(*one)?, nearest(*two)?];
+            if pair[0] == pair[1] {
+                return refuse(format!(
+                    "a zone is spanned by two lines, and {one} and {two} are the same one"
+                ));
+            }
+            Ok(pair)
+        };
+        Ok(Among {
+            zones: self.zones.clone(),
+            pairs: self.pairs.iter().map(pair).collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// [`Known`] with its pairs as the numbers of the lines.
+#[derive(Default)]
+pub(crate) struct Among {
+    zones: Vec<[f64; 3]>,
+    pairs: Vec<[usize; 2]>,
 }
 
 /// A plane of the reciprocal lattice: Q = h²A + k²B + hkF, with 0 ≤ F ≤ A ≤ B.
@@ -319,7 +355,7 @@ impl Places {
         }
     }
 
-    fn zones(&self, known: &Known, lines: &[Line], spare: usize) -> Vec<Zone> {
+    fn zones(&self, known: &Among, lines: &[Line], spare: usize) -> Vec<Zone> {
         let mut found = Vec::new();
         for [one, two, angle] in &known.zones {
             let (a, b) = (one.powi(-2), two.powi(-2));
@@ -342,17 +378,11 @@ impl Places {
             });
             found.extend(own);
         }
-        let nearest = |at: f64| {
-            let off = |i: &usize| (lines[*i].place - at).abs();
-            (0..lines.len()).min_by(|a, b| off(a).total_cmp(&off(b)))
-        };
         let mut looked = Vec::new();
-        for [one, two] in &known.pairs {
-            if let (Some(i), Some(j)) = (nearest(*one), nearest(*two)) {
-                self.spanned([i, j], &mut looked);
-            }
+        for pair in &known.pairs {
+            self.spanned(*pair, &mut looked);
         }
-        if known.is_empty() {
+        if known.zones.is_empty() && known.pairs.is_empty() {
             let first = (FIRST + spare).min(self.all.len());
             for j in 1..first {
                 for i in 0..j {
@@ -387,7 +417,7 @@ impl Places {
 pub(crate) fn all(
     lines: &[Line],
     zeros: &[f64],
-    known: &Known,
+    known: &Among,
     spare: usize,
     threads: usize,
 ) -> Vec<Vec<Zone>> {
@@ -449,8 +479,9 @@ fn settled(lines: &[Line], zone: &Zone, most: f64) -> Option<Zone> {
 /// The zones that hold most of the lines, against what chance would do, the best first.
 pub fn zones(lines: &[Line], options: &Options, threads: usize) -> Result<Vec<Zone>, IndexError> {
     let (lines, zero) = prepared(lines, options)?;
+    let known = options.zones.among(&lines)?;
     let zeros = zeros(&lines, zero);
-    let found = all(&lines, &zeros, &options.zones, options.impurities, threads);
+    let found = all(&lines, &zeros, &known, options.impurities, threads);
     let settle = |zone: Zone| settled(&lines, &zone, zero).unwrap_or(zone);
     let mut found: Vec<Zone> = found.into_iter().flatten().map(settle).collect();
     found.sort_by(|a, b| b.rank.total_cmp(&a.rank));
@@ -492,7 +523,7 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
         Some((zeros, zones)) => (zeros, zones),
         None => {
             let zeros = zeros(task.lines, task.rules.zero);
-            let known = Known::default();
+            let known = Among::default();
             let threads = task.control.threads;
             let zones = all(task.lines, &zeros, &known, task.rules.spare, threads);
             own = (zeros, zones);

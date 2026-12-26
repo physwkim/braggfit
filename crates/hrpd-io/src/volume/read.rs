@@ -23,13 +23,14 @@ impl Volume {
         let read = match ending {
             "pgrid" | "ggrid" => vesta(bytes),
             "ccp4" | "map" | "mrc" => mrc(bytes),
-            "grd" => std::str::from_utf8(bytes)
-                .map_err(|_| "the map is no text".to_owned())
-                .and_then(|text| Ok(Self::of_text(&Grid::parse(text)?))),
+            "grd" => Grid::parse(&crate::decoded(bytes.to_vec())).map(|grid| Self::of_text(&grid)),
             _ => Err(format!("a map ends in one of {:?}", Self::ENDINGS)),
         }?;
         if read.values.iter().any(|value| !value.is_finite()) {
             return Err("a value of the map is not a number".into());
+        }
+        if !is_cell(read.cell) {
+            return Err(format!("{:?} is no cell", read.cell));
         }
         if read.size.iter().any(|n| *n < 2) {
             return Err(format!("{:?} points are no map", read.size));
@@ -51,6 +52,15 @@ impl Volume {
             values,
         }
     }
+}
+
+fn is_cell([a, b, c, angles @ ..]: [f64; 6]) -> bool {
+    let is_edge = |edge: f64| edge > 0.0 && edge.is_finite();
+    let [x, y, z] = angles.map(|angle| angle.to_radians().cos());
+    let is_angle = |angle: f64| angle > 0.0 && angle < 180.0;
+    [a, b, c].into_iter().all(is_edge)
+        && angles.into_iter().all(is_angle)
+        && 1.0 - x * x - y * y - z * z + 2.0 * x * y * z > 0.0
 }
 
 struct Words<'a> {
@@ -334,9 +344,15 @@ mod tests {
             assert_eq!(Volume::read(ending, &file).unwrap(), own, "{ending}");
             assert!(Volume::read(ending, &file[..file.len() - 40]).is_err());
         }
+        let titled = b"e/\xc5\n1 1 1 90 90 90\n2 2 2\n1 2 3 4 5 6 7 8\n";
+        assert_eq!(Volume::read("grd", titled).unwrap().size, [2; 3]);
         assert!(Volume::read("txt", b"").is_err());
         assert!(Volume::read("mrc", b"").is_err());
         assert!(Volume::read("grd", b"a\n1 1 1 90 90 90\n1 1 1\nnan\n").is_err());
+        for cell in ["nan 1 1 90 90 90", "0 1 1 90 90 90", "1 1 1 90 90 180"] {
+            let file = format!("a\n{cell}\n2 2 2\n1 2 3 4 5 6 7 8\n");
+            assert!(Volume::read("grd", file.as_bytes()).is_err(), "{cell}");
+        }
     }
 
     /// Sections along b, rows along c, one section later than the origin, big-endian.

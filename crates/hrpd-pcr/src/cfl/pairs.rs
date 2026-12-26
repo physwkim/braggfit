@@ -802,21 +802,24 @@ fn moved(
                 line.refuse(format!("{word} is no parameter of an atom of this phase"))
             })?);
         }
-        let mut known = Vec::new();
+        // Equal atoms have their x in common, their y and their z.
+        let mut known: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (is_single, kind, atom) in meant {
             let name = format!("{}/{atom}/{kind}", crystal.name);
             if names.contains(&name) {
-                known.push(name);
+                let is_shared = is_single || kind == "uiso";
+                let own = if is_shared { String::new() } else { kind };
+                known.entry(own).or_default().push(name);
             } else if is_single && line.keyword != "FIX" {
                 let reason = format!("{name} is held by the symmetry of its site: left out");
                 notes.push(line.refuse(reason));
             }
         }
         match &*line.keyword {
-            "VARY" => free.extend(known),
-            "FIX" => free.retain(|name| !known.contains(name)),
+            "VARY" => free.extend(known.into_values().flatten()),
+            "FIX" => free.retain(|name| !known.values().flatten().any(|own| own == name)),
             _ => {
-                if let Some((first, others)) = known.split_first() {
+                for (first, others) in known.values().filter_map(|own| own.split_first()) {
                     let first = root(&leaders, first);
                     for other in others {
                         let other = root(&leaders, other);

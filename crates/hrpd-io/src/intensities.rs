@@ -88,12 +88,11 @@ pub(crate) fn fail(line: usize, reason: &'static str) -> PatternError {
 
 impl Intensities {
     pub fn read(path: &Path, format: IntensityFormat) -> Result<Self, PatternError> {
-        let bytes = std::fs::read(path).map_err(|source| PatternError::Read {
+        let text = crate::text(path).map_err(|source| PatternError::Read {
             path: path.display().to_string(),
             source,
         })?;
-        // Titles may be in any encoding.
-        Self::parse(&String::from_utf8_lossy(&bytes), format)
+        Self::parse(&text, format)
     }
 
     pub fn parse(text: &str, format: IntensityFormat) -> Result<Self, PatternError> {

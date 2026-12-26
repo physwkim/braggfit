@@ -685,7 +685,8 @@ struct Files {
     #[arg(long)]
     table: Option<PathBuf>,
     /// Export the calculated pattern at the start and after every iteration of each file:
-    /// "fit.xy" gives fit-1-0.xy, fit-1-1.xy and so on for the first one.
+    /// "fit.xy" gives fit-1-0.xy, fit-1-1.xy and so on for the first one, and fit-0-0.xy and so on
+    /// for the stages of the input.
     #[arg(long)]
     cycles: Option<PathBuf>,
     /// What the files do not say, one value for each in their order: "300 290 280", or "$(cat
@@ -1209,7 +1210,8 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         Method::Rietveld
     };
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
-    if staged.is_some() && !stages(staged, &project, method, None, |_| Ok(()))? {
+    let before = args.cycles.as_ref().map(|path| beside(path, "0"));
+    if staged.is_some() && !stages(staged, &project, method, before.as_deref(), |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
     let count = args.pattern.len().max(1);

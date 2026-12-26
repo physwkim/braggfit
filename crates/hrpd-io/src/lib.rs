@@ -131,12 +131,10 @@ impl Pattern {
             let reason = "an HDF5 file cannot be read here, only columns of text";
             return Err(PatternError::Content(reason.into()));
         }
-        let text = std::fs::read(path).map_err(|source| PatternError::Read {
+        let text = text(path).map_err(|source| PatternError::Read {
             path: path.display().to_string(),
             source,
         })?;
-        // The points are digits in any code; what is not UTF-8 is a word of a header.
-        let text = String::from_utf8_lossy(&text);
         let Measurement { pattern, remarks } = Measurement::parse(&text)?;
         Ok((pattern, (!remarks.is_empty()).then(|| remarks.join("; "))))
     }
@@ -156,10 +154,32 @@ impl Pattern {
     }
 }
 
-/// The text of a file that a program or a person wrote: a header or a comment in another code than
-/// UTF-8 is no reason to refuse the numbers.
+/// The text of a file that a program or a person wrote, by [`decoded`].
 pub fn text(path: &Path) -> std::io::Result<String> {
-    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+    std::fs::read(path).map(decoded)
+}
+
+/// UTF-8, UTF-16 with its mark, or else Latin-1, which gives every byte a letter.
+#[must_use]
+pub fn decoded(bytes: Vec<u8>) -> String {
+    let wide = |of: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = (bytes[2..].as_chunks::<2>().0.iter())
+            .map(|pair| of(*pair))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes.as_slice() {
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => decoded(rest.to_vec()),
+        _ => String::from_utf8(bytes).unwrap_or_else(|error| {
+            error
+                .as_bytes()
+                .iter()
+                .map(|own| char::from(*own))
+                .collect()
+        }),
+    }
 }
 
 /// Text table with one `#` header line; values round-trip exactly.
@@ -208,6 +228,18 @@ fn delimited(columns: &[&[f64]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_code_of_a_text_is_told() {
+        let wanted = "2θ of Müller, 1.54 Å";
+        let units = |of: fn(u16) -> [u8; 2]| wanted.encode_utf16().flat_map(of).collect::<Vec<_>>();
+        let marked = |mark: &[u8], own: &[u8]| decoded([mark, own].concat());
+        assert_eq!(decoded(wanted.into()), wanted);
+        assert_eq!(marked(&[0xef, 0xbb, 0xbf], wanted.as_bytes()), wanted);
+        assert_eq!(marked(&[0xff, 0xfe], &units(u16::to_le_bytes)), wanted);
+        assert_eq!(marked(&[0xfe, 0xff], &units(u16::to_be_bytes)), wanted);
+        assert_eq!(decoded(b"M\xfcller, 1.54 \xc5".to_vec()), "Müller, 1.54 Å");
+    }
 
     #[test]
     fn igor_gets_a_wave_and_kaleidagraph_a_titled_column() {

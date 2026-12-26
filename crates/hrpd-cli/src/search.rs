@@ -36,7 +36,7 @@ fn begin(args: &Args) -> Result<(Option<Input>, Project, Search), Error> {
             Some(path) => {
                 let of_file =
                     |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
-                let text = std::fs::read_to_string(path).map_err(|error| of_file(&error))?;
+                let text = hrpd_io::text(path).map_err(|error| of_file(&error))?;
                 let search = toml::from_str(&text).map_err(|error| of_file(&error))?;
                 search_of(path, search)
             }

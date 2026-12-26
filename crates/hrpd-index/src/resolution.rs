@@ -588,6 +588,15 @@ mod tests {
         assert_eq!(found.law.axial, TRUE.axial);
         assert_eq!(found.esds[0], 0.0);
         assert!((found.law.widths[4] / TRUE.widths[4] - 1.0).abs() < 0.05);
+        // Also beyond what the fit itself would go to.
+        let mut start = Start {
+            law: TRUE,
+            free: [false, false, true, true, true, false],
+            place_error: 0.0,
+        };
+        start.law.axial = [0.3, 0.3];
+        let found = fitted(&Wavelengths::default(), &start);
+        assert_eq!(found.law.axial, [0.3, 0.3]);
     }
 
     #[test]
