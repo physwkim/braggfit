@@ -655,12 +655,16 @@ impl From<&SearchWaves> for Waves {
 
 impl Waves {
     fn read(&self, scale: Option<Scale>) -> Result<SearchWaves, String> {
+        let above = |what: &str, text: &str| match positive(what, text)? {
+            0.0 => Err(format!("{what}: “{text}” is not above 0")),
+            value => Ok(value),
+        };
         Ok(SearchWaves {
-            shift: positive("largest wave of positions", &self.shift)?,
-            occupancy: positive("largest wave of occupancies", &self.occupancy)?,
-            moment: positive("largest wave of moments", &self.moment)?,
+            shift: above("largest wave of positions", &self.shift)?,
+            occupancy: above("largest wave of occupancies", &self.occupancy)?,
+            moment: above("largest wave of moments", &self.moment)?,
             scale,
-            same_within: positive("one solution within", &self.same_within)?,
+            same_within: above("one solution within", &self.same_within)?,
         })
     }
 }
@@ -1695,7 +1699,14 @@ mod tests {
         let experiment = std::sync::Arc::make_mut(&mut snapshot.experiment);
         let phase = &mut experiment.patterns[0].setup.phases[0];
         phase.modulated = Some(Modulated {
-            operations: Vec::new(),
+            operations: [
+                "x,y,z,x4",
+                "-x+1/2,-y,z+1/2,x4",
+                "-x,y+1/2,-z+1/2,-x4",
+                "x+1/2,-y+1/2,-z,-x4",
+            ]
+            .map(String::from)
+            .into(),
             wave: [0.0, 0.0, 0.3],
             period: Period::Incommensurate { order: 1 },
             atoms: vec![ModulatedAtom {
