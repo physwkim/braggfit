@@ -142,6 +142,13 @@ pub fn restraints_of_moments(
         if !setting.acts(when, restraint.line, WHAT, log) {
             continue;
         }
+        if phase.superspace.is_some() {
+            let reason = "is read and not used by the program in a superspace phase, and left out \
+                          here; `moment` in [[restraint]] of the project holds the root of the \
+                          mean square over the wave";
+            log.note(restraint.line, WHAT, reason);
+            continue;
+        }
         match restraint_of_moment(&words, phase, structure) {
             Ok(body) => tables.push(format!("\n[[restraint]]\nphase = \"{name}\"\n{body}\n")),
             Err(reason) => log.drop(restraint.line, WHAT, reason),

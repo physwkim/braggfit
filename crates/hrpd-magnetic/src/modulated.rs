@@ -259,6 +259,11 @@ impl ModulatedStructure {
         &self.model
     }
 
+    /// Of a commensurate structure: the values of x₄ of an atom are 1/n apart.
+    pub fn period(&self) -> Option<i32> {
+        self.section.map(|section| section.period)
+    }
+
     pub fn numbers(&self) -> &SatelliteNumbers {
         &self.numbers
     }

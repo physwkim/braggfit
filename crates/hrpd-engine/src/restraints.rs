@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::lattice::Lattice;
 use crate::magnetic::MagneticModel;
 use crate::model::{Param, Params, Phase, State, unit_cell};
+use crate::modulated::{Modulated, ModulatedModel};
 use crate::symmetry::{identity_first, operation, read_operation};
 use crate::tie::Resolved;
 use crate::{EngineError, unsupported, upstream};
@@ -124,7 +125,7 @@ pub enum Quantity {
         atoms: [[Image; 2]; 2],
     },
     /// Size of the moment of this atom of a magnetic structure, the first image of one with basis
-    /// vectors, μ_B; the root of the mean square over the cells where these differ.
+    /// vectors, μ_B; the root of the mean square over the cells where these differ, or over a wave.
     Moment { phase: String, atom: String },
     /// Σ factor × parameter
     Sum(Vec<(f64, String)>),
@@ -309,6 +310,15 @@ fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, ByLattice<Matrix>)
 }
 
 fn moment(phase: &Phase, atom: &str, params: &Params) -> Result<Estimate, EngineError> {
+    if let Some(spec) = &phase.modulated {
+        let mut atoms = spec.atoms.iter();
+        if atoms.any(|own| own.site == atom && own.moment.is_some()) {
+            return modulated_moment(phase, spec, atom, params);
+        }
+        if phase.magnetic.is_none() {
+            return Err(unsupported(format!("no modulated moment of {atom}")));
+        }
+    }
     let spec = (phase.magnetic.as_ref())
         .ok_or_else(|| unsupported(format!("{} has no magnetic structure", phase.name)))?;
     let model = MagneticModel::new(spec, &phase.nuclear()?)?;
@@ -326,6 +336,41 @@ fn moment(phase: &Phase, atom: &str, params: &Params) -> Result<Estimate, Engine
     }
     by.retain(|_, slope| *slope != 0.0);
     Ok(Estimate { value: size, by })
+}
+
+fn modulated_moment(
+    phase: &Phase,
+    spec: &Modulated,
+    atom: &str,
+    params: &Params,
+) -> Result<Estimate, EngineError> {
+    let nuclear = phase.nuclear()?;
+    let model = ModulatedModel::new(spec, &nuclear, true)?;
+    let named = |own: &str| format!("{}/{own}", phase.name);
+    let own = (model.own.iter())
+        .map(|own| value(params, &named(&own.name)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let site = nuclear.labels.iter().position(|label| *label == atom);
+    let site = site.ok_or_else(|| unsupported(format!("no atom {atom}")))?;
+    let frame = Frame::new(phase, params)?;
+    let place = frame.atom(&Image::new(atom))?;
+    let (cell, slopes) = cell(phase, params)?;
+    let size = model.size(site, cell, place.xyz, &own)?;
+    let mut by: BTreeMap<String, f64> = (model.own.iter().zip(size.by_own))
+        .map(|(own, slope)| (named(&own.name), slope))
+        .collect();
+    for (name, direction) in &place.moves {
+        by.insert(name.clone(), dot(size.by_position, *direction));
+    }
+    for (name, slopes) in slopes {
+        let terms = slopes.iter().zip(size.by_cell);
+        by.insert(name, terms.map(|(a, b)| a * b).sum());
+    }
+    by.retain(|_, slope| *slope != 0.0);
+    Ok(Estimate {
+        value: size.size,
+        by,
+    })
 }
 
 /// Volume of the cell in Å³: the root of the determinant of the metric.

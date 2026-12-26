@@ -5,11 +5,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Crenel, DisplacementWave, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom,
-    MagneticCurve, MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment, Moments,
-    Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, RadialTerm, Radiation,
-    Sampling, Setup, SlaterMultipole, State, Weighting, calculate, initial_parameters, lebail,
-    observed_intensities, rietveld,
+    Control, Crenel, DisplacementWave, Experiment, FourierMoment, Harmonic, Line, Magnetic,
+    MagneticAtom, MagneticCurve, MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment,
+    Moments, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, Quantity,
+    RadialTerm, Radiation, Restraint, Sampling, Setup, SlaterMultipole, State, Weighting,
+    calculate, initial_parameters, lebail, observed_intensities, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -951,4 +951,141 @@ fn a_phase_without_a_reflection_in_the_data_adds_nothing() {
     params.get_mut("pattern/X").unwrap().value = 0.0;
     let calculated = calculate(&setup, &params).unwrap().calculated;
     assert_eq!(calculated, [0.0; 50]);
+}
+
+/// Of the moment by a + b, a·b = cos γ and so on, for the cell of `oblique`.
+fn square(cell: [f64; 6], m: [f64; 3]) -> f64 {
+    let cosine = |i: usize| cell[3 + i].to_radians().cos();
+    let own: f64 = m.iter().map(|c| c * c).sum();
+    let across = m[1] * m[2] * cosine(0) + m[0] * m[2] * cosine(1) + m[0] * m[1] * cosine(2);
+    own + 2.0 * across
+}
+
+fn magnetic_wave(period: Period, crenel: Option<[f64; 2]>) -> Phase {
+    let mut phase = average();
+    let iron = ModulatedAtom {
+        crenel: crenel.map(|[centre, width]| Crenel {
+            centre,
+            width,
+            position: Vec::new(),
+            displacement: Vec::new(),
+        }),
+        moment: Some(ModulatedMoment {
+            form_factor: form_factor(),
+            multipoles: Vec::new(),
+            mean: [0.5, 0.2, -1.1],
+            waves: vec![
+                harmonic([1.2, -0.7, 2.1], [0.4, 1.5, -0.3]),
+                harmonic([0.0, 0.3, -0.2], [0.6, 0.0, 0.1]),
+            ],
+        }),
+        ..atom("Pb1")
+    };
+    let wave = match period {
+        Period::Commensurate { .. } => [0.0, 0.0, 1.0 / 3.0],
+        Period::Incommensurate { .. } => [0.0, 0.0, 0.29],
+    };
+    phase.modulated = Some(Modulated {
+        operations: Vec::new(),
+        wave,
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
+        satellites: Vec::new(),
+        period,
+        atoms: vec![iron],
+    });
+    phase
+}
+
+fn size_of(atom: &str) -> Quantity {
+    Quantity::Moment {
+        phase: "g".into(),
+        atom: atom.into(),
+    }
+}
+
+#[test]
+fn the_size_of_a_modulated_moment_is_its_mean_square_where_the_atom_is() {
+    const STEPS: u32 = 200_000;
+    let everywhere = |i: u32| (f64::from(i) + 0.5) / f64::from(STEPS);
+    let continuous: Vec<f64> = (0..STEPS).map(everywhere).collect();
+    let within: Vec<f64> = continuous.iter().map(|t| 0.4 + 0.6 * (t - 0.5)).collect();
+    let cells: Vec<f64> = (0..3)
+        .map(|n| (PLACES[0][2] + f64::from(n)) / 3.0 + 0.07)
+        .collect();
+    let there = |x: &f64| (x - 0.4 - (x - 0.4).round()).abs() < 0.3;
+    let some: Vec<f64> = cells.iter().copied().filter(there).collect();
+    assert!((1..3).contains(&some.len()), "{some:?}");
+    let runs = Period::Incommensurate { order: 2 };
+    let locked = Period::Commensurate { phase: 0.07 };
+    let cases = [
+        (runs, None, continuous),
+        (runs, Some([0.4, 0.6]), within),
+        (locked, None, cells),
+        (locked, Some([0.4, 0.6]), some),
+    ];
+    for (period, crenel, places) in cases {
+        let phase = magnetic_wave(period, crenel);
+        let moment = &phase.modulated.as_ref().unwrap().atoms[0].moment;
+        let moment = moment.as_ref().unwrap();
+        let squares = places.iter().map(|&x| {
+            let wave = at(&moment.waves, x);
+            let all = std::array::from_fn(|i| moment.mean[i] + wave[i]);
+            square([5.0, 6.0, 7.0, 82.0, 97.0, 108.0], all)
+        });
+        let truth = (squares.sum::<f64>() / places.len() as f64).sqrt();
+        let params = initial_parameters(&setup(phase.clone(), &Radiation::Neutron)).unwrap();
+        let phases = [phase];
+        let found = size_of("Pb1").measure(&phases, &params).unwrap();
+        assert!(
+            (found.value - truth).abs() < 1e-8,
+            "{} {truth}",
+            found.value
+        );
+        for name in params.keys() {
+            let at = |step: f64| {
+                let mut moved = params.clone();
+                moved.get_mut(name).unwrap().value += step;
+                size_of("Pb1").measure(&phases, &moved).unwrap().value
+            };
+            let slope = (at(1e-5) - at(-1e-5)) / 2e-5;
+            let own = found.by.get(name).copied().unwrap_or(0.0);
+            assert!((own - slope).abs() < 1e-7, "{name}: {own} for {slope}");
+        }
+    }
+}
+
+#[test]
+fn a_restraint_holds_the_size_of_a_modulated_moment() {
+    let phase = magnetic_wave(Period::Incommensurate { order: 2 }, None);
+    let mut setup = setup(phase, &Radiation::Neutron);
+    setup.max_iterations = 30;
+    let mut start = initial_parameters(&setup).unwrap();
+    start.get_mut("pattern/W").unwrap().value = 0.02;
+    let mut data = Pattern::clone(&setup.data);
+    data.intensity = calculate(&setup, &start).unwrap().calculated;
+    setup.data = Arc::new(data);
+    let names: Vec<_> = (start.keys().filter(|name| name.starts_with("g/Pb1/m")))
+        .cloned()
+        .collect();
+    assert!(!names.is_empty());
+    for name in names {
+        start.get_mut(&name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let phases = setup.phases.clone();
+    let mut experiment = Experiment::from(setup);
+    let target = 1.02 * size_of("Pb1").measure(&phases, &start).unwrap().value;
+    experiment.restraints = vec![Restraint {
+        quantity: size_of("Pb1"),
+        target,
+        sigma: 1.0e-6,
+    }];
+    let outcome = rietveld(&experiment, &start, &Control::default()).unwrap();
+    assert!((outcome.restraints[0].value - target).abs() < 1e-5);
+
+    let error = size_of("O1").measure(&phases, &start).unwrap_err();
+    assert!(error.to_string().contains("O1"), "{error}");
 }

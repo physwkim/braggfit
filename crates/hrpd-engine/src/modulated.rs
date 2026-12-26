@@ -5,6 +5,7 @@ use hrpd_magnetic as magnetic;
 use magnetic::superspace::{Member, close};
 use magnetic::{Complex64, ModulatedParameter, ModulatedPart, Operation, SatelliteNumbers, Term};
 use serde::{Deserialize, Serialize};
+use std::f64::consts::TAU;
 
 use crate::density::{Density, Multipole, Shape};
 use crate::displacement::{COMPONENTS, Displacement, INDICES};
@@ -439,6 +440,81 @@ fn centres(keepers: &[&Member], position: [f64; 3]) -> Option<Vec<f64>> {
         }
         None if still(&0.0) => None,
         None => Some(Vec::new()),
+    }
+}
+
+/// With its slopes by the parameters of the waves, the cell and the average position.
+pub(crate) struct MomentSize {
+    pub(crate) size: f64,
+    pub(crate) by_own: Vec<f64>,
+    pub(crate) by_cell: [f64; 6],
+    pub(crate) by_position: [f64; 3],
+}
+
+/// Means of exp(2πi·m·x) over the values that x₄, x₅ and x₆ have where an atom is.
+enum Means {
+    Everywhere,
+    Within {
+        centre: f64,
+        width: f64,
+    },
+    /// With weights that add up to 1.
+    At(Vec<(f64, f64)>),
+}
+
+impl Means {
+    /// `None` for an atom that is nowhere.
+    fn new(start: f64, period: Option<i32>, window: Option<&magnetic::Window>) -> Option<Self> {
+        let Some(period) = period else {
+            return Some(window.map_or(Self::Everywhere, |window| Self::Within {
+                centre: window.centre,
+                width: window.width,
+            }));
+        };
+        let share = |x: f64| {
+            window.map_or(1.0, |window| {
+                let away = x - window.centre;
+                let nearest = away - away.round();
+                let turns = [-1.0, 0.0, 1.0].iter();
+                let shares = turns.map(|turn| {
+                    let outside = (nearest + turn).abs() - 0.5 * window.width;
+                    match outside.abs() < 1.0e-9 {
+                        true => 0.5,
+                        false => f64::from(u8::from(outside < 0.0)),
+                    }
+                });
+                shares.sum::<f64>()
+            })
+        };
+        let places = (0..period).map(|n| start + f64::from(n) / f64::from(period));
+        let mut places: Vec<_> = places.map(|x| (x, share(x))).collect();
+        let whole: f64 = places.iter().map(|place| place.1).sum();
+        places.iter_mut().for_each(|place| place.1 /= whole);
+        (whole > 0.0).then_some(Self::At(places))
+    }
+
+    /// With the slopes by a move of all values and by the width.
+    fn at(&self, m: [i32; 3]) -> [Complex64; 3] {
+        let zero = Complex64::ZERO;
+        if m == [0; 3] {
+            return [Complex64::ONE, zero, zero];
+        }
+        let turn = TAU * f64::from(m[0]);
+        let moved = Complex64::I * turn;
+        match self {
+            Self::Everywhere => [zero; 3],
+            Self::Within { centre, width } => {
+                let half = 0.5 * turn * width;
+                let there = Complex64::cis(turn * centre);
+                let mean = there * half.sin() / half;
+                [mean, moved * mean, (there * half.cos() - mean) / *width]
+            }
+            Self::At(places) => {
+                let mean = places.iter().map(|(x, w)| w * Complex64::cis(turn * x));
+                let mean: Complex64 = mean.sum();
+                [mean, moved * mean, zero]
+            }
+        }
     }
 }
 
@@ -931,6 +1007,111 @@ impl ModulatedModel {
         for (_, part, tied) in self.raw.iter().filter(|raw| raw.0 == site) {
             *coefficient(atom, *part) = tied.at(own);
         }
+    }
+
+    /// Size of the moment of a site in μ_B: the root of its mean square over the values of x₄ where
+    /// the atom is.
+    pub(crate) fn size(
+        &self,
+        site: usize,
+        cell: [f64; 6],
+        position: [f64; 3],
+        own: &[f64],
+    ) -> Result<MomentSize, EngineError> {
+        let mut atom = self.template.atoms[site].clone();
+        self.put(site, &mut atom, own);
+        let exact = magnetic::ModulatedStructure::new(self.template.clone()).map_err(refusal)?;
+        let wave = exact.model().waves[0];
+        let start = match self.template.period {
+            magnetic::Period::Commensurate { phase } => {
+                phase + (0..3).map(|i| wave[i] * position[i]).sum::<f64>()
+            }
+            magnetic::Period::Incommensurate { .. } => 0.0,
+        };
+        let means = Means::new(start, exact.period(), atom.window.as_ref())
+            .ok_or_else(|| unsupported("the atom of a moment is in no cell".into()))?;
+
+        // Each component is a sum of Re(unit·exp(2πi·h·x)).
+        let raw: Vec<_> = (self.raw.iter().filter(|raw| raw.0 == site))
+            .filter_map(|(_, part, tied)| {
+                let (h, unit, axis) = match *part {
+                    ModulatedPart::MeanMoment(axis) => ([0; 3], Complex64::ONE, axis),
+                    ModulatedPart::Moment {
+                        harmonic,
+                        term,
+                        axis,
+                    } => {
+                        let unit = match term {
+                            Term::Cosine => Complex64::ONE,
+                            Term::Sine => -Complex64::I,
+                        };
+                        (self.template.combination(harmonic), unit, axis)
+                    }
+                    _ => return None,
+                };
+                Some((h, unit, axis, tied.at(own), tied))
+            })
+            .collect();
+        let mut size = MomentSize {
+            size: 0.0,
+            by_own: vec![0.0; own.len()],
+            by_cell: [0.0; 6],
+            by_position: [0.0; 3],
+        };
+        let (mut by_start, mut by_width) = (0.0, 0.0);
+        for (h, unit, axis, value, tied) in &raw {
+            let mut slope = 0.0;
+            for (other_h, other_unit, other_axis, other, _) in &raw {
+                let of = |sign: i32, unit: Complex64| {
+                    let mean = means.at(std::array::from_fn(|i| h[i] + sign * other_h[i]));
+                    mean.map(|mean| 0.5 * (unit * mean).re)
+                };
+                let sum = of(1, unit * other_unit);
+                let difference = of(-1, unit * other_unit.conj());
+                let [mean, along, wider] = std::array::from_fn(|i| sum[i] + difference[i]);
+                let (cosine, angle) = match axis == other_axis {
+                    true => (1.0, None),
+                    false => {
+                        let angle = 6 - axis - other_axis;
+                        (cell[angle].to_radians().cos(), Some(angle))
+                    }
+                };
+                slope += mean * cosine * other;
+                by_start += along * cosine * value * other;
+                by_width += wider * cosine * value * other;
+                if let Some(angle) = angle {
+                    let sine = cell[angle].to_radians().sin().to_radians();
+                    size.by_cell[angle] -= mean * sine * value * other;
+                }
+            }
+            size.size += slope * value;
+            for (i, weight) in &tied.by {
+                size.by_own[*i] += 2.0 * slope * weight;
+            }
+        }
+        for (_, part, tied) in self.raw.iter().filter(|raw| raw.0 == site) {
+            let slope = match part {
+                ModulatedPart::Centre => by_start,
+                ModulatedPart::Width => by_width,
+                _ => continue,
+            };
+            for (i, weight) in &tied.by {
+                size.by_own[*i] += slope * weight;
+            }
+        }
+        if exact.period().is_some() {
+            size.by_position = wave.map(|k| k * by_start);
+        }
+        size.size = size.size.max(0.0).sqrt();
+        let scale = match size.size {
+            0.0 => 0.0,
+            size => 0.5 / size,
+        };
+        let slopes = (size.by_own.iter_mut())
+            .chain(&mut size.by_cell)
+            .chain(&mut size.by_position);
+        slopes.for_each(|slope| *slope *= scale);
+        Ok(size)
     }
 
     /// Of `atoms`, every coefficient that is not fixed by the symmetry: whether it is the centre of

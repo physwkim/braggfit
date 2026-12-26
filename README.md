@@ -1208,7 +1208,9 @@ sigma = 0.001
 With more than one phase, `phase = "A"` says whose atoms they are. `moment = "Fe1"`, the name of a magnetic
 atom, in place of a distance holds the size of its moment (μ_B). With a propagation
 vector other than zeros and halves the size may change from cell to cell, and the root of its mean square over the cells is held: the
-moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there. With basis vectors it is the size at the first image. The R
+moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there. With basis vectors it is the size at the first image.
+Of a modulated moment it is the root of the mean square over x₄, for a crenel over the part where the atom is, and in a
+commensurate structure over the cells for the atom where the list has it; FullProf reads such a restraint and does not use it. The R
 factors leave restraints out; the report prints each with its own χ². A Le Bail fit follows sums alone,
 of the cell, the widths and what else it can refine. `restraints_by_chi2 = true` in `[model]` multiplies the weight of all
 restraints by the reduced χ² of the patterns, as FullProf does and a converted `.pcr` asks for: in a fit with χ² = 9 they
