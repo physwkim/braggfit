@@ -328,6 +328,28 @@ fn a_line_ends_below_the_rounding_error() {
     }
 }
 
+#[test]
+fn a_pulse_without_a_lorentzian_part_leaves_nothing_far_away() {
+    let constant = |value| Effect::constant(value, 0);
+    let pulsed = Pulsed {
+        floor: 0.0,
+        pulse: Pulse::BackToBack,
+    };
+    let far = |variance: f64, lorentzian: f64, distance: f64| {
+        let widths = Widths {
+            variance: constant(variance),
+            lorentzian: constant(lorentzian),
+        };
+        pulsed.excess(distance, 0.0, &widths, &[]).unwrap()
+    };
+    let fwhm = (8.0 * LN_2 * 100.0).sqrt();
+    assert_eq!(far(100.0, 0.0, 0.0), 1.0);
+    assert!(far(100.0, 0.0, 10.0 * fwhm) < 1.0e-100);
+    assert_eq!(far(0.0, 20.0, 200.0), 1.0);
+    let mixed = far(100.0, 5.0, 10.0 * fwhm);
+    assert!(mixed > 0.1 && mixed < 1.0, "{mixed}");
+}
+
 const FILE: &str = "Made up\n\
     ZD2TOF 1 5000 2\nTWOTH 90\nSIGMA 2 40 5\nGAMMA 3 2 1\nALFBE 0.1 0.03 0.4 0.05\n";
 const CROSSED: &str = "Made up\n\

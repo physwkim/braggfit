@@ -2,7 +2,7 @@
 //! every reflection has its own wavelength λ = 2 d sin θ.
 
 use std::collections::HashMap;
-use std::f64::consts::PI;
+use std::f64::consts::{LN_2, PI};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_io::{Form, Resolution};
@@ -1677,6 +1677,24 @@ impl Shape for Pulsed {
         values: &[f64],
     ) -> Result<Option<Voigt>, EngineError> {
         PseudoVoigt::plain(self.floor).voigt(position, widths, values)
+    }
+
+    /// Without a Lorentzian part nothing is left a few widths beyond the pulse.
+    fn excess(
+        &self,
+        distance: f64,
+        _: f64,
+        widths: &Widths,
+        _: &[f64],
+    ) -> Result<f64, EngineError> {
+        if distance == 0.0 {
+            return Ok(1.0);
+        }
+        let [[fwhm, ..], [eta, ..]] =
+            thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
+        let square = (distance / fwhm).powi(2);
+        let gaussian = (PI * LN_2).sqrt() * (-4.0 * LN_2 * square).exp() * (1.0 + 4.0 * square);
+        Ok(eta + (1.0 - eta) * gaussian)
     }
 
     fn warning(&self, _: f64, _: f64) -> Option<String> {
