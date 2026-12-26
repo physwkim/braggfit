@@ -522,6 +522,8 @@ fn everything() -> Project {
         atoms
             .iter_mut()
             .for_each(|atom| atom.moments[0].imaginary = [0.0; 3]);
+        // Without a wave nothing goes round.
+        atoms[2].form = MomentForm::Components;
     }
     for command in [
         Command::SetIntensities {
@@ -556,6 +558,7 @@ fn everything() -> Project {
                     field: [0.0, 0.1 + 0.2, 1.0],
                     polarization: 0.95,
                     flipper: 0.98,
+                    listed_nuclei: false,
                 }),
                 ..ListFile::new(IntensityFormat::Columns)
             },
@@ -1093,6 +1096,8 @@ fn can_still_be_read(version: u32) {
     let old = old
         .trim_end()
         .replace("/sigmaQ", "/sigma_over_d2")
+        // Before version 59 moments by size and angles had a mark of their own.
+        .replace(r#""spherical":true"#, r#""form":"spherical""#)
         .replacen(&numbered(version), &numbered(VERSION), 1)
         // The body of version 21 was written with the numbers that its solution started from.
         .replacen(
@@ -1194,6 +1199,7 @@ versions! {
     version_56 56
     version_57 57
     version_58 58
+    version_59 59
 }
 
 #[test]

@@ -780,6 +780,9 @@ fn to_components(atom: &mut Value, axes: &SphericalAxes) -> Result<(), String> {
     if let Some(form) = atom.remove("spherical") {
         atom.entry("form").or_insert(form);
     }
+    if atom.get("form") == Some(&json!(MomentForm::Components)) {
+        atom.remove("form");
+    }
     if let Some(moments) = atom.get_mut("moments").and_then(Value::as_array_mut)
         && helices(&name, moments, axes)?
     {

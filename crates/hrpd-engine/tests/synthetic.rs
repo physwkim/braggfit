@@ -2960,11 +2960,16 @@ const ANGLES: Case = Case {
 };
 
 /// An elliptic helix across a general axis, whose two parts stay at right angles.
-const HELIX: Case = Case {
+const ELLIPTIC: Case = Case {
     prepare: |setup| {
         (ANTIFERROMAGNET.prepare)(setup);
         let moment = [[3.0, -2.0, 4.0], [1.5, 2.25, 0.0]];
-        let mut magnetic = magnetic([0.0, 0.0, 0.31], &["-x+1/2,-y,z+1/2,1"], "Pb1", moment);
+        let mut magnetic = magnetic(
+            [0.0, 0.0, 0.31],
+            &["-x1+1/2,-x2,x3+1/2,x4,1"],
+            "Pb1",
+            moment,
+        );
         if let Moments::Atoms(atoms) = &mut magnetic.moments {
             atoms[0].form = hrpd_engine::MomentForm::Helix;
         }
@@ -3091,7 +3096,7 @@ const SMALL_DOMAINS: Case = Case {
     ..RIETVELD
 };
 
-const TURNING: Case = Case {
+const HELIX: Case = Case {
     cif: "../../examples/LaB6.cif",
     prepare: |setup| {
         neutrons(setup, &[("La", 8.24), ("B", 6.65)]);
@@ -3461,13 +3466,13 @@ fn angles_of_a_moment_recover_the_truth() {
 }
 
 #[test]
-fn a_helix_recovers_the_truth() {
-    recovers_the_truth(&TURNING);
+fn an_elliptic_helix_recovers_the_truth() {
+    recovers_the_truth(&ELLIPTIC);
 }
 
 #[test]
-fn a_helix_pulls_are_standard_normal() {
-    pulls_are_standard_normal(&TURNING, [0.446, 0.696, 1.328]);
+fn elliptic_helix_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&ELLIPTIC, [0.446, 0.696, 1.328]);
 }
 
 #[test]

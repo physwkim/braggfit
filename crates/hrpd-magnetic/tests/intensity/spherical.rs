@@ -167,11 +167,18 @@ fn a_helix_turns_from_the_real_to_the_imaginary_part_about_its_axis() {
             });
             close(round, normal, 1.0e-12);
             let back = axes.helix(parts, None).unwrap();
+            let is_up = helix.theta < 90.0;
+            let expected = match is_up {
+                true => [helix.theta, helix.phi],
+                false => [180.0 - helix.theta, helix.phi + 180.0],
+            };
             close(
-                [back.theta, back.phi, back.chi],
-                [helix.theta, helix.phi, helix.chi],
+                [back.theta, back.phi, 0.0],
+                [expected[0], expected[1], 0.0],
                 1.0e-9,
             );
+            let sense = if is_up { 1.0 } else { -1.0 };
+            assert!((back.sizes[1] - sense * helix.sizes[1]).abs() < 1.0e-12);
             // Seen from the other side of its plane.
             let other = [180.0 - helix.theta, helix.phi + 180.0];
             let other = axes.helix(parts, Some(other)).unwrap();

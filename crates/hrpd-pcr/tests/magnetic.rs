@@ -1194,6 +1194,7 @@ fn helical(kind: i32, jbt: i32, operators: [&str; 2], atoms: &str) -> String {
         &text,
         &[(&of_file, &more), (VECTOR, &vectors(&[[0.0, 0.0, 0.31]]))],
     )
+    .replace("7.400000", "5.200000")
 }
 
 const UPSIDE_DOWN: [&str; 2] = ["SYMM x-y,-y,-z+1/2", "MSYM u-v,-v,-w,0.25"];
@@ -1232,15 +1233,20 @@ fn a_helix_keeps_its_right_angle_and_its_codewords() {
         let atom = coded("Fe", [mr, mi, 25.0], [35.0, 65.0, 0.0], phase, codes);
         let project = project(&helical(2, -1, UPSIDE_DOWN, &atom));
         let turns = codes[1][0] != 0.0;
-        for atom in project.atoms() {
-            let form = if turns { "helix" } else { "spherical" };
-            assert_eq!(atom["form"].as_str(), Some(form), "{codes:?}");
+        let parts = helical_parts([mr, mi, 25.0], [35.0, 65.0], 120.0);
+        if turns {
+            for atom in project.atoms() {
+                assert_eq!(atom["form"].as_str(), Some("helix"), "{codes:?}");
+            }
+            helix_as_given(&project, parts, phase);
+        } else {
+            // Two sizes along directions that stay.
+            assert_eq!(project.sites()[0]["modes"].as_array().unwrap().len(), 2);
+            for h in NODES {
+                let q = plus(h, [0.0, 0.0, 0.31]);
+                same(project.sum(0, q), program(&upside_down(), parts, phase, q));
+            }
         }
-        helix_as_given(
-            &project,
-            helical_parts([mr, mi, 25.0], [35.0, 65.0], 120.0),
-            phase,
-        );
         let free = (project.parameters().iter())
             .filter(|(name, entry)| name.starts_with("Moments/Fe") && entry.get("refine").is_some())
             .count();

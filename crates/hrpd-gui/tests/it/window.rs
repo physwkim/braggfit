@@ -2117,9 +2117,10 @@ fn a_moment_is_given_as_a_helix() {
     let choice = "given by g/Pb1: given by";
     screen.reach(choice);
     chooses(&mut screen, choice, "helix");
-    let field = "sin (μB) g/Pb1: sin (μB)";
-    screen.reach(field);
-    takes(&mut screen, |s| s.enter(field, "-1"));
+    let label = "size cos (μB), sin (μB), θ (°), φ (°), χ (°)";
+    let field = format!("{label} g/Pb1: {label}");
+    screen.reach(&field);
+    takes(&mut screen, |s| s.enter(&field, "2 -1 0 0 0"));
     let hrpd_engine::Moments::Atoms(atoms) = structure(&screen).moments else {
         panic!("moments by atom");
     };

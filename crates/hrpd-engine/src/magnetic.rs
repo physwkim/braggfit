@@ -2557,6 +2557,14 @@ mod tests {
             [0.3, 0.3, 0.0],
             2,
         ),
+        (
+            ORTHORHOMBIC,
+            &["x,y,z", "-x,-y,z"],
+            [0.0, 0.0, 0.21],
+            &["-x,-y,z,-1"],
+            [0.0, 0.0, 0.2],
+            4,
+        ),
         // A helix: the threefold axis turns the moment and delays the wave by a third.
         (
             HEXAGONAL,
@@ -2683,7 +2691,10 @@ mod tests {
                 Ok(model) => model,
                 Err(error) => {
                     let error = error.to_string();
-                    assert!(error.contains("by components"), "case {n}: {error}");
+                    // Where the symmetry gives one part from the other they are not across.
+                    let is_tied = form == MomentForm::Helix && error.contains("which leaves");
+                    let is_told = is_tied || error.contains("by components");
+                    assert!(is_told, "case {n}: {error}");
                     continue;
                 }
             };

@@ -57,6 +57,16 @@ pub struct HelixSlopes {
     pub cell: [[f64; 3]; 3],
 }
 
+fn upward(v: [f64; 3]) -> [f64; 3] {
+    let least = POLE * dot(v, v).sqrt();
+    let first = [v[2], v[0], v[1]].into_iter().find(|x| x.abs() > least);
+    if first.is_some_and(|x| x < 0.0) {
+        v.map(|x| -x)
+    } else {
+        v
+    }
+}
+
 /// The axes of [`Spherical`] in a cell: x along a, y in the plane of a and b, z across it. z is
 /// along c where α = β = 90°.
 ///
@@ -134,7 +144,8 @@ impl SphericalAxes {
     }
 
     /// A real and an imaginary part as a helix, across the given `theta` and `phi` or else across
-    /// both parts. None where they are not at right angles. The first size is not negative.
+    /// both parts, where w points up (z, or else x, or else y) and the sign of the second size
+    /// tells the way round. None where they are not at right angles. The first size is not negative.
     pub fn helix(&self, parts: [[f64; 3]; 2], across: Option<[f64; 2]>) -> Option<Helix> {
         let [real, imaginary] = parts.map(|part| apply(&self.to, part));
         let [size, other] = [real, imaginary].map(|v| dot(v, v).sqrt());
@@ -143,7 +154,7 @@ impl SphericalAxes {
         }
         let [theta, phi] = across.unwrap_or_else(|| {
             let normal = match (size > 0.0, other > 0.0) {
-                (true, true) => cross(real, imaginary),
+                (true, true) => upward(cross(real, imaginary)),
                 (false, false) => [0.0, 0.0, 1.0],
                 (is_real, _) => {
                     // As near to z as a plane with the one part has it.
