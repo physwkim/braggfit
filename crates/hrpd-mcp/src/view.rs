@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Site};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
 use hrpd_project::bragg::{extracted, left_out, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
@@ -1323,6 +1323,59 @@ fn cycle_table(steps: &[Reached], pattern: Option<&str>) -> Result<String, Strin
     Ok(hrpd_io::table(&header, &columns))
 }
 
+/// What was fitted to which data, a line for each pattern and phase.
+fn described(snapshot: &Snapshot) -> Vec<String> {
+    let mut lines = Vec::new();
+    for member in &snapshot.experiment.patterns {
+        let (setup, axis) = (&member.setup, Axis::of(&member.setup));
+        let places = &setup.data.two_theta;
+        let mut parts = Vec::new();
+        if let [first, .., last] = places[..] {
+            let count = counted(places.len(), "point");
+            parts.push(format!("{}, {count}", axis.named_range([first, last])));
+        }
+        let excluded = snapshot.excluded(&member.name).iter();
+        let excluded: Vec<String> = excluded.map(|own| axis.range(*own)).collect();
+        if !excluded.is_empty() {
+            parts.push(format!("without {}", excluded.join(", ")));
+        }
+        parts.push(match setup.radiation {
+            _ if axis == Axis::Energy => "X-rays".into(),
+            Radiation::XRay { polarization } if axis == Axis::Angle => {
+                format!("X-rays, polarization {}", number(polarization))
+            }
+            Radiation::XRay { .. } => "X-rays".into(),
+            Radiation::Neutron => "neutrons".into(),
+            Radiation::Electron => "electrons".into(),
+        });
+        if matches!(axis, Axis::Angle | Axis::Number) {
+            let own = mirror::lines(snapshot, &member.name);
+            let own: Vec<String> = own.iter().map(|own| number(own.wavelength)).collect();
+            parts.push(format!("wavelength {} Å", own.join(", ")));
+        }
+        let shape = setup.shape.as_ref().map(|shape| json!(shape));
+        let shape = shape.as_ref().and_then(|shape| shape["name"].as_str());
+        if let Some(shape) = shape.or((axis == Axis::Angle).then_some("thompson_cox_hastings")) {
+            parts.push(format!("peak shape {}", shape.replace('_', " ")));
+        }
+        if !matches!(axis, Axis::Number | Axis::Distance) {
+            let terms = counted(setup.background_terms, "term");
+            parts.push(format!("background of {terms}"));
+        }
+        lines.push(format!("{}: {}", member.name, parts.join("; ")));
+        for phase in &setup.phases {
+            let atoms = counted(phase.sites().len(), "atom");
+            let own = if phase.lebail { ", Le Bail" } else { "" };
+            let group = cif::space_group(phase);
+            lines.push(format!(
+                "{} in {}: {group}; {atoms}{own}",
+                phase.name, member.name
+            ));
+        }
+    }
+    lines
+}
+
 /// The report on the last refinement, or on that which made `revision`.
 pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, String> {
     let found = found(project, None, None, revision)?;
@@ -1337,7 +1390,8 @@ pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, S
             format!("{} {author} {made}", snapshot.revision)
         })
         .collect();
-    Ok(text(&found.judged, &found.params, &lines))
+    let model = described(&found.snapshot);
+    Ok(text(&found.judged, &model, &found.params, &lines))
 }
 
 #[cfg(test)]
