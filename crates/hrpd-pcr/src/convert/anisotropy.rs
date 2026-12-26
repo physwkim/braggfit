@@ -8,7 +8,7 @@ use phasesmith_crystallography::SpaceGroup;
 use super::links::{Links, Unit};
 use super::magnetic::is_magnetic;
 use super::rigid::cross;
-use super::{Log, Member, VARIANCE, is_active};
+use super::{Log, Member, SizeShare, VARIANCE, is_active};
 use crate::model::{Block, Coded, Param};
 use crate::text::{At, Number};
 
@@ -1256,10 +1256,38 @@ fn idle(params: &[Param], item: &'static str, log: &mut Log) {
 /// What multiplies the sizes, and `size_mixing`. A Gaussian share x of a program is that of the full
 /// width at half maximum, the mixing of the engine that of the integral breadth.
 fn shapes(member: &Member) -> (f64, f64) {
-    let share = member.size_share.unwrap_or(0.0);
+    shapes_of(member.size_share.unwrap_or_default().gaussian)
+}
+
+fn shapes_of(share: f64) -> (f64, f64) {
     let gaussian = share / (PI * LN_2).sqrt();
     let gain = 1.0 - share + gaussian;
     (gain, (1.0 - share) / gain)
+}
+
+/// Refine the share: a size that stays then follows the mixing, its integral breadth with it.
+fn refine_size_share(member: &Member, links: &mut Links) {
+    let Some(SizeShare {
+        gaussian,
+        refined: Some(ends),
+    }) = member.size_share
+    else {
+        return;
+    };
+    let mixing = format!("{}/size_mixing", member.name);
+    let (gain, now) = shapes_of(gaussian);
+    let fixed = links.fixed(&format!("{}/size_", member.name));
+    for (name, size) in fixed {
+        if name.ends_with("/size_mixing") {
+            continue;
+        }
+        let whole = size / gain / (PI * LN_2).sqrt();
+        let less = 1.0 - 1.0 / (PI * LN_2).sqrt();
+        let formula = format!("{whole:?} / (1.0 - {less:?} * {{{mixing}}})");
+        links.compute(&name, &formula, &[&mixing]);
+    }
+    let [low, high] = ends.map(|share| shapes_of(share).1);
+    links.free_within(vec![(mixing, now)], Some([high, low]));
 }
 
 fn size(
@@ -1846,6 +1874,9 @@ pub fn anisotropy(
     lines.extend(shifts(&mut reader, crystal, &member.name, axis, links, log));
     lines.extend(size(&mut reader, crystal, member, links, log));
     lines.extend(general_size(&mut reader, crystal, member, links, log));
+    if lines.iter().any(|line| line.starts_with("size = ")) {
+        refine_size_share(member, links);
+    }
     lines.extend(strain(&mut reader, crystal, member, axis, links, log));
     lines.extend(single(
         &mut reader,

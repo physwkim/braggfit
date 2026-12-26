@@ -381,6 +381,22 @@ impl Links {
         self.computed.insert(name, format!("tie = \"{text}\""));
     }
 
+    /// The values other than 0 that nothing refines, of those whose names begin with `stem`.
+    pub fn fixed(&self, stem: &str) -> Vec<(String, f64)> {
+        let Some(stem) = self.placed(stem.into()) else {
+            return Vec::new();
+        };
+        let is_refined = |name: &str| {
+            let mut links = self.owned.values().flatten();
+            links.any(|link| link.name == name)
+        };
+        let all = self.values.range(stem.clone()..);
+        all.take_while(|(name, _)| name.starts_with(&stem))
+            .filter(|(name, value)| **value != 0.0 && !is_refined(name))
+            .map(|(name, value)| (name.clone(), *value))
+            .collect()
+    }
+
     /// Free `name`, unless its codeword refines nothing.
     pub fn refine(&mut self, name: impl Into<String>, param: Param, unit: Unit, log: &mut Log) {
         self.link(vec![(name.into(), unit)], param, Some(1), log);

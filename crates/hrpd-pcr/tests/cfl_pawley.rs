@@ -349,6 +349,62 @@ fn a_size_or_strain_of_both_shapes_is_refined_as_two_widths() {
 }
 
 #[test]
+fn the_shares_of_a_size_or_strain_by_direction_are_refined() {
+    let width = (std::f64::consts::PI * 2.0_f64.ln()).sqrt().recip();
+    let gain = |share: f64| 1.0 - share + share * width;
+    let mixing = |share: f64| (1.0 - share) / gain(share);
+    let near = |own: &toml::Value, value: f64| {
+        let own = own.as_float().unwrap();
+        assert!((own - value).abs() < 1.0e-9, "{own} for {value}");
+    };
+    let size = "Aniso_SIZE Platelet Gauss_Fract 0.3 Axis 0 0 1 8.0";
+    let of = |line: &str, commands: &str| Project::of(&ordered(&sized(line), "", commands));
+
+    let project = of(
+        size,
+        "VARY GAUSS_ANIS_FRACT\nLIMITS GAUSS_ANIS_FRACT 0.1 0.6",
+    );
+    project.is("Salt/size_mixing", mixing(0.3));
+    let entry = project.entry("Salt/size_mixing");
+    near(&entry["min"], mixing(0.6));
+    near(&entry["max"], mixing(0.1));
+    project.is("Salt/size_plate", 8.0 * gain(0.3));
+    let tie = project.entry("Salt/size_plate")["tie"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (whole, rest) = tie.split_once(" / (1.0 - ").unwrap();
+    let less = rest.split_once(" * {Salt/size_mixing})").unwrap().0;
+    let at = |share: f64| {
+        whole.parse::<f64>().unwrap() / (1.0 - less.parse::<f64>().unwrap() * mixing(share))
+    };
+    for share in [0.0, 0.3, 1.0] {
+        assert!((at(share) - 8.0 * gain(share)).abs() < 1.0e-9, "{share}");
+    }
+
+    let both = of(size, "VARY SIZ1 GAUSS_ANIS_FRACT");
+    assert!(both.is_free("Salt/size_plate") && both.is_free("Salt/size_mixing"));
+
+    let strain = "Aniso_STRAIN Quartic_Form Lorentz_Fract 0.4 2.0 1.0 1.5 1.0 0.5 0.7";
+    let project = of(strain, "VARY LORENTZ_ANIS_FRACT");
+    assert!(project.is_free("Salt/strain_mixing") && !project.is_free("Salt/s400"));
+    project.is("Salt/s400", 2.0);
+
+    for (commands, reason) in [
+        ("VARY SIZ1 GAUSS_ANIS_FRACT\nLIMITS SIZ1 1.0 20.0", "limits"),
+        (
+            "VARY GAUSS_ANIS_FRACT\nLIMITS GAUSS_ANIS_FRACT 1.0 2.0",
+            "between 0 and 1",
+        ),
+        ("TIE GAUSS_ANIS_FRACT SIZ1", "tie"),
+    ] {
+        let made = rewritten(&ordered(&sized(size), "", commands)).unwrap();
+        let first = made.unsupported.first().expect(commands).to_string();
+        assert!(first.contains(reason), "{first}");
+    }
+}
+
+#[test]
 fn a_size_of_one_phase_is_refined_beside_the_width_of_all() {
     let start = FILE.find("PHASE_Salt").unwrap();
     let end = FILE.find("END_PHASE_Salt").unwrap() + "END_PHASE_Salt".len();
@@ -410,7 +466,7 @@ fn a_size_by_direction_keeps_its_shape_and_its_gaussian_share() {
     file = ordered(&file, "", "VARY ANIS_SIZE");
     let made = rewritten(&file).unwrap();
     assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
-    assert_eq!(made.sizes[&(1, 0)], 0.3);
+    assert_eq!(made.sizes[&(1, 0)].gaussian, 0.3);
     let project = Project::of(&file);
     assert!(project.is_free("Salt/size_plate"));
     // The breadths of a Gaussian and a Lorentzian line of one width at half height.

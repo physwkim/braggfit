@@ -20,7 +20,7 @@ pub use cfl::{
 };
 pub use convert::{
     BackgroundPeak, Conversion, Folded, Geometry, Input, Options, RefinedWidth, SampleWidth,
-    SampleWidths, convert, convert_with,
+    SampleWidths, SizeShare, convert, convert_with,
 };
 pub use data::Data;
 pub use elements::{atomic_number, covalent_radius, element};

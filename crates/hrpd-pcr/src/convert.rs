@@ -126,7 +126,7 @@ pub struct Input {
     pub shifts_with_cos_theta: bool,
     /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
     /// for a program that has one. The size then acts beside a strain, too.
-    pub size_shares: BTreeMap<usize, f64>,
+    pub size_shares: BTreeMap<usize, SizeShare>,
     /// Widths of the peaks of a phase, by its number from 1, that add to those of the control file,
     /// for a program that tells the crystallites from the instrument.
     pub sample_widths: BTreeMap<usize, SampleWidths>,
@@ -170,6 +170,14 @@ impl MagneticOperations {
             self.operators
         )
     }
+}
+
+/// The Gaussian part of the full width at half maximum that a size makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SizeShare {
+    pub gaussian: f64,
+    /// The limits between which it is refined.
+    pub refined: Option<[f64; 2]>,
 }
 
 /// What crystallites alike in all directions add to the widths of a phase.
@@ -383,7 +391,7 @@ struct Member<'a> {
     /// In the project.
     name: String,
     /// Of [`Input::size_shares`].
-    size_share: Option<f64>,
+    size_share: Option<SizeShare>,
     /// Of [`Input::sample_widths`].
     sample_widths: Option<SampleWidths>,
 }

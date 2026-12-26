@@ -13,8 +13,8 @@ use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
     BackgroundPeak, Crystal, Folded, MagneticOperations, RefinedWidth, SampleWidth, SampleWidths,
-    asked_for, average, constants, in_space, listed_image, members, quartic_terms, space_group,
-    standard,
+    SizeShare, asked_for, average, constants, in_space, listed_image, members, quartic_terms,
+    space_group, standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -37,7 +37,7 @@ pub struct Rewritten {
     pub extraction: BTreeMap<usize, Extraction>,
     /// Gaussian share of the size that depends on the direction, by the number of the phase, from
     /// 1, and the place of the pattern.
-    pub sizes: BTreeMap<(usize, usize), f64>,
+    pub sizes: BTreeMap<(usize, usize), SizeShare>,
     /// What crystallites alike in all directions add to the widths, by the same.
     pub sample_widths: BTreeMap<(usize, usize), SampleWidths>,
     /// Broad peaks of the background of each pattern.
@@ -108,6 +108,9 @@ const STRAIN: &str = "ISO_STRAIN";
 /// The part of each with the other shape than the usual one.
 const SIZE_SHARE: &str = "GAUSS_FRACT";
 const STRAIN_SHARE: &str = "LORENTZ_FRACT";
+/// The same of the size and the strain that depend on the direction.
+const DIRECTED_SIZE_SHARE: &str = "GAUSS_ANIS_FRACT";
+const DIRECTED_STRAIN_SHARE: &str = "LORENTZ_ANIS_FRACT";
 const DEGREE: f64 = 180.0 / std::f64::consts::PI;
 /// FWHM of a Gaussian by its standard deviation.
 const FWHM: f64 = 2.354_820_045_030_949;
@@ -229,7 +232,6 @@ struct Strain {
     line: usize,
     model: i32,
     count: usize,
-    lorentzian: f64,
 }
 
 /// A size that depends on the direction.
@@ -249,7 +251,6 @@ enum Shape {
 struct Size {
     line: usize,
     shape: Shape,
-    gaussian: f64,
 }
 
 impl Size {
@@ -315,21 +316,10 @@ impl Phase<'_> {
         }
     }
 
-    fn has_gaussian_form(&self, p: usize) -> bool {
-        self.sizes.get(&p).is_some_and(|size| size.gaussian != 0.0)
-            || (self.strains.get(&p)).is_some_and(|strain| strain.lorentzian != 1.0)
-    }
-
     /// With `Str` for one pattern, every other has the lines too.
     fn strain_of(&self, p: usize) -> Option<Strain> {
-        let own = self.strains.get(&p).copied();
-        own.or_else(|| {
-            let &other = self.strains.values().next()?;
-            Some(Strain {
-                lorentzian: 0.0,
-                ..other
-            })
-        })
+        let own = self.strains.get(&p).or(self.strains.values().next());
+        own.copied()
     }
 }
 
@@ -869,12 +859,13 @@ impl<'a> Maker<'a> {
                 self.note(line, "without effect with this profile");
             } else {
                 let crystal = Crystal::new(&phase.group, phase.cell);
-                let (size, values) = directed(line, &crystal)?;
+                let (size, gaussian, values) = directed(line, &crystal)?;
                 for (i, value) in values.into_iter().enumerate() {
                     let key = (place, format!("SIZ{}", i + 1));
                     self.model.values.insert(key, value);
                 }
-                self.made.sizes.insert((index + 1, p), size.gaussian);
+                let key = (place, DIRECTED_SIZE_SHARE.to_owned());
+                self.model.values.insert(key, gaussian);
                 phase.sizes.insert(p, size);
             }
         }
@@ -891,7 +882,9 @@ impl<'a> Maker<'a> {
                 let reason = "over times of flight not converted beside a size by Quadratic_Form";
                 self.unsupported(line, reason);
             } else {
-                let (strain, values) = quartic(line, &phase.symbol)?;
+                let (strain, lorentzian, values) = quartic(line, &phase.symbol)?;
+                let key = (place, DIRECTED_STRAIN_SHARE.to_owned());
+                self.model.values.insert(key, lorentzian);
                 for i in 0..strain.count {
                     let key = (place, format!("STR{}", i + 1));
                     let value = values.get(i).copied().unwrap_or(0.0);
@@ -1393,7 +1386,7 @@ const ACROSS: &str = "the program measures these harmonics from an axis across t
                       converted";
 
 /// `model [Axis a b c] [Gauss_Fract x] p1 p2 …`
-fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, Vec<f64>), Issue> {
+fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, f64, Vec<f64>), Issue> {
     let kind = line.word(0, "the model")?.to_uppercase();
     let mut axis = None;
     let mut gaussian = 0.0;
@@ -1481,13 +1474,12 @@ fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, Vec<f64>), Iss
     let size = Size {
         line: line.line,
         shape,
-        gaussian,
     };
-    Ok((size, values))
+    Ok((size, gaussian, values))
 }
 
 /// `Quartic_Form [Laue "class"] [Lorentz_Fract z] p1 p2 …`
-fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, Vec<f64>), Issue> {
+fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, f64, Vec<f64>), Issue> {
     let mut model = None;
     let mut lorentzian = 0.0;
     let mut next = 1;
@@ -1547,9 +1539,8 @@ fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, Vec<f64>), Issue> 
         line: line.line,
         model,
         count,
-        lorentzian,
     };
-    Ok((strain, values))
+    Ok((strain, lorentzian, values))
 }
 
 /// The single parameters behind a name of a command.
@@ -1702,7 +1693,7 @@ impl<'a> Maker<'a> {
     fn command(&mut self, line: &Statement, scope: Scope) -> Result<(), Issue> {
         let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
         let is_left = |name: &str| {
-            let foreign = ["GAUSS_ANIS", "LORENTZ_ANIS", "SGAUR", "SLORR"];
+            let foreign = ["SGAUR", "SLORR"];
             foreign.iter().any(|stem| name.starts_with(stem))
         };
         match line.keyword.as_str() {
@@ -2077,6 +2068,79 @@ impl Maker<'_> {
         all.filter(|code| Some(code.0) == own).count()
     }
 
+    fn has_gaussian_form(&self, index: usize, p: usize) -> bool {
+        let place = Place::Both(index, p);
+        let has = |name: &str, none: f64| {
+            let own = self.model.values.get(&(place, name.to_owned()));
+            own.is_some_and(|&own| own != none)
+        };
+        let is_refined = self
+            .made
+            .sizes
+            .get(&(index + 1, p))
+            .is_some_and(|own| own.refined.is_some());
+        is_refined
+            || self.model.code(place, DIRECTED_STRAIN_SHARE).is_some()
+            || has(DIRECTED_SIZE_SHARE, 0.0)
+            || has(DIRECTED_STRAIN_SHARE, 1.0)
+    }
+
+    /// The Gaussian shares of the sizes that depend on the direction, which no line of the control
+    /// file takes.
+    fn directed_shares(&mut self) {
+        for index in 0..self.phases.len() {
+            for (p, size) in self.phases[index].sizes.clone() {
+                let place = Place::Both(index, p);
+                let key = (place, DIRECTED_SIZE_SHARE.to_owned());
+                let mut share = SizeShare {
+                    gaussian: self.model.values[&key],
+                    refined: None,
+                };
+                let ends = self.model.limits.iter().rev().find(|limit| limit.1 == key);
+                let [low, high] = ends.map_or([0.0, 1.0], |limit| limit.2);
+                let [low, high] = [low.max(0.0), high.min(1.0)];
+                if let Some((_, factor)) = self.model.code(place, DIRECTED_SIZE_SHARE) {
+                    let names: Vec<String> = (1..=15).map(|i| format!("SIZ{i}")).collect();
+                    let users_here = |name: &String| {
+                        let own = self.model.code(place, name).map(|code| code.0);
+                        let here = names.iter().filter_map(|name| self.model.code(place, name));
+                        here.filter(|code| Some(code.0) == own).count()
+                    };
+                    let is_shared = |name: &String| self.users(place, name) != users_here(name);
+                    let is_limited = |name: &String| {
+                        let mut limits = self.model.limits.iter();
+                        limits.any(|limit| limit.1.0 == place && limit.1.1 == *name)
+                    };
+                    let is_moved = |name: &String| {
+                        self.model.value(place, name) != 0.0
+                            || self.model.code(place, name).is_some()
+                    };
+                    let reason = if self.users(place, DIRECTED_SIZE_SHARE) != 1 || factor != 1.0 {
+                        Some("refined with a tie: it has no counterpart")
+                    } else if !names.iter().any(is_moved) {
+                        Some("no size whose share could be refined")
+                    } else if names.iter().any(|name| is_shared(name) || is_limited(name)) {
+                        Some(
+                            "refined beside a size with limits or tied to another phase or pattern: \
+                             it has no counterpart",
+                        )
+                    } else {
+                        (low >= high).then_some("its limits leave no share between 0 and 1")
+                    };
+                    match reason {
+                        Some(reason) => {
+                            let own = Issue::new(size.line, DIRECTED_SIZE_SHARE, reason);
+                            self.made.unsupported.push(own);
+                        }
+                        None => share.refined = Some([low, high]),
+                    }
+                    self.model.codes.remove(&key);
+                }
+                self.made.sizes.insert((index + 1, p), share);
+            }
+        }
+    }
+
     /// The program refines the size and the strain, a project the width that they make.
     fn isotropic(&mut self) {
         let mut found = Vec::new();
@@ -2241,6 +2305,7 @@ impl Maker<'_> {
 
     fn write(&mut self, cycles: usize) -> Result<(), Issue> {
         self.isotropic();
+        self.directed_shares();
         self.harmonics()?;
         self.shares_of_height();
         if !self.is_background_fixed {
@@ -2304,8 +2369,10 @@ impl Maker<'_> {
             RefinedWidth::Both => 2,
         }))
         .sum();
-        let refined =
-            self.model.variables + heads.iter().map(|head| head.free).sum::<usize>() + of_sample;
+        let of_directed = self.made.sizes.values();
+        let of_directed = of_directed.filter(|own| own.refined.is_some()).count();
+        let of_heads: usize = heads.iter().map(|head| head.free).sum();
+        let refined = self.model.variables + of_heads + of_sample + of_directed;
         self.push(1, format!("{refined}"));
         for (p, head) in heads.iter().enumerate() {
             let place = Place::Pattern(p);
@@ -2367,7 +2434,8 @@ impl Maker<'_> {
     fn limits(&mut self) -> Vec<Limited> {
         let mut found: BTreeMap<usize, Limited> = BTreeMap::new();
         for (line, (place, name), ends) in std::mem::take(&mut self.model.limits) {
-            if [SIZE, STRAIN, SIZE_SHARE, STRAIN_SHARE].contains(&name.as_str()) {
+            let converted = [SIZE, STRAIN, SIZE_SHARE, STRAIN_SHARE, DIRECTED_SIZE_SHARE];
+            if converted.contains(&name.as_str()) {
                 continue;
             }
             let Some((number, factor)) = self.model.code(place, &name) else {
@@ -2603,7 +2671,7 @@ impl Maker<'_> {
             }
             let mut row = Row::default();
             row.add(self.widened(index, p, [h, k, l], gaussian), code);
-            if gaussian != 0.0 && self.phases[index].has_gaussian_form(p) {
+            if gaussian != 0.0 && self.has_gaussian_form(index, p) {
                 let reason = "a Gaussian width of a reflection beside a size or strain by \
                               direction that has a Gaussian part has no counterpart";
                 self.made
@@ -2670,20 +2738,15 @@ impl Maker<'_> {
                 }
             }
         }
-        if let Some(Strain {
-            line,
-            count,
-            lorentzian,
-            ..
-        }) = own_strain
-        {
+        if let Some(Strain { line, count, .. }) = own_strain {
             let counts: &[usize] = match count {
                 15 => &[5, 5, 5],
                 9 => &[5, 4],
                 _ => &[count],
             };
             coded(self, line, "STR", counts);
-            self.push(line, format!("{} 0.0", number(lorentzian)));
+            let share = self.row(place, &[DIRECTED_STRAIN_SHARE]);
+            self.push(line, share.pairs());
         }
     }
 
