@@ -421,6 +421,13 @@ pub fn fillable(spec: &Value) -> Value {
     if let Some(shift) = shown.get_mut("phase_shift").and_then(Value::as_object_mut) {
         shift.entry("cos_2theta").or_insert(json!(false));
     }
+    if let Some(given) = shown.get_mut("hkl_factors").and_then(Value::as_object_mut) {
+        given.entry("only_listed").or_insert(json!(false));
+    }
+    if let Some(single) = shown.get_mut("single").and_then(Value::as_object_mut) {
+        single.entry("of_axis").or_insert(json!(false));
+        single.entry("pulse").or_insert(json!(false));
+    }
     shown
 }
 

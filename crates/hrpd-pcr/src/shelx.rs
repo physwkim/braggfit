@@ -106,8 +106,8 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
         }
     };
     let refuse = |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
-    let bytes = std::fs::read(path).map_err(|error| refuse(error.to_string()))?;
-    let made = read(name, &String::from_utf8_lossy(&bytes));
+    let text = hrpd_io::text(path).map_err(|error| refuse(error.to_string()))?;
+    let made = read(name, &text);
     let mut made = made.map_err(|error| refuse(error.to_string()))?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     for note in &mut made.notes {
@@ -118,8 +118,7 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
 
 /// A file that cannot be read is left to the reader of it.
 fn holds_moments(path: &Path) -> bool {
-    let bytes = std::fs::read(path).unwrap_or_default();
-    crate::mcif::is_magnetic(&String::from_utf8_lossy(&bytes))
+    crate::mcif::is_magnetic(&hrpd_io::text(path).unwrap_or_default())
 }
 
 #[derive(Debug, thiserror::Error)]

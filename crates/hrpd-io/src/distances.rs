@@ -25,8 +25,7 @@ impl Distances {
         let named = path
             .extension()
             .is_some_and(|own| own.eq_ignore_ascii_case("gr"));
-        let text = std::fs::read(path).ok()?;
-        let text = String::from_utf8_lossy(&text);
+        let text = crate::text(path).ok()?;
         let start = start(&text);
         (named || start.is_some()).then(|| Self::said(&text, start.unwrap_or(0)))
     }

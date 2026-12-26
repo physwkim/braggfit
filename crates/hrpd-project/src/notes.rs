@@ -1,6 +1,6 @@
 //! Which warnings of the engine speak against a result, and which only tell what it rests on.
 
-use hrpd_engine::{Experiment, Radiation, TabulatedLength, tabulated_length};
+use hrpd_engine::{EngineError, Experiment, Radiation, TabulatedLength, tabulated_length};
 
 use crate::moments::read_cif;
 
@@ -15,6 +15,18 @@ pub(crate) fn not_refined(held: &[String]) -> Option<String> {
     };
     let names = held[..held.len().min(SHOWN)].join(", ");
     (!held.is_empty()).then(|| format!("{NOT_REFINED}{names}{more}"))
+}
+
+/// The engine's words for a model with nothing to refine, with what to do about it.
+pub(crate) fn nothing_free(error: EngineError) -> EngineError {
+    match error {
+        EngineError::Unsupported(text) if text == "no free parameter" => EngineError::Unsupported(
+            "nothing is free to refine: free some parameters first, such as the scale and the \
+             background"
+                .into(),
+        ),
+        error => error,
+    }
 }
 
 /// The `warnings` of a calculation of `experiment` that speak against its result, and then those

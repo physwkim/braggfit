@@ -6,7 +6,7 @@ use std::path::Path;
 use hrpd_engine::{Mean, Merged};
 use hrpd_project::axis::Axis;
 use hrpd_project::numbers::number;
-use hrpd_project::reflections::{Listed, Reflections};
+use hrpd_project::reflections::{Listed, Reflections, listed};
 use hrpd_project::{Command, Project, Reply, Snapshot};
 use serde_json::{Map, Value, json};
 
@@ -26,6 +26,23 @@ pub fn reflections(
     let Reply::Reflections { patterns, .. } = project.execute(request).map_err(words)? else {
         unreachable!("the reply to this request");
     };
+    chosen(patterns, pattern, phase)
+}
+
+/// Those of a project as it was, without waiting for it.
+pub fn reflections_of(
+    snapshot: &Snapshot,
+    pattern: Option<&str>,
+    phase: Option<&str>,
+) -> Result<Reflections, String> {
+    chosen(listed(snapshot).map_err(words)?, pattern, phase)
+}
+
+fn chosen(
+    patterns: Vec<Reflections>,
+    pattern: Option<&str>,
+    phase: Option<&str>,
+) -> Result<Reflections, String> {
     let mut found = one(patterns, pattern, "pattern", |own| &own.pattern)?;
     let name = &found.pattern;
     if let Some(merged) = &mut found.merged {
@@ -136,7 +153,8 @@ pub const ABOUT_MERGED: &str = "means over the equivalents by the magnetic group
      where that is larger; what the model forbids is left out";
 
 /// h, k and l with the propagation vector of a satellite.
-pub(crate) fn place(own: &Mean) -> [f64; 3] {
+/// Its h, k and l with the propagation vector.
+pub fn place(own: &Mean) -> [f64; 3] {
     std::array::from_fn(|i| f64::from(own.component.hkl[i]) + own.wave[i])
 }
 

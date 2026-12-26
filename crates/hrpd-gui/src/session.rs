@@ -266,9 +266,11 @@ pub enum Export {
     Peaks {
         pattern: String,
     },
-    /// Those of a G(r).
+    /// Those of a G(r), of all phases or of one, up to `reach` (Å).
     Pairs {
         pattern: String,
+        phase: Option<String>,
+        reach: Option<f64>,
     },
     /// The widths it has now, as a resolution file.
     Widths {
@@ -1701,9 +1703,12 @@ impl Worker {
                 contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
-            Export::Pairs { pattern } => {
-                pairs::listed(&snapshot, pattern, None, None).map(|found| pairs::text(&found))
-            }
+            Export::Pairs {
+                pattern,
+                phase,
+                reach,
+            } => pairs::listed(&snapshot, pattern, phase.as_deref(), *reach)
+                .map(|found| pairs::text(&found)),
             Export::Widths { pattern } => file_of_pattern(&snapshot, pattern),
             Export::Drawing { phase, look } => {
                 drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {

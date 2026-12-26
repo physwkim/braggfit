@@ -14,7 +14,9 @@ use super::desk::{Desk, caption, colored, fact, heading, long_name, name};
 use super::{Purpose, Request};
 use crate::cells::{limits, number, parse_optional};
 use crate::plot::Colors;
-use crate::search::{Drawing, Form, KINDS, Near, Vector, distance, drawing_of, parts, taken};
+use crate::search::{
+    Drawing, Form, KINDS, Near, Sought, Vector, distance, drawing_of, parts, taken,
+};
 use crate::session::{Action, Subject};
 
 pub struct Search {
@@ -282,6 +284,11 @@ fn known(
     }
 }
 
+fn is_extinction(name: &str) -> bool {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    last.starts_with("extinction")
+}
+
 /// The positions with the range in which each is searched.
 fn places(ui: &mut Ui, form: &mut Form, id: &str, positions: &[(&String, &Param)]) {
     Grid::new(id).striped(true).show(ui, |ui| {
@@ -469,7 +476,7 @@ impl Search {
     fn ask(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
         let colors = desk.colors;
         let experiment = &desk.view.snapshot.experiment;
-        let about = "Looks for the positions of the atoms of a phase that explain its integrated \
+        let about = "Looks for the atoms or moments of a phase that explain its integrated \
                      intensities. They come from a Le Bail fit of the pattern, so first refine \
                      background, cell and peak shape by Le Bail until the curve fits. A list \
                      of a crystal is taken as it is.";
@@ -494,11 +501,17 @@ impl Search {
         });
         self.form.follow(experiment);
         let phase = self.form.phase(experiment);
-        if self.form.moments || phase.is_some_and(|phase| !moment_names(phase).is_empty()) {
+        if self.form.sought.moments() || phase.is_some_and(|phase| !moment_names(phase).is_empty())
+        {
             ui.horizontal(|ui| {
                 caption(ui, colors, "looks for");
-                ui.radio_value(&mut self.form.moments, false, "atoms");
-                ui.radio_value(&mut self.form.moments, true, "magnetic moments");
+                let sought = &mut self.form.sought;
+                ui.radio_value(sought, Sought::Atoms, "atoms");
+                ui.radio_value(sought, Sought::Moments, "magnetic moments");
+                ui.radio_value(sought, Sought::Both, "both together")
+                    .on_hover_text(
+                        "And the extinction of a single crystal, where it is given a range",
+                    );
             });
         }
         CollapsingHeader::new("More about the search").show(ui, |ui| self.more(ui, desk, requests));
@@ -532,8 +545,8 @@ impl Search {
         for (label, about, value) in [
             ("runs", "each from another random start", &mut form.runs),
             (
-                "moves",
-                "of each position at one temperature",
+                "cycles",
+                "moves of each position at one temperature",
                 &mut form.cycles,
             ),
             (
@@ -545,19 +558,36 @@ impl Search {
             line(ui, colors, label, about, value);
         }
 
-        heading(ui, if form.moments { "Moments" } else { "Positions" });
-        match form.moments {
-            true => size(ui, colors, form),
-            false => moved(ui, colors, form, &snapshot.experiment),
+        let sought = form.sought;
+        heading(
+            ui,
+            match sought {
+                Sought::Atoms => "Positions",
+                Sought::Moments => "Moments",
+                Sought::Both => "Positions and moments",
+            },
+        );
+        if sought.atoms() {
+            moved(ui, colors, form, &snapshot.experiment);
+        }
+        if sought.moments() {
+            size(ui, colors, form);
         }
         match form.positions(snapshot) {
             Err(reason) => {
                 ui.label(colored(format!("⚠ {reason}"), colors.critical));
             }
             Ok(positions) => {
+                let (weakens, rest): (Vec<_>, Vec<_>) =
+                    (positions.iter()).partition(|(name, _)| is_extinction(name));
                 let (inner, outer): (Vec<_>, Vec<_>) =
-                    (positions.iter()).partition(|(_, param)| param.state == State::Fixed);
+                    (rest.into_iter()).partition(|(_, param)| param.state == State::Fixed);
                 places(ui, form, "positions", &outer);
+                if !weakens.is_empty() {
+                    let note = "The extinction stays at its value, unless it has a range.";
+                    ui.label(colored(note, colors.muted));
+                    places(ui, form, "extinction", &weakens);
+                }
                 if !inner.is_empty() {
                     CollapsingHeader::new("Inside the rigid bodies").show(ui, |ui| {
                         let note = "The shape is fixed. What has a range is searched too.";
@@ -567,23 +597,27 @@ impl Search {
                 }
                 let note = "A range is written as 0 to 0.5.";
                 ui.label(colored(note, colors.muted));
-                if form.moments {
+                if sought.moments() {
+                    let phase = form.phase(&snapshot.experiment);
+                    let own = phase.map(moment_names).unwrap_or_default();
+                    let mut positions = positions;
+                    positions.retain(|name, _| own.contains(name));
                     pairs(ui, colors, form, &positions);
                 }
             }
         }
 
-        if !form.moments {
+        if sought.atoms() {
             known(ui, colors, form, snapshot, requests);
         }
 
         heading(ui, "Intensities");
         ui.horizontal(|ui| {
             caption(ui, colors, "from");
-            if !form.moments && ui.button("Choose a list…").clicked() {
+            if !sought.moments() && ui.button("Choose a list…").clicked() {
                 requests.push(Request::Files(Purpose::SearchList));
             }
-            match form.list.as_ref().filter(|_| !form.moments) {
+            match form.list.as_ref().filter(|_| !sought.moments()) {
                 None => {
                     ui.label(match form.of_list(&snapshot.experiment) {
                         true => "the list that the pattern is",
@@ -660,7 +694,7 @@ impl Search {
             ),
             (
                 "first temperature",
-                "in units of the cost; empty for the one that is found",
+                "in units of the cost; empty: found by itself",
                 &mut form.first_temperature,
             ),
             (
@@ -670,9 +704,9 @@ impl Search {
             ),
             (
                 "one structure within",
-                match form.moments {
-                    true => "μB: runs that count as the same",
-                    false => "Å: runs that count as the same",
+                match sought.atoms() {
+                    false => "μB: runs that count as the same",
+                    true => "Å: runs that count as the same",
                 },
                 &mut form.same_within,
             ),
@@ -746,7 +780,7 @@ impl Search {
         }
         self.chosen = self.chosen.min(found.candidates.len() - 1);
         let runs = found.runs.len();
-        let magnetic = !found.candidates[0].moments.is_empty();
+        let atoms_stay = found.candidates[0].atoms.is_empty();
         TableBuilder::new(ui)
             .id_salt("solutions")
             .striped(true)
@@ -764,7 +798,7 @@ impl Search {
                         "cost",
                         "Misfit of the intensities and of the known distances",
                     ),
-                    match magnetic {
+                    match atoms_stay {
                         true => ("spread μB", "How far the moments of these runs are apart"),
                         false => ("spread Å", "How far the atoms of these runs are apart"),
                     },
@@ -815,8 +849,10 @@ impl Search {
             let text = "History takes all of it back in one step.";
             ui.label(colored(text, colors.muted));
         });
-        if magnetic {
+        if !one.moments.is_empty() {
             moments(ui, colors, one);
+        }
+        if atoms_stay {
             return;
         }
         let wanted = (job.id, self.chosen);
@@ -972,16 +1008,23 @@ impl Search {
         heading(ui, "The solution is in the model");
         let experiment = &snapshot.experiment;
         let phases = experiment.patterns.iter().flat_map(|m| &m.setup.phases);
-        let magnetic = (phases.map(moment_names)).any(|names| names.contains(&fixed[0]));
-        let what = if magnetic { "moments" } else { "positions" };
+        let moments: Vec<String> = phases.flat_map(moment_names).collect();
+        let magnetic = fixed.iter().filter(|name| moments.contains(name)).count();
+        let what = match magnetic {
+            0 => "positions",
+            n if n == fixed.len() => "moments",
+            _ => "positions and moments",
+        };
         let about = format!(
             "Its {what} are fixed. Refine the scale by Rietveld first, then free them and refine \
              again."
         );
         ui.label(about);
+        let count = fixed.len();
         let label = match magnetic {
-            true => format!("Free the {} components of the moments", fixed.len()),
-            false => format!("Free the {} positions", fixed.len()),
+            0 => format!("Free the {count} positions"),
+            n if n == count => format!("Free the {count} components of the moments"),
+            _ => format!("Free the {count} positions and components of the moments"),
         };
         let ready = desk.view.running().is_none();
         let button = ui.add_enabled(ready, Button::new(label));
@@ -1011,7 +1054,7 @@ fn moments(ui: &mut Ui, colors: &Colors, one: &Candidate) {
             ui.label(&own.name);
             ui.label(own.largest.map_or("–".into(), |size| format!("{size:.3}")));
             let values = own.values.iter();
-            let values = values.map(|(name, value)| format!("{name} {value:.3}"));
+            let values = values.map(|(name, value)| format!("{name}\u{a0}{value:.3}"));
             ui.add(egui::Label::new(values.collect::<Vec<_>>().join("   ")).wrap());
             ui.end_row();
         }

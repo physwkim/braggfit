@@ -95,7 +95,7 @@ pub fn list(
     }
     ui.add_space(6.0);
     let add = ui.add_enabled(!patterns.is_empty(), Button::new("+ Phase"));
-    if add.on_hover_text("From a CIF, with its name").clicked() {
+    if add.on_hover_text(super::STRUCTURES_ARE).clicked() {
         let name = String::new();
         requests.push(Request::Files(Purpose::Phase { name }));
     }

@@ -1955,8 +1955,7 @@ impl Input {
         let of_file = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
         let is =
             |ending: &str| (path.extension()).is_some_and(|own| own.eq_ignore_ascii_case(ending));
-        let bytes = std::fs::read(path).map_err(|error| of_file(&error))?;
-        let text = String::from_utf8_lossy(&bytes);
+        let text = hrpd_io::text(path).map_err(|error| of_file(&error))?;
         let read = toml::from_str(&text).map_err(|error| match () {
             () if is("toml") => of_file(&error),
             () if is("gpx") => of_file(
@@ -1976,7 +1975,7 @@ impl Input {
             stage: Vec<Stage>,
         }
         let of_file = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
-        let text = std::fs::read_to_string(path).map_err(|error| of_file(&error))?;
+        let text = hrpd_io::text(path).map_err(|error| of_file(&error))?;
         let Stages { stage } = toml::from_str(&text).map_err(|error| of_file(&error))?;
         Ok(Self {
             stages: stage,

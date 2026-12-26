@@ -2160,6 +2160,26 @@ fn two_textures_about_the_beam_recover_the_truth() {
     recovers_the_truth(&PRESSED);
 }
 
+/// The pattern is linear in the shares, so that these data are those of 0.72 and 0.48.
+#[test]
+fn the_shares_of_a_mixture_stay_within_the_whole() {
+    let (experiment, mut params) = at_the_truth(&PRESSED);
+    let mut of = |shares: [f64; 2]| {
+        for (name, share) in ["g/pole_share1", "g/pole_share2"].into_iter().zip(shares) {
+            params.get_mut(name).unwrap().value = share;
+        }
+        (PRESSED.pattern)(&experiment, &params)
+    };
+    let (full, none) = (of([0.6, 0.4]), of([0.0; 2]));
+    let beyond: Vec<f64> = (full.iter().zip(&none))
+        .map(|(full, none)| 1.2 * full - 0.2 * none)
+        .collect();
+    let (experiment, params) = with_start(&PRESSED, &beyond, None);
+    let outcome = (PRESSED.method)(&experiment, &params, &Control::default()).unwrap();
+    let sum = fitted(&outcome, "g/pole_share1") + fitted(&outcome, "g/pole_share2");
+    assert!((0.99..=1.0 + 1.0e-6).contains(&sum), "{sum}");
+}
+
 #[test]
 fn a_plate_in_transmission_recovers_the_truth() {
     recovers_the_truth(&THROUGH);

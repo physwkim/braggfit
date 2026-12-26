@@ -4,6 +4,7 @@ mod calculate;
 mod change;
 mod combine;
 mod crystal;
+mod fragment;
 mod groups;
 mod index;
 mod lattice;
@@ -556,6 +557,8 @@ enum Action {
     /// Look for the propagation vector of the peaks that no phase explains: magnetic or other
     /// satellites.
     Propagation(waves::Args),
+    /// The Z-matrix of atoms of a phase that are given by label, and a rigid body of them.
+    Fragment(fragment::Args),
     /// Corners, faces and special points and lines of the Brillouin zone of a phase, and where
     /// its propagation vectors lie in it.
     Zone(zone::Args),
@@ -678,7 +681,8 @@ struct Files {
     #[arg(long)]
     table: Option<PathBuf>,
     /// Export the calculated pattern at the start and after every iteration of each file:
-    /// "fit.xy" gives fit-1-0.xy, fit-1-1.xy and so on for the first one.
+    /// "fit.xy" gives fit-1-0.xy, fit-1-1.xy and so on for the first one, and fit-0-0.xy and so on
+    /// for the stages of the input.
     #[arg(long)]
     cycles: Option<PathBuf>,
     /// What the files do not say, one value for each in their order: "300 290 280", or "$(cat
@@ -1202,7 +1206,8 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         Method::Rietveld
     };
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
-    if staged.is_some() && !stages(staged, &project, method, None, |_| Ok(()))? {
+    let before = args.cycles.as_ref().map(|path| beside(path, "0"));
+    if staged.is_some() && !stages(staged, &project, method, before.as_deref(), |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
     let count = args.pattern.len().max(1);
@@ -1793,6 +1798,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Peaks(args) => peaks::run(args)?,
         Action::Index(args) => return index::run(args),
         Action::Propagation(args) => return waves::run(args),
+        Action::Fragment(args) => fragment::run(args)?,
         Action::Zone(args) => zone::run(args)?,
         Action::Combine(args) => combine::run(args)?,
         Action::Pattern(asked) => change::run(asked)?,
