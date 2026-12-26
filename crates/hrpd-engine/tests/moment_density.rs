@@ -138,6 +138,7 @@ fn crystal(phase: Phase, all: Vec<Component>, flipping: Option<Flipping>) -> (Se
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping,
         observations: Arc::new(all.iter().map(|own| vec![*own]).collect()),
     });

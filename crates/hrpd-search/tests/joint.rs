@@ -37,6 +37,7 @@ fn list(observations: Vec<Vec<Component>>, kind: ListKind) -> IntensityList {
         kind,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(observations),
     }

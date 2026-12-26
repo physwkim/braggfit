@@ -1214,7 +1214,7 @@ pub fn data_text(snapshot: &Snapshot, pattern: Option<&str>) -> Result<String, S
     let mut members = snapshot.experiment.patterns.iter();
     let member = members.find(|member| member.name == name);
     let setup = &member.ok_or("no such pattern")?.setup;
-    let sigma = setup.sigma();
+    let sigma = setup.errors();
     let sigma = sigma.ok_or("the data have no standard uncertainty: choose a weighting first")?;
     Ok(hrpd_io::table(
         &[Axis::of(setup).column(), "observed", "sigma"],

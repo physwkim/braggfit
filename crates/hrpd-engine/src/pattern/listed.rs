@@ -384,7 +384,7 @@ impl Model<'_> {
     pub(super) fn known_sigma(&self) -> Option<Vec<f64>> {
         let known =
             self.setup.data.sigma.is_some() || self.setup.weighting != Some(Weighting::Unit);
-        self.setup.sigma().filter(|_| known)
+        self.setup.errors().filter(|_| known)
     }
 }
 

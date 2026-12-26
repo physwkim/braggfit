@@ -95,6 +95,7 @@ fn setup(flipping: Flipping) -> Setup {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: Some(flipping),
         observations: Arc::new(
             (hkls.into_iter())

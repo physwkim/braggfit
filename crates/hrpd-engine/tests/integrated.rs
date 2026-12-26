@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, BeckerCoppens, BeckerCoppensForm, Component, Control, EngineError, Experiment,
-    Extinction, ExtinctionModel, ExtinctionPart, Formula, IntensityFormat, IntensityList, Line,
-    ListFile, ListKind, Member, MosaicSpread, Outcome, OwnBeam, Param, Params, Phase, Radiation,
-    Sampling, Setup, Shell, State, Status, TermSpec, Weighting, calculate, calculate_all,
-    initial_parameters, lebail, rietveld, sigma_of,
+    Extinction, ExtinctionModel, ExtinctionPart, Formula, IntensityFormat, IntensityList, Least,
+    Line, ListFile, ListKind, Member, MosaicSpread, Outcome, OwnBeam, Param, Params, Phase,
+    Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting, calculate,
+    calculate_all, initial_parameters, lebail, rietveld, sigma_of,
 };
 use hrpd_io::{Intensities, Pattern};
 
@@ -66,6 +66,7 @@ fn list(kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
         kind,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(observations),
     });
@@ -509,6 +510,7 @@ fn a_mixed_list_recovers_both_phases_and_their_domains() {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(observations),
     };
@@ -1212,9 +1214,9 @@ fn a_file_can_name_the_phase_of_each_reflection() {
 #[test]
 fn weak_intensities_are_left_out_and_the_others_keep_their_numbers() {
     let text = "1 2 0 5 1\n0 2 1 2.9 1\n1 1 2 -7 1\n1 1 1 6 2\n1 1 3 7 1\n";
-    let cut = |least| {
+    let cut = |least: Option<f64>| {
         let own = taken(text, IntensityFormat::Columns, |own| {
-            own.min_over_sigma = least
+            own.min_over_sigma = least.map(Least::All)
         });
         own.unwrap()
     };
@@ -1225,16 +1227,137 @@ fn weak_intensities_are_left_out_and_the_others_keep_their_numbers() {
     assert_eq!(data.sigma, Some(vec![1.0, 2.0, 1.0]));
     assert_eq!(cut(None).1.two_theta.len(), 5);
     let said = reason(taken(text, IntensityFormat::Columns, |own| {
-        own.min_over_sigma = Some(f64::NAN);
+        own.min_over_sigma = Some(Least::All(f64::NAN));
     }));
     assert!(said.contains("has to be a number"), "{said}");
 }
 
 #[test]
+fn a_file_with_phases_has_a_limit_and_a_weight_for_each() {
+    let mut phases = setup("general.cif", vec![1.0]).phases;
+    phases.push(phases[0].clone());
+    phases[1].name = "h".into();
+    let text = "1 2 0 2 1 1 1\n0 2 1 2 1 2 1\n1 1 2 9 1 2 1\n";
+    let file = Intensities::parse(text, IntensityFormat::Columns).unwrap();
+    let mut own = ListFile::new(IntensityFormat::Columns);
+    own.min_over_sigma = Some(Least::ByPhase([("h".into(), 3.0)].into()));
+    own.weights = [("h".into(), 4.0)].into();
+    let (list, data) = own.take(&file, &phases).unwrap();
+    assert_eq!(data.two_theta, [1.0, 3.0]);
+    assert_eq!(list.weights, [1.0, 4.0]);
+    own.weights = [("k".into(), 4.0)].into();
+    assert!(reason(own.take(&file, &phases)).contains("no phase is named k"));
+}
+
+/// Two phases with one scale, of which the second asks for 1.2 times the first: with errors in
+/// proportion to the intensities the scale is their mean with the weights.
+#[test]
+fn a_phase_of_a_list_counts_by_its_weight() {
+    let all: Vec<_> = hkls(4).map(|hkl| vec![single(hkl)]).collect();
+    let mut setup = list(ListKind::Crystal, all.clone());
+    setup.phases.push(setup.phases[0].clone());
+    setup.phases[1].name = "h".into();
+    let own = (0..).zip(&all).map(|(i, own)| {
+        vec![Component {
+            phase: i % 2,
+            ..own[0]
+        }]
+    });
+    let mut of_both = IntensityList::of(&setup).unwrap().clone();
+    of_both.observations = Arc::new(own.collect());
+    setup.terms = vec![TermSpec::Intensities(of_both).build(&setup.phases).unwrap()];
+    let with = |setup: &Setup, weights: &[f64]| {
+        let mut list = IntensityList::of(setup).unwrap().clone();
+        list.weights = weights.to_vec();
+        let mut setup = setup.clone();
+        setup.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+        Experiment::from(setup)
+    };
+    let mut params = initial_parameters(&with(&setup, &[])).unwrap();
+    params.get_mut("g/scale").unwrap().value = 1.0;
+    params.get_mut("h/scale").unwrap().state = State::Tied(Formula::parse("{g/scale}").unwrap());
+    let plain = calculate(&with(&setup, &[]).patterns[0].setup, &params)
+        .unwrap()
+        .calculated;
+    let data = Arc::make_mut(&mut setup.data);
+    let asked = |i: usize| if i.is_multiple_of(2) { 1.0 } else { 1.2 };
+    data.intensity = (0..).zip(&plain).map(|(i, y)| asked(i) * y).collect();
+    data.sigma = Some(plain.iter().map(|y| 0.05 * y).collect());
+    setup.weighting = None;
+    params.get_mut("g/scale").unwrap().state = FREE;
+    let scale = |setup: &Setup, weights: &[f64]| {
+        let own = with(setup, weights);
+        let done = rietveld(&own, &params, &Control::default()).unwrap();
+        (own, fitted(&done, "g/scale").value, done)
+    };
+    let [first, second] = [0, 1].map(|half| (plain.iter().skip(half).step_by(2)).count() as f64);
+    let mean = |w: f64| (first + 1.2 * w * second) / (first + w * second);
+    for weights in [
+        vec![],
+        vec![1.0, 4.0],
+        vec![1.0, 0.25],
+        vec![4.0, 1.0],
+        vec![0.25],
+    ] {
+        let w = match weights[..] {
+            [] => 1.0,
+            [one] => 1.0 / one,
+            _ => weights[1] / weights[0],
+        };
+        let (own, found, _) = scale(&setup, &weights);
+        assert!((found - mean(w)).abs() < 1.0e-6, "{weights:?} {found}");
+        let own = &own.patterns[0].setup;
+        assert_eq!(own.errors(), setup.data.sigma);
+    }
+
+    setup.weighting = Some(Weighting::Shelx {
+        a: 0.2,
+        b: 0.0,
+        c: 0.0,
+        d: 0.0,
+        e: 0.0,
+        f: 1.0 / 3.0,
+    });
+    let (own, found, done) = scale(&setup, &[1.0, 4.0]);
+    let free = done.patterns[0].factors.free;
+    let sigma = |own: &Experiment| {
+        let calculated = &done.patterns[0].calculated;
+        sigma_of(&own.patterns[0].setup, calculated, free)
+            .unwrap()
+            .unwrap()
+    };
+    let (own, bare) = (sigma(&own), sigma(&with(&setup, &[])));
+    let [mut above, mut below] = [0.0; 2];
+    for (i, y) in plain.iter().enumerate() {
+        let share = if i.is_multiple_of(2) { 1.0 } else { 2.0 };
+        assert!((bare[i] / own[i] - share).abs() < 1.0e-12);
+        let p = y * (asked(i) + 2.0 * found) / 3.0;
+        let expected = (0.05 * y).hypot(0.2 * p) / share;
+        assert!((own[i] / expected - 1.0).abs() < 1.0e-6);
+        above += asked(i) * (y / own[i]).powi(2);
+        below += (y / own[i]).powi(2);
+    }
+    assert!((found - above / below).abs() < 1.0e-5, "{found}");
+
+    let both = Component {
+        phase: 0,
+        ..single([1, 2, 3])
+    };
+    let mut list = IntensityList::of(&setup).unwrap().clone();
+    list.weights = vec![1.0, 4.0];
+    let mut sums = Vec::clone(&list.observations);
+    sums[1].push(both);
+    list.observations = Arc::new(sums);
+    setup.weighting = None;
+    setup.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+    assert_eq!(setup.sigma().unwrap()[1], setup.errors().unwrap()[1]);
+}
+
+#[test]
 fn a_sigma_of_zero_is_none() {
-    let of = |text, least| {
+    let of = |text, least: Option<f64>| {
         taken(text, IntensityFormat::Columns, |own| {
-            own.min_over_sigma = least;
+            own.min_over_sigma = least.map(Least::All);
         })
     };
     let (list, data) = of("1 2 0 5 0\n0 2 1 2 1\n1 1 2 7 2\n", None).unwrap();

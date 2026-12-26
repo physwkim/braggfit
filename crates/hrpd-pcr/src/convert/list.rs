@@ -107,8 +107,22 @@ fn weight_of(member: &Member) -> f64 {
     }
 }
 
+/// Of the whole list; one with several phases has [`by_phase`] instead.
 pub fn weight(setting: &Setting) -> f64 {
-    setting.phases.first().map_or(1.0, weight_of)
+    match setting.input.list.as_deref().is_some_and(is_mixed) {
+        true => 1.0,
+        false => setting.phases.first().map_or(1.0, weight_of),
+    }
+}
+
+/// The values that are not the usual one, as an inline table.
+fn by_phase(setting: &Setting, usual: f64, of: impl Fn(&Member) -> f64) -> Option<String> {
+    let all = setting.phases.iter().map(|m| (&m.name, of(m)));
+    let own = all.filter(|(_, value)| *value != usual);
+    let own: Vec<String> = own
+        .map(|(name, value)| format!("{name:?} = {value:?}"))
+        .collect();
+    (!own.is_empty()).then(|| format!("{{ {} }}", own.join(", ")))
 }
 
 const UNUSED_FOR_POWDER: &str = "the program has no use for it in a list of powder lines";
@@ -229,25 +243,26 @@ pub fn tables(
             log.fatal(line, "N_Domains", reason);
         }
     }
-    let least = member.contribution.orientation.item.rmu_b;
-    if least.get() != 0.0 {
-        writeln!(toml, "min_over_sigma = {:?}", least.get()).ok()?;
+    let least_of = |m: &Member| m.contribution.orientation.item.rmu_b.get();
+    let least = least_of(member);
+    if setting.phases.iter().any(|m| least_of(m) != least) {
+        let own = by_phase(setting, 0.0, least_of)?;
+        writeln!(toml, "min_over_sigma = {own}").ok()?;
+    } else if least != 0.0 {
+        writeln!(toml, "min_over_sigma = {least:?}").ok()?;
     }
-    for other in &setting.phases {
-        let own = other.contribution.orientation;
-        if own.item.rmu_b != least {
-            let reason = "another limit of the intensities than that of the first phase";
-            log.drop(own.line, "RMub", reason);
+    if has_phases {
+        if let Some(own) = by_phase(setting, 1.0, weight_of) {
+            writeln!(toml, "weights = {own}").ok()?;
         }
-        if weight_of(other) != weight(setting) {
-            let reason = "another weight than that of the first phase";
-            log.drop(own.line, "RMua", reason);
-        }
-    }
-    if setting.scope.is_none() && weight(setting) != 1.0 {
+    } else if setting.scope.is_none() && weight(setting) != 1.0 {
         let line = member.contribution.orientation.line;
         if holds_restraints(setting) {
-            log.drop(line, "RMua", "a weight of the only list against restraints");
+            let own = by_phase(setting, 1.0, weight_of)?;
+            writeln!(toml, "weights = {own}").ok()?;
+            let reason = "FullProf also multiplies the weights of its restraints by χ², which is \
+                          not done here: the balance of the list and the restraints can differ";
+            log.note(line, "RMua", reason);
         } else {
             log.note(
                 line,

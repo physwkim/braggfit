@@ -866,6 +866,18 @@ const PIECES: &[Entry] = &[
     ),
     ("particle_um = 28.0", &[], PHASE),
     (
+        "min_over_sigma = { PbSO4 = 3, NiO = 0 }",
+        &[("PbSO4", "g"), (", NiO = 0", "")],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n@\n\
+         [[phase]]\nname = \"g\"",
+    ),
+    (
+        "weights = { NiO = 4 }",
+        &[("NiO", "g")],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n@\n\
+         [[phase]]\nname = \"g\"",
+    ),
+    (
         "\"g/scale3\" = { tie = \"2 * {g/scale2}\" }",
         &[],
         "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\ndomain_scales = true\n\

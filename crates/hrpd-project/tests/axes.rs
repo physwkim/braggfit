@@ -351,6 +351,7 @@ fn magnetic_domains_go_along() {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new((0..60).map(one).collect()),
     });

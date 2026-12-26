@@ -13,7 +13,7 @@ use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
 use crate::{EngineError, Radiation, unsupported};
 
 pub use field::{cell_axes, field_of};
-pub use file::ListFile;
+pub use file::{Least, ListFile};
 pub use merged::{Mean, Merged, Spread, average};
 
 const MOST_DOMAINS: usize = 100;
@@ -222,6 +222,11 @@ pub struct IntensityList {
     /// share of the scale of the phase, which is then that of the first alone.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub domain_scales: bool,
+    /// By phase, what the weights of its intensities are multiplied by, 1 where none is left. A sum
+    /// has that of its last component. It moves the balance of phases that share parameters, or of
+    /// the list and restraints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<f64>,
     /// For a crystal of which the values are flipping ratios.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flipping: Option<Flipping>,
@@ -267,7 +272,19 @@ impl IntensityList {
         misfit / observed.iter().map(root).sum::<f64>()
     }
 
+    pub(crate) fn weight(&self, number: f64) -> f64 {
+        let own = self.components(number).ok().and_then(<[_]>::last);
+        let own = own.and_then(|own| self.weights.get(own.phase));
+        own.copied().unwrap_or(1.0)
+    }
+
     pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
+        let is_weight = |weight: &f64| weight.is_finite() && *weight > 0.0;
+        if self.weights.len() > setup.phases.len() || !self.weights.iter().all(is_weight) {
+            return Err(unsupported(
+                "the weights of a list are numbers above 0, one for each phase".into(),
+            ));
+        }
         let powder = self.kind == ListKind::Powder;
         let specs: Vec<Option<TermSpec>> = setup.terms.iter().map(|term| term.spec()).collect();
         let lists = (specs.iter()).filter(|s| matches!(s, Some(TermSpec::Intensities(_))));

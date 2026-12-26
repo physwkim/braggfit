@@ -365,9 +365,13 @@ struct ListName {
     /// scattering vector in degrees, 90 without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     flipping: Option<Value>,
-    /// Leaves out what is below this many σ.
+    /// Leaves out what is below this many σ: a number, or one for each phase by its name.
     #[serde(skip_serializing_if = "Option::is_none")]
-    min_over_sigma: Option<f64>,
+    min_over_sigma: Option<LeastOfList>,
+    /// By the name of the phase, what the weights of its intensities are multiplied by, 1 without:
+    /// for phases that share parameters, or a list against restraints.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    weights: BTreeMap<String, f64>,
     /// Adds the partial structure factors that a fullprof file has, times this: 1 for electrons,
     /// 10 for the 10⁻¹² cm of neutron lengths. In flipping ratios they stand for all the nuclei:
     /// 10 times the lattice points of the cell, times 2 with a centre of symmetry.
@@ -380,6 +384,13 @@ struct ListName {
     /// In Å. Without it that of the file, else of the pattern before.
     #[serde(skip_serializing)]
     wavelength: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+enum LeastOfList {
+    All(f64),
+    ByPhase(BTreeMap<String, f64>),
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

@@ -161,6 +161,7 @@ fn relative_weights(experiment: &Experiment) -> bool {
     experiment.patterns.iter().any(|member| {
         let setup = &member.setup;
         member.weight != 1.0
+            || IntensityList::of(setup).is_some_and(|list| !list.weights.is_empty())
             || match setup.weighting {
                 Some(Weighting::Unit) => setup.data.sigma.is_none(),
                 Some(Weighting::Shelx { .. } | Weighting::Chi2) => true,

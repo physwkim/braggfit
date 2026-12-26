@@ -819,8 +819,11 @@ fn axis(setup: &Setup) -> &'static str {
 fn write_data(path: &Path, experiment: &Experiment) -> Result<(), Error> {
     for member in &experiment.patterns {
         let setup = &member.setup;
-        let sigma = setup.sigma().ok_or(hrpd_engine::EngineError::NoWeighting)?;
-        let weight: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
+        let none = hrpd_engine::EngineError::NoWeighting;
+        let (Some(sigma), Some(used)) = (setup.errors(), setup.sigma()) else {
+            return Err(none.into());
+        };
+        let weight: Vec<f64> = used.iter().map(|s| 1.0 / (s * s)).collect();
         write(
             &place(path, experiment, &member.name),
             &[axis(setup), "observed", "sigma", "weight"],

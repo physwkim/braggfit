@@ -964,6 +964,7 @@ fn the_kinds_of_a_list_have_r_values_of_their_own() {
             kind: ListKind::Crystal,
             half_wavelength: false,
             domain_scales: false,
+            weights: Vec::new(),
             flipping: None,
             observations: Arc::new(observations),
         });

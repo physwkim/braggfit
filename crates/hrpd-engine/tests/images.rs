@@ -219,6 +219,7 @@ fn every_domain_has_images_of_its_own() {
             kind: ListKind::Crystal,
             half_wavelength: false,
             domain_scales: false,
+            weights: Vec::new(),
             flipping: None,
             observations: Arc::new(observations.clone()),
         };

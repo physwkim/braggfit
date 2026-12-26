@@ -1,12 +1,13 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
-    ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation, Restraint,
-    Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition, Stacked, Tie,
-    TimeOfFlight, Weighting,
+    Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Least, Line,
+    ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation,
+    Restraint, Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition, Stacked,
+    Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::create::Monochromator;
@@ -126,6 +127,21 @@ const MOMENTS: &str = "A phase with waves has its moments among them, under Modu
 /// A field that the file cannot be read without, and what is typed in it.
 const ANGLE: (&str, &str) = ("angle", "2θ in degrees");
 const DIF_C: (&str, &str) = ("difC", "µs/Å");
+
+/// `Oxide 3; Film 0`
+fn by_phase(text: &str, label: &str) -> Result<BTreeMap<String, f64>, String> {
+    let parts = text
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let one = |part: &str| {
+        let (name, value) = part.rsplit_once(char::is_whitespace)?;
+        Some((name.trim().to_owned(), value.parse().ok()?))
+    };
+    parts
+        .map(|part| one(part).ok_or_else(|| format!("{label}: {part}: a phase and a number")))
+        .collect()
+}
 
 fn needed(text: &str, (label, what): (&str, &str)) -> Result<f64, String> {
     match text.trim() {
@@ -347,6 +363,7 @@ struct ListForm {
     phase: Option<String>,
     wavelength: String,
     weakest: String,
+    weights: String,
     partial: String,
     twins: String,
     flipping: String,
@@ -413,7 +430,11 @@ impl ListForm {
                 half_wavelength: self.half_wavelength,
                 domain_scales: self.domain_scales,
                 flipping,
-                min_over_sigma: number(&self.weakest, "weakest I/σ")?,
+                min_over_sigma: match number(&self.weakest, "weakest I/σ") {
+                    Ok(least) => least.map(Least::All),
+                    Err(_) => Some(Least::ByPhase(by_phase(&self.weakest, "weakest I/σ")?)),
+                },
+                weights: by_phase(&self.weights, "weights of phases")?,
                 partial: number(&self.partial, "partial F")?,
                 transmission: self.transmission,
                 ..ListFile::new(FORMATS[self.format].0)
@@ -471,7 +492,16 @@ impl ListForm {
                 &mut self.wavelength,
                 "of the file or as before",
             ),
-            ("weakest I/σ", &mut self.weakest, "all"),
+            (
+                "weakest I/σ",
+                &mut self.weakest,
+                "all, or a number, or by phase: Oxide 3; Film 0",
+            ),
+            (
+                "weights of phases",
+                &mut self.weights,
+                "1, or by phase: Film 4",
+            ),
             ("twins", &mut self.twins, "none, or 9 numbers; 9 numbers"),
             (
                 "partial F ×",

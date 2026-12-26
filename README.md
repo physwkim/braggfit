@@ -801,7 +801,8 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2; for a crystal, white beams and ratios too
 # domain_scales = true               # a scale for each domain, <phase>/scale2, …3, instead of shares
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
-# min_over_sigma = 3                 # leaves out what is below 3 σ
+# min_over_sigma = 3                 # leaves out what is below 3 σ, or a value by phase
+# weights = { NiO = 4 }               # multiplies the weights of the intensities of this phase
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this; for ratios see below
 # transmission = true                # multiplies the calculated values by the absorption column of a "white" file
 ```
@@ -812,11 +813,12 @@ is named with its values in every result.
 
 A pattern takes `shelx` too, without `c` and `e`.
 
-Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ². `"chi2"` multiplies the σ² by the
-reduced χ² of the list itself, fit after fit until it settles (`Rmuc` in FullProf): of several lists and patterns, one that
+Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ². A list with several phases has a number for each in
+`weights = { NiO = 4 }`, by which they are multiplied after any other rule (`Rmua` of FullProf), and in
+`min_over_sigma = { PbSO4 = 3, NiO = 0 }`; a sum of reflections has those of its last one. `weights` moves the balance of phases that share parameters, or that of a list and restraints. `"chi2"` multiplies the σ² by the
+reduced χ² of the list itself, fit after fit until it settles (the rule that FullProf's manual has for `Rmuc`): of several lists and patterns, one that
 the model fits badly counts less. For a list alone this changes the esds only. The result says by how much.
-FullProf takes each list's own χ² as well, but that of the cycle before, already weighted: its weights need not settle, and its
-values can differ from these and with the start. `shelx` also takes `c`, `d`, `e`
+FullProf's own runs with it end where those with 1/σ² do, so a converted PCR leaves it off and says so. `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
 reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and

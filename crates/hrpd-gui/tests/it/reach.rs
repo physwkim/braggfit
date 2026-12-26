@@ -87,7 +87,7 @@ pub fn chooses(screen: &mut Screen, list: &str, item: &str) {
     });
 }
 
-fn loads(screen: &mut Screen, button: &str, file: &Path) {
+pub fn loads(screen: &mut Screen, button: &str, file: &Path) {
     changes(screen, button, |s| {
         s.reach(button);
         s.pick(file);

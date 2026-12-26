@@ -648,6 +648,7 @@ pub(super) mod tests {
                 kind,
                 half_wavelength: false,
                 domain_scales: false,
+                weights: Vec::new(),
                 flipping: None,
                 observations: Arc::new(observations),
             })
@@ -739,6 +740,7 @@ pub(super) mod tests {
             let own = IntensityList {
                 half_wavelength,
                 domain_scales: true,
+                weights: Vec::new(),
                 ..IntensityList::of(&setup).unwrap()
             };
             setup.terms = vec![TermSpec::Intensities(own).build(&setup.phases).unwrap()];

@@ -24,7 +24,8 @@ use crate::restraints::{Covariance, Restrained};
 use crate::shell::Cloud;
 use crate::stacked::Stacked;
 use crate::{
-    Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
+    Anomalous, Background, Distribution, EngineError, Formula, IntensityList, Listing, PeakShape,
+    RFactors, Term,
 };
 
 /// Å² of an atom whose CIF gives none.
@@ -429,7 +430,7 @@ impl Weighting {
             }
             _ => false,
         };
-        let is_list = crate::IntensityList::of(setup).is_some();
+        let is_list = IntensityList::of(setup).is_some();
         let wrong = if !is_list && self.is_of_list() {
             match self {
                 Self::Shelx { .. } => "with c or e are for a list of intensities",
@@ -556,10 +557,17 @@ impl Setup {
         self.lines.first().map_or(f64::NAN, |line| line.wavelength)
     }
 
-    /// The σ used in refinement, or before it where they [follow](Weighting::follows); `None`
-    /// until a weighting is chosen.
+    /// The σ used in refinement, or before it where they [follow](Weighting::follows), each
+    /// divided by the root of the [weight](IntensityList::weights) of its phase; `None` until a
+    /// weighting is chosen.
     #[must_use]
     pub fn sigma(&self) -> Option<Vec<f64>> {
+        self.errors().map(|sigma| self.weighed(sigma))
+    }
+
+    /// [`Self::sigma`] without the weights of the phases, which say nothing of the errors.
+    #[must_use]
+    pub fn errors(&self) -> Option<Vec<f64>> {
         if let Some(sigma) = &self.data.sigma {
             if self.weighting == Some(Weighting::Common) {
                 let sum: f64 = sigma.iter().map(|sigma| sigma * sigma).sum();
@@ -574,6 +582,17 @@ impl Setup {
             }
             Weighting::Unit => Some(vec![1.0; y.len()]),
             Weighting::Common | Weighting::Chi2 => None,
+        }
+    }
+
+    pub(crate) fn weighed(&self, sigma: Vec<f64>) -> Vec<f64> {
+        match IntensityList::of(self) {
+            Some(list) if !list.weights.is_empty() => {
+                let numbers = &self.data.two_theta;
+                let own = numbers.iter().map(|number| list.weight(*number));
+                own.zip(sigma).map(|(w, sigma)| sigma / w.sqrt()).collect()
+            }
+            _ => sigma,
         }
     }
 }

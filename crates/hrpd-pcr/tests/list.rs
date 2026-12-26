@@ -254,6 +254,22 @@ fn what_a_list_cannot_say_is_refused_by_name() {
     let heavier = with(CRYSTAL, "  1.0000  3.0000", "  2.0000  3.0000");
     let done = convert(&heavier, Some(TWINNED), false).unwrap();
     assert!(done.notes.iter().any(|n| n.item == "RMua"));
+    assert!(!done.files[0].1.contains("weights ="));
+
+    let held = with(
+        &heavier,
+        "   2   0   0 0.0 0.0 1.0",
+        "   2   1   0 0.0 0.0 1.0",
+    );
+    let end = "       61.00        0.00        0.00        0.00        0.00\n";
+    let restraint = "! Soft distance constraints:\n\
+                     Ni   O      1  0.00000  0.00000  0.00000  2.0500  0.00200\n";
+    let held = with(&held, end, &format!("{end}{restraint}"));
+    let done = convert(&held, Some(TWINNED), false).unwrap_or_else(|r| panic!("{r}"));
+    let p: toml::Table = done.files[0].1.parse().unwrap();
+    let own = &p["data"]["intensities"]["weights"];
+    assert_eq!(*own, toml::Value::Table("Oxide = 2.0".parse().unwrap()));
+    assert!(done.notes.iter().any(|n| n.to_string().contains("by χ²")));
 }
 
 const LIMITED: [(&str, &str); 4] = [
@@ -723,6 +739,32 @@ fn weights_divided_by_the_misfit_are_left_off() {
     let done = convert(&sigma, Some(TWINNED), false).unwrap();
     assert!(!done.files[0].1.contains("weighting"));
     assert!(done.notes.iter().any(|n| n.item == "RMuc"));
+}
+
+#[test]
+fn a_mixed_list_has_the_weight_and_the_limit_of_each_phase() {
+    let own = |phase: &str| with(phase, "  1.0000  3.0000", "  4.0000  0.0000");
+    let text = two_phases(0, own);
+    let equal = with(
+        &text,
+        "   0   3   0   0   0   0 ",
+        "   0   1   0   0   0   0 ",
+    );
+    let equal = with(&equal, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333 fixed\n", "");
+    for (text, is_told) in [(text, false), (equal, true)] {
+        let done = convert(&text, Some(MIXED), false).unwrap_or_else(|r| panic!("{r}"));
+        let p: toml::Table = done.files[0].1.parse().unwrap();
+        let list = &p["data"]["intensities"];
+        assert_eq!(
+            list["weights"],
+            toml::Value::Table("Film = 4.0".parse().unwrap())
+        );
+        let least = toml::Value::Table("Oxide = 3.0".parse().unwrap());
+        assert_eq!(list["min_over_sigma"], least);
+        assert!(p.get("weight").is_none());
+        assert_eq!(p["data"].get("weighting").is_none(), is_told);
+        assert_eq!(done.notes.iter().any(|n| n.item == "Iwg"), is_told);
+    }
 }
 
 #[test]

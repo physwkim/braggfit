@@ -283,6 +283,7 @@ fn over(mut own: Setup, hkls: &[[i32; 3]]) -> Setup {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(hkls.iter().map(|hkl| vec![one(hkl)]).collect()),
     });
@@ -521,6 +522,7 @@ fn flipping_ratios_give_the_moments_of_the_project() {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: Some(Flipping {
             listed_nuclei: false,
             twin_fields: Vec::new(),

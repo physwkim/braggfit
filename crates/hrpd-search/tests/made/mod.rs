@@ -208,6 +208,7 @@ pub fn over_a_list() -> (Setup, Params, Vec<ProfilePoint>) {
         kind: ListKind::Powder,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(hkls.iter().map(|hkl| vec![one(hkl)]).collect()),
     });

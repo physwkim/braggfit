@@ -109,8 +109,8 @@ pub use lattice::Lattice;
 pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
 pub use list::{
-    Component, Flipping, Integrated, IntensityList, ListFile, ListKind, Mean, Merged, OwnBeam,
-    Spread, average, cell_axes, field_of,
+    Component, Flipping, Integrated, IntensityList, Least, ListFile, ListKind, Mean, Merged,
+    OwnBeam, Spread, average, cell_axes, field_of,
 };
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
