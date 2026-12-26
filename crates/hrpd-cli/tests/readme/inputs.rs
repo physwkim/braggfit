@@ -479,6 +479,16 @@ const PIECES: &[Entry] = &[
     ("{ cosine = [0, 0, 1] }", &[], DIRECTED),
     ("single = [[1, 0, 1], [2, 0, -1]]", &[], PHASE),
     (
+        "solution = \"1974\"",
+        &[],
+        "[[phase]]\nbecker_coppens = { @, part = \"both\", radius = 2, mosaic = 500, path = 1.5 }",
+    ),
+    (
+        "solution = \"2026\"",
+        &[],
+        "[[phase]]\nbecker_coppens = { @, part = \"primary\", radius = 2 }",
+    ),
+    (
         "model = \"empirical\"",
         &[],
         "[[phase]]\nextinction = { @, start = 0.01 }",

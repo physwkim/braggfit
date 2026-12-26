@@ -3,14 +3,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::harmonics::Metric;
-use crate::model::Phase;
+use crate::model::{Phase, Radiation};
 use crate::terms::{Condition, Effect, Parameter, Ray, Term, TermSpec};
 
 /// Å per electron: the classical electron radius of CODATA 2022.
 pub const ELECTRON: f64 = 2.817_940_320_5e-5;
 /// Å per femtometre, for structure factors of neutrons.
 pub const FEMTOMETRE: f64 = 1.0e-5;
-const MICROMETRE: f64 = 1.0e4;
+pub(crate) const MICROMETRE: f64 = 1.0e4;
 /// Above it the asymptotic series of the Bessel functions reaches the last digit.
 const LARGE: f64 = 25.0;
 
@@ -55,6 +55,27 @@ pub struct Extinction {
     model: ExtinctionModel,
     start: f64,
     cell: [f64; 6],
+}
+
+/// What an extinction has to know of the radiation.
+#[derive(Clone, Copy, Debug)]
+pub struct Beam {
+    /// Å, by which the structure factors are to be multiplied.
+    pub unit: f64,
+    /// Of X-rays: the share of the field across the plane of diffraction.
+    pub polarization: Option<f64>,
+}
+
+impl Beam {
+    #[must_use]
+    pub fn of(radiation: Radiation) -> Self {
+        let (unit, polarization) = match radiation {
+            Radiation::XRay { polarization } => (ELECTRON, Some(polarization)),
+            Radiation::Neutron => (FEMTOMETRE, None),
+            Radiation::Electron => (1.0, None),
+        };
+        Self { unit, polarization }
+    }
 }
 
 /// A factor that depends on the reflection it is applied to.
@@ -149,7 +170,7 @@ impl Term for Extinction {
         &self,
         ray: &Ray,
         square: f64,
-        unit: f64,
+        beam: Beam,
         values: &[f64],
     ) -> Option<Extinguished> {
         if ray.phase != self.phase {
@@ -186,7 +207,7 @@ impl Term for Extinction {
             }
             ExtinctionModel::Sabine => {
                 let (volume, by_cell) = volume(ray.cell);
-                let rate = (wavelength * unit * MICROMETRE / volume).powi(2);
+                let rate = (wavelength * beam.unit * MICROMETRE / volume).powi(2);
                 let x = rate * square * values[0];
                 let (laue, d_laue) = laue(x);
                 let bragg = (1.0 + x).sqrt().recip();
@@ -274,6 +295,15 @@ mod tests {
     use super::*;
     use crate::model::Line;
 
+    const XRAY: Beam = Beam {
+        unit: ELECTRON,
+        polarization: Some(1.0),
+    };
+    const NEUTRON: Beam = Beam {
+        unit: FEMTOMETRE,
+        polarization: None,
+    };
+
     fn phase() -> Phase {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/oblique.cif");
         Phase::from_cif("p", path.as_ref()).unwrap()
@@ -328,8 +358,7 @@ mod tests {
         let square = 2500.0;
         let path = volume / (1.3 * ELECTRON * MICROMETRE * 50.0);
         let at = |two_theta, times: f64| {
-            let found =
-                sabine.extinction(&ray(two_theta), square, ELECTRON, &[times * path * path]);
+            let found = sabine.extinction(&ray(two_theta), square, XRAY, &[times * path * path]);
             found.unwrap().factor.value
         };
         assert_eq!(at(40.0, 0.0), 1.0);
@@ -346,7 +375,7 @@ mod tests {
 
         let empirical = extinction(ExtinctionModel::Empirical);
         let own = empirical
-            .extinction(&ray(30.0), square, ELECTRON, &[0.7])
+            .extinction(&ray(30.0), square, XRAY, &[0.7])
             .unwrap();
         let expected = (1.0 + 0.001 * 0.7 * square * 1.3f64.powi(3) / 0.5).powf(-0.5);
         assert!((own.factor.value - expected).abs() < 1.0e-14);
@@ -355,10 +384,10 @@ mod tests {
     #[test]
     fn derivatives_are_those_of_differences() {
         for (model, unit, value) in [
-            (ExtinctionModel::Sabine, ELECTRON, 0.3),
-            (ExtinctionModel::Sabine, ELECTRON, 900.0),
-            (ExtinctionModel::Sabine, FEMTOMETRE, 40.0),
-            (ExtinctionModel::Empirical, ELECTRON, 0.4),
+            (ExtinctionModel::Sabine, XRAY, 0.3),
+            (ExtinctionModel::Sabine, XRAY, 900.0),
+            (ExtinctionModel::Sabine, NEUTRON, 40.0),
+            (ExtinctionModel::Empirical, XRAY, 0.4),
         ] {
             let own = extinction(model);
             for two_theta in [12.0, 75.0, 140.0] {
@@ -409,7 +438,7 @@ mod tests {
             phase: 0,
             ..ray(30.0)
         };
-        assert!(own.extinction(&other, 100.0, ELECTRON, &[1.0]).is_none());
+        assert!(own.extinction(&other, 100.0, XRAY, &[1.0]).is_none());
         let [parameter] = &own.parameters()[..] else {
             panic!("one parameter");
         };

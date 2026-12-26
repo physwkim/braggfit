@@ -652,8 +652,8 @@ struct SetModel {
     /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
     /// coefficients have to cover the data. `intensities` is a list, loaded by load_data; here only
-    /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction` as the only
-    /// other correction, whose model `anisotropic` has six coefficients; one of a powder takes
+    /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction`, whose
+    /// model `anisotropic` has six coefficients, or `becker_coppens` as the only other correction; one of a powder takes
     /// absorption in a capillary and texture.
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.

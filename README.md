@@ -383,6 +383,7 @@ size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/si
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
+becker_coppens = { part = "type_1", mosaic = 500, path = 1.5 }   # in its place: PbSO4/extinction_mosaic
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
 own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees;
                                              # over times of flight or energies PbSO4/zero alone, µs or keV
@@ -448,6 +449,24 @@ X-rays then go without it.
 `extinction` divides |F|² by (1 + 0.001 X |F|² λ³ / sin 2θ)^½ with `model = "empirical"`. `model = "sabine"` is the
 formula of Sabine (1988), whose parameter is the squared path through a crystallite (µm²); it has not been compared with
 published values, and every fit with it says so.
+
+`becker_coppens` is the extinction of P. J. Becker and P. Coppens, *Acta Cryst.* A30 (1974) 129–147 and 148–153, in a crystal of
+spherical crystallites: |F|² is multiplied by y_p y_s. `part` says what there is: `primary` within the crystallites, `type_1`
+secondary by their mosaic spread, `type_2` secondary by their size, or `both`: primary, and secondary of both causes. The parameters are the radius r of the
+crystallites (`radius`, µm, `<phase>/extinction_radius`) and g of the mosaic spread (`mosaic`, 1/rad,
+`<phase>/extinction_mosaic`); `path` is the mean way of a ray through the crystal in mm, one for all reflections, and stays
+fixed. A part takes only the keys it needs: `mosaic` and `path`, `radius` and `path`, or for `primary` `radius` alone. The
+definitions are those of the second paper: x_p = 3/2 (λ r |F| / V)² and x_s = λ³ |F|² T ψ / V², ψ being g / sin 2θ for type 1
+and r / λ for type 2. `distribution` is that of the mosaic spread: `lorentzian`, the default, of a full width of 0.318 / g
+radians, `gaussian`, of 0.626 / g, or `fresnel`. X-rays take the mean over both directions of polarization. The absorption must
+be weak, and there is no anisotropic form.
+
+`solution = "2026"`, the default, is the solution by T. Kittelmann, D. D. DiJulio, S. Xu and J. I. Márquez Damián, *Acta Cryst.* A82
+(2026) 163–178, of the same equations, whose coefficients come from their repository
+<https://github.com/tkittel/bc-extinction-paper>. `solution = "1974"` is the fit printed in 1974, which other programs use. Against the integral itself
+it is off by up to 0.02 at 2θ = 0; at 180° by up to 0.04 for x ≤ 1, and beyond it by 0.12 at x = 3 and 0.28 at x = 10 for
+primary extinction, for which its formula breaks down there. A fit with it names the reflections for which it is off by
+more than 5 %.
 
 `resolution = { file = "instrument.irf", res = 1 }` under `[instrument]` adds the widths of a resolution file to
 those of the sample; `bank` counts from 0, and `wavelengths = [λ1, λ2]` says which lines two sets of constants are for.
@@ -1786,8 +1805,8 @@ Known limits:
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
 - The wavelengths of a list in a white beam are not refined. Flipping ratios
-  are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam. Of the
-  extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
+  are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam.
+- The extinction of Becker and Coppens has one path for all reflections: paths of their own in a list are not read.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its
   decay is left; those further out are

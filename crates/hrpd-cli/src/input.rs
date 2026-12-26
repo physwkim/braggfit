@@ -5,19 +5,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Calibration, Capillary,
-    CellAxis, Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
-    EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
-    Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
-    HeldBackground, HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image,
-    IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Inverse,
-    LeastMeasured, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
-    Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain,
-    MagneticDomains, MagneticLines, March, Measured, Member, ModeAmplitudes, Modulated, Molecule,
-    Moments, Offset, Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part,
-    PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points,
-    PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
-    Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
+    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, BeckerCoppens,
+    BeckerCoppensForm, Body, Calibration, Capillary, CellAxis, Cloud, CorrelatedStrain, Debye,
+    DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
+    Extinction, ExtinctionModel, ExtinctionPart, ExtraSize, Extraction, Film, FilmLayer,
+    FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held, HeldBackground,
+    HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
+    IntensityCurve, IntensityList, Internal, Interpolation, Inverse, LeastMeasured, Line,
+    LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind,
+    Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain, MagneticDomains, MagneticLines, March,
+    Measured, Member, ModeAmplitudes, Modulated, Molecule, Moments, MosaicSpread, Offset, Oriented,
+    OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
+    PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
+    PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
+    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
     SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
     SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
     TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
@@ -1341,6 +1342,7 @@ struct PhaseFile {
     #[serde(default)]
     single: Vec<[i32; 3]>,
     extinction: Option<ExtinctionEntry>,
+    becker_coppens: Option<BeckerCoppensEntry>,
     /// Displacement of the whole phase (Å²) to start from, one parameter for each pattern.
     b_overall: Option<f64>,
     /// Adds shifts of the lines of this phase alone: `<phase>/zero`, `<phase>/shift_cos_theta` and
@@ -1549,6 +1551,44 @@ struct ExtinctionEntry {
     /// Value of the parameter to start from.
     #[serde(default)]
     start: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BeckerCoppensEntry {
+    #[serde(default)]
+    solution: BeckerCoppensForm,
+    #[serde(default)]
+    distribution: MosaicSpread,
+    part: ExtinctionPart,
+    /// Of the crystallites, µm, to start from.
+    radius: Option<f64>,
+    /// g, per radian, to start from.
+    mosaic: Option<f64>,
+    /// Mean way through the crystal, mm.
+    path: Option<f64>,
+}
+
+impl BeckerCoppensEntry {
+    fn build(&self, index: usize, phase: &Phase) -> Result<BeckerCoppens, String> {
+        for (value, is_used, key) in [
+            (self.radius, self.part.has_radius(), "radius"),
+            (self.mosaic, self.part.has_mosaic(), "mosaic"),
+            (self.path, self.part.has_path(), "path"),
+        ] {
+            if value.is_some() != is_used {
+                let what = if is_used { "needs" } else { "has no" };
+                return Err(format!(
+                    "{}: becker_coppens: this part of the extinction {what} `{key}`",
+                    phase.name
+                ));
+            }
+        }
+        let of = (self.solution, self.distribution, self.part);
+        let start = [self.radius, self.mosaic].map(Option::unwrap_or_default);
+        let path = self.path.unwrap_or_default();
+        BeckerCoppens::new(index, phase, of, start, path).map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Deserialize)]
@@ -2224,6 +2264,9 @@ impl Input {
             let extinction = entry.extinction.as_ref().filter(|_| has_extinction);
             if let Some(&ExtinctionEntry { model, start }) = extinction {
                 terms.push(Arc::new(Extinction::new(index, phase, model, start)));
+            }
+            if let Some(entry) = entry.becker_coppens.as_ref().filter(|_| has_extinction) {
+                terms.push(Arc::new(entry.build(index, phase)?));
             }
             if let Some(&MarchEntry {
                 direction,
@@ -4551,6 +4594,25 @@ mod tests {
         assert!(with.contains("c: a list of intensities has no"), "{with}");
         let unknown = error("wavelength = 0.71", "");
         assert!(unknown.contains("wavelength"), "{unknown}");
+    }
+
+    #[test]
+    fn a_part_of_the_extinction_takes_only_its_own_keys() {
+        let cif = "../hrpd-engine/tests/data/general.cif";
+        let phase = Phase::from_cif("g", cif.as_ref()).unwrap();
+        let built = |text: &str| {
+            let entry: BeckerCoppensEntry = toml::from_str(text).unwrap();
+            entry.build(0, &phase).map(drop)
+        };
+        assert_eq!(
+            built("part = \"both\"\nradius = 2\nmosaic = 500\npath = 1.5"),
+            Ok(())
+        );
+        assert_eq!(built("part = \"primary\"\nradius = 2"), Ok(()));
+        let error = built("part = \"type_1\"\nmosaic = 500").unwrap_err();
+        assert!(error.contains("needs `path`"), "{error}");
+        let error = built("part = \"type_2\"\nradius = 2\npath = 1\nmosaic = 500").unwrap_err();
+        assert!(error.contains("has no `mosaic`"), "{error}");
     }
 
     #[test]

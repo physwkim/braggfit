@@ -63,8 +63,8 @@ use crate::terms::{
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
-    ELECTRON, EnergyDispersive, EngineError, FEMTOMETRE, Radiation, TimeOfFlight, anomalous,
-    neutron, unsupported, upstream,
+    Beam, EnergyDispersive, EngineError, Radiation, TimeOfFlight, anomalous, neutron, unsupported,
+    upstream,
 };
 
 /// Part of a pattern below which a slope by a moment is rounding.
@@ -78,6 +78,8 @@ const TENSOR_ROUNDING: f64 = 1.0e-4;
 const HIGHEST: f64 = 179.0;
 /// How far the share of a mixture may be from 0 to 1 before the result says so.
 const SHARE_BEYOND: f64 = 0.01;
+/// Part by which the extinction of a line may be off before the result says so.
+const EXTINCTION_BEYOND: f64 = 0.05;
 /// Towards 180° the area and the width of a line go to infinity, and there it ends. A refined cell
 /// can take a line across, so it fades out over these degrees before [`HIGHEST`].
 const FADING: f64 = 1.0;
@@ -3453,15 +3455,11 @@ impl<'a> Model<'a> {
         strengths: &[f64],
         at: &Values,
     ) -> Weakened {
-        let unit = match self.setup.radiation {
-            Radiation::XRay { .. } => ELECTRON,
-            Radiation::Neutron => FEMTOMETRE,
-            Radiation::Electron => 1.0,
-        };
+        let beam = Beam::of(self.setup.radiation);
         let multiplicity = |r: usize| self.phases[ray.phase].multiplicity[r] as f64;
         let square = strengths[r] / multiplicity(r);
         if arms.is_empty() || !self.terms.extinguishes(ray, &at.terms) {
-            let (factor, slope) = (self.terms).extinguish(factor, ray, square, unit, &at.terms);
+            let (factor, slope) = (self.terms).extinguish(factor, ray, square, beam, &at.terms);
             return Weakened {
                 factor,
                 gain: 1.0 + square * slope,
@@ -3477,7 +3475,7 @@ impl<'a> Model<'a> {
             };
             let with = arm.other.map_or(0.0, |r| strengths[r] / multiplicity(r));
             let (own, slope) =
-                (self.terms).extinguish(factor.clone(), &ray, square + with, unit, &at.terms);
+                (self.terms).extinguish(factor.clone(), &ray, square + with, beam, &at.terms);
             let own = match arm.domain {
                 Some(domain) => (self.terms).of_domain(own, (ray.phase, domain), &at.terms),
                 None => own,
@@ -3882,6 +3880,57 @@ impl<'a> Model<'a> {
             }
         }
         Ok(warnings)
+    }
+
+    /// Reflections for which a form of the extinction leaves what it is a fit to.
+    pub fn extinction_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+        let mut found = Vec::new();
+        if self.terms.paired().is_some() {
+            return Ok(found);
+        }
+        let at = self.values(params)?;
+        let line = self.lines(params)?[0];
+        let beam = Beam::of(self.setup.radiation);
+        for (p, phase) in self.phases.iter().enumerate() {
+            let is_known = phase.extracted || phase.has_areas() || phase.stack.is_some();
+            let mut specs = self.setup.terms.iter().filter_map(|term| term.spec());
+            let is_of_phase =
+                |spec| matches!(spec, TermSpec::BeckerCoppens { phase, .. } if phase == p);
+            if is_known || !specs.any(is_of_phase) {
+                continue;
+            }
+            let cell = self.cell(p, params)?;
+            let indices = self.indices(p, params)?;
+            let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
+            let structures = self.structures(p, &d, params, &[])?;
+            let strengths = &structures[phase.set[0]].intensity;
+            let mut off = Vec::new();
+            for (r, &hkl) in indices.iter().enumerate() {
+                let Some(ray) = self.ray(p, (hkl, self.kind(p, r)), cell, (0, line), d[r]) else {
+                    continue;
+                };
+                let square = strengths[r] / phase.multiplicity[r] as f64;
+                let error = self.terms.extinction_error(&ray, square, beam, &at.terms);
+                if error.abs() > EXTINCTION_BEYOND {
+                    off.push((error, hkl));
+                }
+            }
+            let Some(most) = off.iter().map(|(error, _)| error.abs()).reduce(f64::max) else {
+                continue;
+            };
+            off.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+            let worst: Vec<[f64; 3]> = off.iter().map(|&(_, hkl)| hkl).collect();
+            found.push(format!(
+                "{}: the form of 1974 of the extinction of Becker and Coppens is off its own theory \
+                 by up to {:.0} % for {} of the reflections, most for the first of these; the form \
+                 of 2026 is not: {}",
+                self.setup.phases[p].name,
+                100.0 * most,
+                off.len(),
+                listed(&worst)
+            ));
+        }
+        Ok(found)
     }
 
     fn conditions_by_term(

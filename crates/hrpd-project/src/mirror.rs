@@ -212,6 +212,20 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             model: ExtinctionModel::Sabine | ExtinctionModel::Empirical,
             start,
         } => slots(owner(*phase), [("extinction", start)]),
+        TermSpec::BeckerCoppens {
+            phase,
+            part,
+            radius,
+            mosaic,
+            ..
+        } => {
+            let own = [
+                (part.has_radius(), "extinction_radius", radius),
+                (part.has_mosaic(), "extinction_mosaic", mosaic),
+            ];
+            let own = own.into_iter().filter(|(is_there, ..)| *is_there);
+            slots(owner(*phase), own.map(|(_, name, value)| (name, value)))
+        }
         TermSpec::Strain { phase, mixing, .. } => slots(owner(*phase), [("strain_mixing", mixing)]),
         TermSpec::CorrelatedStrain {
             phase,

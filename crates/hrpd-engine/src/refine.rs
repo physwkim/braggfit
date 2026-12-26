@@ -1328,6 +1328,7 @@ fn refine_with(
             found.extend(bank.calibration_warnings(&local));
         }
         found.extend(model.share_warnings(&local)?);
+        found.extend(model.extinction_warnings(&local)?);
         found.extend(model.lifted_warnings(&local)?);
         found.extend(model.left_out(&local)?);
         let mut fractions = Vec::new();

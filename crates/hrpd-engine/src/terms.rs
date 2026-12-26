@@ -22,15 +22,16 @@ use crate::shapes::{
 use crate::tails::{Pulse, scaled_erfc};
 use crate::tof::{Bank, is_of_times};
 use crate::{
-    AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
-    Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
-    ExtraSize, Film, FilmLayer, FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors,
-    HklShift, HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness,
-    Lorentz, LorentzLaw, MagneticDomain, MagneticDomains, MagneticLines, March, ModeAmplitudes,
-    Offset, Oriented, OverallDisplacement, Overflow, PairDistribution, PhaseShift, PhaseZero,
-    Pitschke, Plate, PlateLine, PoleDensity, PoleShare, Poles, Radiation, ResolutionFile,
-    Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis,
-    TextureMixture, TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
+    AngleCurve, Beam, BeckerCoppens, BeckerCoppensForm, Capillary, CellAxis, Component,
+    CorrelatedStrain, DirectedPart, DirectedStrain, Distribution, EnergyDispersive, EngineError,
+    Extinction, ExtinctionModel, ExtinctionPart, Extinguished, ExtraSize, Film, FilmLayer,
+    FixedIncidence, HarmonicStrain, Harmonics, HklFactor, HklFactors, HklShift, HklShifts,
+    Integrated, IntensityCurve, IntensityList, LineAbsorption, LineThickness, Lorentz, LorentzLaw,
+    MagneticDomain, MagneticDomains, MagneticLines, March, ModeAmplitudes, MosaicSpread, Offset,
+    Oriented, OverallDisplacement, Overflow, PairDistribution, PhaseShift, PhaseZero, Pitschke,
+    Plate, PlateLine, PoleDensity, PoleShare, Poles, Radiation, ResolutionFile, Roughness,
+    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture,
+    TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -424,6 +425,19 @@ pub enum TermSpec {
         model: ExtinctionModel,
         start: f64,
     },
+    /// [`BeckerCoppens::new`]
+    BeckerCoppens {
+        phase: usize,
+        solution: BeckerCoppensForm,
+        distribution: MosaicSpread,
+        part: ExtinctionPart,
+        /// µm
+        radius: f64,
+        /// Per radian.
+        mosaic: f64,
+        /// mm
+        path: f64,
+    },
     /// [`ResolutionFile::new`]
     ResolutionFile {
         text: String,
@@ -625,6 +639,19 @@ impl TermSpec {
                 model,
                 start,
             } => Arc::new(Extinction::new(index, phase(index)?, model, start)),
+            Self::BeckerCoppens {
+                phase: index,
+                solution,
+                distribution,
+                part,
+                radius,
+                mosaic,
+                path,
+            } => {
+                let of = (solution, distribution, part);
+                let start = [radius, mosaic];
+                Arc::new(BeckerCoppens::new(index, phase(index)?, of, start, path)?)
+            }
             Self::ResolutionFile {
                 ref text,
                 res,
@@ -696,15 +723,20 @@ pub trait Term: Debug + Send + Sync {
     }
 
     /// Multiplies the integrated intensity too, by the strength of the reflection itself. `square`
-    /// is |F|² of the conventional cell in the square of a `unit` given in Å; `None` for the
-    /// phases it is not about.
+    /// is |F|² of the conventional cell in the unit of the beam; `None` for the phases it is not
+    /// about.
     fn extinction(
         &self,
         _ray: &Ray,
         _square: f64,
-        _unit: f64,
+        _beam: Beam,
         _values: &[f64],
     ) -> Option<Extinguished> {
+        None
+    }
+
+    /// By how much `extinction` is known to be off, as a part of it.
+    fn extinction_error(&self, _: &Ray, _square: f64, _: Beam, _values: &[f64]) -> Option<f64> {
         None
     }
 
@@ -1029,9 +1061,24 @@ impl Terms {
                 "magnetic domains need the intensities of a crystal".into(),
             ));
         }
+        let mut extinct = Vec::new();
         for term in &setup.terms {
-            if let Some(own @ TermSpec::MagneticDomains { .. }) = term.spec() {
-                own.build(&setup.phases)?;
+            match term.spec() {
+                Some(own @ TermSpec::MagneticDomains { .. }) => {
+                    own.build(&setup.phases)?;
+                }
+                Some(
+                    TermSpec::Extinction { phase, .. } | TermSpec::BeckerCoppens { phase, .. },
+                ) => {
+                    if extinct.contains(&phase) {
+                        return Err(EngineError::Unsupported(format!(
+                            "{}: one model of extinction for a phase",
+                            setup.phases[phase].name
+                        )));
+                    }
+                    extinct.push(phase);
+                }
+                _ => {}
             }
         }
         crate::background::Debye::check(setup)?;
@@ -1376,7 +1423,7 @@ impl Terms {
         factor: Effect,
         ray: &Ray,
         square: f64,
-        unit: f64,
+        beam: Beam,
         values: &[f64],
     ) -> (Effect, f64) {
         if !self.extinguishes(ray, values) {
@@ -1386,7 +1433,7 @@ impl Terms {
         let seen = square * strength.value;
         let (factor, slope) =
             (self.terms.iter()).fold((factor, 0.0), |(factor, slope), (term, own)| {
-                match term.extinction(ray, seen, unit, &values[own.clone()]) {
+                match term.extinction(ray, seen, beam, &values[own.clone()]) {
                     Some(own_part) => (
                         factor.times(&own_part.factor, own),
                         slope + own_part.by_square / own_part.factor.value,
@@ -1404,9 +1451,26 @@ impl Terms {
     pub fn extinguishes(&self, ray: &Ray, values: &[f64]) -> bool {
         let mut terms = self.terms.iter();
         terms.any(|(term, own)| {
-            term.extinction(ray, 0.0, 1.0, &values[own.clone()])
-                .is_some()
+            term.extinction(
+                ray,
+                0.0,
+                Beam::of(Radiation::Electron),
+                &values[own.clone()],
+            )
+            .is_some()
         })
+    }
+
+    /// The largest of the parts by which the extinction of a line with |F|² = `square` is off.
+    pub fn extinction_error(&self, ray: &Ray, square: f64, beam: Beam, values: &[f64]) -> f64 {
+        let seen = square * self.strength(ray, values).value;
+        let terms = self.terms.iter();
+        terms
+            .filter_map(|(term, own)| term.extinction_error(ray, seen, beam, &values[own.clone()]))
+            .fold(
+                0.0,
+                |most, own| if own.abs() > most.abs() { own } else { most },
+            )
     }
 
     pub fn warnings(&self, range: [f64; 2]) -> Vec<String> {

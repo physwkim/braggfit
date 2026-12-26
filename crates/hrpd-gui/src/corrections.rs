@@ -113,6 +113,12 @@ const GROUPS: [Group; 8] = [
                 "Extinction",
                 "Loss of the strongest reflections in crystals that are large or perfect",
             ),
+            (
+                "becker_coppens",
+                "Extinction, Becker-Coppens",
+                "From the size of the crystallites and the spread of their directions in a crystal \
+                 near to a sphere",
+            ),
         ],
     ),
     (
@@ -411,6 +417,26 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             "Of the profile that lies on measured points, from 0 to 1",
         ),
         ("extinction", "start") => ("starts at", "0 is none"),
+        ("becker_coppens", "solution") => (
+            "solution",
+            "1974: the published fit, for comparison. 2026: exact for the same theory",
+        ),
+        ("becker_coppens", "distribution") => ("mosaic spread", "Of the secondary extinction"),
+        ("becker_coppens", "part") => (
+            "extinction",
+            "primary: in crystallites, by the radius. type 1: by the mosaic spread. type 2: by the \
+             radius, between crystallites. both: primary with secondary of either cause",
+        ),
+        ("becker_coppens", "radius") => ("radius (µm)", "Of the crystallites; not for type 1"),
+        ("becker_coppens", "mosaic") => (
+            "g (1/rad)",
+            "The narrower the mosaic spread the larger; for type 1 and both",
+        ),
+        ("becker_coppens", "path") => (
+            "path (mm)",
+            "Mean way of the beam through the crystal, 3/2 of the radius of a sphere; not for \
+             primary",
+        ),
         ("turbostratic", "stacking") => ("stacked along", ""),
         ("turbostratic", "layers") => (
             "spacings in the cell",
