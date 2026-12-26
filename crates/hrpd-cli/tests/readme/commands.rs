@@ -303,10 +303,15 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-/// The first serves until its client goes, the second opens a window.
-const NOT_RUN: [&str; 2] = [
+/// The first serves until its client goes, the second opens a window, and the others are run by the
+/// tests of hrpd-gui.
+const NOT_RUN: [&str; 5] = [
     "hrpd mcp [input] --folder DIR [--export DIR]",
     "hrpd-gui [input]",
+    "hrpd-gui picture model.toml model.png",
+    "hrpd-gui picture lab6.h5 lab6.png --plane 1,1,0 --cells 2 2 1 --without-bonds La-B \
+     --surface difference --level 0.4",
+    "hrpd-gui picture --help",
 ];
 /// A crate, no command.
 const CRATES: [&str; 1] = ["hrpd-project"];

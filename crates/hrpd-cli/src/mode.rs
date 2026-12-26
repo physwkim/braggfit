@@ -64,6 +64,10 @@ pub fn own(irreps: Option<&Path>, sublattices: Option<&str>) -> Result<magnetic:
 }
 
 impl ModeAlone {
+    pub fn is_given(&self) -> bool {
+        self.amplitudes.is_some() || self.representation.is_some()
+    }
+
     pub fn read(&self) -> Result<Option<Mode>, String> {
         if let Some(names) = &self.amplitudes {
             return Ok(Some(Mode::Amplitudes(polyhedra::names(names))));

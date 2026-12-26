@@ -960,6 +960,15 @@ pub struct Sight {
     pub size: [u32; 2],
 }
 
+impl Sight {
+    pub fn new(eye: Option<Eye>, size: [u32; 2]) -> Result<Self, String> {
+        match size.iter().all(|side| (200..=2000).contains(side)) {
+            true => Ok(Self { eye, size }),
+            false => Err("a picture has 200 to 2000 pixels a side".into()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Shown<'a> {
     Structure(&'a Structure),

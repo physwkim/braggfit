@@ -1180,9 +1180,6 @@ pub fn sight(
     (along, direction, plane): (Option<Along>, Option<[f64; 3]>, Option<[f64; 3]>),
 ) -> Result<Sight, String> {
     let size = [width.unwrap_or(900), height.unwrap_or(700)];
-    if size.iter().any(|side| !(200..=2000).contains(side)) {
-        return Err("a picture has 200 to 2000 pixels a side".into());
-    }
     let eyes = [
         along.map(Eye::Axis),
         direction.map(Eye::Direction),
@@ -1193,7 +1190,7 @@ pub fn sight(
     if eyes.next().is_some() {
         return Err("give one of along, direction and plane".into());
     }
-    Ok(Sight { eye, size })
+    Sight::new(eye, size)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

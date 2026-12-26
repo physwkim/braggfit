@@ -51,7 +51,7 @@ use hrpd_project::{
 };
 
 use hrpd_cli::input::{self, Error, Input};
-use hrpd_cli::{ModeAlone, eprintln, folder, open, open_structure, print, println};
+use hrpd_cli::{ModeAlone, eprintln, folder, map_kind, open, open_structure, print, println};
 
 #[derive(Parser)]
 #[command(
@@ -70,11 +70,6 @@ fn arrows(text: &str) -> Result<Arrows, String> {
         "displacements" => Ok(Arrows::Displacements),
         _ => Err("moments or displacements".into()),
     }
-}
-
-fn map_kind(text: &str) -> Result<MapKind, String> {
-    let found = MapKind::ALL.into_iter().find(|kind| kind.name() == text);
-    found.ok_or_else(|| MapKind::ALL.map(MapKind::name).join(", ") + " are the maps there are")
 }
 
 fn direction(text: &str) -> Result<[f64; 3], String> {

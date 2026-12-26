@@ -6,6 +6,7 @@ mod mode;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use hrpd_engine::MapKind;
 use hrpd_mcp::{Opened, Source};
 use hrpd_project::moments::without_form_factors;
 use hrpd_project::{Command, Origin, Project, Reply, Search, is_project};
@@ -66,6 +67,12 @@ pub fn search_of(file: &Path, search: Search) -> Search {
             .collect(),
         ..search
     }
+}
+
+/// A Fourier map by its name on the command line.
+pub fn map_kind(text: &str) -> Result<MapKind, String> {
+    let found = MapKind::ALL.into_iter().find(|kind| kind.name() == text);
+    found.ok_or_else(|| MapKind::ALL.map(MapKind::name).join(", ") + " are the maps there are")
 }
 
 /// The input is `None` for a saved project, which has no stages.

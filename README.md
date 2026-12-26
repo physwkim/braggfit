@@ -1133,7 +1133,11 @@ turned to a direction [uvw] or to the normal of the planes (hkl). "Surface of" d
 one value: yellow at the level and blue at the same level below 0, green for a bond valence map. The balls have 0.35 of their size beside it
 unless you chose one, so that they do not hide it.
 "Save picture…" writes what is seen in twice the size on white, as `.png` or `.bmp`. Over MCP it is `structure`, and `export` of `picture` writes the file; both
-give a picture only from a server that runs in the window.
+give a picture only from a server that runs in the window. `hrpd-gui picture model.toml model.png` writes it without a window, with the same
+renderer, also of a CIF. Its options are named after the list beside the view, as in
+`hrpd-gui picture lab6.h5 lab6.png --plane 1,1,0 --cells 2 2 1 --without-bonds La-B --surface difference --level 0.4`, and `hrpd-gui picture --help`
+lists them: the eye along an axis or a direction, polyhedra, ellipsoids, arrows, the surface of a map in a file, and one mode as for `hrpd draw`.
+It needs a graphics card or a driver that stands in for one.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit. A CIF does in place of a project or an input,
 `hrpd geometry pbso4.cif`, as it does for `restraints`, `polyhedra`, `valences`, `charges`, `valence-map`, `draw` and `groups`. Without a fit the
 esds come from those of the cell and the positions in the CIF, taken as independent since a CIF has no correlations; a phase
