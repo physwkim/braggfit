@@ -114,7 +114,6 @@ type Files = Vec<(String, String)>;
 fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError> {
     let members = &source.experiment.patterns;
     let phases = phases_at(source.experiment, source.params)?;
-    let is_single = members.len() == 1;
     if !source.experiment.restraints.is_empty() {
         let reason = "the restraints of the project are not written";
         codes.leave("restraints", reason, Loss::Refinement);
@@ -143,6 +142,7 @@ fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError
         pattern.control.item.nor = settled.nor.unwrap_or(1);
         pattern.optics.item.asy_lim = settled.asy_lim;
     }
+    let is_single = patterns.iter().all(|own| own.data.is_none());
     let most = members.iter().map(|member| member.setup.max_iterations);
     let is_fit = !codes.names.is_empty();
     let cycles = if is_fit { most.max().unwrap_or(0) } else { 0 };

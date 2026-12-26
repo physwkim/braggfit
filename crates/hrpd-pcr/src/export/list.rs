@@ -167,17 +167,20 @@ pub fn pattern<'a>(
 
     let pattern = Pattern {
         active: at(true),
-        weight: (!is_alone).then(|| at(number(member.weight))),
+        weight: (!is_alone || phases.len() > 1).then(|| at(number(member.weight))),
         control: at(PatternControl {
             job: match listing.shortest {
                 Some(_) => WHITE,
                 None => i32::from(is_neutron),
             },
             iwg,
-            int: i32::from(!is_alone),
+            int: match (phases.len() > 1, is_alone) {
+                (true, _) => MIXED,
+                (false, is_alone) => i32::from(!is_alone),
+            },
             ..PatternControl::default()
         }),
-        data: (!is_alone).then(|| at(name)),
+        data: (!is_alone || phases.len() > 1).then(|| at(name)),
         resolution: None,
         output: at(PatternOutput::default()),
         points: None,
@@ -222,6 +225,10 @@ fn weighting(given: Option<&Weighting>, is_single: bool) -> (Option<i32>, Option
         _ => (None, None),
     }
 }
+
+/// The kind of a list whose reflections tell their phase, which only the layout of several patterns
+/// has.
+const MIXED: i32 = 2;
 
 /// With a point in every number, without which the program puts one.
 fn wide(value: f64) -> String {

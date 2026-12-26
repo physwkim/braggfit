@@ -316,7 +316,11 @@ pub fn contribution(
         list: None,
     };
     if let Some(listing) = &plan.list {
-        made.control.item.irf = if listing.has_partial { -4 } else { 4 };
+        made.control.item.irf = match (plan.phases.len() > 1, listing.has_partial) {
+            (true, _) => 0,
+            (false, true) => -4,
+            (false, false) => 4,
+        };
         made.shape.pref1 = constant(1.0);
         // 0 stands for 1.
         let weight = listing.weight(place);
