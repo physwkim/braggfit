@@ -123,6 +123,7 @@ fn a_list_of_intensities_goes_by_the_name_the_file_gives() {
     );
     let list = |value: f64| format!("one\ntwo\n 1 0 0 6 {value:?}\n");
     let path = written("listed.pcr", &text);
+    let _ = std::fs::remove_file(path.with_file_name("named.hkl"));
     written("listed2.hkl", &list(1.0));
     let of = || convert(&path, "listed.pcr", Beside::default(), &Options::default());
     assert!(of().is_err());
