@@ -995,8 +995,9 @@ layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B
 the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
 numbers instead. The time of such an order grows as the square of its length: with a cell of one atom and six threads a step of a fit takes
 1 s for 400 layers, 3 s for 800 and 15 s for 1600; one of more than a minute is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
-`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
-reflections, so what acts by reflection (texture of other planes, extinction, size or strain by direction, extraction) is refused beside it.
+`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Data may be angles, times of flight or
+energies; the FAULTS program takes angles alone. Such a phase has a curve and no reflections, so what acts by reflection
+(texture of other planes, extinction, size or strain by direction, extraction) is refused beside it.
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
 marks the reflections of the crystal of transitions that repeat for ever, whose cell follows the refined one, and
 `average = { cell = [2.5, 2.5, 6.1, 90, 90, 120], group = "R -3 m" }` those of any other. The intensities do not depend on it.

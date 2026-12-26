@@ -12,8 +12,8 @@ use width::Smear;
 
 /// Mean number of layers that stands for infinitely many: peaks have 1e-6 of a layer's l.
 const ENDLESS: f64 = 1.0e6;
-/// Steps of sin θ/λ (Å⁻¹) between which the scattering factors are interpolated.
-const FACTOR_STEP: f64 = 0.0025;
+/// Of [`Grid::factors`] where they have no edges.
+pub const FACTOR_STEP: f64 = 0.0025;
 const NODES: usize = 8;
 const GAUSS_8: [[f64; 2]; 4] = [
     [0.183_434_642_495_649_8, 0.362_683_783_378_362],
@@ -103,6 +103,8 @@ pub struct Grid {
     pub start: f64,
     pub step: f64,
     pub count: usize,
+    /// Steps of sin θ/λ (Å⁻¹) between which the scattering factors are interpolated.
+    pub factors: f64,
 }
 
 /// Real and imaginary part of a scattering factor, and their slopes by sin θ/λ.
@@ -498,8 +500,8 @@ impl Rods {
             ));
         }
         let top = top_of(stacking, grid);
-        let steps = (0.5 * top / FACTOR_STEP).ceil() as usize + 2;
-        let s: Vec<f64> = (0..steps).map(|i| FACTOR_STEP * i as f64).collect();
+        let steps = (0.5 * top / grid.factors).ceil() as usize + 2;
+        let s: Vec<f64> = (0..steps).map(|i| grid.factors * i as f64).collect();
         let factors = factors(&s)?;
         if factors.len() != steps || factors.iter().any(|own| own.len() != atoms) {
             return Err("scattering factors of other atoms than those of the layers".into());
@@ -837,17 +839,18 @@ impl Rods {
     }
 
     fn factor(&self, atom: usize, s: f64) -> Factor {
-        let at = s / FACTOR_STEP;
+        let step = self.grid.factors;
+        let at = s / step;
         let below = (at.floor() as usize).min(self.factors.len() - 2);
         let t = at - below as f64;
         let [one, two] = [below, below + 1].map(|i| self.factors[i][atom]);
         let mut found = Factor::default();
         for part in 0..2 {
             let [y0, y1] = [one, two].map(|own| own.value[part]);
-            let [m0, m1] = [one, two].map(|own| own.slope[part] * FACTOR_STEP);
+            let [m0, m1] = [one, two].map(|own| own.slope[part] * step);
             let [a, b] = [2.0 * (y0 - y1) + m0 + m1, 3.0 * (y1 - y0) - 2.0 * m0 - m1];
             found.value[part] = y0 + t * (m0 + t * (b + t * a));
-            found.slope[part] = (m0 + t * (2.0 * b + 3.0 * t * a)) / FACTOR_STEP;
+            found.slope[part] = (m0 + t * (2.0 * b + 3.0 * t * a)) / step;
         }
         found
     }

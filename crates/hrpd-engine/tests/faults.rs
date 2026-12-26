@@ -10,7 +10,8 @@ use hrpd_io::Pattern;
 #[path = "../src/faults.rs"]
 mod faults;
 use faults::{
-    Atom, Count, Factor, Factors, Grid, Powder, Rods, Stacking, Thermal, Transition, Which,
+    Atom, Count, FACTOR_STEP, Factor, Factors, Grid, Powder, Rods, Stacking, Thermal, Transition,
+    Which,
 };
 
 const WAVELENGTH: f64 = 1.54;
@@ -51,6 +52,7 @@ fn grid(top: f64) -> Grid {
     let step = 2.0e-4;
     let start = 0.06;
     Grid {
+        factors: FACTOR_STEP,
         start,
         step,
         count: ((top - start) / step) as usize,
@@ -327,6 +329,7 @@ fn mixed(count: Count) -> Stacking {
 fn general(stacking: &Stacking, wanted: &[Which]) -> Rods {
     let factors = |s: &[f64]| Ok(s.iter().map(|&s| waves(s).to_vec()).collect());
     let grid = Grid {
+        factors: FACTOR_STEP,
         start: 0.08,
         step: 5.0e-4,
         count: 1300,
@@ -672,6 +675,7 @@ fn a_layer_of_finite_width_scatters_as_its_pairs() {
         width: Some([width; 2]),
     };
     let grid = Grid {
+        factors: FACTOR_STEP,
         start: 0.05,
         step: 5.0e-4,
         count: 1400,
@@ -780,6 +784,7 @@ fn sharp_peaks_do_not_feel_the_grid() {
         for faults in [0.0, 0.05] {
             let of = |fraction: f64, stacking: &Stacking, wanted: &[Which]| {
                 let grid = Grid {
+                    factors: FACTOR_STEP,
                     start: center - (100.0 + fraction) * step,
                     step,
                     count: 201,

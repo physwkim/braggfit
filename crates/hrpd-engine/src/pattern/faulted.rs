@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use super::*;
 use crate::SizeShape;
 use crate::extinction::volume;
-use crate::faults::{Factor, Factors, Grid, Powder, Rods, Stacking, Which};
+use crate::faults::{FACTOR_STEP, Factor, Factors, Grid, Powder, Rods, Stacking, Which};
 use crate::stacked::{Column, Sites, StackCount, StackModel, StackTexture, Stacked};
 
 /// Grid steps over the narrowest line (FWHM). [`crate::faults::Powder`] needs five.
@@ -126,10 +126,6 @@ impl StackedModel {
             (phase.magnetic.is_some(), "a magnetic structure"),
             (phase.modulated.is_some(), "a modulated structure"),
             (!phase.shells.is_empty(), "atoms spread over a shell"),
-            (
-                EnergyDispersive::of(setup).is_some(),
-                "an energy-dispersive pattern",
-            ),
             (setup.terms.iter().any(is_list), "a list of intensities"),
         ];
         let what = has.iter().find(|(has, _)| *has).map(|(_, what)| *what);
@@ -163,6 +159,7 @@ impl StackedModel {
             start: 0.1,
             step: 1.0e-3,
             count: 2,
+            factors: FACTOR_STEP,
         };
         let atoms = model.sites().concat().len();
         let nothing = Factor {
@@ -263,6 +260,7 @@ impl Model<'_> {
             start: LEAST_S,
             step: top.max(LEAST_S),
             count: 2,
+            factors: self.factor_step(p),
         };
         let rods = Rods::new(&stacking, grid, &factors, &[]).map_err(refuse)?;
         let parts: Vec<&[[f64; 3]]> = points.chunks(256).collect();
@@ -450,6 +448,16 @@ impl Model<'_> {
         Ok((stacking, stack.model.sites()))
     }
 
+    /// Over energies f′ and f″ jump at an edge, which must not be drawn out over more than a line.
+    fn factor_step(&self, p: usize) -> f64 {
+        let phase = &self.phases[p];
+        let step = phase.stack.as_ref().map_or(0.0, |stack| stack.step);
+        match phase.scattering {
+            Scattering::EnergyDispersive(..) if step > 0.0 => step.min(FACTOR_STEP),
+            _ => FACTOR_STEP,
+        }
+    }
+
     /// The layers as they are now, and the scattering factors of their atoms.
     fn scattering<'m>(
         &'m self,
@@ -530,6 +538,7 @@ impl Model<'_> {
             start: f64::from(*first) * stack.step,
             step: stack.step,
             count: (last - first) as usize + 2,
+            factors: self.factor_step(p),
         };
         let refuse = |why: String| unsupported(format!("{}: {why}", self.setup.phases[p].name));
         let rods = Rods::new(&stacking, grid, &factors, &which).map_err(refuse)?;
@@ -1182,6 +1191,44 @@ mod tests {
         assert!(off < 2.0e-3, "{off}");
         stacked.phases[0].faults = Some(oblique_faults());
         let params = start_of_bank(&stacked);
+        check_params(&stacked, params, &Intensities::Structure, true, 1.0e-3);
+    }
+
+    #[test]
+    fn a_stack_is_calculated_over_energies() {
+        // Among them the K edge of iron, 7.112 keV.
+        let energy: Vec<f64> = (0..500).map(|i| 5.0 + 0.02 * f64::from(i)).collect();
+        let mut ordinary = setup(oblique());
+        ordinary.data = Arc::new(hrpd_io::Pattern {
+            intensity: vec![100.0; energy.len()],
+            two_theta: energy,
+            sigma: None,
+        });
+        ordinary.lines = vec![Line::sharp(1.0)];
+        (ordinary.axial, ordinary.radius_mm) = (None, None);
+        ordinary.phases[0].anomalous.table = true;
+        let detector = TermSpec::EnergyDispersive(EnergyDispersive::new(30.0));
+        ordinary.terms = vec![detector.build(&ordinary.phases).unwrap()];
+        let mut stacked = ordinary.clone();
+        stacked.phases[0].faults = Some(Stacked {
+            layers: vec![layer("all", &["Fe1", "O1", "S1"])],
+            transitions: vec![next("all", "all", None, [0.0, 0.0, 1.0])],
+            count: StackCount::Infinite,
+            average: None,
+            width: None,
+            texture: None,
+        });
+        let start = |setup: &Setup| {
+            let mut params = start(setup, 1.0);
+            params.get_mut("pattern/sigma0").unwrap().value = 1.0e-3;
+            params.get_mut("pattern/gamma0").unwrap().value = 0.01;
+            params
+        };
+        let own = |setup: &Setup| calculate(setup, &start(setup)).unwrap().calculated;
+        let off = apart(&own(&ordinary), &own(&stacked));
+        assert!(off < 2.0e-3, "{off}");
+        stacked.phases[0].faults = Some(oblique_faults());
+        let params = start(&stacked);
         check_params(&stacked, params, &Intensities::Structure, true, 1.0e-3);
     }
 
