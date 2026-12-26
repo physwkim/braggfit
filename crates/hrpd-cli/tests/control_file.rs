@@ -245,3 +245,14 @@ fn a_file_with_refined_values_is_not_written_over() {
     let kept = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
     assert_eq!(kept, "refined\n");
 }
+
+#[test]
+fn the_divergence_of_a_resolution_file_is_added_once() {
+    let file = "resolution = { file = \"i.irf\", res = 1 }\n[model]";
+    let text = format!("{HEAD}{PHASE}{VALUES}").replace("[model]", file);
+    let folder = made("resolution", &text);
+    let widths = "own\nUVWXYZ 0.1 -0.1 0.1 0 0 0\nASYM 0.02 0.01\n";
+    std::fs::write(folder.join("i.irf"), widths).unwrap();
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+}

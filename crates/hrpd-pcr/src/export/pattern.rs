@@ -223,7 +223,7 @@ pub fn pattern<'a>(
                 let name = file("irf");
                 control.res = *res;
                 resolution = Some(at(name.clone()));
-                files.push((name, text.to_string()));
+                files.push((name, without_divergence(text)));
             }
             TermSpec::Wavelength => {}
             TermSpec::LineWavelength { line: 1 } => wavelength_of_second = true,
@@ -748,3 +748,20 @@ fn background(setup: &Setup, codes: &mut Codes, scope: Scope, ends: [f64; 2]) ->
 
 /// The width parameters of the program are those of the full width, ours variances.
 pub const WIDTH: f64 = 1.0 / VARIANCE;
+
+/// The program adds the divergence of the file to that of the phases, which here have all of it.
+fn without_divergence(text: &str) -> String {
+    let is_divergence = |line: &str| {
+        let word = line.split_whitespace().next().unwrap_or_default();
+        word.eq_ignore_ascii_case("ASYM")
+    };
+    let line = |line: &str| {
+        let kept = if is_divergence(line) {
+            "ASYM 0.0 0.0"
+        } else {
+            line
+        };
+        format!("{kept}\n")
+    };
+    text.lines().map(line).collect()
+}
