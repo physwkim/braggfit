@@ -866,9 +866,10 @@ those of the list (Nreal and Nimag) stand in their place, as in FullProf, and on
 sum over a primitive cell, and in a centrosymmetric group half of it, in 10⁻¹² cm: `partial` is 10, times the lattice
 points in the cell, times 2 with a centre of symmetry.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
-which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
-list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
-refused for electrons and for X-rays with f′ and f″ from the table.
+which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give
+each its own list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the
+`[[phase]]`. Its equivalents are not averaged. For `partial` it has the real and the imaginary part in two more columns
+after the path, which FullProf does not read. It is refused for electrons and for X-rays with f′ and f″ from the table.
 With `half_wavelength`, |F|² of 2h 2k 2l times the share is added to that of h k l, with its own extinction at half of the
 wavelength of the reflection; the absorption column of a `white` file then counts for both. Flipping ratios add it to
 both of their intensities, for neutrons of λ/2 that are as polarized as those of λ.

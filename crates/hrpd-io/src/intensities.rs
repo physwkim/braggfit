@@ -44,7 +44,8 @@ pub struct Indexed {
     /// As the file gives it.
     pub multiplicity: Option<u32>,
     /// The two numbers after σ and the code in a file of FullProf, which are the real and the
-    /// imaginary part of a partial structure factor if the job says so.
+    /// imaginary part of a partial structure factor if the job says so; after the path in
+    /// [`IntensityFormat::White`].
     pub partial: Option<[f64; 2]>,
     /// Of [`IntensityFormat::White`].
     pub beam: Option<Beam>,
@@ -559,6 +560,7 @@ fn white(text: &str) -> Result<Intensities, PatternError> {
                     wavelength: of(3).filter(positive)?,
                     absorption: of(5).filter(positive),
                 }),
+                partial: of(7).zip(of(8)).map(<[f64; 2]>::from),
                 ..Indexed::default()
             };
             Some((reflection, [of(0)?, of(1).unwrap_or(0.0)]))
@@ -915,6 +917,18 @@ mod tests {
         assert!(refused(4, "1").contains("propagation vector"));
         let none = "   0   0  -4    -1.25     1.00  0   0.8000";
         assert!(refused(6, none).contains("a scale or vector"));
+    }
+
+    #[test]
+    fn a_white_beam_has_partial_structure_factors_after_the_path() {
+        let row = "   1   0   2   120.50     2.50  1   1.2000  40.0000   0.9000   0.1500";
+        let of = |more: &str| {
+            let text = format!("t\n(3i4,2f9.2,i3,6f9.4)\n0\n{row}{more}\n{row}\n");
+            let list = Intensities::parse(&text, IntensityFormat::White).unwrap();
+            list.observations[0].reflections[0].partial
+        };
+        assert_eq!(of("   0.5000  -0.2500"), Some([0.5, -0.25]));
+        assert_eq!([of("   0.5000"), of("")], [None; 2]);
     }
 
     #[test]

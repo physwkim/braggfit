@@ -1403,6 +1403,15 @@ fn partial_structure_factors_are_taken_when_asked_for() {
     assert_eq!(back, list);
     let (list, _) = of(text, &|own| own.partial = None).unwrap();
     assert_eq!(partial(&list), [[0.0; 2]; 2]);
+    let row = "    1.00    1.00   1   1.200  40.000   0.900   0.150";
+    let white = format!(
+        "t\n(3i4,2f8.2,i4,6f8.3)\n0\n   1   1   0{row}   0.500  -0.250\n   1   1   1{row}   0.000   0.125\n"
+    );
+    let (list, _) = taken(&white, IntensityFormat::White, |own| {
+        own.partial = Some(10.0)
+    })
+    .unwrap();
+    assert_eq!(partial(&list), [[5.0, -2.5], [0.0, 1.25]]);
     let short = text.replace("   0.000   0.125", "");
     let said = reason(of(&short, &|_| ()));
     assert!(said.contains("structure factor for 1 1 1"), "{said}");

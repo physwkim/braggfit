@@ -506,7 +506,8 @@ fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> 
     let control = &setting.pattern.control;
     if member.contribution.control.item.irf < 0 {
         let reason = "-4: the program takes the wavelength and the angle of each reflection of a \
-                      white beam for its partial structure factor";
+                      white beam for its partial structure factor; `partial` of data.intensities \
+                      reads one from two more columns after the path";
         log.fatal(member.contribution.control.line, "Irf", reason);
         return None;
     }
