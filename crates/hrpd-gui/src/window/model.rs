@@ -1216,7 +1216,7 @@ impl Model {
             let axial = member
                 .setup
                 .axial
-                .map(|axial| axial.map(|own| own.to_string()));
+                .map(|axial| axial.map(cells::number));
             let shown = axial.map_or_else(String::new, |axial| axial.join(" "));
             let key = format!("{}: axial", member.name);
             desk.line(ui, &key, "axial divergence", &shown, |text| {
