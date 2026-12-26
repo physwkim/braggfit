@@ -1610,13 +1610,20 @@ impl App {
                 ui.add_enabled_ui(ready, |ui| {
                     ui.menu_button("Stages", |ui| {
                         ui.label("Frees what the input file says and refines");
+                        let free = |stage: &Vec<(String, State)>| {
+                            let states = stage.iter().cloned();
+                            let free =
+                                states.map(|(name, state)| Command::SetState { name, state });
+                            free.collect::<Vec<_>>()
+                        };
+                        if place.stages.len() > 1 && ui.button("All in order").clicked() {
+                            let all = place.stages.iter().map(free).collect();
+                            self.send(Action::Stages(all, self.method));
+                        }
                         for (index, stage) in place.stages.iter().enumerate() {
                             let text = format!("{}: {}", index + 1, summary::stage(stage));
                             if ui.button(text).clicked() {
-                                let states = stage.iter().cloned();
-                                let free = states
-                                    .map(|(name, state)| Command::SetState { name, state });
-                                self.send(Action::Stage(free.collect(), self.method));
+                                self.send(Action::Stage(free(stage), self.method));
                             }
                         }
                     });
@@ -1694,7 +1701,16 @@ impl App {
                 return;
             }
             Some(Err(reason)) => {
-                ui.label(colored(format!("⚠ {reason}"), colors.critical));
+                let place = self.session.place();
+                let mut params = view.snapshot.params.values();
+                let staged = !place.stages.is_empty()
+                    && view.at(place.opened).is_some()
+                    && !params.any(|param| matches!(param.state, State::Free { .. }));
+                let next = match staged {
+                    true => ". The input file says what to free: press Stages",
+                    false => "",
+                };
+                ui.label(colored(format!("⚠ {reason}{next}"), colors.critical));
                 return;
             }
             Some(Ok(judged)) => judged,

@@ -92,6 +92,28 @@ fn all_three_agree(input: &Path, folder: &Path) -> Screen {
 }
 
 #[test]
+fn the_stages_run_one_after_the_other() {
+    let folder = folder("stages");
+    let input = input(&folder);
+    let mut screen = open(&input);
+    screen.click("Refine");
+    screen.until("failure", |s| s.sees("press Stages"));
+    screen.click("Stages");
+    screen.picture("stages");
+    screen.click("All in order");
+    screen.until("both", |s| {
+        let view = s.session().view();
+        let refined =
+            |own: &&Arc<hrpd_project::Snapshot>| matches!(own.origin, Origin::Refined { .. });
+        view.running().is_none() && view.history.iter().filter(refined).count() == 2
+    });
+    let saved = folder.join("gui.json");
+    save_as(&mut screen, &saved);
+    by_command_line(&input, &folder.join("cli.json"));
+    assert!(anonymous(&saved) == anonymous(&folder.join("cli.json")));
+}
+
+#[test]
 fn window_command_line_and_client_make_the_same_snapshots() {
     let folder = folder("same");
     let mut screen = all_three_agree(&input(&folder), &folder);
