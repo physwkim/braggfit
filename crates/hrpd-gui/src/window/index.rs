@@ -1,11 +1,14 @@
 //! The search for the cell of an unknown phase.
 
+use std::path::Path;
+
 use egui::{Align, Button, CollapsingHeader, ComboBox, Layout, ScrollArea, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::cells::{FIRST, constants, method, stage, system};
 use hrpd_project::compare::{Candidate, Compared, Trial};
 use hrpd_project::index::{
     Cell, Content, Found, Index, Known, Limits, Method, Options, PlaceKind, Places, System,
+    cells_of,
 };
 use hrpd_project::peaks::{Listed, PeakEdit};
 use hrpd_project::{AddCell, Command, Compare, End, JobStatus, Method as Fit};
@@ -14,6 +17,15 @@ use super::desk::{Desk, caption, colored, name};
 use crate::cells::{number, parse_optional, parse_value, parse_whole};
 use crate::plot::PeakMark;
 use crate::session::{Action, Subject};
+
+/// What is asked for beside the search.
+pub enum Next {
+    Peaks,
+    /// The file with the cells to try.
+    Summary,
+}
+
+const TRY: &str = "try only";
 
 pub struct Cells {
     systems: [bool; System::ALL.len()],
@@ -207,28 +219,39 @@ impl Cells {
         peaks.iter().map(mark).collect()
     }
 
-    /// Whether the list of peaks is asked for.
-    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, pattern: usize) -> bool {
-        let Some(member) = desk.view.snapshot.experiment.patterns.get(pattern) else {
-            return false;
-        };
-        let mut to_peaks = false;
+    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, pattern: usize) -> Option<Next> {
+        let member = desk.view.snapshot.experiment.patterns.get(pattern)?;
+        let mut next = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            to_peaks = self.ask(ui, desk, &member.name);
+            next = self.ask(ui, desk, &member.name);
             ui.separator();
             self.results(ui, desk);
         });
-        to_peaks
+        next
     }
 
-    fn ask(&mut self, ui: &mut Ui, desk: &Desk<'_>, pattern: &str) -> bool {
+    /// Takes the cells of a summary of CRYSFIRE as the ones to try.
+    pub fn take(&mut self, path: &Path) {
+        match cells_of(path) {
+            Ok(cells) => {
+                let text = |cell: &[f64; 6]| cell.map(|own| own.to_string()).join(" ");
+                self.given = cells.iter().map(text).collect::<Vec<_>>().join("; ");
+                self.refused = None;
+            }
+            Err(reason) => self.refused = Some(reason),
+        }
+    }
+
+    fn ask(&mut self, ui: &mut Ui, desk: &Desk<'_>, pattern: &str) -> Option<Next> {
         let colors = desk.colors;
         let peaks = desk.view.snapshot.peaks(pattern);
         let used = peaks.iter().filter(|own| own.used).count();
-        let mut to_peaks = false;
+        let mut next = None;
         ui.horizontal(|ui| {
             ui.label(format!("{used} peaks of {pattern} in use"));
-            to_peaks = ui.button("Show the peaks").clicked();
+            if ui.button("Show the peaks").clicked() {
+                next = Some(Next::Peaks);
+            }
         });
         ui.horizontal(|ui| caption(ui, colors, "crystal systems"));
         ui.horizontal_wrapped(|ui| {
@@ -289,7 +312,11 @@ impl Cells {
                 name(ui.ctx(), field.id, &format!("cell {label}"));
             });
         }
-        CollapsingHeader::new("What is known of the cell").show(ui, |ui| self.known(ui, desk));
+        CollapsingHeader::new("What is known of the cell").show(ui, |ui| {
+            if self.known(ui, desk) {
+                next = Some(Next::Summary);
+            }
+        });
         CollapsingHeader::new("A list of places instead").show(ui, |ui| self.list(ui, desk));
         let plain = !self.places.trim().is_empty();
         ui.horizontal(|ui| {
@@ -318,7 +345,7 @@ impl Cells {
         if let Some(reason) = &self.refused {
             ui.label(colored(format!("⚠ {reason}"), colors.critical));
         }
-        to_peaks
+        next
     }
 
     fn list(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
@@ -363,10 +390,12 @@ impl Cells {
         name(ui.ctx(), field.id, "list of places");
     }
 
-    fn known(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+    /// Whether a file with cells to try is asked for.
+    fn known(&mut self, ui: &mut Ui, desk: &Desk<'_>) -> bool {
+        let mut file = false;
         for (label, hint, about, value) in [
             (
-                "try only",
+                TRY,
                 "a b c α β γ; …",
                 "These cells are refined on the peaks and judged, without a search",
                 &mut self.given,
@@ -427,8 +456,15 @@ impl Cells {
                 let field = TextEdit::singleline(value).hint_text(hint);
                 let field = ui.add(field.desired_width(110.0)).on_hover_text(about);
                 name(ui.ctx(), field.id, &format!("cell {label}"));
+                if label == TRY {
+                    let button = ui.button("From .sum…");
+                    file = button
+                        .on_hover_text("The cells of a summary of CRYSFIRE")
+                        .clicked();
+                }
             });
         }
+        file
     }
 
     fn results(&mut self, ui: &mut Ui, desk: &Desk<'_>) {

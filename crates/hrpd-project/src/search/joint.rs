@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use hrpd_engine::{Control, Member, Params, Phase, Restraint, State};
 use hrpd_search::{
     Cost, Intensities, JointProblem, MomentProblem, Options, Report, Run, Scale, SearchError,
-    beside_positions, domain_shares, search_several_joint, search_several_moments,
+    domain_shares, extinctions, moments, search_several_joint, search_several_moments,
 };
 
-use super::{Inputs, LeBail, Part, Search, SearchMoments, limited, named, refuse, words};
+use super::{Inputs, LeBail, Part, Search, SearchMoments, limited, refuse, words};
 use crate::Snapshot;
 
 type Values = BTreeMap<String, f64>;
@@ -159,6 +159,36 @@ pub(super) fn inside(name: &str, start: &Snapshot, member: usize) -> String {
     }
 }
 
+/// The extinctions of the phase in all of `parts`, held at their values, by the names of the
+/// project.
+fn weakening(start: &Snapshot, parts: &[Part<'_>], phase: &str) -> Result<Params, String> {
+    let mut all = Params::new();
+    for part in parts {
+        let Member { setup, .. } = &start.experiment.patterns[part.member];
+        let values = super::moments::local(&start.params, start, part.member);
+        let own = extinctions(setup, phase, &values).map_err(words)?;
+        let own = own.into_iter().map(|(name, mut param)| {
+            param.state = State::Fixed;
+            (outside(&name, start, part.member), param)
+        });
+        all.extend(own);
+    }
+    Ok(all)
+}
+
+impl Inputs<'_> {
+    /// What the problems call `name` of the project: as the first pattern does, but of several
+    /// patterns each extinction is that of one alone and stays with its name.
+    pub(super) fn within(&self, name: &str) -> String {
+        let inside = inside(name, self.start, self.parts[0].member);
+        let last = inside.rsplit('/').next().unwrap_or_default();
+        match self.parts.len() > 1 && last.starts_with("extinction") {
+            true => name.to_owned(),
+            false => inside,
+        }
+    }
+}
+
 impl SearchMoments {
     /// The positions, the moments and the extinction of the phase, as they are to be searched.
     pub(super) fn all(
@@ -168,77 +198,58 @@ impl SearchMoments {
         parts: &[Part<'_>],
         phase: &Phase,
     ) -> Result<Params, String> {
-        let member = parts[0].member;
         let (mut params, others) = search.places(start, phase)?;
-        params.extend(self.components(start, member, phase)?);
+        params.extend(self.components(start, parts[0].member, phase)?);
         params.extend(self.domains(start, parts, phase)?);
-        let Member { setup, .. } = &start.experiment.patterns[member];
-        let values = super::moments::local(&start.params, start, member);
-        let beside = beside_positions(setup, &phase.name, &values).map_err(words)?;
-        for (name, mut own) in beside {
-            let name = outside(&name, start, member);
-            if params.contains_key(&name) || super::moments::is_moment(phase, &name) {
-                continue;
-            }
-            if parts.len() > 1 {
-                if search.limits.contains_key(&name) {
-                    return refuse(format!(
-                        "{name} is of one pattern alone: a search over several holds it, and the \
-                         refinement after it moves it"
-                    ));
-                }
-                continue;
-            }
-            // What weakens the reflections is searched only where it is given limits.
-            if matches!(&own.state, State::Free { .. }) || !start.params.contains_key(&name) {
-                own.state = State::Fixed;
-            }
-            if let Some(given) = start.params.get(&name)
+        let mut weaken = weakening(start, parts, &phase.name)?;
+        for (name, own) in &mut weaken {
+            // It is searched only where it is given limits.
+            if let Some(given) = start.params.get(name)
                 && (limited(&given.state) || matches!(given.state, State::Tied(_)))
             {
                 own.state = given.state.clone();
             }
-            params.insert(name, own);
         }
+        params.extend(weaken.clone());
         let what = format!(
             "position, moment, share or extinction parameter of {}",
             phase.name
         );
         search.limit(&mut params, &what)?;
+        for name in weaken.keys() {
+            if let Some(own) = params.get_mut(name)
+                && matches!(own.state, State::Tied(_))
+            {
+                own.state = State::Fixed;
+            }
+        }
         search.bound(start, phase, &mut params, &others)?;
         search.periods(&params)?;
         Ok(params)
     }
 
-    /// Of what is held where it could move, for the reader.
+    /// Of an extinction that is held where it could move, for the reader.
     pub(super) fn held(
         &self,
+        search: &Search,
         inputs: &Inputs<'_>,
-        fit: Option<&LeBail>,
     ) -> Result<Option<String>, String> {
         let Inputs { start, parts, .. } = *inputs;
-        if parts.len() == 1 || !self.atoms {
+        if !self.atoms {
             return Ok(None);
         }
-        let mut held = Vec::new();
-        for part in parts {
-            let setup = super::fitted::setup(start, part, inputs.name, fit)?;
-            let phase = named(&setup, inputs.name)?;
-            if phase.magnetic.is_none() {
-                continue;
-            }
-            let values = super::moments::local(&start.params, start, part.member);
-            let beside = beside_positions(&setup, inputs.name, &values).map_err(words)?;
-            let own = beside.keys().map(|name| outside(name, start, part.member));
-            held.extend(own.filter(|name| {
-                let state = start.params.get(name).map(|own| &own.state);
-                !super::moments::is_moment(phase, name)
-                    && matches!(state, Some(State::Free { .. } | State::Tied(_)))
-            }));
-        }
+        let mut held = weakening(start, parts, inputs.name)?;
+        held.retain(|name, _| {
+            let state = start.params.get(name).map(|own| &own.state);
+            matches!(state, Some(State::Free { .. } | State::Tied(_)))
+                && matches!(inputs.params[name].state, State::Fixed)
+                && !search.fixed.contains(name)
+        });
+        let held: Vec<String> = held.into_keys().collect();
         Ok((!held.is_empty()).then(|| {
             format!(
-                "a search over several patterns holds what is of one alone: refine {} after it",
+                "the search holds {}: it moves an extinction that has two limits and no tie; \
+                 refine the others after it",
                 held.join(", ")
             )
         }))
@@ -273,27 +284,21 @@ impl SearchMoments {
             let own = MomentProblem::new(&setup, name, &values, &own, intensities, part.scale);
             return own.map(Either::Moments).map_err(words);
         }
-        let mut beside = match named(&setup, name)?.magnetic.is_some() {
-            true => beside_positions(&setup, name, &values).map_err(words)?,
-            false => Params::new(),
-        };
-        if parts.len() > 1 {
-            // One set of moments and of shares for all, also where a pattern shows none.
-            let (setup, values) = of(&parts[0])?;
-            let phase = named(&setup, name)?;
-            let mut own = beside_positions(&setup, name, &values).map_err(words)?;
-            own.retain(|name, _| super::moments::is_moment(phase, name));
-            beside.extend(own);
-        }
+        // One set of moments and of shares for all, also where a pattern shows none.
+        let (of_lead, known) = of(&parts[0])?;
+        let mut beside = moments(&of_lead, name, &known).map_err(words)?;
         if self.shares {
-            let (setup, values) = of(&parts[0])?;
-            beside.extend(domain_shares(&setup, name, &values).map_err(words)?);
+            beside.extend(domain_shares(&of_lead, name, &known).map_err(words)?);
         }
         let mut places = params.clone();
         let mut own = Params::new();
         for (inside, param) in beside {
             let moved = places.remove(&outside(&inside, start, lead));
             own.insert(inside, moved.unwrap_or(param));
+        }
+        for (outside, param) in weakening(start, parts, name)? {
+            let moved = places.remove(&outside);
+            own.insert(inputs.within(&outside), moved.unwrap_or(param));
         }
         if !places
             .values()
@@ -312,6 +317,7 @@ impl SearchMoments {
             intensities,
             &search.contacts,
             part.scale,
+            (parts.len() > 1).then_some(&*start.experiment.patterns[part.member].name),
         )
         .map(Either::Joint)
         .map_err(words)

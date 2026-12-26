@@ -59,6 +59,7 @@ use hrpd_mcp::structure::Mode;
 use hrpd_mcp::view::{Across, Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
+use hrpd_project::change::Layout as FileLayout;
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
@@ -134,6 +135,8 @@ pub enum Purpose {
     CrystalData,
     /// Of a fit without a structure.
     ExtractedList,
+    /// A summary of CRYSFIRE.
+    TrialCells,
     CalculatorCif,
     /// Of the map of a phase.
     Coefficients,
@@ -147,6 +150,7 @@ pub enum Purpose {
     Data {
         pattern: String,
         frame: Option<usize>,
+        layout: Option<FileLayout>,
         min: Option<f64>,
         max: Option<f64>,
         other: Option<Other>,
@@ -907,6 +911,10 @@ impl App {
                 self.groups.reflections.file = Some(path);
                 return;
             }
+            Purpose::TrialCells => {
+                self.index.take(&path);
+                return;
+            }
             Purpose::CrystalData => {
                 self.reduction.file = Some(path);
                 return;
@@ -957,6 +965,7 @@ impl App {
             Purpose::Data {
                 pattern,
                 frame,
+                layout,
                 min,
                 max,
                 other,
@@ -970,6 +979,7 @@ impl App {
                 Some(Other::Energies(detector)) => Command::LoadEnergies {
                     pattern,
                     path,
+                    layout,
                     min,
                     max,
                     detector,
@@ -977,6 +987,7 @@ impl App {
                 Some(Other::Pairs(pairs)) => Command::LoadPairs {
                     pattern,
                     path,
+                    layout,
                     min,
                     max,
                     pairs,
@@ -984,6 +995,7 @@ impl App {
                 Some(Other::Times(bank)) => Command::LoadData {
                     pattern,
                     path,
+                    layout,
                     frame,
                     min,
                     max,
@@ -992,6 +1004,7 @@ impl App {
                 None => Command::LoadData {
                     pattern,
                     path,
+                    layout,
                     frame,
                     min,
                     max,
@@ -1449,6 +1462,22 @@ impl App {
                                         phase: Some(name.clone()),
                                     };
                                     self.ask(&ctx, Purpose::Export(reflections));
+                                }
+                                if Axis::of(&member.setup) == Axis::Angle {
+                                    let text =
+                                        format!("XLENS as from FullProf: {name} in {pattern}…");
+                                    let about = "The intensities in the .pow that FullProf itself \
+                                                 writes, which differs from the manual of XLENS: \
+                                                 the sum of a group and not its root, the groups \
+                                                 numbered from 1, no widths. The .pow of Structure \
+                                                 solution keeps to the manual";
+                                    if ui.button(text).on_hover_text(about).clicked() {
+                                        let pow = Export::FullProfPow {
+                                            pattern: pattern.clone(),
+                                            phase: name.clone(),
+                                        };
+                                        self.ask(&ctx, Purpose::Export(pow));
+                                    }
                                 }
                             }
                         }
@@ -2326,11 +2355,11 @@ impl App {
                 let pattern = self.plot.pattern;
                 self.peaks.show(ui, &mut desk, pattern, &mut requests);
             }
-            Side::Index => {
-                if self.index.show(ui, &desk, self.plot.pattern) {
-                    self.side = Side::Peaks;
-                }
-            }
+            Side::Index => match self.index.show(ui, &desk, self.plot.pattern) {
+                None => {}
+                Some(index::Next::Peaks) => self.side = Side::Peaks,
+                Some(index::Next::Summary) => requests.push(Request::Files(Purpose::TrialCells)),
+            },
             Side::Waves => match self.waves.show(ui, &mut desk, self.plot.pattern) {
                 None => {}
                 Some(waves::Next::Peaks) => self.side = Side::Peaks,
@@ -2785,6 +2814,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 new(&format!("-{phase}.inflip")),
             )
         },
+        Purpose::Export(Export::FullProfPow { phase, .. }) => Question {
+            kinds: vec![("XLENS, intensities", &["pow"])],
+            ..ask(
+                "Export for XLENS as FullProf does",
+                new(&format!("-{phase}.pow")),
+            )
+        },
         Purpose::Export(Export::Overlapping { phase, .. }) => Question {
             kinds: vec![("intensities", &["int"])],
             ..ask(
@@ -3016,6 +3052,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         | Purpose::ExtractedList => ask("Choose the list of intensities", None),
         Purpose::SearchPoints(_) => ask("Choose the points of the profile", None),
         Purpose::Coefficients => ask("Choose the coefficients or the map", None),
+        Purpose::TrialCells => Question {
+            kinds: vec![("CRYSFIRE", &["sum", "SUM"]), ("any file", &["*"])],
+            ..ask("Choose the summary with the cells", None)
+        },
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)

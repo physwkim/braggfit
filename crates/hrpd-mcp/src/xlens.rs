@@ -33,8 +33,18 @@ fn wavelength(snapshot: &Snapshot, found: &Reflections) -> Result<f64, String> {
     }
 }
 
-/// `h k l FOBS MULT NVEI NGRUP THETA2 DC WT` for each reflection.
-pub fn pow(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Pow {
+    /// Of the manual: `h k l FOBS MULT NVEI NGRUP THETA2 DC WT`, FOBS the root of the group's sum,
+    /// NGRUP 1 where a group begins and 0 within it.
+    #[default]
+    Manual,
+    /// Of the files that FullProf writes with Jvi = 12: FOBS the sum itself, NGRUP the number of
+    /// the group, no WT.
+    FullProf,
+}
+
+pub fn pow(snapshot: &Snapshot, found: &Reflections, layout: Pow) -> Result<String, String> {
     phase_name(found)?;
     let wavelength = wavelength(snapshot, found)?;
     let mut list: Vec<(&Listed, f64, f64)> = (found.list.iter())
@@ -49,7 +59,11 @@ pub fn pow(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
             let total: f64 = (group.iter())
                 .map(|(own, squared, _)| own.multiplicity as f64 * squared)
                 .sum();
-            (group, total.max(0.0).sqrt())
+            let total = total.max(0.0);
+            match layout {
+                Pow::Manual => (group, total.sqrt()),
+                Pow::FullProf => (group, total),
+            }
         })
         .collect();
     let largest = groups.iter().map(|own| own.1).fold(0.0, f64::max);
@@ -60,22 +74,29 @@ pub fn pow(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
         ));
     }
     let mut text = String::new();
-    for (group, root) in groups {
+    for (number, (group, strength)) in groups.into_iter().enumerate() {
         for (i, (own, _, width)) in group.iter().enumerate() {
             let [h, k, l] = own.hkl.map(|h| h as i32);
             if own.hkl.iter().any(|h| !(-999.0..=9999.0).contains(h)) {
                 return Err(format!("{:?} does not go into four columns", own.hkl));
             }
-            let _ = writeln!(
+            let mark = match layout {
+                Pow::Manual => usize::from(i == 0),
+                Pow::FullProf => number + 1,
+            };
+            let _ = write!(
                 text,
-                "{h:4}{k:4}{l:4}{:16.4}{:3}{:3}{:5}{:8.3}{:11.5}{width:9.5}",
-                root * 9999.0 / largest,
+                "{h:4}{k:4}{l:4}{:16.4}{:3}{:3}{mark:5}{:8.3}{:11.5}",
+                strength * 9999.0 / largest,
                 own.multiplicity,
                 group.len(),
-                u8::from(i == 0),
                 2.0 * (0.5 * wavelength / own.d).min(1.0).asin().to_degrees(),
                 own.d,
             );
+            if layout == Pow::Manual {
+                let _ = write!(text, "{width:9.5}");
+            }
+            text.push('\n');
         }
     }
     Ok(text)

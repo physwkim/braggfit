@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Site};
-use hrpd_project::bragg::{extracted, partition};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
+use hrpd_project::bragg::{extracted, left_out, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
     Author, Command, End, FileEnd, Job, JobStatus, Kind, Method, Origin, Project, ProjectError,
@@ -549,7 +549,12 @@ pub fn carriers(
     method: Method,
     outcome: &hrpd_engine::Outcome,
 ) -> Vec<String> {
-    let observed = partition(experiment, &outcome.params, method, &extracted(outcome));
+    let observed = partition(
+        experiment,
+        &outcome.params,
+        method,
+        &extracted(experiment, outcome),
+    );
     let found = offenders(
         &of_outcome(experiment, outcome),
         &observed.unwrap_or_default(),
@@ -579,9 +584,34 @@ pub fn of_fit(
     judged.method = Some(method);
     judged.look_at(
         &curves,
-        partition(experiment, &outcome.params, method, &extracted(outcome)),
+        partition(
+            experiment,
+            &outcome.params,
+            method,
+            &extracted(experiment, outcome),
+        ),
     );
-    (judged, curves)
+    (judged, all_of(experiment, method, outcome))
+}
+
+/// Those of the patterns that a fit left out too, if the structure gives them.
+fn all_of(
+    experiment: &hrpd_engine::Experiment,
+    method: Method,
+    outcome: &hrpd_engine::Outcome,
+) -> Vec<Curves> {
+    let mut curves = of_outcome(experiment, outcome);
+    for (member, own) in left_out(experiment, method, outcome).unwrap_or_default() {
+        let (calculated, background) = (&own.calculated, &own.background);
+        let own = Curves::new(&member.name, &member.setup, calculated, background, 0);
+        curves.push(own);
+    }
+    let place = |own: &Curves| {
+        let mut members = experiment.patterns.iter();
+        members.position(|member| member.name == own.pattern)
+    };
+    curves.sort_by_key(place);
+    curves
 }
 
 /// Of the pattern `file`, from 1, of a sequence.
@@ -661,7 +691,7 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
     if let Some(job) = project.refinement_of(snapshot.revision) {
         let status = job.status();
         if let Some(End::Refined { outcome, .. }) = &status.end {
-            return Ok(of_outcome(&status.snapshot.experiment, outcome));
+            return Ok(all_of(&status.snapshot.experiment, status.method, outcome));
         }
     }
     if let Some((Method::LeBail, _)) = snapshot.refined()
@@ -1293,6 +1323,59 @@ fn cycle_table(steps: &[Reached], pattern: Option<&str>) -> Result<String, Strin
     Ok(hrpd_io::table(&header, &columns))
 }
 
+/// What was fitted to which data, a line for each pattern and phase.
+fn described(snapshot: &Snapshot) -> Vec<String> {
+    let mut lines = Vec::new();
+    for member in &snapshot.experiment.patterns {
+        let (setup, axis) = (&member.setup, Axis::of(&member.setup));
+        let places = &setup.data.two_theta;
+        let mut parts = Vec::new();
+        if let [first, .., last] = places[..] {
+            let count = counted(places.len(), "point");
+            parts.push(format!("{}, {count}", axis.named_range([first, last])));
+        }
+        let excluded = snapshot.excluded(&member.name).iter();
+        let excluded: Vec<String> = excluded.map(|own| axis.range(*own)).collect();
+        if !excluded.is_empty() {
+            parts.push(format!("without {}", excluded.join(", ")));
+        }
+        parts.push(match setup.radiation {
+            _ if axis == Axis::Energy => "X-rays".into(),
+            Radiation::XRay { polarization } if axis == Axis::Angle => {
+                format!("X-rays, polarization {}", number(polarization))
+            }
+            Radiation::XRay { .. } => "X-rays".into(),
+            Radiation::Neutron => "neutrons".into(),
+            Radiation::Electron => "electrons".into(),
+        });
+        if matches!(axis, Axis::Angle | Axis::Number) {
+            let own = mirror::lines(snapshot, &member.name);
+            let own: Vec<String> = own.iter().map(|own| number(own.wavelength)).collect();
+            parts.push(format!("wavelength {} Å", own.join(", ")));
+        }
+        let shape = setup.shape.as_ref().map(|shape| json!(shape));
+        let shape = shape.as_ref().and_then(|shape| shape["name"].as_str());
+        if let Some(shape) = shape.or((axis == Axis::Angle).then_some("thompson_cox_hastings")) {
+            parts.push(format!("peak shape {}", shape.replace('_', " ")));
+        }
+        if !matches!(axis, Axis::Number | Axis::Distance) {
+            let terms = counted(setup.background_terms, "term");
+            parts.push(format!("background of {terms}"));
+        }
+        lines.push(format!("{}: {}", member.name, parts.join("; ")));
+        for phase in &setup.phases {
+            let atoms = counted(phase.sites().len(), "atom");
+            let own = if phase.lebail { ", Le Bail" } else { "" };
+            let group = cif::space_group(phase);
+            lines.push(format!(
+                "{} in {}: {group}; {atoms}{own}",
+                phase.name, member.name
+            ));
+        }
+    }
+    lines
+}
+
 /// The report on the last refinement, or on that which made `revision`.
 pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, String> {
     let found = found(project, None, None, revision)?;
@@ -1307,7 +1390,8 @@ pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, S
             format!("{} {author} {made}", snapshot.revision)
         })
         .collect();
-    Ok(text(&found.judged, &found.params, &lines))
+    let model = described(&found.snapshot);
+    Ok(text(&found.judged, &model, &found.params, &lines))
 }
 
 #[cfg(test)]

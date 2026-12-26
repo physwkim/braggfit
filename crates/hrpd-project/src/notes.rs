@@ -2,6 +2,7 @@
 
 use hrpd_engine::{EngineError, Experiment, Radiation, TabulatedLength, tabulated_length};
 
+use crate::beside_lines::LEFT_OUT;
 use crate::moments::read_cif;
 
 const NOT_REFINED: &str = "not refined, as the intensities are taken from the data: ";
@@ -49,7 +50,9 @@ pub fn sorted(warnings: &[String], experiment: &Experiment) -> (Vec<String>, Vec
         .collect();
     let all = warnings.iter().cloned();
     all.partition(|warning| {
-        !warning.starts_with(NOT_REFINED) && !disputed.iter().any(|note| warning.ends_with(note))
+        !warning.starts_with(NOT_REFINED)
+            && !warning.contains(LEFT_OUT)
+            && !disputed.iter().any(|note| warning.ends_with(note))
     })
 }
 

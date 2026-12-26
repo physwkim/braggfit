@@ -6,12 +6,13 @@ use hrpd_engine::{IntensityList, Member, Param, Params, Phase, State};
 use hrpd_search::{Intensities, Scale, Solution, read_points};
 use serde::{Deserialize, Serialize};
 
-use super::joint::{Either, Problems, inside, outside};
+use super::joint::{Either, Problems, outside};
 use super::{
     Candidate, Ended, Found, Inputs, LeBail, Part, Search, Solved, kept, limited, named, refuse,
     text, words,
 };
 use crate::Snapshot;
+use crate::beside_lines::local_name;
 use crate::moments::{entries, largest};
 
 /// Solutions whose costs differ by less than this part explain the data equally well.
@@ -74,29 +75,17 @@ pub(super) fn local(all: &Params, start: &Snapshot, member: usize) -> Params {
     local
 }
 
-/// The name that the pattern alone has for `name`, where it is of nothing but this pattern.
-pub(super) fn local_name(name: &str, start: &Snapshot, member: usize) -> Option<String> {
-    let Member {
-        name: own, setup, ..
-    } = &start.experiment.patterns[member];
-    let rest = name.strip_prefix(own)?.strip_prefix('/')?;
-    let phase = rest.split('/').next();
-    Some(
-        match setup.phases.iter().any(|own| phase == Some(&*own.name)) {
-            true => rest.to_owned(),
-            false => format!("pattern/{rest}"),
-        },
-    )
-}
-
-pub(super) fn is_moment(phase: &Phase, name: &str) -> bool {
-    names(phase).iter().any(|own| own == name)
-}
-
 fn told(phase: &Phase, values: &BTreeMap<String, f64>) -> Result<Vec<FoundMoment>, String> {
-    let mut left: BTreeMap<&str, f64> = (values.iter())
+    let mut left: BTreeMap<String, f64> = (values.iter())
         .filter_map(|(name, value)| {
-            let own = name.strip_prefix(&phase.name)?.strip_prefix('/')?;
+            // What is of one pattern alone has the name of this before that of the phase.
+            let own = match name.strip_prefix(&phase.name) {
+                Some(own) => own.strip_prefix('/')?.to_owned(),
+                None => {
+                    let (pattern, own) = name.split_once(&format!("/{}/", phase.name))?;
+                    format!("{pattern}/{own}")
+                }
+            };
             Some((own, *value))
         })
         .collect();
@@ -115,9 +104,9 @@ fn told(phase: &Phase, values: &BTreeMap<String, f64>) -> Result<Vec<FoundMoment
         });
     }
     found.extend(left.into_iter().map(|(name, value)| FoundMoment {
-        name: name.to_owned(),
+        name: name.clone(),
         largest: None,
-        values: vec![(name.to_owned(), value)],
+        values: vec![(name, value)],
     }));
     Ok(found)
 }
@@ -313,7 +302,7 @@ impl SearchMoments {
         } = *inputs;
         // The names of the runs are those of the first.
         let member = parts[0].member;
-        let inside = |name: &String| inside(name, start, member);
+        let inside = |name: &String| inputs.within(name);
         let periodic: Vec<String> = search.periodic.iter().map(inside).collect();
         let mut problems = Vec::new();
         for part in parts {
@@ -340,7 +329,7 @@ impl SearchMoments {
         let warnings: Vec<Vec<String>> = all.iter().map(Either::warnings).collect();
         let warnings: Vec<&[String]> = warnings.iter().map(Vec::as_slice).collect();
         let mut warnings = inputs.said(&warnings);
-        warnings.extend(self.held(inputs, fit)?);
+        warnings.extend(self.held(search, inputs)?);
         warnings.extend(alike(&report.solutions, self.shares));
         for (i, solution) in report.solutions.iter().enumerate() {
             let open = &report.runs[solution.runs[0]].undetermined;

@@ -26,7 +26,7 @@ pub use data::{
     read_intensities, read_points, sums, write_intensities,
 };
 pub use held::HeldSum;
-pub use joint::{JointProblem, beside_positions, search_joint};
+pub use joint::{JointProblem, beside_positions, extinctions, search_joint};
 pub use moments::{Intensities, MomentProblem, Scale, domain_shares, moments, search_moments};
 pub use problem::{Around, Problem, positions};
 pub use random::Random;

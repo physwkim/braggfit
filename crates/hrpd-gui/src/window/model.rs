@@ -3,12 +3,13 @@ use std::sync::mpsc::{Receiver, channel};
 
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
-    ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation, Restraint,
-    Sampling, Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight,
-    Weighting,
+    Amount, EnergyDispersive, Experiment, Extraction, Flipping, Formula, IntensityFormat, Line,
+    ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation,
+    Restraint, Sampling, Sphere, StackCount, StackLayer, StackTransition, Stacked, State, Tie,
+    TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
+use hrpd_project::change::Layout;
 use hrpd_project::create::Monochromator;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Snapshot, calibration, mirror};
@@ -28,6 +29,8 @@ pub struct Model {
     pub range: String,
     /// Of a file with more than one, for new data.
     frame: String,
+    /// How the file of new data is laid out, if anything is typed: a [`Layout`].
+    layout: String,
     loads: Option<Loads>,
     bank: BankForm,
     /// The scattering angle of the detector of the energies to load.
@@ -619,6 +622,7 @@ impl Model {
         Self {
             range: String::new(),
             frame: String::new(),
+            layout: String::new(),
             loads: None,
             energies: String::new(),
             pairs: PairsForm::default(),
@@ -770,7 +774,7 @@ impl Model {
             Axis::Distance => Some("all, or 1.5 to 20"),
             Axis::Number => None,
         };
-        hint.map(|hint| {
+        if let Some(hint) = hint {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, "");
                 if ui.button("Load data…").clicked() {
@@ -784,11 +788,28 @@ impl Model {
                     let response = response.on_hover_text(about);
                     name(ui.ctx(), response.id, "frame of new data");
                 }
-            })
-        });
+            });
+            self.read_as(ui, desk);
+        }
         if let Some(other) = load {
             self.load(member, other, requests);
         }
+    }
+
+    fn read_as(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "read as");
+            let edit = egui::TextEdit::singleline(&mut self.layout);
+            let hint = "what it shows, or fullprof:14,2";
+            let response = ui.add(edit.hint_text(hint).desired_width(210.0));
+            let about = format!(
+                "How the file is laid out, where it does not show it: {}. INS is FullProf's number \
+                 of the format, 14 for the banks of times, intensities and σ of ISIS",
+                Layout::FORMS
+            );
+            let response = response.on_hover_text(about);
+            name(ui.ctx(), response.id, "layout of new data");
+        });
     }
 
     fn range(&mut self, ui: &mut Ui, hint: &str) {
@@ -836,6 +857,7 @@ impl Model {
                 super::desk::caption(ui, desk.colors, "range");
                 self.range(ui, hint);
             });
+            self.read_as(ui, desk);
         }
         let phases: Vec<_> = setup.phases.iter().map(|p| p.name.clone()).collect();
         let chosen = match self.loads {
@@ -878,12 +900,18 @@ impl Model {
                         .map_err(|_| format!("frame: {text} is no number"))?,
                 ),
             };
-            Ok((other, frame, model::range(range)?))
+            let layout = match self.layout.trim() {
+                "" => None,
+                _ if whole => None,
+                text => Some(text.parse::<Layout>()?),
+            };
+            Ok((other, (frame, layout), model::range(range)?))
         });
         requests.push(match wanted {
-            Ok((other, frame, [min, max])) => Request::Files(Purpose::Data {
+            Ok((other, (frame, layout), [min, max])) => Request::Files(Purpose::Data {
                 pattern: member.name.clone(),
                 frame,
+                layout,
                 min,
                 max,
                 other,
@@ -1185,15 +1213,31 @@ impl Model {
             desk.json(ui, &key, &shape, set);
         }
         if phase.is_none() && axis == Axis::Angle {
-            let axial = member
-                .setup
-                .axial
-                .map(|axial| axial.map(|own| own.to_string()));
+            let axial = member.setup.axial.map(|axial| axial.map(cells::number));
             let shown = axial.map_or_else(String::new, |axial| axial.join(" "));
             let key = format!("{}: axial", member.name);
             desk.line(ui, &key, "axial divergence", &shown, |text| {
                 model::set_axial(member, text)
             });
+            let [s, h] = ["S_L", "H_L"].map(|own| format!("{}/{own}", member.name));
+            if let Some(param) = desk.view.snapshot.params.get(&h) {
+                let is_tied =
+                    matches!(&param.state, State::Tied(formula) if formula.to_string() == s);
+                let mut tied = is_tied;
+                let response = ui.checkbox(&mut tied, "H/L = S/L");
+                name(ui.ctx(), response.id, &format!("H/L = S/L {}", member.name));
+                response.on_hover_text(
+                    "Refines one number for both. The peaks show nearly only their sum, so a \
+                     refinement of both often does not converge",
+                );
+                if tied != is_tied {
+                    let state = match Formula::parse(&s) {
+                        Ok(formula) if tied => State::Tied(formula),
+                        _ => State::Fixed,
+                    };
+                    desk.change(vec![Command::SetState { name: h, state }]);
+                }
+            }
             let words = "S/L and H/L, such as 0.01 0.012: half the heights of the sample and of the \
                          receiving slit over the radius. Only with the default shape, \
                          thompson cox hastings and pseudo voigt";

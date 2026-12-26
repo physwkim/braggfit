@@ -9,14 +9,21 @@ use hrpd_engine::{Radiation, Sampling, Setup, Weighting};
 use hrpd_io::{Azint, Loaded};
 use serde::{Deserialize, Serialize};
 
+use crate::change::{Layout, load};
+
 /// Wavelengths and bin widths that differ by less, relative to their size, are the same.
 const SAME: f64 = 1e-4;
 
 /// What a person has to know about the pattern in `frame` of the file at `path`, whose data
 /// `setup` has.
 #[must_use]
-pub fn notes(path: &Path, frame: Option<usize>, setup: &Setup) -> Vec<String> {
-    Loaded::read(path, frame).map_or_else(|_| Vec::new(), |loaded| told(loaded, setup))
+pub fn notes(
+    path: &Path,
+    frame: Option<usize>,
+    layout: Option<Layout>,
+    setup: &Setup,
+) -> Vec<String> {
+    load(path, frame, layout).map_or_else(|_| Vec::new(), |loaded| told(loaded, setup))
 }
 
 pub(crate) fn told(loaded: Loaded, setup: &Setup) -> Vec<String> {

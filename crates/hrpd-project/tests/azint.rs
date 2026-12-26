@@ -44,6 +44,7 @@ fn load(path: &Path, frame: Option<usize>) -> Command {
     Command::LoadData {
         pattern: "pattern".into(),
         path: path.into(),
+        layout: None,
         frame,
         min: None,
         max: None,
@@ -65,7 +66,7 @@ fn a_frame_is_loaded_and_its_file_speaks() {
     let snapshot = project.snapshot();
     let setup = &snapshot.experiment.patterns[0].setup;
     assert_eq!(setup.data.intensity[7], file.frames[1][7]);
-    let notes = azint::notes(&path, Some(2), setup).join("; ");
+    let notes = azint::notes(&path, Some(2), None, setup).join("; ");
     assert!(notes.contains("normalised intensities are not"), "{notes}");
     assert!(notes.contains("corrected for polarization"), "{notes}");
     assert!(!notes.contains("wavelength"), "{notes}");
@@ -91,7 +92,7 @@ fn a_frame_is_loaded_and_its_file_speaks() {
     project.execute(load(&path, Some(1))).unwrap();
     let snapshot = project.snapshot();
     let setup = &snapshot.experiment.patterns[0].setup;
-    let notes = azint::notes(&path, Some(1), setup).join("; ");
+    let notes = azint::notes(&path, Some(1), None, setup).join("; ");
     assert!(notes.contains("wavelength of the file is 0.7"), "{notes}");
     assert!(!notes.contains("I_errors"), "{notes}");
 }
@@ -105,7 +106,7 @@ fn a_file_of_several_scans_says_how_they_were_put_together() {
     std::fs::write(&path, text).unwrap();
     project.execute(load(&path, None)).unwrap();
     let setup = &project.snapshot().experiment.patterns[0].setup;
-    let notes = azint::notes(&path, None, setup).join("; ");
+    let notes = azint::notes(&path, None, None, setup).join("; ");
     assert!(notes.contains("mean counting time"), "{notes}");
 }
 
@@ -246,6 +247,7 @@ fn a_bank_takes_no_angles() {
     let with = |path: &Path, bank| Command::LoadData {
         pattern: "pattern".into(),
         path: path.into(),
+        layout: None,
         frame: None,
         min: None,
         max: None,

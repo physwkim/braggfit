@@ -8,6 +8,7 @@ use hrpd_engine::{
 };
 use hrpd_search::Run;
 
+use crate::beside_lines::Apart;
 use crate::bragg::{as_fitted, held};
 use crate::compare::{Compare, Compared, Trial};
 use crate::guard::guarded;
@@ -224,6 +225,13 @@ impl Reached {
         (step, model): (Step, Arc<Watched>),
     ) -> Self {
         let mut values = start.clone();
+        let model = match Apart::of(start, method) {
+            Ok(Some(apart)) => Arc::new(Watched {
+                params: apart.params(start, &model.params),
+                extracted: apart.placed(start, &model.extracted),
+            }),
+            _ => model,
+        };
         values.params = Params::clone(&model.params);
         // Those of the fit before.
         (values.fit, values.report) = (None, None);
@@ -395,6 +403,10 @@ impl Job {
     }
 
     fn fit(&self, method: Method, snapshot: &Snapshot) -> Result<Outcome, EngineError> {
+        if let Some(apart) = Apart::of(snapshot, method)? {
+            let outcome = self.fit(method, &apart.snapshot);
+            return apart.whole(snapshot, outcome.map_err(|error| apart.refused(error))?);
+        }
         let experiment = &*snapshot.experiment;
         let held = held(snapshot, method)?;
         let mut params = snapshot.params.clone();

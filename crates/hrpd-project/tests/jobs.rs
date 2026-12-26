@@ -171,6 +171,7 @@ fn the_seventh_file_of_a_sequence_is_opened_as_if_refined_alone() {
         .execute(Command::LoadData {
             pattern: "pattern".into(),
             path: files[6].clone(),
+            layout: None,
             frame: None,
             min: None,
             max: None,

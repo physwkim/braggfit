@@ -488,6 +488,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "--span \"11.41 16.16\"",
         "hrpd index data.toml --methods zones @",
     ),
+    ("--try-file found.sum", "hrpd index data.toml @"),
     (
         "--try \"4.16 4.16 4.16 90 90 90\"",
         "hrpd index data.toml @",

@@ -158,6 +158,7 @@ fn the_wavelength_is_that_of_the_file_and_a_detector_has_none() {
         .execute(Command::LoadEnergies {
             pattern: "pattern".into(),
             path: write("energies", &energies),
+            layout: None,
             min: None,
             max: None,
             detector: EnergyDispersive::new(14.0),
@@ -230,6 +231,7 @@ fn a_list_stays_with_its_data() {
     let other = reason(project.execute(Command::LoadData {
         pattern: "pattern".into(),
         path: data,
+        layout: None,
         frame: None,
         min: None,
         max: None,

@@ -25,9 +25,9 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, Coordination, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind,
-    Outcome, Pair, PairDistribution, Phase, RFactors, Setup, Soft, State, Status, Synthesis,
-    Texture, TimeOfFlight, Valences,
+    Anomalous, Coordination, EnergyDispersive, Experiment, Fitted, Found, Fraction, IntensityList,
+    MapKind, Member, Outcome, Pair, PairDistribution, Phase, RFactors, Setup, Soft, State, Status,
+    Synthesis, Texture, TimeOfFlight, Valences,
 };
 use hrpd_mcp::contrast::contrast;
 use hrpd_mcp::correlation::{self, Correlations};
@@ -35,11 +35,12 @@ use hrpd_mcp::density::{AskedSection, density, given, map_of};
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
 use hrpd_mcp::magnetic::{self, Quantity};
 use hrpd_mcp::paper::{self, Further};
-use hrpd_mcp::reflections::{file_text, reflections, text};
+use hrpd_mcp::reflections::{Pow, file_text, reflections, text};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
+use hrpd_project::bragg::fitted;
 use hrpd_project::given::Given;
 use hrpd_project::moments::{problems_of, without_form_factors};
 use hrpd_project::notes::sorted;
@@ -527,6 +528,10 @@ enum Action {
         /// Bail fit
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Write the .pow not by the manual of XLENS but as FullProf does: the sum of a group in
+        /// the place of its root, the groups numbered from 1, no widths
+        #[arg(long, requires = "out")]
+        fullprof_pow: bool,
     },
     /// The widths that a pattern has now as a resolution file of FullProf, without those of the
     /// phases: the law of Res = 1, of times of flight a list by d-spacing for Res = 5.
@@ -747,7 +752,8 @@ fn write_cycles(job: &hrpd_project::Job, path: &Path, number: &mut usize) -> Res
         let running = job.running();
         for reached in job.cycles(seen) {
             let patterns = reached.calculated()?;
-            let curves = patterns.iter().map(|p| (&*p.calculated, &*p.background));
+            let members = reached.values.experiment.patterns.iter().zip(&patterns);
+            let curves = members.map(|(member, p)| (member, &*p.calculated, &*p.background));
             let path = beside(path, &number.to_string());
             write_calculated(&path, &reached.values.experiment, curves)?;
             *number += 1;
@@ -763,7 +769,8 @@ fn write_cycles(job: &hrpd_project::Job, path: &Path, number: &mut usize) -> Res
 fn write_cycles_of(project: &Project, id: u64, file: usize, path: &Path) -> Result<(), Error> {
     for (number, reached) in project.job_by_id(id)?.cycles_of(file)?.iter().enumerate() {
         let patterns = reached.calculated()?;
-        let curves = patterns.iter().map(|p| (&*p.calculated, &*p.background));
+        let members = reached.values.experiment.patterns.iter().zip(&patterns);
+        let curves = members.map(|(member, p)| (member, &*p.calculated, &*p.background));
         let path = beside(path, &format!("{file}-{number}"));
         write_calculated(&path, &reached.values.experiment, curves)?;
     }
@@ -847,13 +854,21 @@ fn write_data(path: &Path, experiment: &Experiment) -> Result<(), Error> {
     Ok(())
 }
 
+/// The patterns that a fit had, with what it made of them.
+fn of_patterns<'a>(
+    experiment: &'a Experiment,
+    outcome: &'a Outcome,
+) -> impl Iterator<Item = (&'a Member, &'a Fitted)> {
+    fitted(experiment, outcome).filter_map(|(member, own)| Some((member, own?)))
+}
+
 /// Calculated pattern and background of every pattern.
 fn write_calculated<'a>(
     path: &Path,
     experiment: &Experiment,
-    curves: impl Iterator<Item = (&'a [f64], &'a [f64])>,
+    curves: impl Iterator<Item = (&'a Member, &'a [f64], &'a [f64])>,
 ) -> Result<(), Error> {
-    for (member, (calculated, background)) in experiment.patterns.iter().zip(curves) {
+    for (member, calculated, background) in curves {
         let data = &member.setup.data;
         let difference: Vec<f64> = (data.intensity.iter().zip(calculated))
             .map(|(o, c)| o - c)
@@ -996,7 +1011,8 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
             factors(&pattern.factors);
         }
     }
-    for (member, fitted) in (project.snapshot().experiment.patterns.iter()).zip(&outcome.patterns) {
+    let snapshot = project.snapshot();
+    for (member, fitted) in of_patterns(&snapshot.experiment, outcome) {
         let list = IntensityList::of(&member.setup);
         if list.as_ref().is_some_and(|list| list.flipping.is_some()) {
             println!(
@@ -1197,9 +1213,11 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
             write_data(path, &project.snapshot().experiment)?;
         }
         if let Some(path) = &args.calc {
-            let patterns = outcome.patterns.iter();
-            let curves = patterns.map(|p| (&*p.calculated, &*p.background));
-            write_calculated(path, &project.snapshot().experiment, curves)?;
+            let snapshot = project.snapshot();
+            let experiment = &*snapshot.experiment;
+            let curves = of_patterns(experiment, outcome);
+            let curves = curves.map(|(member, own)| (member, &*own.calculated, &*own.background));
+            write_calculated(path, experiment, curves)?;
         }
         Ok(())
     })?;
@@ -1392,7 +1410,8 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let warnings = calculated.iter().flat_map(|c| &c.warnings);
             let warnings: Vec<String> = warnings.cloned().collect();
             of_engine(&warnings, &snapshot.experiment);
-            let curves = calculated.iter().map(|c| (&*c.calculated, &*c.background));
+            let members = snapshot.experiment.patterns.iter().zip(&calculated);
+            let curves = members.map(|(member, c)| (member, &*c.calculated, &*c.background));
             write_calculated(out, &snapshot.experiment, curves)?;
             if let Some(path) = data {
                 write_data(path, &snapshot.experiment)?;
@@ -1582,11 +1601,18 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             pattern,
             phase,
             out,
+            fullprof_pow,
         } => {
             let project = open(input)?.1;
+            let layout = match fullprof_pow {
+                true => Pow::FullProf,
+                false => Pow::Manual,
+            };
             let found = reflections(&project, None, pattern.as_deref(), phase.as_deref())?;
             match out {
-                Some(path) => std::fs::write(path, file_text(&project, None, &found, path)?)?,
+                Some(path) => {
+                    std::fs::write(path, file_text(&project, None, &found, path, layout)?)?
+                }
                 None => print!("{}", text(&found)),
             }
         }

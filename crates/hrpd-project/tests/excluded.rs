@@ -62,6 +62,7 @@ fn load(path: &Path) -> Command {
     Command::LoadData {
         pattern: PATTERN.into(),
         path: path.to_owned(),
+        layout: None,
         frame: None,
         min: None,
         max: None,

@@ -136,9 +136,64 @@ impl IndexingProgram {
     }
 }
 
+/// How far the volume of a line may be off the one of its cell, as a part.
+const ROUNDED: f64 = 5.0e-3;
+
+/// The cells of a summary of CRYSFIRE, in the order of the file: a, b, c in Å and the angles in
+/// degrees. A line has the peaks explained, the figure of merit, the volume, its multiple, the
+/// lattice, the program with its time and number, the cell and a remark; the others are passed
+/// over.
+#[must_use]
+pub fn summary_cells(text: &str) -> Vec<[f64; 6]> {
+    let cell = |line: &str| {
+        let words: Vec<Option<f64>> = (line.split_whitespace())
+            .map(|word| {
+                word.parse()
+                    .ok()
+                    .filter(|v: &f64| v.is_finite() && *v > 0.0)
+            })
+            .collect();
+        let told = (*words.get(2)?)?;
+        // The number of the solution may stand right before the cell.
+        words.get(5..)?.windows(6).find_map(|six| {
+            let mut cell = [0.0; 6];
+            for (own, word) in cell.iter_mut().zip(six) {
+                *own = (*word)?;
+            }
+            ((volume(&cell) / told - 1.0).abs() < ROUNDED).then_some(cell)
+        })
+    };
+    text.lines().filter_map(cell).collect()
+}
+
+fn volume([a, b, c, angles @ ..]: &[f64; 6]) -> f64 {
+    let [x, y, z] = angles.map(|angle| angle.to_radians().cos());
+    a * b * c * (1.0 - x * x - y * y - z * z + 2.0 * x * y * z).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_gives_the_cells_whose_volume_is_the_one_told() {
+        let text = "\
+I20  FOM       Vol       V/V1 BL Program       Date     Time    soln    a  b  c
+20  91.30      71.914  1.00 P ONEv1/log   1Jan20 02:40:54 Cub__1  4.1585   4.1585   4.1585  90.000  90.000  90.000
+20  50.2      143.83   2.00 P TWOv6.20h   1Jan20 02:28:02     22  5.8810   5.8810   4.1585  90.000  90.000  90.000 oxide 2
+19  40.0       99.0    1.00 P TWOv6.20h   1Jan20 02:28:02     23  5.8810   5.8810   4.1585  90.000  90.000  90.000
+18  20.0      124.563  1.00 P TWO/log     1Jan20 02:28:02 Hex__1  5.8810   5.8810   4.1585  90.000  90.000 120.000
+";
+        assert_eq!(
+            summary_cells(text),
+            [
+                [4.1585, 4.1585, 4.1585, 90.0, 90.0, 90.0],
+                [5.8810, 5.8810, 4.1585, 90.0, 90.0, 90.0],
+                [5.8810, 5.8810, 4.1585, 90.0, 90.0, 120.0],
+            ]
+        );
+        assert!(summary_cells("2.0 3.0\n").is_empty());
+    }
 
     fn list(wavelength: Option<f64>) -> IndexingList {
         let line = |d, intensity| IndexingLine {

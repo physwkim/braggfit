@@ -11,6 +11,7 @@ use hrpd_mcp::cells::{FIRST, constants, method, rows, stage, system};
 use hrpd_project::compare::{Compared, Trial, Tried};
 use hrpd_project::index::{
     Cell, Content, Found, Index, Known, Limits, Method, Options, PlaceKind, Places, System,
+    cells_of,
 };
 use hrpd_project::peaks::{PeakEdit, Search};
 use hrpd_project::{
@@ -67,6 +68,9 @@ pub struct Args {
     /// given several times.
     #[arg(long = "try", value_parser = row::<6>)]
     given: Vec<[f64; 6]>,
+    /// The same with every cell of a summary of CRYSFIRE (.sum).
+    #[arg(long, value_name = "FILE")]
+    try_file: Option<PathBuf>,
     /// The largest volume of a cell in Å³. Without it, it is found from where the peaks are densest.
     #[arg(long)]
     volume: Option<f64>,
@@ -333,11 +337,15 @@ fn round(
         },
         merit: args.merit,
     };
+    let mut given = args.given.clone();
+    if let Some(path) = &args.try_file {
+        given.extend(cells_of(path)?);
+    }
     let index = Index {
         pattern: pattern.map(str::to_owned),
         places,
         options,
-        cells: args.given.clone(),
+        cells: given,
         threads: args.threads,
         minutes: Some(args.minutes),
     };
