@@ -3141,6 +3141,20 @@ fn satellites_of_the_triple_pseudo_voigt() {
     assert!(p.is_free("Hexagonal/satellite_offset"));
     assert_eq!(p.tie("Hexagonal/satellite_below"), ("Cubic/Y", 1.0));
     assert!(!p.is_free("Hexagonal/satellite_above"));
+    assert!(shape.get("asymmetry").is_none());
+
+    let p = project(&with(&text, HEXAGONAL_SHAPE, LEANING));
+    leans(&p);
+}
+
+const HEXAGONAL_SHAPE: &str = "  0.90000  0.00000  0.00000  0.00000";
+const LEANING: &str = "  0.90000  0.00000  0.10000  0.03000";
+
+fn leans(p: &Project) {
+    let shape = &p.toml["phase"][1]["shape"];
+    assert!(shape.get("asymmetry").is_some());
+    near(p.value("Hexagonal/asymmetry_1"), -0.19);
+    near(p.value("Hexagonal/asymmetry_2"), -0.03);
 }
 
 #[test]
@@ -3165,22 +3179,25 @@ fn halves_of_the_split_pseudo_voigt() {
 fn table_of_the_peak_shape() {
     let text = hexagonal_with(8, "  0.00000     0.00   0.00000   0.00\n");
     assert!(refusal(&text).contains("the file of the peak shape is missing"));
-    let of = |profile: &str| {
+    let read = |text: &str, profile: &str| {
         let profile = Some(profile.to_owned());
         let input = Input {
             profile,
             ..Input::default()
         };
-        supplied(&text, &input, &Options::default())
+        supplied(text, &input, &Options::default())
     };
-    let one = of("a triangle\n3 1 50.0\n-1 0 1\n 0 1 0\n 1 0 -1\n")
-        .ok()
-        .unwrap();
+    let of = |profile| read(&text, profile);
+    let triangle = "a triangle\n3 1 50.0\n-1 0 1\n 0 1 0\n 1 0 -1\n";
+    let leaning = read(&with(&text, HEXAGONAL_SHAPE, LEANING), triangle);
+    leans(&leaning.ok().unwrap());
+    let one = of(triangle).ok().unwrap();
     let shape = &one.toml["phase"][1]["shape"];
     assert_eq!(shape["name"].as_str(), Some("numerical"));
     assert_eq!(numbers(&shape["angles"]), [50.0]);
     assert_eq!(numbers(&shape["table"][1]), [0.0, 1.0]);
     assert!(!one.notes().contains("area 1"));
+    assert!(shape.get("asymmetry").is_none());
 
     let two = "two\n5 2 40 80\n-1 0 0 0 0\n-0.5 0.5 0 0.4 0\n 0 1 0 1.2 0\n\
                0.5 0.5 0 0.4 0\n 1 0 0 0 0\n";

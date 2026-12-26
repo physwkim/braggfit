@@ -263,15 +263,15 @@ pub fn shape(
             free("satellite_below", widths.x, one, log);
             free("satellite_above", widths.y, one, log);
             free("satellite_offset", distance, half, log);
-            without_asymmetry(contribution, log);
-            return Some(format!(
+            let shape = format!(
                 "{{ name = \"triple_pseudo_voigt\", eta = [{eta:?}, 0.0], satellites = [{y:?}, {x:?}], \
                  offset = {offset:?} }}"
-            ));
+            );
+            return Some(with_asymmetry(shape, setting, member, links, log));
         }
         NUMERICAL => {
-            without_asymmetry(contribution, log);
-            return of_file(setting, contribution.control.line, "°", log);
+            let shape = of_file(setting, contribution.control.line, "°", log)?;
+            return Some(with_asymmetry(shape, setting, member, links, log));
         }
         _ => {
             let Some(name) = plain(number) else {
@@ -345,11 +345,20 @@ fn variances(squares: [f64; 3]) -> [f64; 3] {
     }
 }
 
-fn without_asymmetry(contribution: &Contribution, log: &mut Log) {
-    if has_asymmetry(contribution) {
-        let reason = "asymmetry of a function that a project has without";
-        log.drop(contribution.shape.asy1.line, "Asy1 to Asy4", reason);
+/// `shape`, a table in braces, with the asymmetry of the phase if it has one.
+fn with_asymmetry(
+    shape: String,
+    setting: &Setting,
+    member: &Member,
+    links: &mut Links,
+    log: &mut Log,
+) -> String {
+    if !has_asymmetry(member.contribution) {
+        return shape;
     }
+    asymmetry(member.contribution, &member.name, links, log);
+    let open = shape.strip_suffix(" }").unwrap_or(&shape);
+    format!("{open}{} }}", asymmetry_keys(setting))
 }
 
 /// A title, the numbers of points and of angles with the angles, and rows of x and at each angle
