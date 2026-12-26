@@ -1,16 +1,13 @@
 //! The Le Bail fit that gives the patterns of a search their intensities.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use hrpd_engine::{
-    AreaSquares, EngineError, Experiment, Fitted, Formula, IntensityList, Outcome, Params, Setup,
-    State, Status, area_squares, parameters,
+    AreaSquares, EngineError, Fitted, Outcome, Params, Setup, State, Status, area_squares,
 };
 
-use super::moments::local_name;
 use super::{Part, moments, named, places_lines, refuse, words};
-use crate::axis::Axis;
+use crate::beside_lines::{Apart, with_lines};
 use crate::{Snapshot, UNEXPLAINED};
 
 pub(super) struct OfPattern {
@@ -29,98 +26,6 @@ pub(super) struct LeBail {
     pub lines: BTreeMap<String, f64>,
 }
 
-/// The patterns that a Le Bail fit can have, by position: no lists and no G(r).
-fn with_lines(start: &Snapshot) -> Vec<usize> {
-    let patterns = start.experiment.patterns.iter().enumerate();
-    let own = patterns.filter(|(_, own)| {
-        IntensityList::of(&own.setup).is_none() && Axis::of(&own.setup) != Axis::Distance
-    });
-    own.map(|(i, _)| i).collect()
-}
-
-/// `start` with `members` alone, and by the names of `start` those that its parameters have then.
-fn apart(
-    start: &Snapshot,
-    members: &[usize],
-) -> Result<(Snapshot, Vec<(String, String)>), EngineError> {
-    let all = |start: &Snapshot| {
-        let names = start.params.keys();
-        names.map(|name| (name.clone(), name.clone())).collect()
-    };
-    if members.len() == start.experiment.patterns.len() {
-        return Ok((start.clone(), all(start)));
-    }
-    let experiment = Experiment {
-        patterns: (members.iter())
-            .map(|i| start.experiment.patterns[*i].clone())
-            .collect(),
-        // Neither has a say in a Le Bail fit.
-        restraints: Vec::new(),
-        bodies: Vec::new(),
-    };
-    let known = parameters(&experiment)?;
-    let own = |name: &str, i: usize| {
-        local_name(name, start, i).filter(|own| match *members {
-            [_] => known.contains_key(own),
-            // A cell of its own is none of the parameters that every pattern has.
-            _ => known.contains_key(name) || known.contains_key(own),
-        })
-    };
-    let mut names: BTreeMap<String, String> = (start.params.keys())
-        .filter(|name| known.contains_key(*name))
-        .map(|name| (name.clone(), name.clone()))
-        .collect();
-    for name in start.params.keys() {
-        if let Some(own) = members.iter().find_map(|i| own(name, *i)) {
-            let now = match members {
-                [_] => own,
-                _ => name.clone(),
-            };
-            names.retain(|_, taken| *taken != now);
-            names.insert(name.clone(), now);
-        }
-    }
-    let names: Vec<(String, String)> = names.into_iter().collect();
-    let mut params = known;
-    for (name, now) in &names {
-        let mut own = start.params[name].clone();
-        if let State::Tied(formula) = &own.state {
-            own.state = tied(formula, &names)?.map_or(State::Fixed, State::Tied);
-        }
-        params.insert(now.clone(), own);
-    }
-    let mut apart = start.clone();
-    apart.experiment = Arc::new(experiment);
-    apart.params = params;
-    Ok((apart, names))
-}
-
-/// `formula` by the new names, `None` where it needs a parameter that is not among them.
-fn tied(formula: &Formula, names: &[(String, String)]) -> Result<Option<Formula>, EngineError> {
-    let text = formula.to_string();
-    let new = |name: &str| {
-        names
-            .iter()
-            .find(|(old, _)| old == name)
-            .map(|(_, now)| now)
-    };
-    if !text.contains('{') {
-        return new(&text).map(|now| Formula::parse(now)).transpose();
-    }
-    let mut parts = text.split('{');
-    let mut own = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let Some((name, rest)) = part.split_once('}') else {
-            return Ok(None);
-        };
-        let Some(now) = new(name) else {
-            return Ok(None);
-        };
-        own += &format!("{{{now}}}{rest}");
-    }
-    Formula::parse(&own).map(Some)
-}
-
 impl LeBail {
     pub fn of(&self, part: &Part<'_>) -> Option<&OfPattern> {
         let mut own = self.patterns.iter();
@@ -136,7 +41,7 @@ impl LeBail {
         searched: &[String],
         fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
     ) -> Result<Option<Self>, String> {
-        let members = with_lines(start);
+        let members = with_lines(&start.experiment);
         let mut start = start.clone();
         // They have no say in a Le Bail fit, which refuses to refine them.
         let mut still = searched.to_vec();
@@ -151,8 +56,8 @@ impl LeBail {
                 param.state = State::Fixed;
             }
         }
-        let (apart, names) = apart(&start, &members).map_err(words)?;
-        let outcome = fit(&apart).map_err(words)?;
+        let apart = Apart::new(&start, members).map_err(words)?;
+        let outcome = fit(&apart.snapshot).map_err(words)?;
         match &outcome.status {
             Status::Cancelled => return Ok(None),
             Status::NotConverged(reason) => {
@@ -160,19 +65,14 @@ impl LeBail {
             }
             Status::Converged => {}
         }
-        let mut params = start.params.clone();
-        for (name, now) in &names {
-            if let (Some(own), Some(fitted)) = (params.get_mut(name), outcome.params.get(now)) {
-                own.value = fitted.value;
-            }
-        }
+        let params = apart.params(&start, &outcome.params);
         let lines = (start.params.iter())
             .filter(|(name, own)| places_lines(name) && matches!(own.state, State::Free { .. }))
-            .filter(|(name, _)| names.iter().any(|(own, _)| own == *name))
+            .filter(|(name, _)| apart.has(name))
             .map(|(name, _)| (name.clone(), params[name].value))
             .collect();
         let mut patterns = Vec::new();
-        for (at, (member, fitted)) in members.iter().zip(&outcome.patterns).enumerate() {
+        for (at, (member, fitted)) in apart.members.iter().zip(&outcome.patterns).enumerate() {
             let part = parts.iter().find(|part| part.member == *member);
             if part.is_some() && fitted.factors.unexplained > UNEXPLAINED {
                 let of = match parts.len() {
@@ -186,7 +86,10 @@ impl LeBail {
                 ));
             }
             let squares = match part.is_some_and(|part| part.profile) {
-                true => Some(area_squares(&*apart.experiment, &outcome, at, phase).map_err(words)?),
+                true => Some(
+                    area_squares(&*apart.snapshot.experiment, &outcome, at, phase)
+                        .map_err(words)?,
+                ),
                 false => None,
             };
             patterns.push(OfPattern {

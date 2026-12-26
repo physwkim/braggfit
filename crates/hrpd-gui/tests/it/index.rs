@@ -113,6 +113,27 @@ fn a_cell_is_found_and_marks_the_peaks() {
     screen.settle();
     screen.picture("index-known");
     screen.typed("cell try only", "");
+    let file = path.with_file_name("found.sum");
+    let line =
+        "20 60.1 260.8 1.00 P ONE/log 1Jan20 02:40:54 Tet__1 6.61 6.61 5.97 90 90 90 oxide\n";
+    std::fs::write(&file, "nothing\n").unwrap();
+    screen.pick(&file);
+    screen.click("From .sum…");
+    screen.settle();
+    assert!(!screen.names().contains("6.61 6.61 5.97"));
+    std::fs::write(&file, line).unwrap();
+    screen.pick(&file);
+    screen.click("From .sum…");
+    screen.settle();
+    screen.picture("index-summary");
+    let job = |s: &Screen| s.session().view().index.as_ref().map(|job| job.id);
+    let last = job(&screen);
+    screen.click("Look for the cell");
+    screen.until("the cell of the summary", |s| {
+        let found = s.session().view().indexed().map(|found| found.cells.len());
+        job(s) != last && found == Some(1)
+    });
+    screen.typed("cell try only", "");
     screen.typed("cell known zones", "6.60 5.98");
     screen.click("Look for the cell");
     screen.settle();

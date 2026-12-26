@@ -934,8 +934,9 @@ fn a_sequence_gives_a_table_and_a_trend() {
     let shown = screen
         .harness
         .get_all_by_role_and_label(egui::accesskit::Role::Button, "g/scale");
-    shown.last().unwrap().click();
-    screen.harness.run_steps(3);
+    let at = shown.last().unwrap().rect();
+    screen.press(at);
+    screen.harness.run_steps(2);
     screen.settle();
     screen.picture("sequence");
     let job = screen.session().view().sequence.clone().unwrap();
@@ -999,8 +1000,9 @@ fn a_rise_of_rwp_is_marked_in_the_series() {
     let shown = screen
         .harness
         .get_all_by_role_and_label(egui::accesskit::Role::Button, "g/scale");
-    shown.last().unwrap().click();
-    screen.harness.run_steps(3);
+    let at = shown.last().unwrap().rect();
+    screen.press(at);
+    screen.harness.run_steps(2);
     screen.settle();
     screen.picture("rise-values");
 }
@@ -1060,8 +1062,9 @@ fn a_file_of_a_series_opens_as_the_tool_draws_it() {
     let shown = screen
         .harness
         .get_all_by_role_and_label(egui::accesskit::Role::Button, "g/scale");
-    shown.last().unwrap().click();
-    screen.harness.run_steps(3);
+    let at = shown.last().unwrap().rect();
+    screen.press(at);
+    screen.harness.run_steps(2);
 
     screen.click("7.xye");
     screen.until("file", |s| s.sees("File 7 of the series"));
@@ -1131,6 +1134,7 @@ fn files_come_in_and_go_out() {
         ("Structure solution: g in pattern…", "flipping.hkl"),
         ("Structure solution: g in pattern…", "flipping.cdr"),
         ("Structure solution: g in pattern…", "flipping.pow"),
+        ("XLENS as from FullProf: g in pattern…", "other.pow"),
         ("Structure solution: g in pattern…", "flipping.inflip"),
         ("Structure solution: g in pattern…", "flipping.edma"),
         ("Density: plane (0 0 1) at 0…", "plane.png"),
@@ -1146,6 +1150,17 @@ fn files_come_in_and_go_out() {
         screen.until(file, |s| s.sees(file));
         assert!(path.metadata().unwrap().len() > 100, "{file}");
     }
+    let marks = |file: &str| -> Vec<u32> {
+        let text = std::fs::read_to_string(folder.join(file)).unwrap();
+        (text.lines())
+            .map(|line| line[34..39].trim().parse().unwrap())
+            .collect()
+    };
+    assert!(marks("flipping.pow").iter().all(|mark| *mark <= 1));
+    assert_eq!(
+        marks("other.pow").last(),
+        Some(&marks("flipping.pow").iter().sum())
+    );
     let items = folder.join("items.cif");
     std::fs::write(&items, "data_items\n_diffrn_ambient_temperature 295\n").unwrap();
     let further = "The same with items of a CIF or a picture…";
@@ -1424,12 +1439,16 @@ fn a_pcr_file_that_leaves_something_open_is_asked_about() {
     assert!(!screen.sees("model.pcr: line"));
     screen.harness.run_steps(4);
     screen.click("capillary");
-    let field = egui::accesskit::Role::TextInput;
+    let role = egui::accesskit::Role::TextInput;
     let field = screen
         .harness
-        .get_by_role_and_label(field, "Sample temperature (K)");
-    field.click();
-    field.type_text("8");
+        .get_by_role_and_label(role, "Sample temperature (K)");
+    let at = field.rect();
+    screen.press(at);
+    (screen
+        .harness
+        .get_by_role_and_label(role, "Sample temperature (K)"))
+    .type_text("8");
     screen.harness.run_steps(4);
     screen.picture("import-answered");
     screen.click("Import file");
@@ -2585,8 +2604,9 @@ fn a_curve_that_leaves_the_view_is_told() {
             .get_all_by_label("Fit height")
             .last()
             .unwrap();
-        button.click();
-        screen.harness.run_steps(4);
+        let at = button.rect();
+        screen.press(at);
+        screen.harness.run_steps(3);
         assert!(!screen.sees(notice));
         assert!(limits(&screen).unwrap().1 > 5.0 * before.unwrap().1);
 

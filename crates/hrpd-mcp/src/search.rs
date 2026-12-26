@@ -137,8 +137,8 @@ pub struct Search {
 struct Moments {
     /// true moves the atoms and rigid bodies together with the moments: `limits`, `periodic` and
     /// `fixed` may then name positions as well, `bodies`, `around` and `contacts` may be given,
-    /// and `same_within` is in Å. The extinction of a single crystal is searched where it has
-    /// `limits`, except that of Sabine. Not for flipping ratios, which give the moments of atoms
+    /// and `same_within` is in Å. The extinction of each single crystal is searched where it has
+    /// `limits`, except that of Sabine; one that is tied stays at its value. Not for flipping ratios, which give the moments of atoms
     /// that stay.
     #[serde(skip_serializing_if = "Option::is_none")]
     atoms: Option<bool>,

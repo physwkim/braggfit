@@ -1045,6 +1045,47 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
 }
 
 #[test]
+fn a_le_bail_fit_beside_a_list_says_that_it_is_left_out() {
+    let mut experiment = Experiment::clone(&project(900, 20).snapshot().experiment);
+    let first = Member {
+        name: "crystal".into(),
+        ..experiment.patterns[0].clone()
+    };
+    experiment.patterns[0].name = "powder".into();
+    experiment.patterns.insert(0, first);
+    let shared = Project::new(experiment).unwrap();
+    let place = Place::new("lebail-beside-list", Some(shared.clone()));
+    let path = place.root.join("list.hkl");
+    std::fs::write(&path, "1 0 0 25 1\n0 1 0 36 2\n1 1 0 30 1\n").unwrap();
+    let load = Command::LoadIntensityList {
+        pattern: "crystal".into(),
+        path,
+        list: ListFile::new(IntensityFormat::Columns),
+        wavelength: None,
+    };
+    shared.execute(load).unwrap();
+    let client = place.client();
+    let settings = json!([{ "name": "powder/background/0", "refine": true }]);
+    let base = client.set(shared.snapshot().revision, settings).unwrap();
+    let asked = json!({ "base_revision": base, "method": "le_bail" });
+    client.call("refine", asked).unwrap();
+    let _ = shared.job().unwrap().wait();
+    let result = client.call("get_result", json!({})).unwrap();
+    let names: Vec<&Value> = (result["patterns"].as_array().unwrap().iter())
+        .map(|own| &own["name"])
+        .collect();
+    assert_eq!(names, ["powder"], "{result}");
+    let notes = result["notes"].to_string();
+    assert!(
+        notes.contains("crystal is left out of the Le Bail fit"),
+        "{result}"
+    );
+    for pattern in ["powder", "crystal"] {
+        client.raw("plot", json!({ "pattern": pattern })).unwrap();
+    }
+}
+
+#[test]
 fn the_cif_of_a_joint_fit_has_a_block_for_each_pattern() {
     let mut experiment = Experiment::clone(&project(900, 20).snapshot().experiment);
     let mut second = Member {
@@ -1876,6 +1917,27 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         let scale = *scale.get_or_insert(share);
         assert!((share / scale - 1.0).abs() < 1.0e-3, "{group:?}");
     }
+    let other = json!({ "kind": "reflections", "path": "other.pow", "fullprof_pow": true });
+    let told = client.call("export", other).unwrap();
+    let text = std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap();
+    assert_eq!(text.lines().count(), lines.len());
+    let mut group = 0.0;
+    let largest = lines.iter().map(|own| own[3]).fold(0.0, f64::max);
+    for (line, own) in text.lines().zip(&lines) {
+        assert_eq!(line.len(), 58, "{line:?}");
+        group += own[6];
+        assert_eq!(line[34..39].trim().parse::<f64>().unwrap(), group);
+        assert_eq!(line[..12], format!("{:4}{:4}{:4}", own[0], own[1], own[2]));
+        let sum: f64 = line[12..28].trim().parse().unwrap();
+        let expected = own[3] * own[3] / largest;
+        assert!(
+            (sum - expected).abs() < 1.0e-3 * expected.max(1.0),
+            "{line}"
+        );
+    }
+    let other = json!({ "kind": "reflections", "path": "other.hkl", "fullprof_pow": true });
+    let refused = client.call("export", other).unwrap_err();
+    assert!(refused.contains("other.hkl is no .pow file"), "{refused}");
     let text = write("reflections", "pb.ins", Value::Null).unwrap();
     let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
     let file = place.root.join("whole.ins");
@@ -4777,6 +4839,38 @@ fn energies() -> String {
 }
 
 #[test]
+fn the_bank_of_a_file_is_named_as_in_change_pattern() {
+    let shared = project(60, 5);
+    let place = Place::new("bank-of-file", Some(shared.clone()));
+    let client = place.client();
+    let bank = |own: u32| {
+        let line = |i| format!("{:.2} 0.{own} 0.01\n", 12.0 + 0.04 * f64::from(i));
+        format!(
+            "BANK {own} 900 900\n{}",
+            (0..900).map(line).collect::<String>()
+        )
+    };
+    let text = format!("made up\n{}{}", bank(1), bank(2));
+    std::fs::write(place.root.join("project/banks.dat"), text).unwrap();
+    let load = |named: Value| {
+        let mut asked = json!({
+            "base_revision": shared.snapshot().revision, "path": "banks.dat",
+            "energy_dispersive": { "two_theta": 8 },
+        });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(named.as_object().unwrap().clone());
+        client.call("load_data", asked)
+    };
+    let refused = load(json!({})).unwrap_err();
+    assert!(refused.contains("fullprof:14,2"), "{refused}");
+    let refused = load(json!({ "as": "bank 2" })).unwrap_err();
+    assert!(refused.contains("columns:"), "{refused}");
+    load(json!({ "as": "fullprof:14,2" })).unwrap();
+    let data = shared.snapshot().experiment.patterns[0].setup.data.clone();
+    assert!(data.intensity.iter().all(|y| (y - 200.0).abs() < 1e-9));
+}
+
+#[test]
 fn a_pattern_becomes_g_of_r() {
     let shared = project(60, 5);
     let place = Place::new("pairs", Some(shared.clone()));
@@ -7583,6 +7677,17 @@ fn a_cell_is_found_from_the_peaks() {
     let _ = own.job().unwrap().wait();
     let status = client.call("job_status", json!({ "job": job })).unwrap();
     assert_eq!(status["cells"][0]["given"], json!(true), "{status}");
+    let lines = ["6.61 6.61 5.97", "6.605 6.605 5.98"].map(|cell| {
+        format!("20 60.1 260.8 1.00 P ONE/log 1Jan20 02:40:54 3 {cell} 90 90 90 oxide\n")
+    });
+    std::fs::write(place.root.join("project/found.sum"), lines.concat()).unwrap();
+    let asked = json!({ "base_revision": base, "cells_file": "found.sum" });
+    let job = client.call("index", asked).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let found = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(found["cells"].as_array().unwrap().len(), 1, "{found}");
+    let edge = |status: &Value| status["cells"][0]["constants"][0].as_f64().unwrap();
+    assert!((edge(&found) - edge(&status)).abs() < 1.0e-3, "{found}");
     assert_eq!(status["cells"][0]["lattice"], json!("I"), "{status}");
     let zones = json!({
         "base_revision": base,

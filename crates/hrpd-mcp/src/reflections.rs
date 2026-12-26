@@ -15,6 +15,7 @@ use crate::cif::{measurement, quoted};
 use crate::shelxs;
 use crate::view::{self, one, words};
 use crate::xlens;
+pub use crate::xlens::Pow;
 
 /// Those of `pattern`, or of the only one, and of one phase if it is given.
 pub fn reflections(
@@ -78,9 +79,16 @@ pub fn file_text(
     revision: Option<u64>,
     found: &Reflections,
     path: &Path,
+    layout: Pow,
 ) -> Result<String, String> {
     let end = path.extension().and_then(|end| end.to_str());
     let end = end.unwrap_or("").to_ascii_lowercase();
+    if layout != Pow::default() && end != "pow" {
+        return Err(format!(
+            "{} is no .pow file, the only one with two layouts",
+            path.display()
+        ));
+    }
     match end.as_str() {
         "ins" => return shelxs::ins(&*view::shown(project, revision)?, found),
         "sir" => {
@@ -88,7 +96,7 @@ pub fn file_text(
             return shelxs::sir(&*view::shown(project, revision)?, found, &stem);
         }
         "cdr" => return xlens::cdr(&*view::shown(project, revision)?, found),
-        "pow" => return xlens::pow(&*view::shown(project, revision)?, found),
+        "pow" => return xlens::pow(&*view::shown(project, revision)?, found, layout),
         "hkl" => return shelxs::hkl(&*view::shown(project, revision)?, found),
         _ => {}
     }

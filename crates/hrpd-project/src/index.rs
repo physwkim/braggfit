@@ -1,5 +1,6 @@
 //! The cell of an unknown phase, from the places of the peaks of a pattern.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -42,6 +43,23 @@ pub struct Index {
     pub minutes: Option<f64>,
 }
 
+/// The cells of a summary of CRYSFIRE, to be given to [`Index::cells`].
+pub fn cells_of(path: &Path) -> Result<Vec<[f64; 6]>, String> {
+    let text = hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let cells = hrpd_io::summary_cells(&text);
+    match cells.is_empty() {
+        true => Err(format!(
+            "{} has no line of a summary of CRYSFIRE: peaks, merit, volume, its multiple, \
+             lattice, program and cell",
+            path.display()
+        )),
+        false => Ok(cells),
+    }
+}
+
+/// Two cells with edges nearer than this, as a part, are the same.
+const SAME: f64 = 1.0e-4;
+
 /// What a search for the cell found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
@@ -78,7 +96,15 @@ impl Found {
                  name fewer crystal systems"
             ));
         }
-        for [a, b, c, alpha, beta, gamma] in &self.unfit {
+        const NAMED: usize = 3;
+        if self.unfit.len() > NAMED {
+            doubts.push(format!(
+                "{} of the cells given explain too few of the peaks to be refined",
+                self.unfit.len()
+            ));
+        }
+        let named = self.unfit.iter().filter(|_| self.unfit.len() <= NAMED);
+        for [a, b, c, alpha, beta, gamma] in named {
             doubts.push(format!(
                 "the cell {a} {b} {c} {alpha} {beta} {gamma} explains too few of the peaks to be \
                  refined"
@@ -304,7 +330,18 @@ impl Index {
                 }
             }
             cells.sort_by(|a, b| b.rank.total_cmp(&a.rank));
-            cells
+            // Several programs find the same cell.
+            let mut other: Vec<Cell> = Vec::new();
+            for cell in cells {
+                let known = |own: &Cell| {
+                    let [one, two] = [own, &cell].map(|own| (own.cell, own.lattice));
+                    own.system == cell.system && hrpd_index::same_lattice(one, two, SAME)
+                };
+                if !other.iter().any(known) {
+                    other.push(cell);
+                }
+            }
+            other
         };
         let sure = cells.first().is_some_and(|best| best.rank >= CHANCE);
         let asked = options.methods.contains(&Method::Zones);
