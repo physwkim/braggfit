@@ -2392,6 +2392,7 @@ fn flight_contribution(
 
 const AXIS: [&str; 3] = ["axis 1", "axis 2", "axis 3"];
 /// The indices h, k and l come first in newer files.
+const SHIFTS: &str = "selected shifts";
 const CONDITION: [&str; 10] = [
     "h",
     "k",
@@ -2436,11 +2437,10 @@ fn conditions(lines: &mut Lines, what: &str, model: i32, blocks: &mut Vec<Block>
                 format!("{count} items where 7 or 10 belong"),
             ));
         }
-        if let [.., value, code] = read.item[..]
-            && count == 10
-        {
-            lines.coded(read.at(Coded { value, code }));
-        }
+        // Of ten numbers for a shift the program reads the first seven.
+        let end = if what == SHIFTS { 7 } else { count };
+        let (value, code) = (read.item[end - 2], read.item[end - 1]);
+        lines.coded(read.at(Coded { value, code }));
         blocks.push(Block::Plain(read));
     }
     Ok(())
@@ -2503,7 +2503,7 @@ fn shift_blocks(lines: &mut Lines, blocks: &mut Vec<Block>) -> Result<()> {
     blocks.push(Block::Shifts(shifts, model));
     match model.item {
         1 | -1 => blocks.push(Block::Plain(lines.numbers("axis of shifts", &AXIS, 0)?)),
-        -10..=-2 => return conditions(lines, "selected shifts", model.item, blocks),
+        -10..=-2 => return conditions(lines, SHIFTS, model.item, blocks),
         _ => {}
     }
     let counts = shift_counts(model.item);
