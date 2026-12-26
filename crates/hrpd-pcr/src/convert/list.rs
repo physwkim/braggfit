@@ -426,6 +426,17 @@ fn ratios_read(
         let reason = "-4: the program reads no partial structure factors beside flipping ratios";
         log.note(member.contribution.control.line, "Irf", reason);
     }
+    let own = member.contribution.list.as_ref();
+    let has_domains = own.is_some_and(|own| match &own.domains {
+        DomainScales::Each(scales) => scales[1..].iter().any(|scale| is_active(*scale)),
+        DomainScales::Shares(_, shares) => !shares.is_empty(),
+    });
+    if has_domains {
+        let reason = "domains beside flipping ratios: the program multiplies the whole ratio by the \
+                      share of the domain that the code of the line names, which no crystal does; \
+                      every line is calculated here for one domain that is all of the crystal";
+        log.note(control.line, "N_Domains", reason);
+    }
     let reason = "the field is taken from the list, by its components along a, b and c";
     log.note(control.line, "data", reason);
     if missed > 0 {

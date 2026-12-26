@@ -619,6 +619,7 @@ impl<'a> Space<'a> {
             let what = format!("the displacements in the crenel of {label}");
             codes.leave(what, "the program has them as tensors", Loss::Curve);
         }
+        let keepers = keepers.of_crenel(crenel.centre);
         let tensor = tensor(reciprocal(self.known.cell()));
         let mut positions = Vec::new();
         for (stored, n) in crenel.position.iter().zip(1..) {

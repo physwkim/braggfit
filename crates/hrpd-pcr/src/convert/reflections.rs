@@ -1,9 +1,9 @@
-//! `Irf` 1 and 2: the file `CODFILn.hkl` with the reflections of a phase.
+//! `Irf` 1 to 3: the file `CODFILn.hkl` with the reflections of a phase.
 
 use phasesmith_crystallography::SpaceGroup;
 
 use super::{Input, Log, Member, is_extracted, is_magnetic, listed};
-use crate::model::{Pcr, Phase, Superspace};
+use crate::model::{Atom, Pcr, Phase, Superspace};
 use crate::text::Number;
 
 /// What the file says beside a structure or for an extraction.
@@ -33,14 +33,38 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
     let Member { phase, .. } = member;
     let control = &member.contribution.control;
     let (line, irf) = (control.line, control.item.irf);
-    if !matches!(irf, 1 | 2) || listed(phase).is_some() || member.contribution.list.is_some() {
+    let is_modulated = phase.superspace.is_some() && !is_extracted(phase);
+    let is_read = matches!(irf, 1 | 2) || is_modulated && irf == 3;
+    if !is_read || listed(phase).is_some() || member.contribution.list.is_some() {
         return None;
     }
     let is_extracted = is_extracted(phase);
     let waves = phase.waves.iter().map(|k| k.map(|v| v.item.value.get()));
     let waves: Vec<[f64; 3]> = waves.collect();
-    if !is_extracted && (is_magnetic(phase) || !waves.is_empty()) {
+    if !is_extracted && !is_modulated && (is_magnetic(phase) || !waves.is_empty()) {
         let reason = format!("{irf}: reflections from a file for a phase with moments or waves");
+        log.drop(line, "Irf", reason);
+        return None;
+    }
+    if is_modulated && irf == 1 {
+        let reason = "1: reflections from a file in superspace, on which the program stops";
+        log.drop(line, "Irf", reason);
+        return None;
+    }
+    let has_moments = |atom: &Atom| atom.moment.as_ref().is_some_and(|m| !m.values.is_empty());
+    if is_modulated && phase.atoms.iter().any(has_moments) {
+        let reason = "satellites from a file, in which the program leaves out the moments";
+        log.drop(line, "Irf", reason);
+        return None;
+    }
+    if is_modulated
+        && phase
+            .waves
+            .iter()
+            .flatten()
+            .any(|v| v.item.code.get() != 0.0)
+    {
+        let reason = "satellites from a file, whose wave vector is refined";
         log.drop(line, "Irf", reason);
         return None;
     }
@@ -93,6 +117,9 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
         };
         let list = (own.lines.iter()).map(|own| (own.hkl, has_areas.then(|| area(own))));
         return Some(Known::Extracted(list.collect()));
+    }
+    if is_modulated {
+        return Some(Known::Factors(shares(&own.lines, group)));
     }
     let mut families = Vec::new();
     let mut factors: Vec<[f64; 4]> = Vec::new();
@@ -197,6 +224,38 @@ fn crystal(line: &str) -> Option<(&str, [Number; 6])> {
     let cell = cell.split_once("CELL:")?.1.split_whitespace();
     let cell: Option<Vec<Number>> = cell.take(6).map(Number::parse).collect();
     Some((symbol.trim(), cell?.try_into().ok()?))
+}
+
+/// The part of its family that the multiplicity of a line makes. The program does not read the value
+/// of a line in superspace, and equal lines add.
+fn shares(lines: &[Line], group: &SpaceGroup) -> Vec<[f64; 4]> {
+    let is_same = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0e-6);
+    let mut families: Vec<Vec<[f64; 3]>> = Vec::new();
+    let mut shares: Vec<[f64; 4]> = Vec::new();
+    for Line {
+        hkl, multiplicity, ..
+    } in lines
+    {
+        let has = |family: &Vec<[f64; 3]>| family.iter().any(|own| is_same(own, hkl));
+        if let Some(place) = families.iter().position(has) {
+            shares[place][3] += multiplicity / families[place].len() as f64;
+            continue;
+        }
+        let mut family: Vec<[f64; 3]> = Vec::new();
+        for r in group.rotations() {
+            let turned: [f64; 3] =
+                std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(r[i][j])).sum());
+            for image in [turned, turned.map(|v| -v)] {
+                if !family.iter().any(|own| is_same(own, &image)) {
+                    family.push(image);
+                }
+            }
+        }
+        let [h, k, l] = *hkl;
+        shares.push([h, k, l, multiplicity / family.len() as f64]);
+        families.push(family);
+    }
+    shares
 }
 
 fn order(superspace: &Superspace) -> i32 {

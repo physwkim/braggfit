@@ -524,6 +524,41 @@ fn a_list_gives_the_order_of_a_satellite() {
     assert_eq!(made.notes.iter().filter(left_out).count(), 1);
 }
 
+#[test]
+fn a_structure_has_the_satellites_of_its_list_alone() {
+    let line = "Dcos-Dsin-1: 0.01 0.0 0.0 0.0 0.0 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n";
+    let refined = waves("D", GENERAL, 1, line).text();
+    let list = "Made up\n 5 0 0.00\nNumber of propagation vectors: 1\n 1 0.0 0.0 0.31\n \
+                0 0 3 0 2 1 1 0.05 5.0\n 0 0 3 1 1 1 1 0.07 4.0\n 0 0 -3 -1 1 1 1 0.07 4.0\n \
+                1 0 0 1 1 1 1 0.1 0.0\n";
+    let attempt = |text: &str, irf: i32| {
+        let text = text.replace(" 7 -1 2 0 0 ", &format!(" 7 {irf} 2 0 0 "));
+        let input = Input {
+            intensities: [(2, list.to_owned())].into_iter().collect(),
+            magnetic_form_factors: Some(TABLE.to_owned()),
+            ..Input::default()
+        };
+        let pcr = Pcr::parse(&text).unwrap().pcr;
+        convert_with(&pcr, &[input], &Options::default())
+            .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())
+    };
+    let text = refined.replace("0.0 0.0 31.0\n", "0.0 0.0 0.0\n");
+    for irf in [2, 3] {
+        let made = attempt(&text, irf).unwrap_or_else(|reasons| panic!("{reasons}"));
+        assert!(made.files[0].1.contains("only_listed = true"));
+        let own = made.files.iter().find(|(name, _)| name == "Moments.hkl");
+        assert_eq!(own.unwrap().1, "0 0 3 1\n0 0 3.31 1\n1 0 0.31 0.5\n");
+    }
+    assert!(attempt(&text, 1).unwrap_err().contains("the program stops"));
+    let reason = attempt(&refined, 2).unwrap_err();
+    assert!(reason.contains("whose wave vector is refined"), "{reason}");
+    let moments = Phase::default()
+        .text()
+        .replace("0.0 0.0 31.0\n", "0.0 0.0 0.0\n");
+    let reason = attempt(&moments, 2).unwrap_err();
+    assert!(reason.contains("leaves out the moments"), "{reason}");
+}
+
 const CENTRED: &str = "generators -x,-y,-z,-t,1\n";
 
 /// An atom without moment, `count` harmonics and the lines of its waves.
@@ -651,11 +686,9 @@ fn a_centre_leaves_sines_of_positions_and_cosines_of_the_rest() {
 
     let wrong = "Crenel: 0.4 0.6 0 0\n 0.0 0.0 0 0\n";
     let lines = format!("Ocos-Osin-1: 0.1 0.0\n 0.0 0.0\n{wrong}");
-    let refusal = waves("O C", [0.0; 3], 1, &lines).refusal();
-    assert!(
-        refusal.contains("the symmetry of the site moves it"),
-        "{refusal}"
-    );
+    let project = waves("O C", [0.0; 3], 1, &lines).project();
+    let crenel = waving_atom(&project)["crenel"].clone();
+    assert_eq!(crenel["centre"].as_float(), Some(0.4));
 
     let more = "Dcos-Dsin-1: 0.0 0.0 0.0 0.0 0.01 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n".repeat(2);
     let phase = Phase {

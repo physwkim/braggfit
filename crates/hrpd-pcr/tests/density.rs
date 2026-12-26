@@ -252,6 +252,18 @@ fn shares_of_domains_are_left_out_of_ratios() {
 }
 
 #[test]
+fn scales_of_domains_beside_ratios_are_told() {
+    let text = crystal("P 1", "MULT", MULTIPOLES);
+    let second = text.replace("   1.500 0 0 0 0 0\n", "   1.500 0.5 0 0 0 0\n");
+    assert_ne!(text, second);
+    let (p, notes) = converted(&second, &ratios(across_c));
+    let (alone, without) = converted(&text, &ratios(across_c));
+    assert_eq!(p, alone);
+    assert!(notes.contains("share of the domain"), "{notes}");
+    assert!(!without.contains("share of the domain"), "{without}");
+}
+
+#[test]
 fn one_angle_that_contradicts_the_others_is_told() {
     let text = crystal("P 1", "MULT", MULTIPOLES);
     let odd = |hkl| {

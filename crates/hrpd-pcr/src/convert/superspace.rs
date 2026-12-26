@@ -289,13 +289,17 @@ impl<'a> Keepers<'a> {
         .sum()
     }
 
-    /// Whether all of them leave a crenel with this centre where it is.
-    fn keep(&self, centre: f64) -> bool {
-        self.members.iter().all(|member| {
+    /// Those that leave a crenel with this centre where it is.
+    pub fn of_crenel(&self, centre: f64) -> Self {
+        let keeps = |member: &&Operation| {
             let to = f64::from(member.extra[0].waves[0]) * centre + self.delay(member, [1, 0, 0]);
             let apart = to - centre;
             (apart - apart.round()).abs() < 1.0e-3
-        })
+        };
+        Self {
+            members: self.members.iter().copied().filter(keeps).collect(),
+            position: self.position,
+        }
     }
 
     fn turn_round(&self) -> bool {
@@ -1060,7 +1064,8 @@ impl Modulated {
         let [centre, width] = [crenel.centre, crenel.width].map(|p| p.item.value.get());
         let line = crenel.centre.line;
         if keepers.members[0].extra.len() > 1 {
-            let reason = "a crenel in a phase with several wave vectors";
+            let reason =
+                "a crenel in a phase with several wave vectors, on which the program stops";
             log.drop(line, "Crenel", reason);
             return keys;
         }
@@ -1068,11 +1073,8 @@ impl Modulated {
             log.note(line, "Crenel", "none, as its delta is not above zero");
             return keys;
         }
-        if !keepers.keep(centre) {
-            let reason = format!("x40 = {centre} where the symmetry of the site moves it");
-            log.fatal(line, "Crenel", reason);
-            return keys;
-        }
+        // What moves the crenel makes the inside of another one from this.
+        let keepers = keepers.of_crenel(centre);
         let same = Unit::scale(1.0);
         if !keepers.turn_round() {
             links.refine(format!("{prefix}/crenel_centre"), crenel.centre, same, log);
