@@ -322,12 +322,29 @@ fn gaussian<const COUNT: usize>(k: f64, x: f64, v: f64) -> [Moment<1>; COUNT] {
     })
 }
 
-/// Under a pseudo-Voigt of this FWHM; the slopes are by it and by η.
-fn moments<const COUNT: usize>(k: f64, x: f64, fwhm: f64, eta: f64) -> [Moment<2>; COUNT] {
+/// The width of a pseudo-Voigt.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Width {
+    pub fwhm: f64,
+    pub eta: f64,
+    /// Whether the slope by η is asked for; else it is 0 where η is.
+    pub by_eta: bool,
+}
+
+/// Under a pseudo-Voigt; the slopes are by its FWHM and by η.
+fn moments<const COUNT: usize>(k: f64, x: f64, width: Width) -> [Moment<2>; COUNT] {
+    let Width { fwhm, eta, by_eta } = width;
     let v = fwhm * fwhm / (8.0 * LN_2);
     let gauss = gaussian::<COUNT>(k, x, v);
-    let lorentz = lorentzian::<COUNT>(k, x, 0.5 * fwhm);
     let by_fwhm = 2.0 * v / fwhm;
+    if eta == 0.0 && !by_eta {
+        return gauss.map(|g| Moment {
+            value: g.value,
+            by_x: g.by_x,
+            by_width: [g.by_width[0] * by_fwhm, 0.0],
+        });
+    }
+    let lorentz = lorentzian::<COUNT>(k, x, 0.5 * fwhm);
     std::array::from_fn(|n| {
         let (g, l) = (gauss[n], lorentz[n]);
         Moment {
@@ -359,7 +376,7 @@ pub(crate) const SLOPES: usize = 6;
 fn delayed(
     fast: &[Moment<2>; 4],
     x: f64,
-    [fwhm, eta]: [f64; 2],
+    width: Width,
     [alpha, beta]: [f64; 2],
 ) -> (Moment<2>, [f64; 2]) {
     let gap = alpha - beta;
@@ -367,7 +384,7 @@ fn delayed(
     // α³β/gap³ (e^(-βt) - e^(-αt) (1 + gap t + gap² t²/2)), which is
     // α³β e^(-αt) Σ gap^m t^(m+3) / (m+3)!
     if gap.abs() < 0.05 * alpha {
-        let all = moments::<MOMENTS>(alpha, x, fwhm, eta);
+        let all = moments::<MOMENTS>(alpha, x, width);
         let (mut sum, mut by_gap, mut by_rate) = (Moment::NONE, 0.0, 0.0);
         let (mut factor, mut before) = (1.0 / 6.0, 0.0);
         for m in 0..MOMENTS - 4 {
@@ -381,7 +398,7 @@ fn delayed(
         let by_beta = sum.value / beta - by_gap;
         return (sum * norm, [norm * by_alpha, norm * by_beta]);
     }
-    let late = moments::<2>(beta, x, fwhm, eta);
+    let late = moments::<2>(beta, x, width);
     let norm = norm / gap.powi(3);
     let inner = late[0] - fast[0] - fast[1] * gap - fast[2] * (0.5 * gap * gap);
     let by_alpha = (3.0 / alpha - 3.0 / gap) * inner.value + 0.5 * gap * gap * fast[3].value;
@@ -395,17 +412,16 @@ fn delayed(
 pub(crate) fn pulse(
     kind: Pulse,
     x: f64,
-    widths: [f64; 2],
+    width: Width,
     [alpha, beta, share]: [f64; 3],
 ) -> [f64; 1 + SLOPES] {
-    let [fwhm, eta] = widths;
     let (total, by) = match kind {
         Pulse::BackToBack => {
-            let mut rise = moments::<2>(alpha, -x, fwhm, eta);
+            let mut rise = moments::<2>(alpha, -x, width);
             for part in &mut rise {
                 part.by_x = -part.by_x;
             }
-            let fall = moments::<2>(beta, x, fwhm, eta);
+            let fall = moments::<2>(beta, x, width);
             let sum = alpha + beta;
             let norm = alpha * beta / sum;
             let both = rise[0] + fall[0];
@@ -414,11 +430,11 @@ pub(crate) fn pulse(
             (both * norm, [by(beta, rise[1]), by(alpha, fall[1]), 0.0])
         }
         Pulse::IkedaCarpenter => {
-            let fast = moments::<4>(alpha, x, fwhm, eta);
+            let fast = moments::<4>(alpha, x, width);
             let half = 0.5 * alpha.powi(3);
             let prompt = fast[2] * half;
             let prompt_by = 3.0 / alpha * prompt.value - half * fast[3].value;
-            let (slow, slow_by) = delayed(&fast, x, widths, [alpha, beta]);
+            let (slow, slow_by) = delayed(&fast, x, width, [alpha, beta]);
             (
                 prompt * (1.0 - share) + slow * share,
                 [
@@ -474,7 +490,7 @@ impl Far {
     }
 
     /// Between two distances on one side.
-    pub fn new(kind: Pulse, ends: [f64; 2], widths: [f64; 2], rates: [f64; 3]) -> Self {
+    pub fn new(kind: Pulse, ends: [f64; 2], width: Width, rates: [f64; 3]) -> Self {
         static COSINES: LazyLock<[[f64; TERMS]; TERMS]> = LazyLock::new(|| {
             let angle = |node: usize| (node as f64 + 0.5) * PI / TERMS as f64;
             std::array::from_fn(|term| {
@@ -485,7 +501,7 @@ impl Far {
         let (middle, half) = (0.5 * (one + other), 0.5 * (one - other));
         let values: [[f64; 1 + SLOPES]; TERMS] = std::array::from_fn(|node| {
             let x = (middle + half * COSINES[1][node]).recip();
-            pulse(kind, x, widths, rates).map(|value| value * x * x)
+            pulse(kind, x, width, rates).map(|value| value * x * x)
         });
         let terms = std::array::from_fn(|column| {
             std::array::from_fn(|term| {
@@ -536,9 +552,14 @@ impl Far {
 /// the rates of rise and fall are above zero. The value, and its slopes by position, FWHM, η, rise
 /// and fall.
 #[must_use]
-pub fn back_to_back(x: f64, widths: [f64; 2], [rise, fall]: [f64; 2]) -> [f64; 6] {
+pub fn back_to_back(x: f64, [fwhm, eta]: [f64; 2], [rise, fall]: [f64; 2]) -> [f64; 6] {
+    let width = Width {
+        fwhm,
+        eta,
+        by_eta: true,
+    };
     let [value, position, fwhm, eta, rise, fall, _] =
-        pulse(Pulse::BackToBack, x, widths, [rise, fall, 0.0]);
+        pulse(Pulse::BackToBack, x, width, [rise, fall, 0.0]);
     [value, position, fwhm, eta, rise, fall]
 }
 

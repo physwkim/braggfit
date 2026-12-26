@@ -14,7 +14,7 @@ use crate::background::{Momenta, curvature, spline};
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
 use crate::shapes::{Along, Drawn, Samples, Voigt, accumulate, thompson_cox_hastings};
-use crate::tails::{BLOCK, Far, Pulse, erfc, pulse};
+use crate::tails::{BLOCK, Far, Pulse, Width, erfc, pulse};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
     Tails, Term, TermSpec, Widths,
@@ -1718,7 +1718,11 @@ impl Shape for Pulsed {
                 chains: chains.collect(),
             };
             samples.begin(&drawn);
-            let own = [fwhm[0], eta[0]];
+            let own = Width {
+                fwhm: fwhm[0],
+                eta: eta[0],
+                by_eta: samples.wanted()[2],
+            };
             let one_by_one = |samples: &mut Samples<6>, x: &[f64]| {
                 let points: Vec<[f64; 7]> = (x.iter())
                     .map(|x| pulse(self.pulse, x - position, own, rates))
