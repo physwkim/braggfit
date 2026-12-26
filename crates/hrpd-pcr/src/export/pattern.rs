@@ -2,8 +2,8 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use hrpd_engine::{
-    BackgroundSpec, IntensityList, Interpolation, LorentzLaw, Member, Phase, Radiation, Sampling,
-    Setup, TermSpec, TimeOfFlight, Weighting,
+    BackgroundSpec, IntensityList, Interpolation, LorentzLaw, Member, Phase, Radiation, Setup,
+    TermSpec, TimeOfFlight, Weighting,
 };
 
 use hrpd_io::Pattern as Curve;
@@ -103,10 +103,6 @@ pub fn pattern<'a>(
     let own = |codes: &Codes, name: &str| scope.name(codes, &format!("pattern/{name}"));
     let here = |what: &str| format!("{what} of {}", member.name);
 
-    if matches!(setup.sampling, Sampling::Bins { .. }) {
-        let reason = "the program has the height at each point, not the mean over a bin";
-        codes.leave(here("bins"), reason, Loss::Curve);
-    }
     let is_neutron = matches!(setup.radiation, Radiation::Neutron);
     let polarization = match setup.radiation {
         Radiation::XRay { polarization } => polarization,

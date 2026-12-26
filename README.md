@@ -220,6 +220,11 @@ curve could differ by it, the file is read back, and the largest difference of t
 highest point, with Rwp of both. Up to 0.1 % the file is written with that note, above it only with `--anyway`: a thin
 or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together,
 displacement waves, sizes and strains without a counterpart there.
+
+FullProf has the height of a peak at each point and not the mean over a bin, so W (Sig-1 over times) of the file holds
+the width of the bins as well, as a W refined in FullProf does. For peaks of Gaussian and Voigt form this holds to 0.1 %
+up to bins of about a quarter of the FWHM; other shapes with long tails lose more.
+
 In the window it is "PCR file for FullProf…" in the menu "Export", which tells what the file lacks before it asks for a
 name; for a client the tool `export` with the kind `pcr`.
 What only changes a refinement, as restraints or the atoms of a rigid body, which are written free, is named and written.

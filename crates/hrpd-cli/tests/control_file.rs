@@ -245,6 +245,115 @@ fn the_depth_of_the_beam_in_a_plate_is_a_shift_where_no_width_shows_it() {
     assert!(!refused.status.success());
 }
 
+/// The largest difference in % that the command tells, and all that it tells.
+fn apart(said: &str) -> f64 {
+    let (_, rest) = said.split_once("the curve of the file is ").expect(said);
+    rest.split_once(" %").unwrap().0.parse().unwrap()
+}
+
+/// What the command says of a project of bins with that shape and W where it writes the file, or
+/// where it does not.
+fn told(name: &str, shape: &str, w: f64, writes: bool) -> (PathBuf, String) {
+    let model = format!("{HEAD}{PHASE}{VALUES}")
+        .replace("sampling = \"point\"", "sampling = { bin_width = 0.02 }")
+        .replace("wavelength = 1.2\n", &format!("wavelength = 0.62\n{shape}"))
+        .replace("axial = [0.01, 0.01]\n", "")
+        .replace("\"pattern/U\" = 0.002\n\"pattern/V\" = -0.001\n", "")
+        .replace("\"pattern/W\" = 0.002", &format!("\"pattern/W\" = {w}"))
+        .replace("\"pattern/X\" = 0.02\n", "\"pattern/X\" = 0.0\n");
+    let folder = made(name, &model);
+    let done = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    let said = String::from_utf8(done.stderr).unwrap();
+    assert_eq!(done.status.success(), writes, "{said}");
+    assert_eq!(folder.join("w.pcr").exists(), writes, "{said}");
+    (folder, said)
+}
+
+#[test]
+fn a_bin_goes_into_the_width() {
+    let (folder, said) = told("bins", "", 0.002, true);
+    assert!(said.contains("W holds the width of the bin"), "{said}");
+    assert!(apart(&said) < 0.02 && said.contains("; Rwp "), "{said}");
+    done(CONVERT, &folder, &["convert", "w.pcr", "--out", "back"]);
+    let back = snapshot(&folder.join("back/project.toml"));
+    let width = back.params["pattern/W"].value - 0.002;
+    assert!((width - 0.02 * 0.02 / 12.0).abs() < 1e-9, "{width}");
+}
+
+#[test]
+fn a_bin_goes_into_the_width_of_other_shapes() {
+    // At the top a growth of the FWHM does what the bin does, and less well beside it.
+    for (shape, most) in [
+        ("{ name = \"gaussian\" }", 0.02),
+        ("{ name = \"lorentzian\" }", 0.6),
+        ("{ name = \"pseudo_voigt\", eta = [0.5, 0] }", 0.4),
+        ("{ name = \"pearson_vii\", m = [1.5, 0, 0] }", 0.4),
+    ] {
+        let writes = shape.contains("gaussian");
+        let (_, said) = told(
+            "bins-of-shapes",
+            &format!("shape = {shape}\n"),
+            0.002,
+            writes,
+        );
+        assert!(apart(&said) < most, "{shape}: {said}");
+    }
+}
+
+#[test]
+fn a_bin_as_wide_as_the_peaks_is_refused_with_the_difference() {
+    let (_, said) = told("wide-bins", "", 1e-4, false);
+    assert!(apart(&said) > 0.1, "{said}");
+    assert!(
+        said.contains("; Rwp ") && said.contains("--anyway"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_bin_goes_into_the_width_over_times() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n");
+    let folder = of_times("time-bins", &bank, "", "");
+    let path = folder.join("p.toml");
+    let model = std::fs::read_to_string(&path).unwrap();
+    let points: Vec<String> = (0..1500)
+        .map(|i| format!("{} 100 10\n", 6000.0 * (0.0008 * f64::from(i)).exp()))
+        .collect();
+    std::fs::write(folder.join("t.xye"), points.concat()).unwrap();
+    let bins = "sampling = { relative_bin_width = 0.0008 }";
+    std::fs::write(&path, model.replace("sampling = \"point\"", bins)).unwrap();
+    let said = done(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    assert!(
+        said.contains("Sig-1 holds") && apart(&said) <= 0.1,
+        "{said}"
+    );
+    done(CONVERT, &folder, &["convert", "w.pcr", "--out", "back"]);
+    let back = snapshot(&folder.join("back/project.toml"));
+    let more = back.params["pattern/sigma1"].value - 30.0;
+    assert!(
+        (more - (0.0008_f64 * 6000.0).powi(2) / 12.0).abs() < 1e-6,
+        "{more}"
+    );
+}
+
+#[test]
+fn a_phase_without_a_model_is_compared_with_the_intensities_of_the_data() {
+    let model = format!("{HEAD}{PHASE}lebail = true\n{VALUES}")
+        .replace("sampling = \"point\"", "sampling = { bin_width = 0.02 }");
+    let folder = made("extracted", &model);
+    // One peak on the background.
+    let points: Vec<String> = (0..4001)
+        .map(|i| {
+            let x = 20.0 + 0.02 * f64::from(i);
+            let peak = 1000.0 * (-((x - 33.4) / 0.08).powi(2)).exp();
+            format!("{x:.2} {:.3} 10\n", 50.0 + peak)
+        })
+        .collect();
+    std::fs::write(folder.join("d.xye"), points.concat()).unwrap();
+    let said = done(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    assert!(apart(&said) > 0.0, "{said}");
+}
+
 #[test]
 fn a_file_with_refined_values_is_not_written_over() {
     let folder = made("there", &format!("{HEAD}{PHASE}{VALUES}"));
