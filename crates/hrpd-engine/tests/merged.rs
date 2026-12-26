@@ -38,7 +38,7 @@ fn phase(wave: [f64; 3], moment: [f64; 3], operations: &[&str]) -> Phase {
                 real: moment,
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     });
     phase

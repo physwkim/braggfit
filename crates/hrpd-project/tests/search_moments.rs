@@ -40,7 +40,7 @@ fn setup(wave: [f64; 3], [one, two]: [Six; 2]) -> Setup {
             constant: 0.0,
         }]),
         moments: vec![FourierMoment { real, imaginary }],
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     };
     phase.magnetic = Some(Magnetic {
         nuclear: wave == [0.0; 3],
@@ -227,7 +227,7 @@ fn moments_alone_are_as_large_as_the_scale_of_the_project_makes_them() {
 fn moments_by_size_and_angles_come_back_so_and_what_has_no_meaning_is_refused() {
     let mut own = setup([0.0; 3], IN_THE_CELL);
     if let Moments::Atoms(atoms) = &mut own.phases[0].magnetic.as_mut().unwrap().moments {
-        atoms[0].spherical = true;
+        atoms[0].form = hrpd_engine::MomentForm::Spherical;
     }
     let project = Project::new(own).unwrap();
     let with = |change: &dyn Fn(&mut Search)| {

@@ -31,7 +31,7 @@ const FLIGHT: &str = "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 
                       radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
                       dif_c = 20752.1\npulse = \"back_to_back\"\nabsorption = @";
 /// Words in the templates for what several of them have.
-const SHORT: [(&str, &str); 5] = [
+const SHORT: [(&str, &str); 7] = [
     (
         "MOMENT",
         "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n@\n\
@@ -49,6 +49,21 @@ const SHORT: [(&str, &str); 5] = [
                 form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
     ),
     ("ATOM", ATOM),
+    (
+        "GOES_ROUND_ALONE",
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+                [phase.magnetic]\nwaves = [[0, 0, 0.31]]\n[[phase.magnetic.moments.atoms]]\n\
+                name = \"Mn\"\nsite = \"Mn1\"\n\
+                form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
+    (
+        "GOES_ROUND",
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+                [phase.magnetic]\nwaves = [[0, 0, 0.31]]\n[[phase.magnetic.moments.atoms]]\n\
+                name = \"Mn\"\nsite = \"Mn1\"\n\
+                moments = [{ real = [3, 0, 0], imaginary = [0, 2, 0] }]\n\
+                form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
     (
         "FAULTS",
         "[[phase]]\nname = \"C\"\ncif = \"C.cif\"\nsymmetry = [\"x,y,z\"]\nfaults = { layers = \
@@ -668,6 +683,13 @@ const PIECES: &[Entry] = &[
         "ATOM\nmoments = [{ @ }]\nform_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
     ),
     ("spherical = true", &[], "FACTOR\n@"),
+    ("form = \"spherical\"", &[], "FACTOR\n@"),
+    ("form = \"helix\"", &[], "GOES_ROUND\n@"),
+    (
+        "moments = [{ size = 3, isize = 2, theta = 60, phi = 30, chi = 0 }]",
+        &[],
+        "GOES_ROUND_ALONE\n@",
+    ),
     (
         "modes = [{ amplitudes = […], real = 1 }]",
         &[("…", "[[0, 0], [0, 0], [1, 0]]")],

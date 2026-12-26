@@ -2789,7 +2789,7 @@ fn magnetic(wave: [f64; 3], operations: &[&str], site: &str, moment: [[f64; 3]; 
             form_factor: form_factor(),
             multipoles: Vec::new(),
             moments: vec![FourierMoment { real, imaginary }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     }
 }
@@ -2929,7 +2929,9 @@ fn by_angles(setup: &mut Setup) {
     let Moments::Atoms(atoms) = &mut magnetic.moments else {
         unreachable!()
     };
-    atoms.iter_mut().for_each(|atom| atom.spherical = true);
+    atoms
+        .iter_mut()
+        .for_each(|atom| atom.form = hrpd_engine::MomentForm::Spherical);
 }
 
 /// The same crystal with its moment by size and angles.
@@ -2950,6 +2952,37 @@ const ANGLES: Case = Case {
         ("g/m/size", 5.4),
         ("g/m/theta", 42.0),
         ("g/m/phi", -33.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// An elliptic helix across a general axis, whose two parts stay at right angles.
+const HELIX: Case = Case {
+    prepare: |setup| {
+        (ANTIFERROMAGNET.prepare)(setup);
+        let moment = [[3.0, -2.0, 4.0], [1.5, 2.25, 0.0]];
+        let mut magnetic = magnetic([0.0, 0.0, 0.31], &["-x+1/2,-y,z+1/2,1"], "Pb1", moment);
+        if let Moments::Atoms(atoms) = &mut magnetic.moments {
+            atoms[0].form = hrpd_engine::MomentForm::Helix;
+        }
+        setup.phases[0].magnetic = Some(magnetic);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/z", 0.31),
+        ("g/m/size", 5.0),
+        ("g/m/isize", 3.0),
+        ("g/m/theta", 130.0),
+        ("g/m/phi", 145.0),
+        ("g/m/chi", 175.0),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -3058,7 +3091,7 @@ const SMALL_DOMAINS: Case = Case {
     ..RIETVELD
 };
 
-const HELIX: Case = Case {
+const TURNING: Case = Case {
     cif: "../../examples/LaB6.cif",
     prepare: |setup| {
         neutrons(setup, &[("La", 8.24), ("B", 6.65)]);
@@ -3425,6 +3458,16 @@ fn antiferromagnet_pulls_are_standard_normal() {
 #[test]
 fn angles_of_a_moment_recover_the_truth() {
     recovers_the_truth(&ANGLES);
+}
+
+#[test]
+fn a_helix_recovers_the_truth() {
+    recovers_the_truth(&TURNING);
+}
+
+#[test]
+fn a_helix_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TURNING, [0.446, 0.696, 1.328]);
 }
 
 #[test]

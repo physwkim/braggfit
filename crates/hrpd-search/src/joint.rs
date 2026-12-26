@@ -7,8 +7,8 @@ use std::f64::consts::TAU;
 
 use hrpd_engine::{
     Body, Component, Control, ExtinctionModel, Extracted, IntensityList, ListKind, MagneticImages,
-    Param, Params, Phase, Restraint, Setup, State, TermSpec, calculate, magnetic_images,
-    parameters,
+    MomentForm, Param, Params, Phase, Restraint, Setup, State, TermSpec, calculate,
+    magnetic_images, parameters,
 };
 
 use crate::anneal::{Move, Options, Report, Run, Searched, Walk, runs};
@@ -381,7 +381,7 @@ pub struct JointProblem {
     /// Which of the parameters are moments.
     moments: Vec<bool>,
     tried: Tried,
-    spherical: Vec<bool>,
+    forms: Vec<MomentForm>,
     scale: Scale,
     warnings: Vec<String>,
 }
@@ -404,7 +404,7 @@ impl JointProblem {
         scale: Option<Scale>,
     ) -> Result<Self, SearchError> {
         let mut warnings = Vec::new();
-        let (mut setup, mut all, spherical) = placed(setup, phase, values)?;
+        let (mut setup, mut all, forms) = placed(setup, phase, values)?;
         isotropic(&mut setup, phase, &mut warnings)?;
         let (names, limits) = searched(&mut all, phase, beside)?;
         let law = weakening(&setup, phase);
@@ -560,7 +560,7 @@ impl JointProblem {
             magnetism,
             target: observed,
             tried,
-            spherical,
+            forms,
             scale: Scale::Fitted,
             warnings,
         };
@@ -823,7 +823,7 @@ impl JointProblem {
             &setup,
             &self.tried.phase,
             &all,
-            &self.spherical,
+            &self.forms,
             &beside,
         )?);
         Ok(named)
@@ -836,7 +836,7 @@ impl JointProblem {
             .map(|(name, value)| (name.clone(), *value))
             .collect();
         let (setup, all) = self.tried.at(&self.places(values)?, &list)?;
-        crate::moments::phase_at(&setup, &self.tried.phase, &all, &self.spherical)
+        crate::moments::phase_at(&setup, &self.tried.phase, &all, &self.forms)
     }
 
     fn places(&self, values: &BTreeMap<String, f64>) -> Result<Vec<Vector>, SearchError> {

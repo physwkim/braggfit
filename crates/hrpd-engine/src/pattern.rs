@@ -6978,7 +6978,7 @@ mod tests {
                     },
                 })
                 .collect(),
-            spherical: false,
+            form: crate::MomentForm::Components,
         };
         crate::Magnetic {
             nuclear,
@@ -7029,7 +7029,9 @@ mod tests {
         let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
             unreachable!()
         };
-        atoms.iter_mut().for_each(|atom| atom.spherical = true);
+        atoms
+            .iter_mut()
+            .for_each(|atom| atom.form = crate::MomentForm::Spherical);
     }
 
     #[test]

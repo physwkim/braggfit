@@ -807,7 +807,7 @@ mod tests {
                         real: numbers(&own.allowed),
                         imaginary: [0.0; 3],
                     }],
-                    spherical: false,
+                    form: hrpd_engine::MomentForm::Components,
                 });
                 let atoms: Vec<_> = atoms.collect();
                 if atoms.is_empty() {
@@ -871,7 +871,7 @@ mod tests {
                 real,
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         };
         // Along c, where the groups with moments in the plane allow none, and between two axes.
         for start in [[0.0, 0.0, 3.0], [2.0, 1.0, 2.0]] {

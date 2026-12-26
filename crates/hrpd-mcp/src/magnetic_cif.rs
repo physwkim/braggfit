@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use hrpd_engine::{Moments, Phase, operation, parse_operation};
+use hrpd_engine::{MomentForm, Moments, Phase, operation, parse_operation};
 use hrpd_project::arrows::{self, Arrow};
 use hrpd_project::numbers::{number, rounded};
 
@@ -234,14 +234,17 @@ fn named(phase: &Phase) -> Vec<(String, [f64; 3], String)> {
         return Vec::new();
     };
     let sites = phase.sites();
-    let found = atoms.iter().filter(|own| !own.spherical).filter_map(|own| {
-        let site = sites.iter().find(|site| site.label == own.site)?;
-        let image = parse_operation(&own.image).ok()?;
-        let position = std::array::from_fn(|i| {
-            product(&image.rotation(), site.xyz, i) + image.translation()[i].as_f64()
+    let found = atoms
+        .iter()
+        .filter(|own| own.form == MomentForm::Components)
+        .filter_map(|own| {
+            let site = sites.iter().find(|site| site.label == own.site)?;
+            let image = parse_operation(&own.image).ok()?;
+            let position = std::array::from_fn(|i| {
+                product(&image.rotation(), site.xyz, i) + image.translation()[i].as_f64()
+            });
+            Some((own.site.clone(), position, own.name.clone()))
         });
-        Some((own.site.clone(), position, own.name.clone()))
-    });
     found.collect()
 }
 
@@ -605,7 +608,7 @@ mod tests {
                         real: [0.0, 0.0, 3.0],
                         imaginary: [0.0; 3],
                     }],
-                    spherical: false,
+                    form: hrpd_engine::MomentForm::Components,
                 }]),
             });
             write(&phase, None, esd).unwrap()

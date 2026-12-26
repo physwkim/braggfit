@@ -14,11 +14,12 @@ use hrpd_engine::{
     Harmonic, HklFactor, HklRule, HklShift, Hump, Image, IncidentSpectrum, IntensityFormat,
     IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing, LorentzLaw,
     Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom,
-    ModulatedMoment, Moments, MosaicSpread, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals,
-    Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation,
-    Restraint, SOrbital, Sampling, Shell, Sides, SizeShape, SlaterDensity, SlaterMultipole, Solid,
-    SpecimenShape, SpectrumCurve, StackCount, StackLayer, StackTransition, Stacked, State,
-    StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    ModulatedMoment, MomentForm, Moments, MosaicSpread, Multipole, OrbitalCoefficient,
+    OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
+    RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, Sides, SizeShape, SlaterDensity,
+    SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount, StackLayer, StackTransition,
+    Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -660,7 +661,7 @@ fn magnetic() -> Magnetic {
         gaussians: [[1.5, 18.0], [0.5, 7.0], [0.1 + 0.2, 3.0]],
         constant: 0.002,
     };
-    let atom = |name: &str, site: &str, spherical| MagneticAtom {
+    let atom = |name: &str, site: &str, form| MagneticAtom {
         name: name.into(),
         site: site.into(),
         image: "x,y,z".into(),
@@ -688,12 +689,12 @@ fn magnetic() -> Magnetic {
             real: [1.0, 0.0, 0.1 + 0.2],
             imaginary: [0.0, 2.0, 0.0],
         }],
-        spherical,
+        form,
     };
     let mut atoms = vec![
-        atom("m", "Pb1", false),
-        atom("n", "O1", true),
-        atom("o", "S1", false),
+        atom("m", "Pb1", MomentForm::Components),
+        atom("n", "O1", MomentForm::Spherical),
+        atom("o", "S1", MomentForm::Helix),
     ];
     let hydrogen = OrbitalRadial::Hydrogen {
         shell: 2,

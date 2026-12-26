@@ -1,7 +1,7 @@
 //! Changes of the magnetic structure of a phase, as they are typed.
 
 use hrpd_engine::{
-    FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Multipole,
+    FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, MomentForm, Moments, Multipole,
     OrbitalCoefficient, OrbitalRadial, Orbitals, Params, RadialTerm, SOrbital, SlaterDensity,
     SlaterMultipole,
 };
@@ -47,11 +47,10 @@ pub fn moved(phase: &str, numbers: &[Number]) -> Vec<Command> {
     moved.collect()
 }
 
-/// The structure with an atom refined by a size and angles, or by components, at the moment that
-/// it has.
-pub fn with_spherical(mut magnetic: Magnetic, index: usize, spherical: bool) -> Magnetic {
+/// The structure with an atom refined in another form at the moment that it has.
+pub fn with_form(mut magnetic: Magnetic, index: usize, form: MomentForm) -> Magnetic {
     if let Moments::Atoms(atoms) = &mut magnetic.moments {
-        atoms[index].spherical = spherical;
+        atoms[index].form = form;
     }
     magnetic
 }

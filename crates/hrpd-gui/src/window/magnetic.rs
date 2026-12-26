@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
-use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Multipole, Phase};
+use hrpd_engine::{Magnetic, MagneticFormFactor, MomentForm, Moments, Multipole, Phase};
 use hrpd_mcp::magnetic::{self as shared, Choices, Irreps, Moment, Own, Quantity, Wanted};
 use hrpd_project::{Command, Snapshot, forms};
 
@@ -635,19 +635,25 @@ fn components(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, index: usize, found: 
     if own.image != "x,y,z" {
         fact(ui, desk.colors, "image", &own.image);
     }
-    let words = ["components", "size and angles"].map(str::to_owned);
-    let shown = &words[usize::from(own.spherical)];
+    const FORMS: [MomentForm; 3] = [
+        MomentForm::Components,
+        MomentForm::Spherical,
+        MomentForm::Helix,
+    ];
+    let words = ["components", "size and angles", "helix"].map(str::to_owned);
+    let shown = FORMS.iter().position(|form| *form == own.form);
+    let shown = &words[shown.unwrap_or(0)];
     let key = format!("{phase}/{}: given by", own.name);
     desk.choice(ui, &key, "given by", shown, &words, |chosen| {
-        let made = magnetic::with_spherical(now.magnetic.clone(), index, chosen == 1);
+        let made = magnetic::with_form(now.magnetic.clone(), index, FORMS[chosen]);
         Ok(forms::switched(
             &now.phase,
             &desk.view.snapshot.params,
             made,
         ))
     });
-    if own.spherical {
-        size_and_angles(ui, desk, now, &own.name);
+    if own.form != MomentForm::Components {
+        size_and_angles(ui, desk, now, &own.name, own.form);
         return;
     }
     for (wave, k) in now.magnetic.waves.iter().enumerate() {
@@ -696,7 +702,8 @@ fn components(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, index: usize, found: 
 
 /// The fields of an atom that is refined by sizes and angles: those that symmetry leaves free, so
 /// that each has a parameter. The table below them has the direction.
-fn size_and_angles(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, atom: &str) {
+fn size_and_angles(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, atom: &str, form: MomentForm) {
+    let is_helix = form == MomentForm::Helix;
     let phase = &now.phase.name;
     let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
     let waves = &now.magnetic.waves;
@@ -705,17 +712,26 @@ fn size_and_angles(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, atom: &str) {
             1 => String::new(),
             _ => format!(" k{}", wave + 1),
         };
-        let parts: &[(&str, &str)] = match commensurate(*k) {
+        let parts: &[(&str, &str)] = match commensurate(*k) || is_helix {
             true => &[("", "")],
             false => &[("cosine part, ", ""), ("sine part, ", "i")],
         };
         for (part, letter) in parts {
             let suffix = magnetic::suffix(wave);
-            let all = [("size", "size (μB)"), ("theta", "θ (°)"), ("phi", "φ (°)")];
-            let own = all.into_iter().filter_map(|(last, title)| {
+            let all: &[(&str, &str)] = match is_helix {
+                true => &[
+                    ("size", "size cos (μB)"),
+                    ("isize", "sin (μB)"),
+                    ("theta", "θ (°)"),
+                    ("phi", "φ (°)"),
+                    ("chi", "χ (°)"),
+                ],
+                false => &[("size", "size (μB)"), ("theta", "θ (°)"), ("phi", "φ (°)")],
+            };
+            let own = all.iter().filter_map(|(last, title)| {
                 let name = format!("{atom}/{letter}{last}{suffix}");
                 let was = snapshot.params.get(&format!("{phase}/{name}"))?.value;
-                Some((title, name, was))
+                Some((*title, name, was))
             });
             let own: Vec<(&str, String, f64)> = own.collect();
             if own.is_empty() {
@@ -729,8 +745,16 @@ fn size_and_angles(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, atom: &str) {
             allowed(ui, desk, phase, &key, &label, &own);
         }
     }
-    let words = "x is along a, y in the plane of a and b, z across it; θ is from z, φ from x \
-                 towards y";
+    let words = match is_helix {
+        true => {
+            "θ and φ are of the axis across both parts, χ turns both about it; for one atom of a \
+             circular helix χ is only the phase: keep it fixed"
+        }
+        false => {
+            "x is along a, y in the plane of a and b, z across it; θ is from z, φ from x \
+             towards y"
+        }
+    };
     ui.label(colored(words, desk.colors.muted));
 }
 

@@ -114,6 +114,56 @@ fn a_moment_can_be_given_by_its_size_and_angles() {
 }
 
 #[test]
+fn a_helix_is_given_by_its_sizes_and_axis() {
+    let run = |name: &str, moments: &str| {
+        let path = input(name, moments);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("[[0, 0, 0.5]]", "[[0, 0, 0.31]]")).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        let done = command.args(["params", path.to_str().unwrap()]).output();
+        let done = done.unwrap();
+        let [out, error] = [done.stdout, done.stderr].map(|b| String::from_utf8(b).unwrap());
+        let of = |line: &&str| line.trim_start().starts_with("g/m/");
+        let words = |line: &str| {
+            line.split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let lines: Vec<String> = out.lines().filter(of).map(words).collect();
+        (lines, error)
+    };
+    let expected = [
+        "g/m/chi 20.00000000",
+        "g/m/isize -2.00000000",
+        "g/m/phi -30.00000000",
+        "g/m/size 3.00000000",
+        "g/m/theta 60.00000000",
+    ];
+    let given = "[{ size = 3, isize = -2, theta = 60, phi = -30, chi = 20 }]";
+    let (lines, error) = run("helix.toml", given);
+    assert_eq!(lines, expected, "{error}");
+    // By its components, along a and b of a cell with right angles.
+    let (lines, error) = run(
+        "helix-components.toml",
+        "[{ real = [2, 0, 0], imaginary = [0, 1.5, 0] }]\nform = \"helix\"",
+    );
+    assert_eq!(lines.len(), 5, "{error}");
+    assert!(lines.contains(&"g/m/isize 1.50000000".into()), "{lines:?}");
+    for (moments, reason) in [
+        ("[{ size = 3, isize = 0 }]", "isize is not 0"),
+        ("[{ size = 3 }]", "isize"),
+        (
+            "[{ real = [2, 0, 0], imaginary = [1, 1.5, 0] }]\nform = \"helix\"",
+            "no helix",
+        ),
+    ] {
+        let (_, error) = run("helix-refused.toml", moments);
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn multipoles_are_named_by_an_ion_and_their_orders() {
     let ions = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/made_up_ions.txt");
     let ions = ions.to_str().unwrap();

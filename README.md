@@ -608,13 +608,23 @@ orbitals, typed by their names (`z² 1, xz 0.5 0.1`), and "add function" for mor
 
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with
-`spherical = true` beside `moments`, the parameters are the size and the angles in degrees instead:
+`form = "spherical"` (or `spherical = true`) beside `moments`, the parameters are the size and the angles in degrees instead:
 `<phase>/<name>/size`, `theta` and `phi`, and `isize`, `itheta` and `iphi` of the imaginary part. x is along a, y in the
 plane of a and b and z across it; θ is from z, φ from x towards y. So a size can be fixed and the angles of two atoms
 tied. Where the operations leave an axis there is a size alone, negative for a moment against it, and where they leave a
 plane one angle. An angle that means nothing, φ of a moment along z or both of a moment of size 0, stays where it is,
 without an esd, and the fit says so; one that the powder does not tell, as φ in a uniaxial crystal, ends the fit as not
-determined by the data. By components, the parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with `_2` for the
+determined by the data.
+
+`moments = [{ size = 3, isize = 2, theta = 60, phi = 30, chi = 0 }]`, or `form = "helix"` beside moments by components, is
+a moment that goes round: the real part has the length `size`, the imaginary part `isize`, and the two stay at right
+angles in the refinement. `theta` and `phi` are the angles of the axis across both, `chi` turns both about it; a negative
+`isize` goes round the other way. Tie `isize` to `size` for a circular helix. There `chi` is only the phase of the wave: with
+one atom, or the same one for all, keep it fixed. A moment whose parts are not at right angles is refused, and so is a
+site whose operations leave neither all six components nor one plane for both parts. The search for moments
+(`hrpd search`) takes components or sizes and angles, not a helix.
+
+By components, the parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with `_2` for the
 second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`, `modes` takes
 basis vectors: `images`, and `modes = [{ amplitudes = […], real = 1 }]` with [re, im] of three components for each
 image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. The project file keeps the
@@ -633,8 +643,8 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 - **Window:** the step Phases has "Magnetic structure of …" under each phase of a neutron pattern. Enter k, then take a
   representation of an atom's site with "Use this representation", or give moments by atom. Choose the table of form
   factors and enter the ion: until then it is 1 at every angle and the moment
-  comes out wrong, which the window says beside the field. "given by" changes an atom between components and size and
-  angles at the moment that it has; its new parameters start fixed. Atoms that are tied to it change with it and get
+  comes out wrong, which the window says beside the field. "given by" changes an atom between components, size and
+  angles, and helix at the moment that it has; its new parameters start fixed. Atoms that are tied to it change with it and get
   ties that say the same. Where no such ties exist, only this atom changes and a note names the ties that were lost.
   Free the coefficients in the step Atoms and refine.
 - **Command line:** put `[phase.magnetic]` in the input and free the moments after the scale:
@@ -650,9 +660,9 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 - **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
-  folder that the server was given. An atom takes `"spherical": true`, and a moment
-  `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
-  changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
+  folder that the server was given. An atom takes `"form": "spherical"` or `"form": "helix"`, and a moment
+  `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }` or `{ "size": 3, "isize": 2, "theta": 60 }`; another `form`
+  (`"components"` for neither) in the structure that `list_models` shows keeps the moment and changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
 
 The numbers and phases follow a paper if you give what it has. A table of irreducible representations is a JSON file

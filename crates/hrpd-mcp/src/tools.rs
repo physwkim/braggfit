@@ -734,11 +734,14 @@ struct SetModel {
     /// numbers them ("representations", `vectors` left out for a first choice of them, with
     /// `irreps` and `sublattices` if that tool was given them). The moment
     /// in the cell at R is real·cos(2πk·R) + imaginary·sin(2πk·R), along unit vectors parallel to
-    /// a, b and c. An atom with `spherical` true has a size and angles in degrees as parameters in
+    /// a, b and c. An atom with `form` "spherical" has a size and angles in degrees as parameters in
     /// place of components (x along a, y in the plane of a and b, z across it; theta from z, phi
-    /// from x towards y) and takes `real` and `imaginary` as {"size", "theta", "phi"} too; add it
-    /// to the structure as shown, or take it away, to change between the two with the moment
-    /// kept. `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
+    /// from x towards y) and takes `real` and `imaginary` as {"size", "theta", "phi"} too.
+    /// With `form` "helix" the two parts stay at right angles: `size` of the real one, `isize` of
+    /// the imaginary one, `theta` and `phi` of the axis across both and `chi`, the turn about it,
+    /// and a moment may be given as {"size", "isize", "theta", "phi", "chi"}; for one atom of a
+    /// circular helix chi is only the phase and stays fixed. Change `form` ("components" for
+    /// neither) in the structure as shown to change between them with the moment kept. `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
     /// one's own as pairs of sin θ/λ (Å⁻¹) and value that reach every magnetic reflection, a
     /// Slater density or orbitals; exponents zeta are in Å⁻¹. `multipoles` add to its density.
     /// Give those of the numbers that stay as list_models shows them.

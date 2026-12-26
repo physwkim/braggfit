@@ -91,7 +91,7 @@ fn phase(waves: &[Vector], imaginary: bool) -> Phase {
                 imaginary: if imaginary { IMAGINARY[n] } else { [0.0; 3] },
             })
             .collect(),
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     });
     phase.magnetic = Some(Magnetic {
         nuclear: true,

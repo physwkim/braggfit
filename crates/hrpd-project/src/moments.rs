@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Covariance, EngineError, Experiment, FourierMoment, Harmonic, Line, Magnetic,
-    MagneticFormFactor, Modulated, ModulatedMoment, Moments, Outcome, Params, Period, Phase,
-    Radiation, Sampling, Setup, Value, Weighting, parameters, phases_at,
+    MagneticFormFactor, Modulated, ModulatedMoment, MomentForm, Moments, Outcome, Params, Period,
+    Phase, Radiation, Sampling, Setup, Value, Weighting, parameters, phases_at,
 };
 use hrpd_io::Pattern;
 use hrpd_magnetic::Operation;
@@ -72,9 +72,7 @@ fn check(
             let esd = |last: &String| esds.get(full(last).as_str()).copied();
             names.extend(entry.numbers.iter().map(full));
             let known = |last| Some((params.get(&full(last))?.value, esd(last)));
-            let sizes_alone = (entry.numbers.iter().enumerate())
-                .filter(|(place, _)| !entry.spherical || place % 3 == 0)
-                .map(|(_, last)| last);
+            let sizes_alone = (entry.numbers.iter()).filter(|last| !is_angle(last));
             let known: Vec<_> = sizes_alone.filter_map(known).collect();
             // The engine itself warns of atoms that were given no moment, but not in waves.
             if phase.modulated.is_some() && known.iter().all(|&(value, _)| value == 0.0) {
@@ -133,8 +131,11 @@ pub(crate) struct Entry<'a> {
     form_factor: &'a MagneticFormFactor,
     /// The last part of the names that its parameters have.
     pub numbers: Vec<String>,
-    /// Of every three of the numbers, one is a size and two are angles.
-    spherical: bool,
+}
+
+fn is_angle(last: &str) -> bool {
+    let angles = ["theta", "phi", "itheta", "iphi", "chi"];
+    angles.contains(&last.split('_').next().unwrap_or(last))
 }
 
 impl Entry<'_> {
@@ -182,17 +183,17 @@ pub(crate) fn entries(phase: &Phase) -> Vec<Entry<'_>> {
                     0 => String::new(),
                     _ => format!("_{}", wave + 1),
                 });
-                let six = match atom.spherical {
-                    true => ["size", "theta", "phi", "isize", "itheta", "iphi"],
-                    false => ["mx", "my", "mz", "ix", "iy", "iz"],
+                let own: &[&str] = match atom.form {
+                    MomentForm::Components => &["mx", "my", "mz", "ix", "iy", "iz"],
+                    MomentForm::Spherical => &["size", "theta", "phi", "isize", "itheta", "iphi"],
+                    MomentForm::Helix => &["size", "theta", "phi", "isize", "chi"],
                 };
-                let of_wave = |wave: String| six.map(|name| format!("{name}{wave}"));
+                let of_wave = |wave: String| own.iter().map(move |name| format!("{name}{wave}"));
                 Entry {
                     name: &atom.name,
                     site: &atom.site,
                     form_factor: &atom.form_factor,
                     numbers: waves.flat_map(of_wave).collect(),
-                    spherical: atom.spherical,
                 }
             })
             .collect(),
@@ -204,7 +205,6 @@ pub(crate) fn entries(phase: &Phase) -> Vec<Entry<'_>> {
                 numbers: (1..=site.modes.len())
                     .flat_map(|n| [format!("c{n}"), format!("s{n}")])
                     .collect(),
-                spherical: false,
             })
             .collect(),
     }
@@ -224,7 +224,6 @@ fn of_waves<'a>((site, moment): (&'a str, &'a ModulatedMoment)) -> Entry<'a> {
         site,
         form_factor: &moment.form_factor,
         numbers: numbers.collect(),
-        spherical: false,
     }
 }
 
@@ -545,7 +544,7 @@ mod tests {
             form_factor: given(),
             multipoles: Vec::new(),
             moments: moments.clone(),
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         };
         let magnetic = Magnetic {
             nuclear: true,
@@ -630,7 +629,7 @@ mod tests {
             let mut phase = phase(waves, &[moments]);
             if let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments)
             {
-                atoms[0].spherical = true;
+                atoms[0].form = hrpd_engine::MomentForm::Spherical;
             }
             phase
         };

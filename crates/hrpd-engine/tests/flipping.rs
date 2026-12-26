@@ -52,7 +52,7 @@ fn phase() -> Phase {
                 real,
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         });
     phase.magnetic = Some(Magnetic {
         nuclear: true,

@@ -319,7 +319,7 @@ fn along_c() -> Magnetic {
                 real: [0.0, 0.0, 4.5],
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     }
 }

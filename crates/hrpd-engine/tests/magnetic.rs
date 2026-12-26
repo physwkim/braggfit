@@ -270,7 +270,7 @@ fn atom(name: &str, site: &str, image: &str, [real, imaginary]: [[f64; 3]; 2]) -
         form_factor: form_factor(),
         multipoles: Vec::new(),
         moments: vec![FourierMoment { real, imaginary }],
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     }
 }
 
@@ -527,7 +527,9 @@ fn the_size_of_a_moment_and_its_slopes_are_those_of_its_vector() {
     };
     let mut turned = plain.clone();
     if let Moments::Atoms(atoms) = &mut turned.moments {
-        atoms.iter_mut().for_each(|atom| atom.spherical = true);
+        atoms
+            .iter_mut()
+            .for_each(|atom| atom.form = hrpd_engine::MomentForm::Spherical);
     }
     // The first gives 0.75 m, along b and c by i·(−0.75 i).
     let sites = own.iter().map(|atom| {

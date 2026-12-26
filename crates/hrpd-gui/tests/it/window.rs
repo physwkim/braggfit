@@ -2078,7 +2078,7 @@ fn a_moment_along_an_axis_of_symmetry_has_a_size_alone() {
     let mut made = made.unwrap();
     made.operations = vec!["-x,-y,z,1".into()];
     if let hrpd_engine::Moments::Atoms(atoms) = &mut made.moments {
-        atoms[0].spherical = true;
+        atoms[0].form = hrpd_engine::MomentForm::Spherical;
     }
     phase.magnetic = Some(made);
     setup.phases = vec![phase];
@@ -2095,6 +2095,36 @@ fn a_moment_along_an_axis_of_symmetry_has_a_size_alone() {
     };
     let [x, y, z] = atoms[0].moments[0].real;
     assert!(x.abs() + y.abs() + (z + 3.0).abs() < 1.0e-6, "{x} {y} {z}");
+}
+
+#[test]
+fn a_moment_is_given_as_a_helix() {
+    let mut setup = crate::common::setup(800, 1.0);
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let k = [0.0, 0.0, 0.31];
+    let made =
+        hrpd_mcp::magnetic::with_atom(&setup.phases[0], None, k, "Pb1", [2.0, 0.0, 0.0], None);
+    let mut made = made.unwrap();
+    if let hrpd_engine::Moments::Atoms(atoms) = &mut made.moments {
+        atoms[0].moments[0].imaginary = [0.0, 1.5, 0.0];
+    }
+    setup.phases[0].magnetic = Some(made);
+    let path = folder("helix").join("p.json");
+    save(&hrpd_project::Project::new(setup).unwrap(), &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    screen.click("1 Data");
+    let choice = "given by g/Pb1: given by";
+    screen.reach(choice);
+    chooses(&mut screen, choice, "helix");
+    let field = "sin (μB) g/Pb1: sin (μB)";
+    screen.reach(field);
+    takes(&mut screen, |s| s.enter(field, "-1"));
+    let hrpd_engine::Moments::Atoms(atoms) = structure(&screen).moments else {
+        panic!("moments by atom");
+    };
+    assert_eq!(atoms[0].form, hrpd_engine::MomentForm::Helix);
+    let [x, y, z] = atoms[0].moments[0].imaginary;
+    assert!(x.abs() + (y + 1.0).abs() + z.abs() < 1.0e-6, "{x} {y} {z}");
 }
 
 #[test]

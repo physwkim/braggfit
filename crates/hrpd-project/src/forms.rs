@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use hrpd_engine::{Formula, Magnetic, MagneticAtom, Moments, Params, Phase, State};
+use hrpd_engine::{Formula, Magnetic, MagneticAtom, MomentForm, Moments, Params, Phase, State};
 
 use crate::Command;
 use crate::moments::{alone, placed};
@@ -23,7 +23,7 @@ fn kind(last: &str) -> Option<Kind> {
     match last.split('_').next()? {
         "mx" | "my" | "mz" | "ix" | "iy" | "iz" => Some(Kind::Component),
         "size" | "isize" => Some(Kind::Size),
-        "theta" | "phi" | "itheta" | "iphi" => Some(Kind::Angle),
+        "theta" | "phi" | "itheta" | "iphi" | "chi" => Some(Kind::Angle),
         _ => None,
     }
 }
@@ -53,12 +53,10 @@ pub fn switched(phase: &Phase, params: &Params, mut wanted: Magnetic) -> Vec<Com
     let mut ties = Vec::new();
     if let Some(magnetic) = &phase.magnetic {
         let mut now = magnetic.clone();
-        let was: Vec<bool> = atoms(&mut now).iter().map(|atom| atom.spherical).collect();
-        let asked: Vec<bool> = (atoms(&mut wanted).iter())
-            .map(|atom| atom.spherical)
-            .collect();
+        let was: Vec<MomentForm> = atoms(&mut now).iter().map(|atom| atom.form).collect();
+        let asked: Vec<MomentForm> = (atoms(&mut wanted).iter()).map(|atom| atom.form).collect();
         for (atom, asked) in atoms(&mut now).iter_mut().zip(&asked) {
-            atom.spherical = *asked;
+            atom.form = *asked;
         }
         if now == wanted {
             let family = Family::of(phase, params, atoms(&mut now));
@@ -78,7 +76,7 @@ pub fn switched(phase: &Phase, params: &Params, mut wanted: Magnetic) -> Vec<Com
                 if let Some(found) = family.ties(first, &all, to) {
                     ties.extend(found);
                     for other in all {
-                        atoms(&mut wanted)[other].spherical = to;
+                        atoms(&mut wanted)[other].form = to;
                     }
                 }
             }
@@ -162,7 +160,7 @@ impl<'a> Family<'a> {
 
     /// The ties of all other atoms to the new parameters of `first`. What the present ties make of
     /// some of its moments is compared with the new parameters that these moments have.
-    fn ties(&self, first: usize, all: &[usize], to: bool) -> Option<Vec<(String, Formula)>> {
+    fn ties(&self, first: usize, all: &[usize], to: MomentForm) -> Option<Vec<(String, Formula)>> {
         let mut used = BTreeSet::new();
         for &atom in all.iter().filter(|atom| **atom != first) {
             for (_, _, state) in self.own(self.params, atom) {
@@ -196,10 +194,27 @@ impl<'a> Family<'a> {
         first: usize,
         varied: &[&(String, f64, State)],
         all: &[usize],
-        to: bool,
+        to: MomentForm,
     ) -> Option<Params> {
         const PRIMES: [f64; 8] = [2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0, 19.0];
-        let moved = placed(self.phase, |params| {
+        let other = |index: usize, last: &str| {
+            let part = PRIMES[index % PRIMES.len()].sqrt() * (probe + 1) as f64;
+            let part = (part + index as f64 * 0.1).fract();
+            match kind(last) {
+                Some(Kind::Size) => 1.0 + 3.0 * part,
+                Some(Kind::Angle) => 20.0 + 140.0 * part,
+                _ => 1.0 + 6.0 * (part - 0.5),
+            }
+        };
+        // Other values in the old form would not stay a helix.
+        let of_helix;
+        let (phase, varied) = if to == MomentForm::Helix {
+            of_helix = self.as_helix(first, other)?;
+            (&of_helix, &[][..])
+        } else {
+            (self.phase, varied)
+        };
+        let moved = placed(phase, |params| {
             for &atom in all.iter().filter(|atom| **atom != first) {
                 for (last, _, state) in self.own(self.params, atom) {
                     if let Some(param) = params.get_mut(&format!("{}{last}", self.names[atom])) {
@@ -208,24 +223,39 @@ impl<'a> Family<'a> {
                 }
             }
             for (index, (last, ..)) in varied.iter().enumerate() {
-                let part = PRIMES[index % PRIMES.len()].sqrt() * (probe + 1) as f64;
-                let part = (part + index as f64 * 0.1).fract();
                 let name = format!("{}{last}", self.names[first]);
                 let param = params.get_mut(&name).ok_or("no such parameter")?;
-                param.value = match kind(last) {
-                    Some(Kind::Size) => 1.0 + 3.0 * part,
-                    Some(Kind::Angle) => 20.0 + 140.0 * part,
-                    _ => 1.0 + 6.0 * (part - 0.5),
-                };
+                param.value = other(index, last);
             }
             Ok(())
         });
         let mut moved = moved.ok()?;
         let magnetic = moved.magnetic.as_mut()?;
         for &atom in all {
-            atoms(magnetic).get_mut(atom)?.spherical = to;
+            atoms(magnetic).get_mut(atom)?.form = to;
         }
         hrpd_engine::parameters(&alone(&moved)).ok()
+    }
+
+    /// The phase where the helix of `first` has other values.
+    fn as_helix(&self, first: usize, other: impl Fn(usize, &str) -> f64) -> Option<Phase> {
+        let mut phase = self.phase.clone();
+        let own = atoms(phase.magnetic.as_mut()?).get_mut(first)?;
+        let was = std::mem::replace(&mut own.form, MomentForm::Helix);
+        let start = &self.names[first];
+        let mut moved = placed(&phase, |params| {
+            let own = params.iter_mut().filter_map(|(name, param)| {
+                let last = name.strip_prefix(start)?;
+                kind(last).map(|_| (last.to_owned(), param))
+            });
+            for (index, (last, param)) in own.enumerate() {
+                param.value = other(index, &last);
+            }
+            Ok(())
+        })
+        .ok()?;
+        atoms(moved.magnetic.as_mut()?).get_mut(first)?.form = was;
+        Some(moved)
     }
 
     fn fitted(
@@ -410,7 +440,7 @@ mod tests {
             form_factor: magnetic::constant(),
             multipoles: Vec::new(),
             moments: vec![FourierMoment { real, imaginary }],
-            spherical: false,
+            form: MomentForm::Components,
         }
     }
 
@@ -445,7 +475,7 @@ mod tests {
     }
 
     /// Changes one atom. The notes on lost ties.
-    fn switch(project: &Project, index: usize, to: bool) -> Vec<String> {
+    fn switch(project: &Project, index: usize, to: MomentForm) -> Vec<String> {
         let before = project.snapshot();
         let phase = &before.experiment.patterns[0].setup.phases[0];
         let mut wanted = phase.magnetic.clone().unwrap();
@@ -453,7 +483,7 @@ mod tests {
         let Moments::Atoms(atoms) = &mut wanted.moments else {
             unreachable!()
         };
-        atoms[index].spherical = to;
+        atoms[index].form = to;
         for command in switched(phase, &before.params, wanted) {
             project.execute(command).unwrap();
         }
@@ -504,7 +534,7 @@ mod tests {
         // Through the first atom and through its image.
         for index in [0, 1] {
             let project = project(90.0, atoms.clone(), &ties, &free);
-            assert_eq!(switch(&project, index, true), [""; 0]);
+            assert_eq!(switch(&project, index, MomentForm::Spherical), [""; 0]);
             let now = project.snapshot();
             for name in ["g/a/size", "g/b/size"] {
                 let size = 5.25_f64.sqrt();
@@ -517,7 +547,7 @@ mod tests {
             let [x, y, z] = vector(&now, "a");
             near(vector(&now, "b"), [-x, y, -z]);
 
-            assert_eq!(switch(&project, index, false), [""; 0]);
+            assert_eq!(switch(&project, index, MomentForm::Components), [""; 0]);
             put(&project, "a/mx", 0.3);
             put(&project, "a/mz", -0.8);
             let now = project.snapshot();
@@ -525,6 +555,50 @@ mod tests {
                 let own = |atom: &str| value(&now, &format!("{atom}/{last}"));
                 assert!((own("b") - sign * own("a")).abs() < 1.0e-6, "{last}");
             }
+        }
+    }
+
+    /// An image on a twofold axis along b, half a period on.
+    #[test]
+    fn an_image_follows_a_helix() {
+        let ties = [
+            ("g/b/mx", "{g/a/mx}"),
+            ("g/b/my", "-1 * {g/a/my}"),
+            ("g/b/mz", "{g/a/mz}"),
+            ("g/b/ix", "{g/a/ix}"),
+            ("g/b/iy", "-1 * {g/a/iy}"),
+            ("g/b/iz", "{g/a/iz}"),
+        ];
+        let free = ["mx", "my", "mz", "ix", "iy", "iz"].map(|last| format!("g/a/{last}"));
+        let free: Vec<&str> = free.iter().map(String::as_str).collect();
+        let atoms = vec![
+            atom("a", [1.0, 2.0, 0.5], [2.0, -1.0, 0.0]),
+            atom("b", [1.0, -2.0, 0.5], [2.0, 1.0, 0.0]),
+        ];
+        for index in [0, 1] {
+            let project = project(90.0, atoms.clone(), &ties, &free);
+            assert_eq!(switch(&project, index, MomentForm::Helix), [""; 0]);
+            put(&project, "a/isize", 3.0);
+            put(&project, "a/theta", 70.0);
+            put(&project, "a/chi", 25.0);
+            assert_eq!(switch(&project, index, MomentForm::Components), [""; 0]);
+            let now = project.snapshot();
+            for last in ["mx", "my", "mz", "ix", "iy", "iz"] {
+                let sign = if last.ends_with('y') { -1.0 } else { 1.0 };
+                let own = |atom: &str| now.params[&format!("g/{atom}/{last}")].value;
+                assert!((own("b") - sign * own("a")).abs() < 1.0e-6, "{last}");
+            }
+        }
+        // At no right angle there is no helix.
+        let skew = vec![atom("a", [1.0, 2.0, 0.5], [2.0, 1.0, 0.0])];
+        let project = project(90.0, skew, &[], &[]);
+        let before = project.snapshot();
+        let phase = &before.experiment.patterns[0].setup.phases[0];
+        let mut wanted = phase.magnetic.clone().unwrap();
+        super::atoms(&mut wanted)[0].form = MomentForm::Helix;
+        for command in switched(phase, &before.params, wanted) {
+            let error = project.execute(command).unwrap_err().to_string();
+            assert!(error.contains("not at right angles"), "{error}");
         }
     }
 
@@ -542,7 +616,7 @@ mod tests {
         ];
         let atoms = ["a", "b", "c"].map(|name| atom(name, [1.0, 0.4, 0.7], [0.0; 3]));
         let project = project(120.0, atoms.to_vec(), &ties, &["g/a/mx"]);
-        assert_eq!(switch(&project, 0, true), [""; 0]);
+        assert_eq!(switch(&project, 0, MomentForm::Spherical), [""; 0]);
         let text = |name: &str| match &project.snapshot().params[name].state {
             State::Tied(formula) => formula.to_string(),
             other => panic!("{name} {other:?}"),
@@ -551,7 +625,7 @@ mod tests {
         assert_eq!(text("g/b/theta"), "{g/a/theta}");
         assert_eq!(text("g/b/phi"), "{g/a/phi} + 120");
         assert_eq!(text("g/c/phi"), "{g/a/phi} - 120");
-        assert_eq!(switch(&project, 2, false), [""; 0]);
+        assert_eq!(switch(&project, 2, MomentForm::Components), [""; 0]);
         put(&project, "a/mx", 2.0);
         put(&project, "a/my", -0.5);
         let now = project.snapshot();
@@ -571,7 +645,7 @@ mod tests {
             atom("b", [1.0, 0.0, 0.0], [0.0, 1.5, 0.0]),
         ];
         let project = project(90.0, atoms, &ties, &free);
-        assert_eq!(switch(&project, 0, true), [""; 0]);
+        assert_eq!(switch(&project, 0, MomentForm::Spherical), [""; 0]);
         put(&project, "a/size", 4.0);
         put(&project, "a/isize", 5.0);
         let now = project.snapshot();
@@ -591,7 +665,7 @@ mod tests {
         for (ties, free) in [(&half[..], own), (&one[..], both)] {
             let atoms = ["a", "b"].map(|name| atom(name, [1.0, 2.0, 0.0], [0.0; 3]));
             let project = project(90.0, atoms.to_vec(), ties, free);
-            let told = switch(&project, 0, true);
+            let told = switch(&project, 0, MomentForm::Spherical);
             assert_eq!(told.len(), ties.len(), "{told:?}");
             let now = project.snapshot();
             assert!(now.params.contains_key("g/a/size"));

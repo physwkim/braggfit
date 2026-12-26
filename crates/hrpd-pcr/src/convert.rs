@@ -11,6 +11,7 @@ mod domains;
 mod energy;
 mod flight;
 mod flipping;
+mod helix;
 mod layers;
 mod links;
 mod list;
@@ -2256,7 +2257,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         let item = extra.item;
         let labels = ["Hel", "Ter", "N_Domains"];
         let domains = if is_list { 0 } else { item.domains };
-        for text in set(&labels, &[item.hel, item.ter, domains]) {
+        let is_read = matches!(phase.control.item.jbt.abs(), 1 | 10);
+        let helix = if is_read { 0 } else { item.hel };
+        for text in set(&labels, &[helix, item.ter, domains]) {
             log.drop(extra.line, "Hel Ter N_Domains", text);
         }
     }

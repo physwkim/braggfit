@@ -1,7 +1,7 @@
 use crate::support::{V, axes, dot, factor, of};
 use hrpd_magnetic::{
-    Atom, Displacement, Model, Moment, Parameter, Part, Reflection, Spherical, SphericalAxes,
-    Structure,
+    Atom, Displacement, Helix, Model, Moment, Parameter, Part, Reflection, Spherical,
+    SphericalAxes, Structure,
 };
 
 const TRICLINIC: [f64; 6] = [5.1, 6.3, 7.4, 81.0, 97.0, 108.0];
@@ -124,6 +124,101 @@ fn slopes_are_those_of_finite_differences() {
                 SphericalAxes::new(cell).unwrap().components(moment)
             };
             close(slopes.cell[angle], change(moved(H), moved(-H)), 1.0e-9);
+        }
+    }
+}
+
+const HELICES: [Helix; 3] = [
+    Helix {
+        sizes: [2.5, 1.4],
+        theta: 35.0,
+        phi: 130.0,
+        chi: 70.0,
+    },
+    Helix {
+        sizes: [1.1, 3.0],
+        theta: 118.0,
+        phi: -72.0,
+        chi: -155.0,
+    },
+    Helix {
+        sizes: [2.0, 2.0],
+        theta: 0.0,
+        phi: 0.0,
+        chi: 40.0,
+    },
+];
+
+#[test]
+fn a_helix_turns_from_the_real_to_the_imaginary_part_about_its_axis() {
+    for cell in [TRICLINIC, ORTHORHOMBIC, [4.0, 4.0, 6.0, 90.0, 90.0, 120.0]] {
+        let axes = SphericalAxes::new(cell).unwrap();
+        for helix in HELICES {
+            let parts = axes.helix_components(helix);
+            let [u, v] = parts.map(|part| cartesian(cell, part));
+            for (part, size) in [u, v].iter().zip(helix.sizes) {
+                assert!((dot(*part, *part).sqrt() - size).abs() < 1.0e-12);
+            }
+            assert!(dot(u, v).abs() < 1.0e-12);
+            let normal = cartesian(cell, axes.components(at(1.0, helix.theta, helix.phi)));
+            let round = std::array::from_fn(|i| {
+                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                (u[j] * v[k] - u[k] * v[j]) / (helix.sizes[0] * helix.sizes[1])
+            });
+            close(round, normal, 1.0e-12);
+            let back = axes.helix(parts, None).unwrap();
+            close(
+                [back.theta, back.phi, back.chi],
+                [helix.theta, helix.phi, helix.chi],
+                1.0e-9,
+            );
+            // Seen from the other side of its plane.
+            let other = [180.0 - helix.theta, helix.phi + 180.0];
+            let other = axes.helix(parts, Some(other)).unwrap();
+            assert!((other.sizes[1] + helix.sizes[1]).abs() < 1.0e-12);
+            let same = axes.helix_components(other);
+            close(same[0], parts[0], 1.0e-12);
+            close(same[1], parts[1], 1.0e-12);
+        }
+        assert!(
+            axes.helix([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], None)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn slopes_of_a_helix_are_those_of_finite_differences() {
+    const H: f64 = 1.0e-4;
+    let axes = SphericalAxes::new(TRICLINIC).unwrap();
+    for helix in HELICES {
+        let slopes = axes.helix_slopes(helix);
+        let by = |set: fn(&mut Helix) -> &mut f64| {
+            [H, -H].map(|h| {
+                let mut other = helix;
+                *set(&mut other) += h;
+                axes.helix_components(other)
+            })
+        };
+        let theta = by(|own| &mut own.theta);
+        let phi = by(|own| &mut own.phi);
+        let chi = by(|own| &mut own.chi);
+        for part in 0..2 {
+            let own = slopes[part];
+            let size = helix.sizes[part];
+            for (slope, [up, down]) in [(own.theta, theta), (own.phi, phi), (own.chi, chi)] {
+                let numeric = std::array::from_fn(|i| (up[part][i] - down[part][i]) / (2.0 * H));
+                close(slope.map(|x| size * x), numeric, 1.0e-9);
+            }
+            for angle in 0..3 {
+                let [up, down] = [H, -H].map(|h| {
+                    let mut cell = TRICLINIC;
+                    cell[3 + angle] += h;
+                    SphericalAxes::new(cell).unwrap().helix_components(helix)[part]
+                });
+                let numeric = std::array::from_fn(|i| (up[i] - down[i]) / (2.0 * H));
+                close(own.cell[angle].map(|x| size * x), numeric, 1.0e-9);
+            }
         }
     }
 }

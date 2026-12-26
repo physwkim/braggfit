@@ -58,7 +58,7 @@ fn magnet() -> Phase {
                 real: [0.0, 0.0, 3.0],
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     });
     phase

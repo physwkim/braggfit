@@ -1850,10 +1850,40 @@ struct SizeAndAngles {
     phi: f64,
 }
 
-/// An atom with its moments by size and angles is refined by them.
+/// Where the moments are helices, their components.
+fn helices(name: &str, moments: &mut [toml::Value], axes: &SphericalAxes) -> Result<bool, Error> {
+    let is_helix = |moment: &toml::Value| moment.get("size").is_some();
+    if !moments.iter().any(is_helix) {
+        return Ok(false);
+    }
+    if !moments.iter().all(is_helix) {
+        return Err(format!("{name}: give all its moments as a helix or none").into());
+    }
+    for moment in moments {
+        let read = moment.clone().try_into::<hrpd_mcp::magnetic::GivenHelix>();
+        let read = read.map_err(|error| error.to_string());
+        let parts = read.and_then(|helix| helix.components(axes));
+        let [real, imaginary] = parts.map_err(|error| format!("{name}: {error}"))?;
+        let parts = [("real", real), ("imaginary", imaginary)];
+        let parts = parts.map(|(key, part)| Ok((key.to_owned(), toml::Value::try_from(part)?)));
+        *moment = toml::Value::Table(parts.into_iter().collect::<Result<_, Error>>()?);
+    }
+    Ok(true)
+}
+
+/// An atom with its moments by size and angles, or as a helix, is refined by them.
 fn to_components(atom: &mut toml::Table, axes: &SphericalAxes) -> Result<(), Error> {
     let name = atom.get("name").and_then(|v| v.as_str()).unwrap_or("atom");
     let name = name.to_owned();
+    if let Some(form) = atom.remove("spherical") {
+        atom.entry("form").or_insert(form);
+    }
+    if let Some(moments) = atom.get_mut("moments").and_then(|v| v.as_array_mut())
+        && helices(&name, moments, axes)?
+    {
+        atom.insert("form".into(), "helix".into());
+        return Ok(());
+    }
     let moments = atom.get_mut("moments").and_then(|v| v.as_array_mut());
     let parts = moments
         .into_iter()
@@ -1893,7 +1923,7 @@ fn to_components(atom: &mut toml::Table, axes: &SphericalAxes) -> Result<(), Err
         return Err(format!("{name}: give all its moments by components or all by angles").into());
     }
     if by_angles {
-        atom.insert("spherical".into(), true.into());
+        atom.insert("form".into(), "spherical".into());
     }
     Ok(())
 }

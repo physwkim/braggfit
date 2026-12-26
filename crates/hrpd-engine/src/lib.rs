@@ -112,7 +112,7 @@ pub use list::{
 };
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
-    MagneticSite, Moments, RadialTerm,
+    MagneticSite, MomentForm, Moments, RadialTerm,
 };
 pub use model::{
     Control, DEFAULT_U_ISO, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation,

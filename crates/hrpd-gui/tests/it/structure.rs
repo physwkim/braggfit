@@ -361,7 +361,7 @@ fn helix(site: &str) -> Magnetic {
                 real: [3.0, 0.0, 0.0],
                 imaginary: [0.0, 3.0, 0.0],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     }
 }

@@ -373,7 +373,7 @@ fn structure(
                 real: allowed,
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         });
     }
     Ok((made, moments))

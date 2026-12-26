@@ -5,6 +5,9 @@ use crate::cell::{Cell, Matrix, apply, matrix, multiply};
 /// less than a millionth of its size.
 const POLE: f64 = 1.0e-6;
 
+/// The cosine between the two parts of a helix that rounding to three decimals makes.
+const SKEW: f64 = 3.0e-3;
+
 /// A moment, or the real or imaginary part of an amplitude, by its size and direction. A negative
 /// size is the opposite direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -26,6 +29,31 @@ pub struct Slopes {
     /// By degree. None where the size is 0 or the moment is along z.
     pub phi: Option<[f64; 3]>,
     /// By α, β and γ, by degree, for a moment that keeps its size and angles.
+    pub cell: [[f64; 3]; 3],
+}
+
+/// The real and the imaginary part of an amplitude at right angles, by their sizes and the
+/// directions u and v of a frame u, v, w: `sizes[0]`·u and `sizes[1]`·v, so that the moment runs
+/// on an ellipse across w, from u towards v.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Helix {
+    pub sizes: [f64; 2],
+    /// Of w, as in [`Spherical`].
+    pub theta: f64,
+    pub phi: f64,
+    /// Of u and v about w, in degrees. At 0 u points to where w goes with a larger `theta`.
+    pub chi: f64,
+}
+
+/// Of one part, for a size of 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HelixSlopes {
+    pub size: [f64; 3],
+    /// By degree.
+    pub theta: [f64; 3],
+    pub phi: [f64; 3],
+    pub chi: [f64; 3],
+    /// By α, β and γ, by degree.
     pub cell: [[f64; 3]; 3],
 }
 
@@ -81,19 +109,7 @@ impl SphericalAxes {
     /// The size is not negative, `theta` is from 0 to 180 and `phi` above −180 up to 180. An angle
     /// that has no meaning is 0.
     pub fn spherical(&self, components: [f64; 3]) -> Spherical {
-        let [x, y, z] = apply(&self.to, components);
-        let across = x.hypot(y);
-        let size = across.hypot(z);
-        let phi = if across > POLE * size {
-            y.atan2(x)
-        } else {
-            0.0
-        };
-        Spherical {
-            size,
-            theta: across.atan2(z).to_degrees(),
-            phi: phi.to_degrees(),
-        }
+        angles(apply(&self.to, components))
     }
 
     pub fn slopes(&self, moment: Spherical) -> Slopes {
@@ -110,6 +126,120 @@ impl SphericalAxes {
                 .then(|| turned([-sin_theta * sin_phi, sin_theta * cos_phi, 0.0])),
             cell: (self.from_by).map(|by| apply(&by, direction.map(|x| x * moment.size))),
         }
+    }
+
+    /// The scalar product of two vectors by their components.
+    pub fn product(&self, one: [f64; 3], two: [f64; 3]) -> f64 {
+        dot(apply(&self.to, one), apply(&self.to, two))
+    }
+
+    /// A real and an imaginary part as a helix, across the given `theta` and `phi` or else across
+    /// both parts. None where they are not at right angles. The first size is not negative.
+    pub fn helix(&self, parts: [[f64; 3]; 2], across: Option<[f64; 2]>) -> Option<Helix> {
+        let [real, imaginary] = parts.map(|part| apply(&self.to, part));
+        let [size, other] = [real, imaginary].map(|v| dot(v, v).sqrt());
+        if dot(real, imaginary).abs() > SKEW * size * other {
+            return None;
+        }
+        let [theta, phi] = across.unwrap_or_else(|| {
+            let normal = match (size > 0.0, other > 0.0) {
+                (true, true) => cross(real, imaginary),
+                (false, false) => [0.0, 0.0, 1.0],
+                (is_real, _) => {
+                    // As near to z as a plane with the one part has it.
+                    let one = if is_real { real } else { imaginary };
+                    let square = dot(one, one);
+                    let up = one.map(|x| -x * one[2] / square);
+                    let up = [up[0], up[1], up[2] + 1.0];
+                    if dot(up, up).sqrt() > POLE {
+                        up
+                    } else {
+                        [1.0, 0.0, 0.0]
+                    }
+                }
+            };
+            let Spherical { theta, phi, .. } = angles(normal);
+            [theta, phi]
+        });
+        let [along, beside, _] = frame(theta, phi);
+        let chi = if size > 0.0 {
+            dot(real, beside).atan2(dot(real, along))
+        } else if other > 0.0 {
+            (-dot(imaginary, along)).atan2(dot(imaginary, beside))
+        } else {
+            0.0
+        };
+        let (sin, cos) = chi.sin_cos();
+        let v = turned(along, beside, -sin, cos);
+        Some(Helix {
+            sizes: [size, dot(imaginary, v)],
+            theta,
+            phi,
+            chi: chi.to_degrees(),
+        })
+    }
+
+    /// The real and the imaginary part.
+    pub fn helix_components(&self, helix: Helix) -> [[f64; 3]; 2] {
+        let slopes = self.helix_slopes(helix);
+        std::array::from_fn(|part| slopes[part].size.map(|x| helix.sizes[part] * x))
+    }
+
+    /// The directions of the real and the imaginary part with their slopes.
+    pub fn helix_slopes(&self, helix: Helix) -> [HelixSlopes; 2] {
+        let [along, beside, normal] = frame(helix.theta, helix.phi);
+        let (sin, cos) = helix.chi.to_radians().sin_cos();
+        let u = turned(along, beside, cos, sin);
+        let v = turned(along, beside, -sin, cos);
+        let by_degree = |v: [f64; 3]| apply(&self.from, v.map(f64::to_radians));
+        [(u, v, -cos), (v, u.map(|x| -x), sin)].map(|(own, next, tilt)| HelixSlopes {
+            size: apply(&self.from, own),
+            theta: by_degree(normal.map(|x| tilt * x)),
+            phi: by_degree([-own[1], own[0], 0.0]),
+            chi: by_degree(next),
+            cell: (self.from_by).map(|by| apply(&by, own)),
+        })
+    }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        a[j] * b[k] - a[k] * b[j]
+    })
+}
+
+fn turned(one: [f64; 3], two: [f64; 3], a: f64, b: f64) -> [f64; 3] {
+    std::array::from_fn(|i| a * one[i] + b * two[i])
+}
+
+/// Unit vectors to larger `theta`, to larger `phi` and along the direction itself.
+fn frame(theta: f64, phi: f64) -> [[f64; 3]; 3] {
+    let (st, ct) = theta.to_radians().sin_cos();
+    let (sp, cp) = phi.to_radians().sin_cos();
+    [
+        [ct * cp, ct * sp, -st],
+        [-sp, cp, 0.0],
+        [st * cp, st * sp, ct],
+    ]
+}
+
+fn angles([x, y, z]: [f64; 3]) -> Spherical {
+    let across = x.hypot(y);
+    let size = across.hypot(z);
+    let phi = if across > POLE * size {
+        y.atan2(x)
+    } else {
+        0.0
+    };
+    Spherical {
+        size,
+        theta: across.atan2(z).to_degrees(),
+        phi: phi.to_degrees(),
     }
 }
 

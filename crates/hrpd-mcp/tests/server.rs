@@ -3942,18 +3942,18 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
     client.call("set_parameters", asked).unwrap();
     let before = calculated();
     let mut atom = shown();
-    assert_eq!(atom["spherical"], true);
-    atom["spherical"] = json!(false);
+    assert_eq!(atom["form"], "spherical");
+    atom["form"] = json!("components");
     let answer = set(&atom).unwrap();
     let told = json!(["no longer tied: g/Pb/isize = 0.5 * {g/Pb/size}"]);
     assert_eq!(answer["notes"], told);
-    assert!(shown().get("spherical").is_none());
+    assert!(shown().get("form").is_none());
     assert!(!shared.snapshot().params.contains_key("g/Pb/size"));
     for (last, wanted) in [("mx", 0.0), ("my", 2.0), ("mz", 0.0), ("iz", 1.0)] {
         near(value(last), wanted);
     }
     let mut atom = shown();
-    atom["spherical"] = json!(true);
+    atom["form"] = json!("spherical");
     set(&atom).unwrap();
     for (last, wanted) in [
         ("size", 2.0),
@@ -3992,6 +3992,70 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
 }
 
 #[test]
+fn a_helix_is_given_and_changes_to_components_and_back() {
+    let shared = project(600, 5);
+    let place = Place::new("helix-form", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let set = |atom: &Value| {
+        let magnetic = json!({ "waves": [[0.0, 0.0, 0.31]], "moments": { "atoms": [atom] } });
+        let base = shared.snapshot().revision;
+        let asked = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+        client.call("set_model", asked)
+    };
+    let given = |moment: Value| {
+        json!({
+            "name": "Pb", "site": "Pb1", "image": "x,y,z", "moments": [moment],
+            "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        })
+    };
+    let shown = || {
+        let shown = client.call("list_models", json!({})).unwrap();
+        shown["in_use"][0]["phases"][0]["magnetic"]["moments"]["atoms"][0].clone()
+    };
+    let value = |last: &str| shared.snapshot().params[&format!("g/Pb/{last}")].value;
+    let calculated = || match shared.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let helix = [
+        ("size", 3.0),
+        ("isize", -2.0),
+        ("theta", 60.0),
+        ("phi", 40.0),
+        ("chi", 20.0),
+    ];
+    let moment: serde_json::Map<String, Value> =
+        helix.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
+    set(&given(moment.into())).unwrap();
+    let as_given = || {
+        for (last, wanted) in helix {
+            assert!((value(last) - wanted).abs() < 1.0e-6, "{last}");
+        }
+    };
+    as_given();
+    let before = calculated();
+    for (form, last) in [("components", "ix"), ("helix", "chi")] {
+        let mut atom = shown();
+        atom["form"] = json!(form);
+        set(&atom).unwrap();
+        assert!(
+            shared
+                .snapshot()
+                .params
+                .contains_key(&format!("g/Pb/{last}"))
+        );
+        let largest = before.iter().copied().fold(0.0, f64::max);
+        for (a, b) in before.iter().zip(calculated()) {
+            assert!((a - b).abs() < 1.0e-6 * largest, "{a} {b}");
+        }
+    }
+    as_given();
+    let refused = set(&given(json!({ "size": 1.0, "isize": 0.0 }))).unwrap_err();
+    assert!(refused.contains("isize is not 0"), "{refused}");
+}
+
+#[test]
 fn an_image_changes_its_form_with_its_atom() {
     let shared = project(600, 5);
     let place = Place::new("image-form", Some(shared.clone()));
@@ -4025,10 +4089,10 @@ fn an_image_changes_its_form_with_its_atom() {
         other => panic!("{other:?}"),
     };
     let before = calculated();
-    for (to, last) in [(true, "size"), (false, "mx")] {
+    for (to, last) in [("spherical", "size"), ("components", "mx")] {
         let shown = client.call("list_models", json!({})).unwrap();
         let mut atoms = shown["in_use"][0]["phases"][0]["magnetic"]["moments"]["atoms"].clone();
-        atoms[0]["spherical"] = json!(to);
+        atoms[0]["form"] = json!(to);
         let answer = set(&atoms);
         assert!(answer.get("notes").is_none(), "{answer}");
         let snapshot = shared.snapshot();

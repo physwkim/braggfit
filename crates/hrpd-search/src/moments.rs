@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    AreaSquares, Component, Control, Extracted, IntensityList, ListKind, Moments, Param, Params,
-    Phase, Sampling, Setup, State, TermSpec, calculate, is_scale, observed_intensities, parameters,
-    phases_at,
+    AreaSquares, Component, Control, Extracted, IntensityList, ListKind, MomentForm, Moments,
+    Param, Params, Phase, Sampling, Setup, State, TermSpec, calculate, is_scale,
+    observed_intensities, parameters, phases_at,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -74,14 +74,14 @@ pub(crate) fn find<'a>(setup: &'a mut Setup, name: &str) -> Result<&'a mut Phase
     found.ok_or_else(|| input(format!("no phase is named {name}")))
 }
 
-/// Whether some of the moments have a size and angles; they are set to `to`.
-pub(crate) fn spherical(phase: &mut Phase, to: &[bool]) -> Vec<bool> {
+/// What the parameters of the moments are; they are set to `to`.
+pub(crate) fn formed(phase: &mut Phase, to: &[MomentForm]) -> Vec<MomentForm> {
     let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments) else {
         return Vec::new();
     };
-    let own = atoms.iter().map(|atom| atom.spherical).collect();
+    let own = atoms.iter().map(|atom| atom.form).collect();
     for (i, atom) in atoms.iter_mut().enumerate() {
-        atom.spherical = to.get(i).copied().unwrap_or(false);
+        atom.form = to.get(i).copied().unwrap_or_default();
     }
     own
 }
@@ -92,7 +92,7 @@ pub(crate) fn placed(
     setup: &Setup,
     phase: &str,
     values: &Params,
-) -> Result<(Setup, Params, Vec<bool>), SearchError> {
+) -> Result<(Setup, Params, Vec<MomentForm>), SearchError> {
     let put = |mut all: Params| {
         for (name, param) in &mut all {
             if let Some(own) = values.get(name) {
@@ -104,7 +104,12 @@ pub(crate) fn placed(
     let mut setup = setup.clone();
     let phases = phases_at(&setup, &put(parameters(&setup)?))?;
     setup.phases = phases.into_iter().flatten().collect();
-    let before = spherical(find(&mut setup, phase)?, &[]);
+    let before = formed(find(&mut setup, phase)?, &[]);
+    if before.contains(&MomentForm::Helix) {
+        return Err(input(format!(
+            "the moments of {phase} are a helix; for a search give them by components"
+        )));
+    }
     let all = put(parameters(&setup)?);
     Ok((setup, all, before))
 }
@@ -303,7 +308,7 @@ pub struct MomentProblem {
     /// With every moment by its components.
     setup: Setup,
     all: Params,
-    spherical: Vec<bool>,
+    forms: Vec<MomentForm>,
     form: Form,
     target: Target,
     knobs: Knobs,
@@ -325,7 +330,7 @@ impl MomentProblem {
         intensities: Intensities<'_>,
         scale: Option<Scale>,
     ) -> Result<Self, SearchError> {
-        let (mut setup, mut all, spherical) = placed(setup, phase, values)?;
+        let (mut setup, mut all, forms) = placed(setup, phase, values)?;
         let (names, limits) = searched(&mut all, phase, moments)?;
         if names.is_empty() {
             return Err(input(format!("no moment of {phase} is left to search")));
@@ -451,7 +456,7 @@ impl MomentProblem {
             phase: phase.to_owned(),
             setup,
             all,
-            spherical,
+            forms,
             form,
             target,
             knobs,
@@ -495,12 +500,7 @@ impl MomentProblem {
 
     /// The phase with the moments of a run.
     pub fn phase(&self, values: &BTreeMap<String, f64>) -> Result<Phase, SearchError> {
-        phase_at(
-            &self.setup,
-            &self.phase,
-            &self.with(values),
-            &self.spherical,
-        )
+        phase_at(&self.setup, &self.phase, &self.with(values), &self.forms)
     }
 
     /// The values of a run under the names that the parameters of the phase have, where some of
@@ -510,7 +510,7 @@ impl MomentProblem {
         values: &BTreeMap<String, f64>,
     ) -> Result<BTreeMap<String, f64>, SearchError> {
         let all = self.with(values);
-        named(&self.setup, &self.phase, &all, &self.spherical, values)
+        named(&self.setup, &self.phase, &all, &self.forms, values)
     }
 
     fn with(&self, values: &BTreeMap<String, f64>) -> Params {
@@ -524,18 +524,18 @@ impl MomentProblem {
     }
 }
 
-/// The phase where `all` puts it, with those of its moments by size and angles that `angular` says.
+/// The phase where `all` puts it, with its moments by what `forms` says.
 pub(crate) fn phase_at(
     setup: &Setup,
     phase: &str,
     all: &Params,
-    angular: &[bool],
+    forms: &[MomentForm],
 ) -> Result<Phase, SearchError> {
     let phases = phases_at(setup, all)?;
     let mut phases = phases.into_iter().flatten();
     let mut own = (phases.find(|own| own.name == phase))
         .ok_or_else(|| input(format!("no phase is named {phase}")))?;
-    spherical(&mut own, angular);
+    formed(&mut own, forms);
     Ok(own)
 }
 
@@ -544,14 +544,14 @@ pub(crate) fn named(
     setup: &Setup,
     phase: &str,
     all: &Params,
-    by_angles: &[bool],
+    forms: &[MomentForm],
     values: &BTreeMap<String, f64>,
 ) -> Result<BTreeMap<String, f64>, SearchError> {
-    if !by_angles.contains(&true) {
+    if !forms.contains(&MomentForm::Spherical) {
         return Ok(values.clone());
     }
     let mut setup = setup.clone();
-    *find(&mut setup, phase)? = phase_at(&setup, phase, all, by_angles)?;
+    *find(&mut setup, phase)? = phase_at(&setup, phase, all, forms)?;
     let angular = |name: &str| {
         let last = name.rsplit('/').next().unwrap_or(name);
         let kind = last.split('_').next().unwrap_or(last);
