@@ -175,7 +175,7 @@ pub use terms::{
     Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
-pub use tie::{Formula, check_ties};
+pub use tie::{Formula, Resolved, check_ties};
 pub use tof::{
     Bank, BeamAbsorption, Calibration, HolderWall, IncidentSpectrum, PulseShape, TimeOfFlight,
     is_of_times,
