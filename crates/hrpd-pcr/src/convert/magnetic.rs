@@ -375,7 +375,7 @@ pub fn moves(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
     Ok(moves)
 }
 
-fn translation(operation: &SymmetryOperation) -> [f64; 3] {
+pub fn translation(operation: &SymmetryOperation) -> [f64; 3] {
     let parts = operation.translation();
     parts.map(|t| t.numerator() as f64 / t.denominator() as f64)
 }
@@ -495,7 +495,7 @@ pub fn waves(phase: &Phase, lattice: &[[f64; 3]]) -> (Vec<Wave>, Vec<Belongs>) {
 }
 
 /// A translation as a fraction, where it is one.
-fn fraction(value: f64) -> String {
+pub fn fraction(value: f64) -> String {
     let denominators = 1..=24;
     let found = denominators
         .map(f64::from)

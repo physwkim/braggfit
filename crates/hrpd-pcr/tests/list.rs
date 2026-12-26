@@ -478,6 +478,18 @@ fn annealed(constraints: &[&str]) -> String {
 }
 
 #[test]
+fn a_constraint_of_annealing_is_of_the_first_value_alone() {
+    let text = with(&annealed(&["2 = 2.0 1"]), "61.00", "21.00");
+    let p = project(&text, TWINNED);
+    assert!(p["parameters"]["Oxide/O/uiso"]["tie"].as_str().is_some());
+    let other = p["parameters"]["pattern/half_wavelength"]
+        .as_table()
+        .unwrap();
+    assert_eq!(other.keys().collect::<Vec<_>>(), ["value"]);
+    near(value(&p, "pattern/half_wavelength"), 0.002);
+}
+
+#[test]
 fn a_constraint_of_annealing_becomes_a_tie() {
     let p = project(&annealed(&["2 = 2.0 1 0.25 6"]), TWINNED);
     let uiso = |b: f64| b / (8.0 * PI * PI);
@@ -494,8 +506,12 @@ fn a_constraint_of_annealing_becomes_a_tie() {
 
     let circle = refusal(&annealed(&["1 = 0.5 2", "2 = 0.5 1"]), TWINNED);
     assert!(circle.contains("depend on it"), "{circle}");
-    let half = with(&annealed(&["2 = 2.0 1"]), "   11.00", "   10.50");
-    assert!(refusal(&half, TWINNED).contains("multiplier 0.5"));
+    for (from, to) in [("   11.00", "   10.50"), ("   21.00", "   20.50")] {
+        let half = project(&with(&annealed(&["2 = 2.0 1"]), from, to), TWINNED);
+        near(value(&half, "Oxide/O/uiso"), uiso(0.6));
+        let tie = half["parameters"]["Oxide/O/uiso"]["tie"].as_str().unwrap();
+        assert!(tie.contains("2.0 * {Oxide/Ni/uiso}"), "{tie}");
+    }
 }
 
 #[test]

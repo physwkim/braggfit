@@ -16,8 +16,11 @@ enum Owner {
 }
 
 /// A refined value: it moves by `slope` when the parameter of the control file moves by one.
+#[derive(Clone)]
 struct Link {
     line: usize,
+    /// Those with one number here were given together.
+    call: usize,
     name: String,
     multiplier: f64,
     /// The program's value.
@@ -42,6 +45,13 @@ impl Link {
             Some(n) => master.power == Some(n) && (a - b).abs() <= 1.0e-6 * a.abs().max(b.abs()),
             None => false,
         }
+    }
+
+    /// Whether both are from one value of the control file, whose first is `other`.
+    fn is_of_one_with(&self, other: &Link) -> bool {
+        let label = |link: &Link| link.name.rsplit('/').next().map(str::to_owned);
+        (self.line, self.given, self.multiplier) == (other.line, other.given, other.multiplier)
+            && (self.call == other.call || label(self) == label(other))
     }
 
     /// The state of a power, by a value with the same number that is a multiple of the program's.
@@ -152,10 +162,13 @@ pub struct Links {
     numbered: BTreeMap<u32, Param>,
     /// Numbers that others give.
     constraints: Vec<At<Constraint>>,
+    calls: usize,
     values: BTreeMap<String, f64>,
     /// Coordinates and angles that symmetry leaves free and no codeword moves.
     at_rest: BTreeSet<String>,
     owned: BTreeMap<Owner, Vec<Link>>,
+    /// The states of values that a formula gives.
+    computed: BTreeMap<String, String>,
     count: usize,
     /// Backgrounds whose terms are not the program's.
     curves: Vec<Curve>,
@@ -165,7 +178,7 @@ pub struct Links {
     known: Option<String>,
 }
 
-const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
+pub const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
 
 impl Links {
     pub fn new(automatic: bool, count: i32) -> Self {
@@ -181,9 +194,11 @@ impl Links {
             followers: BTreeMap::new(),
             numbered: BTreeMap::new(),
             constraints: Vec::new(),
+            calls: 0,
             values: BTreeMap::new(),
             at_rest: BTreeSet::new(),
             owned: BTreeMap::new(),
+            computed: BTreeMap::new(),
             count: 0,
             curves: Vec::new(),
             scope: None,
@@ -335,10 +350,10 @@ impl Links {
         }
     }
 
-    /// Add to a value, which stays as free as it is.
-    pub fn add(&mut self, name: impl Into<String>, more: f64) {
+    /// Add to a value, which stays as free as it is; what it was before.
+    pub fn add(&mut self, name: impl Into<String>, more: f64) -> f64 {
         let Some(name) = self.placed(name.into()) else {
-            return;
+            return 0.0;
         };
         for link in self.owned.values_mut().flatten() {
             if link.name == name {
@@ -346,7 +361,40 @@ impl Links {
                 link.shift += more;
             }
         }
-        *self.values.entry(name).or_default() += more;
+        let value = self.values.entry(name).or_default();
+        let before = *value;
+        *value += more;
+        before
+    }
+
+    /// Let `name` follow from `sources`, which stand in the formula in braces.
+    pub fn compute(&mut self, name: &str, formula: &str, sources: &[&str]) {
+        let Some(name) = self.placed(name.into()).filter(|_| self.is_active()) else {
+            return;
+        };
+        let mut text = formula.to_owned();
+        for source in sources {
+            if let Some(placed) = self.placed((*source).into()) {
+                text = text.replace(&format!("{{{source}}}"), &format!("{{{placed}}}"));
+            }
+        }
+        self.computed.insert(name, format!("tie = \"{text}\""));
+    }
+
+    /// The values other than 0 that nothing refines, of those whose names begin with `stem`.
+    pub fn fixed(&self, stem: &str) -> Vec<(String, f64)> {
+        let Some(stem) = self.placed(stem.into()) else {
+            return Vec::new();
+        };
+        let is_refined = |name: &str| {
+            let mut links = self.owned.values().flatten();
+            links.any(|link| link.name == name)
+        };
+        let all = self.values.range(stem.clone()..);
+        all.take_while(|(name, _)| name.starts_with(&stem))
+            .filter(|(name, value)| **value != 0.0 && !is_refined(name))
+            .map(|(name, value)| (name.clone(), *value))
+            .collect()
     }
 
     /// Free `name`, unless its codeword refines nothing.
@@ -458,9 +506,12 @@ impl Links {
             for (param, rates) in params.iter().zip(&series.moves) {
                 let coded = param.item;
                 let (given, multiplier) = (coded.value.get(), coded.multiplier());
+                self.calls += 1;
+                let call = self.calls;
                 let largest = rates.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
                 let of = |(i, rate): (usize, &f64)| Link {
                     line: param.line,
+                    call,
                     name: names[i].clone(),
                     multiplier,
                     given,
@@ -505,9 +556,12 @@ impl Links {
         let Some(&(_, given)) = names.first() else {
             return;
         };
+        self.calls += 1;
+        let call = self.calls;
         let placed = |(name, value)| Some((self.placed(name)?, value));
         let of = |(name, value)| Link {
             line: 0,
+            call,
             name,
             multiplier: 1.0,
             given,
@@ -544,9 +598,12 @@ impl Links {
         if !self.refines(param) || coded.multiplier() == 0.0 {
             return;
         }
+        self.calls += 1;
+        let call = self.calls;
         let given = coded.value.get();
         let link = |(name, unit): (String, Unit)| Link {
             line: param.line,
+            call,
             name,
             multiplier: coded.multiplier(),
             given,
@@ -571,6 +628,7 @@ impl Links {
                     let value = unit.of(coded.value.get());
                     Link {
                         line: amplitude.line,
+                        call,
                         name: name.clone(),
                         multiplier: amplitude.item.multiplier(),
                         given,
@@ -740,7 +798,15 @@ impl Links {
                 let Constraint { number, terms, .. } = &constraint.item;
                 let sum = self.combined(terms.iter().map(|(by, n)| (by.get(), of(*n))), &given);
                 let sum = match self.follow_sum(of(*number), sum, states) {
-                    Ok(sum) => {
+                    Ok((sum, still)) => {
+                        if !still.is_empty() {
+                            let reason = format!(
+                                "the program moves only the first value with number {number}; \
+                                 fixed: {}",
+                                still.join(", ")
+                            );
+                            log.note(constraint.line, WHAT, reason);
+                        }
                         if let Some(limit) = limits.iter().find(|l| l.item.parameter == *number) {
                             let reason = format!("a constraint gives number {number}; left out");
                             log.note(limit.line, "limits", reason);
@@ -781,13 +847,6 @@ impl Links {
                     &own
                 }
             };
-            if sum.multiplier != 1.0 {
-                return Err(format!(
-                    "the first value with the number {number} has the multiplier {}, for which \
-                     the action of a constraint is not known",
-                    sum.multiplier
-                ));
-            }
             start += by * sum.given;
             constant += by * sum.constant;
             for (factor, name) in &sum.terms {
@@ -803,24 +862,22 @@ impl Links {
         })
     }
 
-    /// Give the values with this number those that follow when the first of them is `sum`.
+    /// Make the first value with this number `sum`. By runs of the program its multiplier is
+    /// without effect, and the other values with the number keep still; their names are returned.
     fn follow_sum(
         &mut self,
         number: u32,
         sum: Result<Sum, String>,
         states: &mut BTreeMap<String, String>,
-    ) -> Result<Sum, String> {
+    ) -> Result<(Sum, Vec<String>), String> {
         let sum = sum?;
         let first = self.sum(number)?;
-        let links = &self.owned[&Owner::Number(number)];
-        if first.multiplier != 1.0 && links.iter().any(|link| link.multiplier != first.multiplier) {
-            return Err(format!(
-                "the first value with the number {number} has the multiplier {}, for which the \
-                 action on the others is not known",
-                first.multiplier
-            ));
-        }
-        for link in links {
+        let own = self.first_of(number)?.clone();
+        let (links, others): (Vec<Link>, Vec<Link>) = self.owned[&Owner::Number(number)]
+            .iter()
+            .cloned()
+            .partition(|link| link.is_of_one_with(&own));
+        for link in &links {
             if self.is_sum(&link.name) {
                 return Err(format!("{} moves with another number too", link.name));
             }
@@ -828,12 +885,9 @@ impl Links {
                 return Err(format!("{} is no multiple of number {number}", link.name));
             }
         }
-        for link in self
-            .owned
-            .remove(&Owner::Number(number))
-            .unwrap_or_default()
-        {
-            let by = link.gain * link.multiplier / first.multiplier;
+        self.owned.remove(&Owner::Number(number));
+        for link in links {
+            let by = link.gain;
             let constant = link.value + by * (sum.constant - first.given);
             let terms = sum.terms.iter();
             let terms = terms.map(|(factor, name)| (by * factor, name.clone()));
@@ -841,7 +895,12 @@ impl Links {
             let value = link.value + by * (sum.given - first.given);
             self.values.insert(link.name, value);
         }
-        Ok(sum)
+        let mut still = Vec::new();
+        for link in others {
+            self.values.entry(link.name.clone()).or_insert(link.value);
+            still.push(link.name);
+        }
+        Ok((sum, still))
     }
 
     /// The value that the program restrains under this number: the first in the file that has it.
@@ -860,14 +919,18 @@ impl Links {
     }
 
     /// The first value converted with this number.
-    fn moved(&self, number: u32) -> Result<Sum, String> {
+    fn first_of(&self, number: u32) -> Result<&Link, String> {
         // One value of the program can be in several of ours.
         let is_other =
             |link: &Link| link.power != Some(1) || link.gain == 0.0 || self.is_sum(&link.name);
         let links = self.owned.get(&Owner::Number(number));
         let first =
             links.and_then(|links| links.iter().min_by_key(|link| (link.line, is_other(link))));
-        let link = first.ok_or_else(|| format!("nothing here is refined as number {number}"))?;
+        first.ok_or_else(|| format!("nothing here is refined as number {number}"))
+    }
+
+    fn moved(&self, number: u32) -> Result<Sum, String> {
+        let link = self.first_of(number)?;
         if link.power != Some(1) || link.gain == 0.0 {
             return Err(format!(
                 "{}, number {number}, is no multiple of the program's value",
@@ -939,7 +1002,7 @@ impl Links {
             );
             log.note(count, "codewords", reason);
         }
-        let mut states = BTreeMap::new();
+        let mut states = std::mem::take(&mut self.computed);
         let params = self.curves.iter().flat_map(|curve| &curve.params);
         let smooth: BTreeSet<u32> = params.map(|param| param.item.parameter()).collect();
         self.draw(&mut states);
@@ -1052,7 +1115,11 @@ fn bounds(link: &Link, limit: &Limit) -> String {
 /// without a `min`.
 fn unlimited(link: &Link) -> String {
     if let Some([low, high]) = link.ends {
-        return format!(", min = {low:?}, max = {high:?}");
+        let end = |name: &str, end: f64| match end.is_finite() {
+            true => format!(", {name} = {end:?}"),
+            false => String::new(),
+        };
+        return end("min", low) + &end("max", high);
     }
     let below = if link.name.ends_with("/uiso") {
         0.1

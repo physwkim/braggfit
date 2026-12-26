@@ -4,6 +4,8 @@
 //! program: the lines before `NCY` come first, then the names of the phases and their `VARY` and
 //! `FIX`, and after all phases the commands that share and list by name.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::links::LAST;
 use super::{Log, Setting, energy, flight};
 use crate::model::{Amplitudes, Atom, Background, Beta, Coded, Contribution, Param, Pcr, Phase};
@@ -27,6 +29,8 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
     let mut table = Table {
         next: pcr.numbered.range(..=LAST).next_back().map_or(0, |n| *n.0) + 1,
         pcr: &mut pcr,
+        equal: Vec::new(),
+        scales: BTreeMap::new(),
         log,
     };
     let global = std::mem::take(&mut table.pcr.commands);
@@ -90,6 +94,8 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
     for index in 0..table.pcr.phases.len() {
         table.hold_together(index);
     }
+    let equal = late.iter().filter(|(_, verb, _)| *verb == Verb::Equal);
+    table.equal = equal.map(|(_, _, command)| command.item.clone()).collect();
     for (index, verb, command) in &late {
         match verb {
             Verb::ShareInPatterns => table.share_in_patterns(*index, command),
@@ -243,6 +249,34 @@ pub fn spacing_of_cell(setting: &Setting, limit: f64) -> Option<f64> {
 fn words(command: &str) -> Vec<&str> {
     let end = command.find(['!', '#']).unwrap_or(command.len());
     command[..end].split_whitespace().skip(1).collect()
+}
+
+/// What the multipliers of the values that follow `parent` take to be below 10, as a codeword
+/// holds no others.
+fn scale(parent: &str, commands: &[String]) -> f64 {
+    let mut names = BTreeSet::from([parent]);
+    let mut largest: f64 = 0.0;
+    for command in commands {
+        let words = words(command);
+        let Some((name, children)) = words.split_first() else {
+            continue;
+        };
+        if !names.contains(name) {
+            continue;
+        }
+        for pair in children.chunks(2) {
+            let Some(by) = pair.get(1).and_then(|word| number(word)) else {
+                break;
+            };
+            largest = largest.max(by.abs());
+            names.insert(pair[0]);
+        }
+    }
+    let mut scale = 1.0;
+    while largest * scale >= 10.0 {
+        scale /= 10.0;
+    }
+    scale
 }
 
 fn number(word: &str) -> Option<f64> {
@@ -510,6 +544,9 @@ struct Table<'a> {
     pcr: &'a mut Pcr,
     /// The next number of a parameter that values share.
     next: u32,
+    /// The `EQUAL` commands, and by what these scale the multipliers of the numbers they give out.
+    equal: Vec<String>,
+    scales: BTreeMap<u32, f64>,
     log: &'a mut Log,
 }
 
@@ -1090,19 +1127,11 @@ impl Table<'_> {
             self.nothing(line, name, "no value with a multiplier follows");
             return;
         }
-        let next = self.next;
-        let largest = (children.chunks(2))
-            .map_while(|pair| number(pair.get(1)?))
-            .fold(0.0, |most: f64, by| most.max(by.abs()));
-        let mut scale = 1.0;
+        let (next, scale) = (self.next, scale(name, &self.equal));
         let Some(parent) = self.find(line, name) else {
             return;
         };
         if parent.item.parameter() == 0 {
-            // A codeword holds multipliers below 10 only, and here none is given out yet.
-            while largest * scale >= 10.0 {
-                scale /= 10.0;
-            }
             let multiplier = match parent.item.multiplier() {
                 0.0 => FREE * scale,
                 own => own * scale,
@@ -1113,12 +1142,15 @@ impl Table<'_> {
             );
             let parent = *parent;
             self.pcr.numbered.insert(next, parent);
+            self.scales.insert(next, scale);
             self.next += 1;
         }
         let Ok(parent) = named(self.pcr, name) else {
             return;
         };
-        let shared = 10.0 * f64::from(parent.item.parameter());
+        let own = parent.item.parameter();
+        let shared = 10.0 * f64::from(own);
+        let scale = self.scales.get(&own).copied().unwrap_or(1.0);
         for pair in children.chunks(2) {
             let Some(multiplier) = pair.get(1).and_then(|word| number(word)) else {
                 self.nothing(line, pair[0], "no multiplier follows, which ends the line");
@@ -1126,7 +1158,8 @@ impl Table<'_> {
             };
             if multiplier.abs() * scale >= 10.0 {
                 let reason = format!(
-                    "the multiplier {multiplier} of {:?} is not below 10",
+                    "the multiplier {multiplier} of {:?} is not below 10, and {name:?} has the \
+                     number {own} already; without a codeword of its own it can be converted",
                     pair[0]
                 );
                 self.log.drop(line, "command", reason);

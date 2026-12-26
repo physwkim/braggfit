@@ -316,18 +316,24 @@ fn absorption(
     if kind == 0 || !(is_used(&slopes) || is_used(&constants)) {
         return Some(());
     }
-    if let Some(negative) = (slopes.iter().chain(&constants)).find(|p| value(**p) < 0.0) {
+    let has_constant = !(2..=4).contains(&kind);
+    let used = (slopes.iter()).chain(constants.iter().filter(|_| has_constant));
+    if let Some(negative) = used.into_iter().find(|p| value(**p) < 0.0) {
         log.drop(negative.line, "ABS1 ABS2", "a negative absorption");
         return Some(());
     }
     match kind {
-        // The program has no use for ABS2 with 2 to 4, and its formula of 2 is for weak absorption.
-        2 | 4 if is_used(&slopes) => {
+        // The program has no use for ABS2 with 2 and 3, and its formula of 2 is for weak absorption.
+        2 | 4 if is_used(&slopes) || (kind == 4 && constants.iter().any(|c| value(*c) > 1.0)) => {
             links.set("pattern/muR", 0.0);
             let start = term("muR_per_A", ABS1).place(setting, links, log);
+            let least = match kind {
+                4 => least_transmission(&constants, links, log),
+                _ => String::new(),
+            };
             writeln!(
                 toml,
-                "absorption = {{ cylinder = {{ per_angstrom = {start:?} }} }}"
+                "absorption = {{ cylinder = {{ per_angstrom = {start:?}{least} }} }}"
             )
             .ok()?;
             if kind == 2 {
@@ -393,6 +399,30 @@ fn absorption(
         ),
     }
     Some(())
+}
+
+/// ABS2 of Iabscor 4: the program takes it wherever the transmission would be less.
+fn least_transmission(all: &[Param], links: &Links, log: &mut Log) -> String {
+    let least = value(all[0]);
+    if all.iter().any(|own| value(*own).max(0.0) != least.max(0.0)) {
+        let reason = "a smallest transmission of each phase; a pattern has one here";
+        log.drop(all[0].line, "ABS2", reason);
+        return String::new();
+    }
+    if least > 1.0 {
+        let reason = "a smallest transmission above 1 multiplies every intensity by it";
+        log.drop(all[0].line, "ABS2", reason);
+        return String::new();
+    }
+    if least <= 0.0 {
+        return String::new();
+    }
+    if let Some(own) = all.iter().find(|own| links.can_move(**own)) {
+        let reason = "the smallest transmission is refined, which it is not here; it stays at its \
+                      value";
+        log.note(own.line, "ABS2", reason);
+    }
+    format!(", smallest = {least:?}")
 }
 
 /// The extinction of a phase, as a key of `[[phase]]`. `intensity` is the program's |F|² over ours,

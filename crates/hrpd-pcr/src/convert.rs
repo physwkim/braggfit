@@ -18,6 +18,7 @@ mod magnetic;
 mod modes;
 mod objects;
 mod order;
+mod partial;
 mod peaks;
 mod poles;
 mod reflections;
@@ -124,7 +125,7 @@ pub struct Input {
     pub shifts_with_cos_theta: bool,
     /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
     /// for a program that has one. The size then acts beside a strain, too.
-    pub size_shares: BTreeMap<usize, f64>,
+    pub size_shares: BTreeMap<usize, SizeShare>,
     /// Widths of the peaks of a phase, by its number from 1, that add to those of the control file,
     /// for a program that tells the crystallites from the instrument.
     pub sample_widths: BTreeMap<usize, SampleWidths>,
@@ -170,6 +171,14 @@ impl MagneticOperations {
     }
 }
 
+/// The Gaussian part of the full width at half maximum that a size makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SizeShare {
+    pub gaussian: f64,
+    /// The limits between which it is refined.
+    pub refined: Option<[f64; 2]>,
+}
+
 /// What crystallites alike in all directions add to the widths of a phase.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SampleWidths {
@@ -184,10 +193,18 @@ pub struct SampleWidth {
     pub fwhm: f64,
     /// Gaussian share of `fwhm`.
     pub gaussian: f64,
-    /// Only a width of one shape can be refined.
-    pub is_refined: bool,
-    /// Of a refined `fwhm`.
-    pub limits: Option<[f64; 2]>,
+    pub refined: RefinedWidth,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RefinedWidth {
+    #[default]
+    Nothing,
+    /// The width at a fixed share, within limits of the width.
+    Width(Option<[f64; 2]>),
+    /// The share at a fixed width, within limits of the share.
+    Share([f64; 2]),
+    Both,
 }
 
 /// What the instrument alone gives a peak, by the shape of the sample with which it is folded, as
@@ -373,9 +390,11 @@ struct Member<'a> {
     /// In the project.
     name: String,
     /// Of [`Input::size_shares`].
-    size_share: Option<f64>,
+    size_share: Option<SizeShare>,
     /// Of [`Input::sample_widths`].
     sample_widths: Option<SampleWidths>,
+    /// How many images are at the place of each atom, where it is not one.
+    counts: &'a [f64],
 }
 
 impl Setting<'_> {
@@ -644,6 +663,7 @@ fn files(
                 number: i + 1,
                 contribution: phase.contributions.get(index)?.as_ref()?,
                 name: name.clone()?,
+                counts: &[],
                 size_share: inputs
                     .get(place)
                     .unwrap_or(&none)
@@ -877,7 +897,8 @@ fn pattern_tables(
         }
         if list.is_none() && !lebail {
             let scale = contribution.sample.scale;
-            let unit = Unit::scale(intensity * converted.intensity * converted.textured);
+            let height = energy::height(setting, contribution);
+            let unit = Unit::scale(intensity * height * converted.intensity * converted.textured);
             let name = format!("{name}/scale");
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);
@@ -2292,6 +2313,7 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
                 "SAVE_MAG_STRF" => Some("reflections RESULT --out factors.mstf"),
                 "GENERATE_NEW_IRF" => Some("resolution RESULT --out own.irf"),
                 "MULTCELL" => Some("draw RESULT --out cells.mcif"),
+                "CONTENT" => Some("reflections RESULT --out own.cdr"),
                 _ => None,
             };
             if let Some(ours) = ours {
@@ -2686,6 +2708,25 @@ fn structure(
         }
     };
     refine_cell(&lattice, &unit_cell, &cell.values(), cell_owner, links, log);
+    let partial = match lebail || listed(phase).is_some() {
+        true => None,
+        false => partial::partial(member, group, log),
+    };
+    let split;
+    let (member, phase, group) = match &partial {
+        Some(partial) => {
+            let group = &partial.own.group;
+            partial::hold_cell(&lattice, group, unit_cell, cell_owner, links);
+            split = Member {
+                phase: &partial.phase,
+                name: name.clone(),
+                counts: &partial.counts,
+                ..*member
+            };
+            (&split, &split.phase, group)
+        }
+        None => (member, phase, group),
+    };
 
     let mut toml = String::new();
     if lebail {
@@ -2704,7 +2745,11 @@ fn structure(
         writeln!(toml, "amplitudes = {amplitudes:?}").ok()?;
     }
 
-    if let Some(own) = &own {
+    let own = partial
+        .as_ref()
+        .map(|partial| &partial.own)
+        .or(own.as_ref());
+    if let Some(own) = own {
         writeln!(toml, "symmetry = {:?}", own.entries).ok()?;
     }
     let crystal = Crystal::new(group, std::array::from_fn(|i| value(cell.values()[i])));
@@ -2746,7 +2791,7 @@ fn structure(
     )
     .ok()?;
     if let Some(given) = contribution.texture().filter(|_| !lebail) {
-        let entries = own.as_ref().map_or(&[][..], |own| &own.entries);
+        let entries = own.map_or(&[][..], |own| &own.entries);
         let cell = std::array::from_fn(|i| value(cell.values()[i]));
         let phase = (name.as_str(), cif.as_str(), entries);
         let key = texture::series(setting, given, phase, (&crystal, cell), links, log);
@@ -2801,6 +2846,9 @@ fn structure(
             links,
             log,
         )?;
+        if let Some(partial) = &partial {
+            partial.tie(name, &labels, unit_cell, links)?;
+        }
         if phase.atoms.iter().any(|atom| atom.density.is_some()) {
             intensity /= repeats(group).powi(2);
         }
@@ -3118,14 +3166,8 @@ fn atoms(
                 return None;
             }
         };
-        if atom.numbers.item[..2] != [0, 0] {
-            log.drop(
-                line,
-                "In Fin",
-                "an atom under some of the symmetry operators only",
-            );
-        }
-        let per_occ = order / orbit.len() as f64;
+        let count = member.counts.get(i).copied().unwrap_or(1.0);
+        let per_occ = count * order / orbit.len() as f64;
         placed.push(Placed {
             atom,
             label: labels[i].clone(),

@@ -210,6 +210,11 @@ along from the `.spr` file beside it. `hrpd rietveld` refines the same file from
 A PCR file that calculates the list of a crystal (`Cry` 4) becomes a project without data. A note has the command of
 `hrpd simulate-crystal` with the range of angles and, for flipping ratios, the orientation and the beam.
 
+Atoms that a PCR file puts under some of the operators only (`In`, `Fin`) get the group of the operators they all share; the
+images that it does not give become atoms of their own (`O_2`, ...), whose coordinates, occupancy and displacements are
+tied to the first. FullProf multiplies one reflection by the number of its images under the whole group; here all of them
+are calculated, so the intensities differ from it where the atoms do not have its symmetry.
+
 A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
 occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
 has two origins, the first is taken and named.
@@ -225,13 +230,15 @@ what was left out.
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
-terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
-depend on the direction (quadratic, platelet, needle, by rules, harmonics), satellites of
-one wave with the operators of a superspace group, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
-Smirnova, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
+terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts, sizes and strains that
+depend on the direction (quadratic, platelet, needle, by rules, harmonics; quartic, along an axis, harmonics), satellites of
+one wave with the symbol of a superspace group (`Pnma(0,0,g)0s0`) or its operators, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
+Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
-cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
+cell, and the first three of cubic ones; elsewhere only the constant. Those of a strain are converted except for classes
+where the program does not widen by them (hexagonal, cubic) or by ones without the symmetry of the crystal; it refines
+them all by one amount, `hrpd lebail` each by itself. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
 background. A shape of the instrument over times of flight is not converted; what is only left out needs
 `--drop-unsupported`.
 
