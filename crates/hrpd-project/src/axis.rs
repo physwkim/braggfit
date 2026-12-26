@@ -5,11 +5,13 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Bank, EnergyDetector, EnergyDispersive, ExtinctionModel, IntensityList, Line, ListKind,
-    PairDistribution, Parameter, Params, PulseShape, Ray, RayKind, Setup, Term, TermSpec,
+    Bank, EnergyDetector, EnergyDispersive, Experiment, ExtinctionModel, IntensityList, Line,
+    ListKind, PairDistribution, Parameter, Params, PulseShape, Ray, RayKind, Setup, Term, TermSpec,
     TimeOfFlight,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::mirror;
 
 /// What the abscissa of a pattern is, which the engine calls `two_theta` in every case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -368,8 +370,14 @@ impl Places {
     }
 
     /// For the first line of the pattern, or for its detector.
-    pub fn of(setup: &Setup, params: &Params, pattern: &str) -> Result<Self, String> {
-        let own = |name: &str| Some(params.get(&format!("{pattern}/{name}"))?.value);
+    pub fn of(experiment: &Experiment, params: &Params, pattern: &str) -> Result<Self, String> {
+        let mut members = experiment.patterns.iter();
+        let member = members.find(|own| own.name == pattern);
+        let setup = &member
+            .ok_or_else(|| format!("there is no pattern {pattern}"))?
+            .setup;
+        let owner = mirror::owner(experiment, pattern);
+        let own = |name: &str| mirror::present(experiment, params, &format!("{owner}/{name}"));
         let detector = |term: Box<dyn Term>, two_theta, with_spacing| {
             let values = term.parameters().into_iter().map(|parameter| {
                 let name = parameter.name.strip_prefix("pattern/");
@@ -397,8 +405,9 @@ impl Places {
         if PairDistribution::of(setup).is_some() {
             return Err("G(r) has no reflections".into());
         }
+        let lines = mirror::present_lines(experiment, params, pattern);
         Ok(Self::Angle {
-            wavelength: setup.lines.first().ok_or("no wavelength")?.wavelength,
+            wavelength: lines.first().ok_or("no wavelength")?.wavelength,
             zero: own("zero").unwrap_or(0.0),
             displacement: own("displacement").unwrap_or(0.0),
             radius: setup.radius_mm,

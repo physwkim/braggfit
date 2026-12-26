@@ -347,6 +347,28 @@ fn the_law_over_times_comes_from_the_list_and_goes_to_the_pattern() {
 }
 
 #[test]
+fn the_only_pattern_takes_the_law_under_a_name_of_its_own() {
+    let project = times(PulseShape::BackToBack, |_| 1.0);
+    let mut experiment = (*project.snapshot().experiment).clone();
+    experiment.patterns[0].name = "bank1".into();
+    let project = Project::new(experiment).unwrap();
+    let find = Command::FindPeaks {
+        pattern: "bank1".into(),
+        search: hrpd_index::Search::default(),
+    };
+    project.change(USER, vec![find]).unwrap();
+    let before = project.snapshot();
+    let found = of_true(&before).run(&before).unwrap();
+    project
+        .change(USER, found.commands(&before).unwrap())
+        .unwrap();
+    let after = project.snapshot();
+    for (own, value, _) in found.fit.constants() {
+        assert_eq!(after.params[&format!("pattern/{own}")].value, value);
+    }
+}
+
+#[test]
 fn a_peak_over_times_can_have_widths_of_its_own() {
     let project = times(PulseShape::BackToBack, |n| if n == 7 { 3.0 } else { 1.0 });
     let before = project.snapshot();

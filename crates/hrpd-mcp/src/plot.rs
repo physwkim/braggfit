@@ -889,10 +889,7 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
     let ruler = match asked.over {
         Over::Measured => Ruler::default(),
         over => {
-            let mut patterns = snapshot.experiment.patterns.iter();
-            let own = patterns.find(|own| own.name == curves.pattern);
-            let own = own.ok_or("no such pattern")?;
-            let places = Places::of(&own.setup, &params, &curves.pattern)?;
+            let places = Places::of(&snapshot.experiment, &params, &curves.pattern)?;
             Ruler::new(over.into(), Some(Arc::new(places)))
         }
     };

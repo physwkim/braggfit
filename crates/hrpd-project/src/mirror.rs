@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Folded, Internal,
-    Line, Link, PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
+    Line, Link, Params, PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
 };
 
 use crate::Snapshot;
@@ -600,8 +600,8 @@ pub(crate) fn allows(state: &State, value: f64) -> bool {
 }
 
 /// What the names of the parameters of a pattern begin with.
-pub(crate) fn owner<'a>(snapshot: &Snapshot, pattern: &'a str) -> &'a str {
-    match snapshot.experiment.patterns.len() {
+pub fn owner<'a>(experiment: &Experiment, pattern: &'a str) -> &'a str {
+    match experiment.patterns.len() {
         1 => "pattern",
         _ => pattern,
     }
@@ -610,10 +610,7 @@ pub(crate) fn owner<'a>(snapshot: &Snapshot, pattern: &'a str) -> &'a str {
 /// Points of the background keep their states by their places: their numbers change with those that
 /// come and go.
 pub(crate) fn keep_points(next: &mut Snapshot, current: &Snapshot, pattern: &str) {
-    let prefix = match current.experiment.patterns.len() {
-        1 => "pattern",
-        _ => pattern,
-    };
+    let prefix = owner(&current.experiment, pattern);
     let own = format!("{prefix}/background/point");
     let places = |of: &Snapshot| -> Vec<(u64, f64, String)> {
         let patterns = of.experiment.patterns.iter();
@@ -651,22 +648,28 @@ pub(crate) fn keep_points(next: &mut Snapshot, current: &Snapshot, pattern: &str
 /// and f″ are those of the given ones.
 #[must_use]
 pub fn lines(snapshot: &Snapshot, pattern: &str) -> Vec<Line> {
-    let patterns = &snapshot.experiment.patterns;
-    let Some(member) = patterns.iter().find(|member| member.name == pattern) else {
+    present_lines(&snapshot.experiment, &snapshot.params, pattern)
+}
+
+/// The value of now of a parameter, also of one that a formula gives.
+pub(crate) fn present(experiment: &Experiment, params: &Params, name: &str) -> Option<f64> {
+    let own = params.get(name)?;
+    if matches!(own.state, State::Tied(_))
+        && let Ok(now) = hrpd_engine::resolve(experiment, params)
+    {
+        return Some(now.get(name)?.value);
+    }
+    Some(own.value)
+}
+
+pub(crate) fn present_lines(experiment: &Experiment, params: &Params, pattern: &str) -> Vec<Line> {
+    let mut patterns = experiment.patterns.iter();
+    let Some(member) = patterns.find(|member| member.name == pattern) else {
         return Vec::new();
     };
     let mut lines = member.setup.lines.clone();
-    let own = match patterns.len() {
-        1 => "pattern",
-        _ => pattern,
-    };
-    let present = |name: String| match snapshot.params.get(&name) {
-        Some(own) if matches!(own.state, State::Tied(_)) => {
-            let now = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params).ok();
-            now.and_then(|now| Some(now.get(&name)?.value))
-        }
-        own => own.map(|own| own.value),
-    };
+    let own = owner(experiment, pattern);
+    let present = |name: String| present(experiment, params, &name);
     let given = member.setup.wavelength();
     let first = present(wavelength(own, 0)).unwrap_or(given);
     let reference = lines.first().map_or(1.0, |line| line.weight);

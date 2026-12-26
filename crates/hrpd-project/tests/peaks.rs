@@ -4,8 +4,9 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::State;
+use hrpd_engine::{Experiment, State, TermSpec};
 use hrpd_index::Search;
+use hrpd_project::axis::Places;
 use hrpd_project::peaks::{Filter, Listed, PeakEdit, Smoothing, spacings};
 use hrpd_project::{Command, Method, Origin, Project};
 
@@ -244,6 +245,47 @@ fn a_place_has_a_spacing() {
     let d = spacings(&snapshot, "pattern")[0].unwrap();
     let bragg = 0.5 / (0.5 * (at - 0.1)).to_radians().sin();
     assert!((d - bragg).abs() < 1.0e-9, "{d} {bragg}");
+}
+
+/// Twice the angle of Bragg's law for a spacing of 2 Å.
+fn bragg(wavelength: f64) -> f64 {
+    2.0 * (0.25 * wavelength).asin().to_degrees()
+}
+
+fn place(project: &Project) -> f64 {
+    let now = project.snapshot();
+    let pattern = &now.experiment.patterns[0].name;
+    let places = Places::of(&now.experiment, &now.params, pattern).unwrap();
+    places.place(2.0)
+}
+
+#[test]
+fn the_only_pattern_keeps_its_shift_under_a_name_of_its_own() {
+    let mut experiment = Experiment::from(setup(5));
+    experiment.patterns[0].name = "lab6".into();
+    let project = Project::new(experiment).unwrap();
+    let zero = Command::Set {
+        name: "pattern/zero".into(),
+        value: 0.1,
+    };
+    change(&project, zero).unwrap();
+    assert!((place(&project) - bragg(1.0) - 0.1).abs() < 1.0e-9);
+}
+
+#[test]
+fn places_are_at_the_wavelength_of_now() {
+    let project = Project::new(setup(5)).unwrap();
+    let terms = Command::SetTerms {
+        pattern: "pattern".into(),
+        terms: vec![TermSpec::Wavelength],
+    };
+    change(&project, terms).unwrap();
+    let longer = Command::Set {
+        name: "pattern/wavelength".into(),
+        value: 1.02,
+    };
+    change(&project, longer).unwrap();
+    assert!((place(&project) - bragg(1.02)).abs() < 1.0e-9);
 }
 
 #[test]
