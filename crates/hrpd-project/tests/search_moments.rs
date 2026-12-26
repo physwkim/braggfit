@@ -313,6 +313,15 @@ fn joint(runs: usize) -> Search {
 
 #[test]
 fn atoms_moments_and_extinction_are_found_together_and_taken() {
+    joint_with_extinction(false);
+}
+
+#[test]
+fn extinction_is_taken_beside_moments_by_size_and_angles() {
+    joint_with_extinction(true);
+}
+
+fn joint_with_extinction(spherical: bool) {
     let mut own = over(setup([0.0; 3], IN_THE_CELL), &hkls());
     let law = Extinction::new(0, &own.phases[0], ExtinctionModel::Empirical, 0.0);
     own.terms.push(Arc::new(law));
@@ -323,6 +332,9 @@ fn atoms_moments_and_extinction_are_found_together_and_taken() {
     let data = Arc::make_mut(&mut own.data);
     data.sigma = Some(made.iter().map(|v| 0.01 * v + 0.01).collect());
     data.intensity = made;
+    if let Moments::Atoms(atoms) = &mut own.phases[0].magnetic.as_mut().unwrap().moments {
+        atoms[0].spherical = spherical;
+    }
     let patterns = ["n", "m"].map(|name| Member {
         name: name.into(),
         weight: 1.0,
@@ -358,7 +370,11 @@ fn atoms_moments_and_extinction_are_found_together_and_taken() {
     let weakened = params["n/A/extinction"].value;
     assert!((weakened - 0.4).abs() < 0.02, "{weakened}");
     assert_eq!(params["m/A/extinction"].value, 0.0);
-    assert!(off(&project) < 0.02, "{}", off(&project));
+    if spherical {
+        assert!(params["A/one/size"].value > 1.0);
+    } else {
+        assert!(off(&project) < 0.02, "{}", off(&project));
+    }
 }
 
 #[test]
