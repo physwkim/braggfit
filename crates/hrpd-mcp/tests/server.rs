@@ -4730,6 +4730,8 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
     let of_moments = |example: &Value| example.get("magnetic_domains").is_some();
     let (of_moments, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_moments);
+    let of_waves = |example: &Value| example.get("smallest_satellite_spacing").is_some();
+    let (of_waves, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_waves);
     for example in corrections {
         let mut all = vec![example.clone()];
         let needed = match kind(&example).as_str() {
@@ -4744,6 +4746,13 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     }
     let shown = set(json!({ "corrections": [], "resolution": { "path": "made.irf", "res": 1 } }));
     taken.insert(kind(&shown["in_use"][0]["corrections"][0]));
+    let still = shared.snapshot().revision;
+    set(json!({ "magnetic": "none", "modulated": waves_of_one() }));
+    let shown = set(json!({ "corrections": of_waves }));
+    assert_eq!(shown["in_use"][0]["corrections"], json!(of_waves));
+    taken.extend(of_waves.iter().map(kind));
+    let back = json!({ "base_revision": shared.snapshot().revision, "revision": still });
+    client.call("revert", back).unwrap();
     let mut corrections = taken;
 
     let mut taken = BTreeSet::new();
@@ -7062,6 +7071,10 @@ fn every_command_has_a_tool() {
     let base = shared.snapshot().revision;
     let layers = json!({ "base_revision": base, "phase": "g", "origin": "Pb" });
     asked("stack_layers", "stack_layers", layers);
+    shared.execute(Command::Undo).unwrap();
+    let base = shared.snapshot().revision;
+    let weighted = json!({ "base_revision": base, "pattern": "first", "restraints_by_chi2": true });
+    asked("set_restraints_by_chi2", "set_model", weighted);
     shared.execute(Command::Undo).unwrap();
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
