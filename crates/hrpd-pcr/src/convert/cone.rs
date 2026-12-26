@@ -7,7 +7,7 @@ use hrpd_engine::space_group;
 use hrpd_magnetic::{Helix, Spherical, SphericalAxes};
 
 use super::links::{Links, Unit};
-use super::magnetic::{Magnetic, form_factor, moves, refine_wave, waves};
+use super::magnetic::{Magnetic, effective, form_factor, moves, refine_wave, waves};
 use super::{Log, Member, Setting};
 use crate::model::{Moment, Param};
 
@@ -16,14 +16,17 @@ struct Cone<'a> {
     label: &'a str,
     line: usize,
     given: [Param; 3],
+    /// What `EFF_MOMENT` multiplies the moment with.
+    effect: f64,
 }
 
 impl<'a> Cone<'a> {
-    fn new(label: &'a str, moment: &Moment) -> Self {
+    fn new(label: &'a str, moment: &Moment, effect: f64) -> Self {
         Self {
             label,
             line: moment.numbers.line,
             given: std::array::from_fn(|i| moment.values[i]),
+            effect,
         }
     }
 
@@ -35,7 +38,13 @@ impl<'a> Cone<'a> {
     fn sizes(&self) -> [f64; 2] {
         let [size, angle, _] = self.values();
         let (sin, cos) = angle.to_radians().sin_cos();
-        [size * cos, size * sin].map(|v| if v.abs() < 1.0e-9 { 0.0 } else { v })
+        [size * cos, size * sin].map(|v| {
+            if v.abs() < 1.0e-9 {
+                0.0
+            } else {
+                v * self.effect
+            }
+        })
     }
 
     /// What moves size and angle: number and multiplier.
@@ -112,11 +121,12 @@ pub fn cones(
             return None;
         }
     };
-    if count != 1 {
-        let reason = "a conical phase has no operators; write all atoms of the cell";
-        log.fatal(control, "Nsym", reason);
-        return None;
+    if count > 1 {
+        let reason = "the program uses no operators in a conical phase, and none are used here: \
+                      the moments are those of the atoms written, so write all of the cell";
+        log.note(control, "Nsym", reason);
     }
+    let effect = effective(phase).unwrap_or(1.0);
     let (own, _) = waves(phase, &[[0.0; 3]]);
     let wave = match own.as_slice() {
         [wave] if wave.is_pair => wave,
@@ -135,7 +145,7 @@ pub fn cones(
     for (atom, label) in phase.atoms.iter().zip(labels) {
         let moment = atom.moment.as_ref()?;
         axis.get_or_insert([moment.values[3], moment.values[4]]);
-        all.push(Cone::new(label, moment));
+        all.push(Cone::new(label, moment, effect));
     }
     let axis = axis?;
     let axis_moves = axis.iter().any(|param| links.can_move(*param));
@@ -157,7 +167,9 @@ pub fn cones(
     let mut toml = String::new();
     let mut done: Vec<&Cone> = Vec::new();
     for (index, cone) in all.iter().enumerate() {
-        let Cone { label, line, given } = cone;
+        let Cone {
+            label, line, given, ..
+        } = cone;
         let [size, half_angle, turn] = *given;
         let [along, across] = cone.sizes();
         if size.item.value.get() == 0.0 && !links.can_move(size) {

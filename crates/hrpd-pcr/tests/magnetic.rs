@@ -1128,6 +1128,35 @@ fn a_cone_turns_with_its_axis_and_about_it() {
 }
 
 #[test]
+fn a_cone_has_effective_moments_and_no_operators() {
+    let text = conical([35.0, 70.0], [0.0; 2], &[([3.0, 40.0, 0.2], [0.0; 3])]);
+    let plain = project(&text);
+    let command = "\nMoments\nCOMMANDS\n eff_moment\nEND COMMANDS\n";
+    let effective = project(&with(&text, &[("\nMoments\n", command)]));
+    let more = SINGLE.replace("   1   1   1   1", "   2   1   1   1")
+        + "SYMM -x,-y,z+1/2\nMSYM -u,-v,w,0.0\n";
+    let doubled = project(&with(&text, &[(SINGLE, &more)]));
+    assert!(doubled.notes.contains("no operators"), "{}", doubled.notes);
+    // As the manual writes it.
+    let none = project(&with(&text, &[(SINGLE, "   0   1   1   0\n")]));
+    assert!(!none.notes.contains("no operators"), "{}", none.notes);
+    assert_eq!(
+        none.value("Moments/Fe/phi_2"),
+        plain.value("Moments/Fe/phi_2")
+    );
+    for name in ["size", "phi", "size_2", "theta_2", "iphi_2"] {
+        let of = |project: &Project| project.value(&format!("Moments/Fe/{name}"));
+        let by = if name.starts_with("size") {
+            2.0_f64.sqrt()
+        } else {
+            1.0
+        };
+        assert!((of(&effective) - by * of(&plain)).abs() < 1.0e-9, "{name}");
+        assert_eq!(of(&doubled), of(&plain), "{name}");
+    }
+}
+
+#[test]
 fn codewords_of_a_cone() {
     let size = |codes| conical([0.0; 2], [0.0; 2], &[([4.0, 60.0, 0.2], codes)]);
     let only_size = project(&size([41.0, 0.0, 51.0]));
@@ -1173,12 +1202,6 @@ fn codewords_of_a_cone() {
 #[test]
 fn what_a_cone_cannot_have_is_refused() {
     let plain = conical([0.0; 2], [0.0; 2], &[([4.0, 60.0, 0.2], [0.0; 3])]);
-    let double = "   2   1   1   1
-SYMM x,y,z
-MSYM u,v,w,0.0
-SYMM -x,-y,z
-MSYM u,v,w,0.0
-";
     let one_vector = with(
         &plain.replace("\n   0.000   -1   7   0", ""),
         &[(
@@ -1186,10 +1209,7 @@ MSYM u,v,w,0.0
             "5   0  -1   0   0   0.000   1",
         )],
     );
-    let cases = [
-        (with(&plain, &[(SINGLE, double)]), "Nsym"),
-        (one_vector, "Nvk"),
-    ];
+    let cases = [(one_vector, "Nvk")];
     for (text, reason) in cases {
         let reasons = refusal(&text);
         assert!(reasons.contains(reason), "{reasons}");
