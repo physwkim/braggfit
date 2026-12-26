@@ -92,6 +92,28 @@ fn all_three_agree(input: &Path, folder: &Path) -> Screen {
 }
 
 #[test]
+fn the_stages_run_one_after_the_other() {
+    let folder = folder("stages");
+    let input = input(&folder);
+    let mut screen = open(&input);
+    screen.click("Refine");
+    screen.until("failure", |s| s.sees("press Stages"));
+    screen.click("Stages");
+    screen.picture("stages");
+    screen.click("All in order");
+    screen.until("both", |s| {
+        let view = s.session().view();
+        let refined =
+            |own: &&Arc<hrpd_project::Snapshot>| matches!(own.origin, Origin::Refined { .. });
+        view.running().is_none() && view.history.iter().filter(refined).count() == 2
+    });
+    let saved = folder.join("gui.json");
+    save_as(&mut screen, &saved);
+    by_command_line(&input, &folder.join("cli.json"));
+    assert!(anonymous(&saved) == anonymous(&folder.join("cli.json")));
+}
+
+#[test]
 fn window_command_line_and_client_make_the_same_snapshots() {
     let folder = folder("same");
     let mut screen = all_three_agree(&input(&folder), &folder);
@@ -2153,33 +2175,63 @@ fn a_phase_gets_two_wave_vectors_and_their_sum() {
     let path = folder("waves-two").join("p.json");
     let setup = crate::common::setup(800, 1.0);
     save(&hrpd_project::Project::new(setup).unwrap(), &path);
-    let mut screen = Screen::opened("", &path, SIZES[1]);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
     screen.click("1 Data");
     screen.settle();
     screen.reach("Modulation of g");
     let k = "wave vector k of the waves of g";
     screen.reach(k);
-    screen.typed(k, "0 0 0.31; 0 0.23 0");
+    screen.typed(k, "0 0 0.31");
     screen.reach("From the space group g");
     screen.click("From the space group g");
     screen.reach("Add wave g");
     takes(&mut screen, |s| s.click("Add wave g"));
+    let before = waves(&screen);
+    let further = "another wave vector of g";
+    screen.reach(further);
+    screen.typed(further, "0 0.23 0");
+    takes(&mut screen, |s| s.click("Add wave vector g"));
     assert_eq!(waves(&screen).further_waves, [[0.0, 0.23, 0.0]]);
+    let remove = "Remove wave vector k2 g";
+    screen.reach(remove);
+    takes(&mut screen, |s| s.click(remove));
+    assert_eq!(waves(&screen), before);
+    screen.reach(further);
+    screen.typed(further, "0 0.23 0");
+    takes(&mut screen, |s| s.click("Add wave vector g"));
     let field = "harmonics g: harmonics";
     screen.reach(field);
-    takes(&mut screen, |s| s.enter(field, "1 0; 0 1; 1 1; 1 -1"));
+    takes(&mut screen, |s| s.enter(field, "k1; k2; k1 + k2; k1 - k2"));
     assert_eq!(waves(&screen).harmonics, [[1, 0], [0, 1], [1, 1], [1, -1]]);
     let field = "satellites g: satellites";
     screen.reach(field);
-    takes(&mut screen, |s| s.enter(field, "0 1"));
+    takes(&mut screen, |s| s.enter(field, "k2"));
     assert_eq!(waves(&screen).satellites, [[0, 1]]);
     takes(&mut screen, |s| s.enter(field, ""));
     assert!(waves(&screen).satellites.is_empty());
-    let field = "wave vectors g: modulation k";
+    let field = "wave vector k2 g: modulation k2";
     screen.reach(field);
-    takes(&mut screen, |s| s.enter(field, "0 0 0.31; 0 0.24 0"));
+    takes(&mut screen, |s| s.enter(field, "0 0.24 0"));
     let params = &screen.session().view().snapshot.params;
     assert_eq!(params["g/ky_2"].value, 0.24);
+    let list = "wave of g modulated";
+    screen.reach(list);
+    screen.click(list);
+    screen.click("position in the crenel");
+    screen.reach("Add wave g");
+    takes(&mut screen, |s| s.click("Add wave g"));
+    let combination = "which it goes by, such as k1 + k2; empty: k1 g/Pb1: crenel along";
+    for (text, along) in [("k1 + k2", &[1, 1][..]), ("", &[])] {
+        screen.reach(combination);
+        takes(&mut screen, |s| s.enter(combination, text));
+        assert_eq!(
+            waves(&screen).atoms[0].crenel.as_ref().unwrap().along,
+            along
+        );
+    }
+    let last = "Remove crenel wave g/Pb1";
+    screen.reach(last);
+    takes(&mut screen, |s| s.click(last));
     let now = &screen.session().view().snapshot;
     let rows = hrpd_mcp::view::mark_rows(now, &now.params, "pattern", [5.0, 40.0]).unwrap();
     assert_eq!(rows.len(), 2);
@@ -2201,6 +2253,23 @@ fn a_phase_gets_two_wave_vectors_and_their_sum() {
     screen.settle();
     screen.reach(field);
     screen.picture("waves-two");
+    for _ in 0..2 {
+        screen.reach("Add wave g");
+        takes(&mut screen, |s| s.click("Add wave g"));
+    }
+    let size = "g/Pb1: occupancy 3";
+    let size = format!("cosine, sine {size}");
+    screen.reach(&size);
+    takes(&mut screen, |s| s.enter(&size, "0.1 0.0"));
+    assert!(screen.sees("occupancy, wave 3, k1 + k2"));
+    assert!(screen.sees("the wave k1 + k2 are of order 2 and are left out"));
+    screen.picture("waves-two-atom");
+    screen.reach("Reflections of g in pattern");
+    screen.click("Reflections of g in pattern");
+    screen.settle();
+    screen.reach("Remove the modulation of g");
+    assert!(screen.sees(") + k1") && screen.sees(") + k2"));
+    screen.picture("waves-two-reflections");
 }
 
 #[test]

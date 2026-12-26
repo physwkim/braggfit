@@ -20,8 +20,8 @@ pub use cfl::{
     rewrite_pawley,
 };
 pub use convert::{
-    BackgroundPeak, Conversion, Folded, Geometry, Input, Options, OwnStrain, RefinedWidth,
-    SampleWidth, SampleWidths, SizeShare, convert, convert_with,
+    BackgroundPeak, Conversion, Folded, Geometry, Input, Options, OwnStrain, PeakForm,
+    RefinedWidth, SampleWidth, SampleWidths, SizeShare, convert, convert_with,
 };
 pub use data::Data;
 pub use elements::{atomic_number, covalent_radius, element};

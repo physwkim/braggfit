@@ -329,7 +329,8 @@ struct LoadData {
     /// pairs have it at any distance (without `atoms` all atoms listed in the phase are one, each where
     /// it is listed), `exponential` to make that width 1 - exp(-sharpening r) times the usual one in
     /// place of a ratio, and `spheres`, whose
-    /// `diameter` is the mean one of a distribution d^n exp(-d (n + 1)/mean) with the `degree` n.
+    /// `diameter` is the mean one of a distribution d^n exp(-d (n + 1)/mean) with the `degree` n,
+    /// or `sheets`, [{"phase": 0, "thickness": 20.0}], for particles thin beside their other lengths.
     /// In this one step the pattern becomes one of G(r) with the same radiation: no wavelength,
     /// background, peak shape or corrections, and its scales start anew, refined. Without `qmax`
     /// that of the settings in the file is taken, and so are its qdamp and qbroad. Without it a G(r)
@@ -668,7 +669,10 @@ struct SetModel {
     /// the others have converged. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
-    /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`
+    /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. With `sides` 1, where the shape is a
+    /// pseudo-Voigt with a rule for eta, `fwhm_h_k_l` and `eta_h_k_l` add to the FWHM and to eta,
+    /// which stays between 0 and 1; `sides` 2 is for a split shape, whose high half has
+    /// `fwhm_right_h_k_l` and `eta_right_h_k_l`. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
     /// the component, with the symmetry of the phase. The parts of `directed_strain` add their
     /// variances of Δd/d, `strain_variance1`, …, by the angle φ to a lattice vector (`stretch`
@@ -793,12 +797,13 @@ struct SetModel {
     /// there only for x₄ from centre - width/2 to centre + width/2 (in periods), its occupancy
     /// being that inside, and item n of its `position` and `displacement` is multiplied by the
     /// Legendre polynomial Pₙ of what goes from -1 to 1 across it (g/Mn1/crenel_centre,
-    /// crenel_width, x_l1, uiso_l1). `operations` generate the superspace
+    /// crenel_width, x_l1, uiso_l1); its `along`, [1, 1] with two wave vectors, puts x₄ + x₅ in
+    /// the place of x₄. `operations` generate the superspace
     /// group ("-x1,x2+1/2,-x3,-x4,1", the last item 1 or -1 for time reversal); without x4 they
     /// have to be the space group of the phase. `period` is {"incommensurate": {"order": 1}},
     /// with satellites up to that order, or {"commensurate": {"phase": 0}}, with x₄ = k·r + phase
     /// and k fixed. With `further_waves`, one or two more vectors k₂ and k₃ of an incommensurate
-    /// structure without crenels, x₅ = k₂·r and x₆ = k₃·r, the operations have 5 or 6 coordinates
+    /// structure, x₅ = k₂·r and x₆ = k₃·r, the operations have 5 or 6 coordinates
     /// before that of time reversal, harmonic n goes with sums such as x₄ + x₅ that item n of
     /// `harmonics` counts ([[1, 0], [0, 1], [1, 1]]; by itself [1, 0] and [0, 1]), `order` is the
     /// largest sum of the |n| of a satellite, and k₂ is g/kx_2 to kz_2. `satellites` ([[1, 0],

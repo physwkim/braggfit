@@ -3,7 +3,8 @@
 use phasesmith_crystallography::SpaceGroup;
 
 use super::{Input, Log, Member, is_extracted, is_magnetic, listed};
-use crate::model::{Atom, Superspace};
+use crate::model::{Atom, Pcr, Phase, Superspace};
+use crate::text::Number;
 
 /// What the file says beside a structure or for an extraction.
 pub enum Known {
@@ -141,6 +142,88 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
         return None;
     }
     Some(Known::Factors(factors))
+}
+
+impl Phase {
+    /// The file of constant relative intensities that `FILE_HKL` names for a pattern, counted
+    /// from 1.
+    #[must_use]
+    pub fn named_list(&self, pattern: usize) -> Option<&str> {
+        listed(self)?;
+        self.commands.iter().find_map(|command| {
+            let mut words = command.item.split_whitespace();
+            let is_it = words.next()?.eq_ignore_ascii_case("FILE_HKL")
+                && words.next()?.parse() == Ok(pattern);
+            words.next().filter(|_| is_it)
+        })
+    }
+}
+
+/// `pcr` with the space groups of the files that `FILE_HKL` names, and their cells where the six
+/// numbers of the control file are further than 4 from them in total.
+pub fn applied(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> Option<Pcr> {
+    let mut changed: Option<Pcr> = None;
+    for (&index, input) in chosen.iter().zip(inputs) {
+        for (i, phase) in pcr.phases.iter().enumerate() {
+            let has_name = phase.named_list(index + 1).is_some();
+            let Some(text) = input.intensities.get(&(i + 1)).filter(|_| has_name) else {
+                continue;
+            };
+            let Some((symbol, cell)) = text.lines().nth(1).and_then(crystal) else {
+                let reason =
+                    "the file has no space group and cell; those of the control file count";
+                log.note(phase.control.line, "FILE_HKL", reason);
+                continue;
+            };
+            let own = &mut changed.get_or_insert_with(|| pcr.clone()).phases[i];
+            if own.space_group.item != symbol {
+                let reason = format!("{symbol} from the file of FILE_HKL");
+                log.note(own.space_group.line, "space group", reason);
+                symbol.clone_into(&mut own.space_group.item);
+            }
+            let Some(Some(contribution)) = own.contributions.get_mut(index) else {
+                continue;
+            };
+            let given = &mut contribution.cell;
+            let given = [
+                &mut given.a,
+                &mut given.b,
+                &mut given.c,
+                &mut given.alpha,
+                &mut given.beta,
+                &mut given.gamma,
+            ];
+            let apart = given.iter().zip(&cell);
+            let apart: f64 = apart
+                .map(|(a, b)| (a.item.value.get() - b.get()).abs())
+                .sum();
+            if apart > 4.0 {
+                let reason = "far from that of the file of FILE_HKL, which takes its place";
+                log.note(given[0].line, "cell", reason);
+                for (param, value) in given.into_iter().zip(cell) {
+                    param.item.value = value;
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Whether the program takes the first reflection for the heading that its own lists have.
+pub fn is_first_swallowed(text: &str) -> bool {
+    let mut lines = text.lines().skip(1);
+    lines.next().is_some_and(|line| line.starts_with('!'))
+        && lines
+            .next()
+            .is_some_and(|line| line_of(line, None, Some(0)).is_some())
+}
+
+/// `!  SPGR: P m -3 m;  CELL: a b c α β γ`
+fn crystal(line: &str) -> Option<(&str, [Number; 6])> {
+    let (symbol, cell) = line.split_once("SPGR:")?.1.split_once(';')?;
+    let cell = cell.split_once("CELL:")?.1.split_whitespace();
+    let cell: Option<Vec<Number>> = cell.take(6).map(Number::parse).collect();
+    Some((symbol.trim(), cell?.try_into().ok()?))
 }
 
 /// The part of its family that the multiplicity of a line makes. The program does not read the value

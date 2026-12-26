@@ -372,6 +372,10 @@ fn rewritten(
         data: data.transpose()?,
         extraction: made.extraction.clone(),
         shifts_with_cos_theta: true,
+        peak_forms: (made.peak_forms.iter())
+            .filter(|((_, pattern), _)| *pattern == index)
+            .map(|((phase, _), forms)| (*phase, forms.clone()))
+            .collect(),
         size_shares: (made.sizes.iter())
             .filter(|((_, pattern), _)| *pattern == index)
             .map(|((phase, _), share)| (*phase, *share))
@@ -536,7 +540,11 @@ fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result
             .into_iter()
             .flatten()
             .chain(of(number.to_string()));
-        if let Some(path) = first(&paths.collect::<Vec<_>>()) {
+        let paths = match pcr.phases[number - 1].named_list(index + 1) {
+            Some(name) => vec![control.with_file_name(name)],
+            None => paths.collect(),
+        };
+        if let Some(path) = first(&paths) {
             input.intensities.insert(number, read(&path)?);
         }
     }

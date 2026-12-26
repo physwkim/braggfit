@@ -104,9 +104,10 @@ pub fn general(turn: f64) -> ModulatedAtom {
 }
 
 /// With no waves that a window makes nearly the same as the Legendre polynomials in it.
-fn windowed(turn: f64) -> ModulatedAtom {
+pub fn windowed(turn: f64) -> ModulatedAtom {
     let mut atom = general(turn);
     atom.window = Some(Window {
+        along: [1, 0, 0],
         centre: 0.31 * turn,
         width: 0.57,
         shifts: vec![
@@ -168,6 +169,7 @@ fn special_windowed() -> ModulatedAtom {
         },
     ];
     atom.window = Some(Window {
+        along: [1, 0, 0],
         centre: 0.5,
         width: 0.64,
         shifts: vec![[0.01, 0.0, -0.007], [0.0; 3], [0.003, 0.0, 0.004]],
@@ -494,6 +496,7 @@ fn an_atom_on_the_end_of_its_window_counts_half() {
         let mut atom = general(1.0);
         atom.position = [0.21, 0.0, 0.34];
         atom.window = Some(Window {
+            along: [1, 0, 0],
             centre: 0.0,
             width,
             shifts: vec![[0.01, 0.0, 0.0]],
@@ -615,6 +618,7 @@ fn a_sawtooth_gives_its_integral() {
         shifts: Vec::new(),
         vibrations: Vec::new(),
         window: Some(Window {
+            along: [1, 0, 0],
             centre: 0.7,
             width,
             shifts: vec![shift],
@@ -695,6 +699,7 @@ fn moved_window() -> ModulatedAtom {
     let mut atom = special_windowed();
     let general = windowed(1.0).window.unwrap();
     atom.window = Some(Window {
+        along: [1, 0, 0],
         centre: 0.2,
         ..general
     });

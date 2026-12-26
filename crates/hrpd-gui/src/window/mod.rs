@@ -12,6 +12,7 @@ mod crystal;
 pub mod density;
 pub mod desk;
 pub mod find;
+mod flipping;
 mod form_factor;
 pub mod fragment;
 mod groups;
@@ -28,6 +29,7 @@ pub mod peaks;
 mod planes;
 mod reflections;
 mod resolution;
+mod restraints;
 pub mod result;
 pub mod search;
 mod search_waves;
@@ -87,7 +89,7 @@ pub use model::Part;
 pub enum Other {
     Times(Box<TimeOfFlight>),
     Energies(EnergyDispersive),
-    Pairs(PairDistribution),
+    Pairs(Box<PairDistribution>),
     List {
         list: Box<ListFile>,
         wavelength: Option<f64>,
@@ -661,11 +663,12 @@ impl App {
         }
         ctx.set_fonts(fonts);
         let session = Session::start(
-            folder,
+            folder.clone(),
             Arc::clone(&reader),
             Some(painter(render)),
             move || ctx.request_repaint(),
         )?;
+        let input = input.map(|input| files::to_open(&folder, input));
         let (control, input) = match input {
             Some(input) if control::converts(&input) => (Some(input), None),
             input => (None, input),
@@ -1014,7 +1017,7 @@ impl App {
                     layout,
                     min,
                     max,
-                    pairs,
+                    pairs: *pairs,
                 },
                 Some(Other::Times(bank)) => Command::LoadData {
                     pattern,
@@ -1607,13 +1610,20 @@ impl App {
                 ui.add_enabled_ui(ready, |ui| {
                     ui.menu_button("Stages", |ui| {
                         ui.label("Frees what the input file says and refines");
+                        let free = |stage: &Vec<(String, State)>| {
+                            let states = stage.iter().cloned();
+                            let free =
+                                states.map(|(name, state)| Command::SetState { name, state });
+                            free.collect::<Vec<_>>()
+                        };
+                        if place.stages.len() > 1 && ui.button("All in order").clicked() {
+                            let all = place.stages.iter().map(free).collect();
+                            self.send(Action::Stages(all, self.method));
+                        }
                         for (index, stage) in place.stages.iter().enumerate() {
                             let text = format!("{}: {}", index + 1, summary::stage(stage));
                             if ui.button(text).clicked() {
-                                let states = stage.iter().cloned();
-                                let free = states
-                                    .map(|(name, state)| Command::SetState { name, state });
-                                self.send(Action::Stage(free.collect(), self.method));
+                                self.send(Action::Stage(free(stage), self.method));
                             }
                         }
                     });
@@ -1691,7 +1701,16 @@ impl App {
                 return;
             }
             Some(Err(reason)) => {
-                ui.label(colored(format!("⚠ {reason}"), colors.critical));
+                let place = self.session.place();
+                let mut params = view.snapshot.params.values();
+                let staged = !place.stages.is_empty()
+                    && view.at(place.opened).is_some()
+                    && !params.any(|param| matches!(param.state, State::Free { .. }));
+                let next = match staged {
+                    true => ". The input file says what to free: press Stages",
+                    false => "",
+                };
+                ui.label(colored(format!("⚠ {reason}{next}"), colors.critical));
                 return;
             }
             Some(Ok(judged)) => judged,

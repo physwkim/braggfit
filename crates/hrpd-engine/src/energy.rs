@@ -550,6 +550,7 @@ impl Term for EnergyDetector {
         Some(Widths {
             variance: sum(SIGMA, &[1.0, energy, energy * energy]),
             lorentzian: sum(GAMMA, &[1.0, energy]),
+            form: None,
         })
     }
 }

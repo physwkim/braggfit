@@ -27,7 +27,7 @@ const NOTHING: f64 = 1.0e-6;
 /// Distances whose sums run side by side.
 const LANES: usize = 8;
 
-/// The envelope of the pairs left out at a distance, and its slopes with qdamp and the diameter.
+/// The envelope of the pairs left out at a distance, and its slopes with qdamp and the size of the particles.
 pub(super) type Envelope<'a> = &'a (dyn Fn(f64) -> [f64; 3] + Sync);
 
 /// The composition: count/mean², and by wanted parameter its relative slope less that of the
@@ -61,8 +61,8 @@ pub(super) fn beyond(
     let damping = qmax * qmax * mean;
     let joint = |r: f64| terms.qbroad.powi(2) * r * r - terms.delta1 / r - terms.delta2 / (r * r);
     let shape = |which: Option<&Which>, r: f64| -> f64 {
-        let [value, by_qdamp, by_diameter] = left_out(r);
-        if value == 0.0 && by_diameter == 0.0 {
+        let [value, by_qdamp, by_size] = left_out(r);
+        if value == 0.0 && by_size == 0.0 {
             return 0.0;
         }
         let own = (-damping * joint(r) - 0.5 * (LINE * r).powi(2)).exp();
@@ -74,7 +74,7 @@ pub(super) fn beyond(
             Some(Which::Delta2) => value * damping / (r * r),
             Some(Which::Qbroad) => -2.0 * value * damping * terms.qbroad * r * r,
             Some(Which::Qdamp) => by_qdamp,
-            Some(Which::Diameter) => by_diameter,
+            Some(Which::Diameter | Which::Thickness) => by_size,
             Some(Which::Ratio | Which::Sharpening) => 0.0,
         }
     };

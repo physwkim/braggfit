@@ -171,6 +171,7 @@ pub fn corrections() -> Vec<Value> {
         } }),
         json!({ "pair_distribution": {
             "qmax": 25.0, "within": 3.0, "spheres": [{ "phase": 0, "diameter": 50.0, "degree": 4 }],
+            "sheets": [],
             "molecules": [{ "phase": 0, "atoms": ["C1", "O1 -x,-y,z"] }], "exponential": true,
         } }),
         json!({ "energy_dispersive": {
@@ -308,14 +309,14 @@ fn specs<T: Serialize + DeserializeOwned>(
     asked.into_iter().map(spec).collect()
 }
 
-/// A name in `given` that is not in what was read from it. A null is the same as leaving the
-/// name out, and what is left out may be missing from what was read.
+/// A name in `given` that is not in what was read from it. Nothing, a switch that is off and an
+/// empty list are the same as leaving the name out, so they may be missing from what was read.
 pub fn unknown<'a>(given: &'a Value, read: &Value) -> Option<&'a str> {
     match (given, read) {
         (Value::Object(given), Value::Object(read)) => {
             given.iter().find_map(|(name, value)| match read.get(name) {
                 Some(read) => unknown(value, read),
-                None if value.is_null() => None,
+                None if [json!(null), json!(false), json!([])].contains(value) => None,
                 None => Some(name.as_str()),
             })
         }
@@ -330,6 +331,21 @@ pub fn unknown<'a>(given: &'a Value, read: &Value) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_off_in_a_list_of_intensities_is_taken() {
+        let list = json!({ "kind": "crystal", "observations": [[{ "hkl": [1, 0, 0] }]] });
+        let loaded: TermSpec =
+            serde_json::from_value(json!({ "intensities": list.clone() })).unwrap();
+        let mut asked = brief(&loaded);
+        let own = &mut asked["intensities"];
+        own["half_wavelength"] = json!(false);
+        own["domain_scales"] = json!(false);
+        own["flipping"] = json!({ "field": [0.0, 0.0, 1.0], "twin_fields": [] });
+        assert!(terms(vec![asked.clone()], vec![loaded.clone()]).is_ok());
+        asked["intensities"]["flipping"]["flippers"] = json!(1.0);
+        assert!(terms(vec![asked], vec![loaded]).is_err());
+    }
 
     #[test]
     fn everything_that_is_offered_is_taken() {

@@ -63,6 +63,9 @@ fn converted(made: &Rewritten) -> Conversion {
         data: Some(pcr.pcr.data(0, &data).unwrap()),
         extraction: made.extraction.clone(),
         shifts_with_cos_theta: true,
+        peak_forms: (made.peak_forms.iter())
+            .map(|((phase, _), forms)| (*phase, forms.clone()))
+            .collect(),
         size_shares: (made.sizes.iter())
             .map(|((phase, _), share)| (*phase, *share))
             .collect(),
@@ -871,6 +874,10 @@ fn every_pattern_has_a_strain_model_of_its_own() {
         let data = "10 0.05 60\n".to_owned() + &"100 101 99 100 98\n".repeat(201);
         let inputs = [0, 1].map(|p| Input {
             data: Some(pcr.data(p, &data).unwrap()),
+            peak_forms: (made.peak_forms.iter())
+                .filter(|own| own.0.1 == p)
+                .map(|((phase, _), forms)| (*phase, forms.clone()))
+                .collect(),
             size_shares: (made.sizes.iter())
                 .filter(|own| own.0.1 == p)
                 .map(|((phase, _), share)| (*phase, *share))
@@ -1553,6 +1560,63 @@ fn a_reflection_over_times_has_a_shift_and_widths_of_its_own() {
     let is_told = |note: &hrpd_pcr::Issue| note.to_string().contains("no use for the widths");
     assert!(made.notes.iter().any(is_told), "{:?}", made.notes);
     Project::of(&plain).is("Salt/shift_2_0_0", 3.0);
+}
+
+#[test]
+fn a_reflection_adds_to_the_eta_and_the_fwhm_of_its_profile() {
+    let own = |lines: &str| {
+        let lines = format!("  SPECIAL_REFLECTIONS\n{lines}\n  END_SPECIAL_REFLECTIONS\n");
+        with(FILE, "END_PHASE_Salt", &(lines + "END_PHASE_Salt"))
+    };
+    let text = own("  2 0 0 0.1 0.2 0.05\n  2 2 0 0 -0.1 0");
+    let text = with(&text, "TCH_pVoigt", "pVoigt");
+    let text = with(
+        &text,
+        "UVWXY 0.2 -0.1 0.1 0.03 0.05",
+        "UVW 0.2 -0.1 0.1\n  ETA0_X 0.4 0.0",
+    );
+    let project = Project::of(&ordered(
+        &text,
+        "",
+        "VARY SGAU_1 SLOR_2\nLIMITS SLOR_2 -0.1 0.2",
+    ));
+    project.is("Salt/shift_2_0_0", 0.1);
+    project.is("Salt/eta_2_0_0", 0.2);
+    project.is("Salt/fwhm_2_0_0", 0.05);
+    project.is("Salt/eta_2_2_0", -0.1);
+    assert!(project.is_free("Salt/eta_2_0_0") && !project.is_free("Salt/fwhm_2_0_0"));
+    assert!(project.is_free("Salt/fwhm_2_2_0") && !project.is_free("Salt/eta_2_2_0"));
+    let limits = project.entry("Salt/fwhm_2_2_0");
+    let end = |name: &str| limits.get(name).and_then(toml::Value::as_float);
+    assert_eq!([end("min"), end("max")], [Some(-0.1), Some(0.2)]);
+
+    let sides = own("  2 0 0 0.1 0.2 0.05 -0.1 0.03");
+    let angles = with(&sides, "TCH_pVoigt", "Split_pVoigt");
+    let widths = "SPV_LEFT 0.2 -0.1 0.1 0.15 0.0\n  SPV_RIGHT 0.3 -0.2 0.2 0.6 0.0";
+    let angles = with(&angles, "UVWXY 0.2 -0.1 0.1 0.03 0.05", widths);
+    let lines = "SPECIAL_REFLECTIONS\n  2 0 0 0.1 0.2 0.05 -0.1 0.03\n  END_SPECIAL_REFLECTIONS";
+    let times = with(&timed(lines), "Jorgensen_VonDreele", "Split_pVoigt");
+    let old = "ALPHA 0 1.0\n  BETA 0.03 0.02\n  SIGMA 40 60 20\n  GAMMA 1 4 0";
+    let widths = "SPV_LEFT 40 200 100 0.3 0.1\n  SPV_RIGHT 60 400 300 0.6 -0.05";
+    let times = with(&times, old, widths);
+    for text in [angles, times] {
+        let project = Project::of(&ordered(&text, "", "VARY SGAUR_1 SLOR_1"));
+        for (name, value) in [
+            ("shift", 0.1),
+            ("eta", 0.2),
+            ("fwhm", 0.05),
+            ("eta_right", -0.1),
+            ("fwhm_right", 0.03),
+        ] {
+            project.is(&format!("Salt/{name}_2_0_0"), value);
+        }
+        assert!(project.is_free("Salt/eta_right_2_0_0") && project.is_free("Salt/fwhm_2_0_0"));
+        assert!(!project.is_free("Salt/eta_2_0_0"));
+        let tie = "VARY SLOR_1\nTIE SLOR_1 SLORR_1";
+        let project = Project::of(&ordered(&text, "", tie));
+        let tied = project.entry("Salt/fwhm_right_2_0_0");
+        assert!(tied.to_string().contains("fwhm_2_0_0"), "{tied}");
+    }
 }
 
 #[test]

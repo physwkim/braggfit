@@ -118,7 +118,7 @@ pub struct Input {
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
     /// control file with this number, or `hkl` with it, and the extension `.hkl`; behind the number
     /// may stand `_` and that of the pattern. For a list of several phases that is not one file, the
-    /// list of each, with the extension `.int`.
+    /// list of each, with the extension `.int`. [`Phase::named_list`] goes before these names.
     pub intensities: BTreeMap<usize, String>,
     /// Text of the table of magnetic form factors that `scripts/fetch-magnetic-form-factors.sh`
     /// makes, for phases with moments.
@@ -137,6 +137,9 @@ pub struct Input {
     /// Gaussian share of the size that depends on the direction, by the number of the phase from 1,
     /// for a program that has one. The size then acts beside a strain, too.
     pub size_shares: BTreeMap<usize, SizeShare>,
+    /// What the special reflections of a phase, by its number from 1 and in the order of the control
+    /// file, add to the FWHM and to η, for a program that has that.
+    pub peak_forms: BTreeMap<usize, Vec<PeakForm>>,
     /// Widths of the peaks of a phase, by its number from 1, that add to those of the control file,
     /// for a program that tells the crystallites from the instrument.
     pub sample_widths: BTreeMap<usize, SampleWidths>,
@@ -197,6 +200,9 @@ pub struct SizeShare {
     /// The strain by direction of this pattern, where another has one of another kind.
     pub strain: Option<OwnStrain>,
 }
+
+/// FWHM and η, of a function with two sides those of the left one and then of the right one.
+pub type PeakForm = [Coded; 4];
 
 /// A strain by direction with its own `Str` and strain model.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -419,6 +425,8 @@ struct Member<'a> {
     name: String,
     /// Of [`Input::size_shares`].
     size_share: Option<SizeShare>,
+    /// Of [`Input::peak_forms`].
+    peak_forms: Option<&'a [PeakForm]>,
     /// Of [`Input::sample_widths`].
     sample_widths: Option<SampleWidths>,
     /// How many images are at the place of each atom, where it is not one.
@@ -653,6 +661,8 @@ fn files(
     let pcr = resolved.as_ref().unwrap_or(pcr);
     let commanded = commands::applied(pcr, log);
     let pcr = commanded.as_ref().unwrap_or(pcr);
+    let with_cells = reflections::applied(pcr, &chosen, inputs, log);
+    let pcr = with_cells.as_ref().unwrap_or(pcr);
     let emptied = without_scattering(pcr, log);
     let pcr = emptied.as_ref().unwrap_or(pcr);
     let (without_modes, amplitudes) = modes::applied(pcr, log).unzip();
@@ -698,6 +708,9 @@ fn files(
                     .size_shares
                     .get(&(i + 1))
                     .copied(),
+                peak_forms: (inputs.get(place).unwrap_or(&none).peak_forms)
+                    .get(&(i + 1))
+                    .map(Vec::as_slice),
                 sample_widths: inputs
                     .get(place)
                     .and_then(|input| input.sample_widths.get(&(i + 1)))
@@ -1086,7 +1099,14 @@ fn pattern_tables(
         }
         if listed(member.phase).is_some() {
             match setting.input.intensities.get(&member.number) {
-                Some(text) => files.push((setting.file(&format!("{name}.int")), text.clone())),
+                Some(text) => {
+                    if reflections::is_first_swallowed(text) {
+                        let reason = "line 3 of the file of the intensities counts here; the program \
+                                      takes it for a title, since the second line starts with !";
+                        log.note(member.phase.control.line, "Irf", reason);
+                    }
+                    files.push((setting.file(&format!("{name}.int")), text.clone()));
+                }
                 None => log.fatal(
                     member.phase.control.line,
                     "Irf",
@@ -2516,6 +2536,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         if layers::is_layer(&command.item) && !is_extracted(phase) {
             continue;
         }
+        if keyword == "FILE_HKL" && listed(phase).is_some() {
+            continue;
+        }
         // Of cones, of a superspace and beside extracted intensities there are none.
         if domains::is_domain(&command.item) && matches!(phase.control.item.jbt.abs(), 1 | 10) {
             continue;
@@ -2929,7 +2952,7 @@ fn structure(
             (_, Some(_)) => Some(Axis::Energy(energy::law(setting, log)?.strain())),
             _ => {
                 let wavelength = setting.pattern.optics.item.lambda1.get();
-                (npr == 7).then_some(Axis::Degrees(wavelength))
+                (npr == 7 || member.peak_forms.is_some()).then_some(Axis::Degrees(wavelength))
             }
         };
         for line in anisotropy(member, axis, group, &crystal, links, log) {

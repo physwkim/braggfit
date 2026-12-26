@@ -588,6 +588,7 @@ impl Model<'_> {
                         peaks.widths.push(Widths {
                             variance: nothing(),
                             lorentzian: nothing(),
+                            form: None,
                         });
                         peaks.ray.push(ray.clone());
                         let whole = factor.value * intensity[r];

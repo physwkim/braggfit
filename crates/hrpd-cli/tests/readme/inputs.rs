@@ -329,6 +329,16 @@ const PIECES: &[Entry] = &[
          operations = [\"-x1,1/2+x2,1/2-x3,-x4,-x5,1\"]\n\
          period = { incommensurate = { order = 2 } }\n@",
     ),
+    (
+        "along = [1, 1]",
+        &[],
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"g\"\ncif = \"Pb1.cif\"\nsymmetry = [\"-x,1/2+y,1/2-z\"]\n\
+         [phase.modulated]\nwave = [0, 0, 0.31]\nfurther_waves = [[0.23, 0, 0]]\n\
+         operations = [\"-x1,1/2+x2,1/2-x3,-x4,-x5,1\"]\n\
+         period = { incommensurate = { order = 2 } }\n\
+         [[phase.modulated.atoms]]\nsite = \"Pb1\"\n\
+         [phase.modulated.atoms.crenel]\ncentre = 0.3\nwidth = 0.7\n@",
+    ),
     ("smallest_d = 1.5", &[], DATA),
     ("least_measured = 0.95", &[], DATA),
     (
@@ -527,6 +537,11 @@ const PIECES: &[Entry] = &[
         "diameters = { NaCl = { mean = 50, degree = 4 } }",
         &[],
         "[[phase]]\nname = \"NaCl\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\n@",
+    ),
+    (
+        "thicknesses = { clay = 20 }",
+        &[],
+        "[[phase]]\nname = \"clay\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\n@",
     ),
     (
         "molecules = { urea = \"all\" }",

@@ -72,6 +72,7 @@ fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) 
     let Resolution::TimeOfFlight(file) = &own.resolution else {
         return None;
     };
+    let uses = calibrations(pcr);
     let pattern = &mut pcr.patterns[index];
     let (control, flight) = (pattern.control, pattern.flight.as_mut()?);
     let line = control.line;
@@ -121,7 +122,7 @@ fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) 
         if more != 0.0 {
             let sum = param.item.value.get() + more;
             param.item.value = Number::new(sum).unwrap_or_default();
-            numbers.push(param.item.parameter());
+            numbers.push((param.item.parameter(), param.item.multiplier(), more));
         }
     };
     let law = &mut flight.law;
@@ -156,14 +157,22 @@ fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) 
                       to those of the control file";
         log.note(line, "Res", reason);
     }
-    pcr.limits.retain(|limit| {
+    // The program's limits are of the value without the share of the file.
+    pcr.limits.retain_mut(|limit| {
         let number = u32::try_from(limit.item.parameter).unwrap_or(0);
-        let is_moved = number != 0 && numbers.contains(&number);
-        if is_moved {
-            let reason = "of a value to which the resolution file adds";
+        let Some((_, by, more)) = numbers.iter().find(|n| number != 0 && n.0 == number) else {
+            return true;
+        };
+        let is_alone = *by == 1.0 && uses.iter().filter(|n| **n == number).count() == 1;
+        if is_alone {
+            for end in [&mut limit.item.low, &mut limit.item.high] {
+                *end = Number::new(end.get() + more).unwrap_or_default();
+            }
+        } else {
+            let reason = "of several values to which the resolution file adds";
             log.drop(limit.line, "limits", reason);
         }
-        !is_moved
+        is_alone
     });
     match own.two_theta {
         Some(two_theta) if two_theta != flight.two_theta.item.get() => {
@@ -179,6 +188,23 @@ fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) 
         }
     }
     Some(())
+}
+
+/// The numbers of the refined values to which a resolution file can add.
+fn calibrations(pcr: &Pcr) -> Vec<u32> {
+    let mut all = Vec::new();
+    for flight in pcr.patterns.iter().filter_map(|p| p.flight.as_ref()) {
+        let law = &flight.law;
+        all.extend([law.zero, law.dtt1, law.dtt2, law.dtt_1overd]);
+        if let Some(law) = &flight.thermal {
+            all.extend([law.zero, law.dtt1, law.dtt2, law.x_cross, law.width]);
+        }
+    }
+    let own = pcr.phases.iter().flat_map(|phase| &phase.contributions);
+    for profile in own.flatten().filter_map(|own| own.flight.as_ref()) {
+        all.extend([profile.sigma_q, profile.alph_q, profile.beta_q]);
+    }
+    all.iter().map(|param| param.item.parameter()).collect()
 }
 
 /// Why the engine or the program has no such pulse.

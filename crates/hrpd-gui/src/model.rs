@@ -384,6 +384,12 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
         if axis == Axis::Time {
             example["single"]["pulse"] = json!(true);
         }
+        let first = member.setup.phases.first();
+        let shape = first.and_then(|phase| phase.shape.as_ref());
+        let sides = shape.or(member.setup.shape.as_ref());
+        if let Some(count) = sides.map(PeakShape::sides).filter(|count| *count > 0) {
+            example["single"]["sides"] = json!(count);
+        }
     }
     example
 }
@@ -424,6 +430,13 @@ pub fn fillable(spec: &Value) -> Value {
         list.remove("observations");
         list.entry("half_wavelength").or_insert(json!(false));
         list.entry("domain_scales").or_insert(json!(false));
+        let is_powder = list.get("kind") == Some(&json!("powder"));
+        if let Some(beam) = list.get_mut("flipping").and_then(Value::as_object_mut) {
+            beam.entry("twin_fields").or_insert(json!([]));
+            if is_powder {
+                beam.entry("angle").or_insert(Value::Null);
+            }
+        }
     }
     for kind in ["energy_dispersive", "time_of_flight"] {
         if let Some(own) = shown.get_mut(kind).and_then(Value::as_object_mut) {
@@ -450,6 +463,7 @@ pub fn fillable(spec: &Value) -> Value {
     if let Some(single) = shown.get_mut("single").and_then(Value::as_object_mut) {
         single.entry("of_axis").or_insert(json!(false));
         single.entry("pulse").or_insert(json!(false));
+        single.entry("sides").or_insert(json!(0));
     }
     shown
 }
@@ -460,6 +474,18 @@ pub fn filled(mut typed: Value, whole: &Value) -> Value {
         typed["intensities"]["observations"] = observations.clone();
     }
     typed
+}
+
+/// A list of intensities as one of flipping ratios, with the field along c, or the other way.
+pub fn with_beam(list: &Value, has_beam: bool) -> Value {
+    let mut list = list.clone();
+    if let Some(own) = list.get_mut("intensities").and_then(Value::as_object_mut) {
+        own.remove("flipping");
+        if has_beam {
+            own.insert("flipping".into(), json!({ "field": [0.0, 0.0, 1.0] }));
+        }
+    }
+    list
 }
 
 /// Whether an example has a meaning in `member`.

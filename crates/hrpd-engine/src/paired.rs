@@ -24,6 +24,14 @@ pub struct Sphere {
     pub degree: Option<u32>,
 }
 
+/// Particles of one phase that are sheets, thin beside their other lengths.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sheet {
+    pub phase: usize,
+    /// Å, where a refinement starts.
+    pub thickness: f64,
+}
+
 /// Atoms of one phase that move together.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Molecule {
@@ -38,7 +46,8 @@ pub struct Molecule {
 /// [`Setup::lines`] is not used.
 ///
 /// Its parameters are `pattern/qdamp` and `pattern/qbroad` (Å⁻¹), and by phase `delta1` (Å),
-/// `delta2` (Å²), `ratio` or `sharpening` (Å⁻¹) of the near pairs and, for `spheres`, `diameter` (Å).
+/// `delta2` (Å²), `ratio` or `sharpening` (Å⁻¹) of the near pairs and, for `spheres`, `diameter` (Å),
+/// for `sheets`, `thickness` (Å).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PairDistribution {
     /// Where the data in Q ended (Å⁻¹); `None` is no cut-off.
@@ -55,6 +64,9 @@ pub struct PairDistribution {
     pub exponential: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spheres: Vec<Sphere>,
+    /// Of phases that are no spheres.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<Sheet>,
 }
 
 impl PairDistribution {
@@ -150,6 +162,7 @@ pub(crate) struct Correlation {
     pub sharpening: Option<f64>,
     pub diameter: Option<f64>,
     pub degree: Option<u32>,
+    pub thickness: Option<f64>,
 }
 
 /// What a parameter of [`Paired`] is.
@@ -162,6 +175,7 @@ pub(crate) enum Part {
     Ratio(usize),
     Sharpening(usize),
     Diameter(usize),
+    Thickness(usize),
 }
 
 fn members(molecule: &Molecule, phases: &[Phase]) -> Result<Vec<(usize, Image)>, EngineError> {
@@ -229,6 +243,30 @@ impl Paired {
                 return Err(unsupported(format!("{}: two diameters", phase.name)));
             }
         }
+        for (i, sheet) in own.sheets.iter().enumerate() {
+            let Some(phase) = phases.get(sheet.phase) else {
+                return Err(unsupported(format!(
+                    "a thickness is for phase {}, which is missing",
+                    sheet.phase
+                )));
+            };
+            if !above(sheet.thickness) {
+                return Err(unsupported(format!(
+                    "{}: the thickness must be above 0",
+                    phase.name
+                )));
+            }
+            let is_same = |other: &Sheet| other.phase == sheet.phase;
+            if own.sheets[..i].iter().any(is_same) {
+                return Err(unsupported(format!("{}: two thicknesses", phase.name)));
+            }
+            if own.spheres.iter().any(|other| other.phase == sheet.phase) {
+                return Err(unsupported(format!(
+                    "{}: the particles are spheres or sheets, not both",
+                    phase.name
+                )));
+            }
+        }
         let molecules = (own.molecules.iter())
             .map(|molecule| members(molecule, phases))
             .collect::<Result<_, _>>()?;
@@ -254,6 +292,10 @@ impl Paired {
         self.own.spheres.iter().find(|sphere| sphere.phase == phase)
     }
 
+    fn sheet(&self, phase: usize) -> Option<&Sheet> {
+        self.own.sheets.iter().find(|sheet| sheet.phase == phase)
+    }
+
     /// In the order of the parameters.
     pub fn parts(&self) -> Vec<Part> {
         let mut parts = vec![Part::Qdamp, Part::Qbroad];
@@ -267,6 +309,9 @@ impl Paired {
             }
             if self.sphere(p).is_some() {
                 parts.push(Part::Diameter(p));
+            }
+            if self.sheet(p).is_some() {
+                parts.push(Part::Thickness(p));
             }
         }
         parts
@@ -282,6 +327,7 @@ impl Paired {
             sharpening: of(Part::Sharpening(phase)),
             diameter: of(Part::Diameter(phase)),
             degree: self.sphere(phase).and_then(|sphere| sphere.degree),
+            thickness: of(Part::Thickness(phase)),
         }
     }
 }
@@ -300,6 +346,10 @@ impl Term for Paired {
                 Part::Diameter(p) => {
                     let own = self.sphere(p).expect("has one");
                     (of(p, "diameter"), own.diameter)
+                }
+                Part::Thickness(p) => {
+                    let own = self.sheet(p).expect("has one");
+                    (of(p, "thickness"), own.thickness)
                 }
             };
             Parameter {

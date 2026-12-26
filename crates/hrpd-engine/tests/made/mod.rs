@@ -53,6 +53,7 @@ impl Term for Made {
         Some(Widths {
             variance: constant(0.0, 0.0),
             lorentzian: constant(values[2] * h, h),
+            form: None,
         })
     }
 }

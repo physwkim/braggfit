@@ -177,6 +177,7 @@ fn everything() -> Project {
             reflections: vec![[1, 1, 1], [0, 2, 0]],
             of_axis: false,
             pulse: false,
+            sides: 0,
         },
         TermSpec::OverallDisplacement { phase: 0, b: -0.3 },
         TermSpec::Extinction {
@@ -665,6 +666,7 @@ fn modulated() -> Modulated {
                 sine: vec![0.002],
             }],
             crenel: Some(Crenel {
+                along: Vec::new(),
                 centre: 0.1 + 0.2,
                 width: 0.7,
                 position: vec![[0.0, 0.01 / 3.0, 0.0]],

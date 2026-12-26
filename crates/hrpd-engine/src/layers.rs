@@ -157,6 +157,7 @@ impl Term for Turbostratic {
                 by_parameters: Vec::new(),
             },
             lorentzian: Effect::constant(0.0, 0),
+            form: None,
         })
     }
 }

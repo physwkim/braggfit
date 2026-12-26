@@ -172,6 +172,7 @@ impl Term for ResolutionFile {
         Some(Widths {
             variance: effect(0, 1.0 / (8.0 * LN_2)),
             lorentzian: effect(1, 1.0),
+            form: None,
         })
     }
 

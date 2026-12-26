@@ -557,6 +557,7 @@ fn displaced_atoms_are_drawn_where_the_waves_put_them() {
     });
     let mut partly = phase.clone();
     partly.modulated.as_mut().unwrap().atoms[0].crenel = Some(Crenel {
+        along: Vec::new(),
         centre: 0.2,
         width: 0.5,
         position: Vec::new(),

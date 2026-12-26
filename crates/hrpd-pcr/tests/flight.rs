@@ -837,6 +837,29 @@ fn a_resolution_file_adds_to_the_calibration_and_gives_the_angle() {
 }
 
 #[test]
+fn limits_hold_for_a_value_without_the_share_of_the_file() {
+    let text = with(
+        &naming("one.irf", "one.irf"),
+        "   2   0   0   0   0   0   1",
+        "   2   0   0   1   0   0   1",
+    );
+    let text = format!("{text}\n! Limits\n  1  2.0  3.0  0.0  0  Zero\n");
+    let p = with_file(&text, FILE).unwrap();
+    let zero = p.entry("p1/zero");
+    assert_eq!(zero["value"].as_float(), Some(4.0));
+    assert_eq!(zero["min"].as_float(), Some(3.5));
+    assert_eq!(zero["max"].as_float(), Some(4.5));
+    // The zeros of both banks move together, and the file adds 1.5 to one and 1 to the other.
+    let shared = with(
+        &text,
+        "-1.000    0.00  4500.000",
+        "-1.000   11.00  4500.000",
+    );
+    let refused = with_file(&shared, FILE).err().unwrap();
+    assert!(refused.contains("of several values"), "{refused}");
+}
+
+#[test]
 fn a_file_of_another_name_starts_with_its_first_bank() {
     let p = with_file(&naming("one.irf", "two.irf"), FILE).unwrap();
     let patterns = p.toml["pattern"].as_array().unwrap();

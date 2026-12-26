@@ -95,6 +95,8 @@ pub struct Terms {
     /// n in the distribution d^n exp(-d/D) of the diameters over the atoms, 3 to 100; `None` is
     /// one size.
     pub degree: Option<u32>,
+    /// Of sheets without an end (Å), in place of spheres.
+    pub thickness: Option<f64>,
 }
 
 impl Default for Terms {
@@ -110,6 +112,7 @@ impl Default for Terms {
             qmax: None,
             diameter: None,
             degree: None,
+            thickness: None,
         }
     }
 }
@@ -143,6 +146,16 @@ fn spheres(r: f64, d: f64, degree: u32) -> [f64; 2] {
     [value, -by_x * x / d]
 }
 
+/// The same for sheets of the thickness t: Kodama et al. as for [`sphere`].
+fn sheet(r: f64, t: f64) -> [f64; 2] {
+    let x = r / t;
+    if x < 1.0 {
+        [1.0 - 0.5 * x, 0.5 * x / t]
+    } else {
+        [0.5 / x, 0.5 / r]
+    }
+}
+
 /// Change of an atom with a parameter.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Shift {
@@ -168,6 +181,7 @@ pub enum Which {
     Qbroad,
     Qdamp,
     Diameter,
+    Thickness,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -747,6 +761,12 @@ pub fn calculate(
     if terms.qmax.is_some_and(|v| !whole(v)) || terms.diameter.is_some_and(|v| !whole(v)) {
         return Err("Qmax and the diameter must be above 0".into());
     }
+    if terms.thickness.is_some_and(|v| !whole(v)) {
+        return Err("the thickness must be above 0".into());
+    }
+    if terms.thickness.is_some() && terms.diameter.is_some() {
+        return Err("the particles are spheres or sheets, not both".into());
+    }
     if (terms.degree).is_some_and(|n| terms.diameter.is_none() || !DEGREES.contains(&n)) {
         return Err("a distribution of diameters needs their mean and a degree of 3 to 100".into());
     }
@@ -776,10 +796,13 @@ pub fn calculate(
             Which::Diameter if terms.diameter.is_none() => {
                 return Err("there is no diameter".into());
             }
+            Which::Thickness if terms.thickness.is_none() => {
+                return Err("there is no thickness".into());
+            }
             Which::Sharpening if terms.sharpening.is_none() => {
                 return Err("there is no sharpening".into());
             }
-            Which::Qdamp | Which::Diameter => {}
+            Which::Qdamp | Which::Diameter | Which::Thickness => {}
             _ => widths.push((column, which)),
         }
     }
@@ -873,10 +896,11 @@ pub fn calculate(
     // Σ is divided by N <b>², and what a homogeneous crystal has is taken away.
     let by_composition = count / (mean * mean);
     let density = count / pairs.metric.volume;
-    let shared = |r: f64| match (terms.diameter, terms.degree) {
-        (None, _) => [1.0, 0.0],
-        (Some(d), None) => sphere(r, d),
-        (Some(d), Some(degree)) => spheres(r, d, degree),
+    let shared = |r: f64| match (terms.diameter, terms.degree, terms.thickness) {
+        (Some(d), None, _) => sphere(r, d),
+        (Some(d), Some(degree), _) => spheres(r, d, degree),
+        (None, _, Some(t)) => sheet(r, t),
+        (None, _, None) => [1.0, 0.0],
     };
     let faded = |r: f64| {
         if fade == 0.0 || r <= flat {
@@ -885,7 +909,7 @@ pub fn calculate(
             smooth((end - r) / (end - flat))
         }
     };
-    // With its slopes by qdamp and the diameter.
+    // With its slopes by qdamp and the size of the particles.
     let envelope = |r: f64, part: f64| -> [f64; 3] {
         let damped = part * (-0.5 * (r * terms.qdamp).powi(2)).exp();
         let [value, by] = shared(r);
@@ -908,14 +932,14 @@ pub fn calculate(
             by_density = by_count / pairs.metric.volume - density * swelling;
             *by_norm = by_factor / by_composition - swelling;
         }
-        for (k, (y, [envelope, by_damping, by_diameter])) in
+        for (k, (y, [envelope, by_damping, by_size])) in
             slope.iter_mut().zip(&envelopes).enumerate()
         {
             let line = 4.0 * PI * step * k as f64;
             let whole = by_composition * curve[k] - line * density;
             *y = match which {
                 Which::Qdamp => whole * by_damping,
-                Which::Diameter => whole * by_diameter,
+                Which::Diameter | Which::Thickness => whole * by_size,
                 _ => envelope * (by_composition * *y + by_factor * curve[k] - line * by_density),
             };
         }

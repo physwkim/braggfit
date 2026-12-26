@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::background::{curvature, increasing, spline};
 use crate::pattern::execution;
-use crate::terms::{Condition, Parameter, Peaks, Profile, Shape, Widths, voigt_variance};
+use crate::terms::{
+    Broadening, Condition, Effect, FORM, Parameter, Peaks, Profile, Shape, Widths, voigt_variance,
+};
 use crate::{EngineError, upstream};
 
 /// Beyond this many FWHM a Gaussian is below 10⁻⁴³ of its height.
@@ -410,6 +412,18 @@ struct Named {
 
 const HALF_LORENTZIAN: [f64; 2] = [0.5, 0.0];
 
+impl PeakShape {
+    /// How many pairs of a FWHM and an η it has that one reflection can have of its own.
+    pub fn sides(&self) -> usize {
+        match self {
+            Self::Symmetric(Symmetric::PseudoVoigt { .. }, _)
+            | Self::Diverging(Symmetric::PseudoVoigt { .. }, ..) => 1,
+            Self::Split(_) | Self::Folded(_) => 2,
+            Self::Symmetric(..) | Self::Diverging(..) | Self::Triple(..) | Self::Numerical(..) => 0,
+        }
+    }
+}
+
 impl TryFrom<Named> for PeakShape {
     type Error = String;
 
@@ -655,14 +669,44 @@ pub(crate) struct Quantities {
     by_variance: Numbers,
     by_lorentzian: Numbers,
     pub by_own: Vec<Numbers>,
+    /// How much of [`Widths::form`] counts: not what would take η out of its range.
+    by_form: [f64; 4],
 }
 
 impl Quantities {
-    /// The slopes by what changes the variance and the Lorentzian FWHM by as much as given.
-    pub(crate) fn by_widths(&self, [by_variance, by_lorentzian]: [f64; 2]) -> Numbers {
+    /// The slopes by what changes the variance and the others as much as given.
+    pub(crate) fn by_widths(&self, by: &Broadening) -> Numbers {
         std::array::from_fn(|i| {
-            self.by_variance[i] * by_variance + self.by_lorentzian[i] * by_lorentzian
+            let form = self
+                .by_form
+                .get(i)
+                .map_or(0.0, |share| share * by[FORM + i]);
+            self.by_variance[i] * by[0] + self.by_lorentzian[i] * by[1] + form
         })
+    }
+
+    /// Adds what one reflection has of its own, η held between 0 and 1.
+    fn reshape(&mut self, form: &[Effect; 4]) {
+        self.by_form = [1.0; 4];
+        for (i, added) in form.iter().enumerate() {
+            let sum = self.value[i] + added.value;
+            if i % 2 == 0 {
+                self.value[i] = sum;
+                continue;
+            }
+            self.value[i] = sum.clamp(0.0, 1.0);
+            if self.value[i] != sum {
+                self.by_form[i] = 0.0;
+                let slopes = [
+                    &mut self.by_angle,
+                    &mut self.by_variance,
+                    &mut self.by_lorentzian,
+                ];
+                for slope in slopes.into_iter().chain(&mut self.by_own) {
+                    slope[i] = 0.0;
+                }
+            }
+        }
     }
 
     /// Lays widths that change by `along` with the place over the side whose H and η begin at `side`.
@@ -1182,6 +1226,7 @@ impl Analytic {
             by_variance: Numbers::default(),
             by_lorentzian: Numbers::default(),
             by_own: vec![Numbers::default(); values.len()],
+            by_form: [0.0; 4],
         };
         let mut width = |i: usize, [value, by_v, by_l]: [f64; 3]| {
             q.value[i] = value;
@@ -1257,6 +1302,19 @@ impl Analytic {
                 q.value[2] = values[4] * by_offset;
                 q.by_angle[2] = values[4] / (cos * cos);
                 q.by_own[4][2] = by_offset;
+            }
+        }
+        if let Some(form) = &widths.form {
+            q.reshape(form);
+            let sides = [0, 2].into_iter().take(self.shape.sides());
+            if let Some(fwhm) = sides
+                .map(|i| q.value[i])
+                .find(|fwhm| fwhm.is_nan() || *fwhm <= 0.0)
+            {
+                return Err(EngineError::Unsupported(format!(
+                    "a reflection at {} with a FWHM of {fwhm:.3e} in total",
+                    self.along.place(angle)
+                )));
             }
         }
         if let Some(asymmetry) = self.asymmetry() {
@@ -1721,18 +1779,13 @@ impl Analytic {
             let q = self.quantities(angle, widths, values)?;
             // On another axis the widths change through what broadens the lines alone.
             let mut by_angle = match self.along {
-                Along::Angle => {
-                    q.by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta])
-                }
+                Along::Angle => q.by_widths(&widths.by_two_theta()),
                 Along::Spacing | Along::Energy => Numbers::default(),
             };
             for (total, slope) in by_angle.iter_mut().zip(q.by_angle) {
                 *total += slope;
             }
-            let broadening = peaks.broadening.iter().map(|slopes| {
-                let [by_variance, by_lorentzian, ..] = slopes[peak];
-                q.by_widths([by_variance, by_lorentzian])
-            });
+            let broadening = (peaks.broadening.iter()).map(|slopes| q.by_widths(&slopes[peak]));
             let with = |by: Numbers, by_x: f64| -> [f64; N] {
                 std::array::from_fn(|i| if i == 0 { by_x } else { by[i - 1] })
             };

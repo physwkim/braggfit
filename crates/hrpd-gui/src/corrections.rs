@@ -441,6 +441,26 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             ("direction uvw", "Lattice vector from which φ counts")
         }
         ("hkl_shifts", "form") => ("degree", "2 or 4"),
+        ("intensities", "field") => (
+            "field along a, b, c",
+            "Direction of the magnetic field at the crystal, for flipping ratios",
+        ),
+        ("intensities", "polarization") => (
+            "polarization",
+            "Of the beam with the flipper off, 1 at most",
+        ),
+        ("intensities", "flipper") => (
+            "flipper",
+            "The polarization with the flipper on, as a part of that with it off",
+        ),
+        ("intensities", "twin_fields") => (
+            "field in twins",
+            "The field along a, b, c of twin 2, 3, … with a semicolon between them",
+        ),
+        ("intensities", "angle") => (
+            "angle to the field (°)",
+            "Between the field and the scattering vector, 90 if it is empty",
+        ),
         ("hkl_shifts", "listed_form") => ("six factors", "Of h², k², l², kl, hl and hk"),
         (_, "inner") => (
             "inner radius",
@@ -573,6 +593,10 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             "true for shifts and widths in the unit of the axis, false for degrees 2θ",
         ),
         ("single", "pulse") => ("rise and fall too", "true or false, over times of flight"),
+        ("single", "sides") => (
+            "FWHM and η too",
+            "0 without, 1 for a pseudo-Voigt shape with η, 2 for the halves of a split one",
+        ),
         (_, "only_listed") => (
             "only these",
             "true leaves the other reflections out of the pattern",

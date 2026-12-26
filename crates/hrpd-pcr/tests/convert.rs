@@ -2380,6 +2380,13 @@ fn profile_matching_needs_no_atoms_and_has_no_scale() {
     assert!(p.is_free("Cubic/a"));
     assert!(p.notes().contains("run this project as hrpd lebail"));
     assert!(p.notes().contains("atoms: are not used"));
+
+    let held = project(&with_sums(&text, "Long 1 5.200 0.001\n 1.0 15\n"));
+    near(off_target(&held, 0), 5.207 - 5.2);
+    let by_chi2 = &held.toml["model"]["restraints_by_chi2"];
+    assert_eq!(by_chi2.as_bool(), Some(true));
+    let note = "the program pulls a length of the cell away from it";
+    assert!(held.notes().contains(note), "{}", held.notes());
 }
 
 #[test]
@@ -2946,6 +2953,48 @@ fn intensities_of_a_list_in_place_of_the_atoms() {
     }
     let single = header.replacen("1.0   0", "1.0   3", 1);
     assert!(refusal(&with(SINGLE, header, &single)).contains("Irf"));
+}
+
+#[test]
+fn a_named_list_of_intensities_brings_its_group_and_a_cell_far_off() {
+    let header = "Hexagonal\n!Nat Dis Ang Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More\n   \
+                  2   0   0 0.0 0.0 1.0   0   0";
+    let named = header.replacen("1.0   0   0", "1.0   -3   2", 1);
+    let named = named.replacen('\n', "\nCOMMANDS\nfile_hkl 1 Quant.hkl\nEND_COMMANDS\n", 1);
+    let text = with(SINGLE, header, &named);
+    let pcr = hrpd_pcr::Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(pcr.phases[1].named_list(1), Some("Quant.hkl"));
+    assert_eq!(pcr.phases[1].named_list(2), None);
+    assert_eq!(pcr.phases[0].named_list(1), None);
+    let of = |more: f64| {
+        let list = format!(
+            "one\n!  SPGR: P 3 m 1;  CELL: {} {} {} 90.0 90.0 120.0\n   h k l Mult S.Factor\n 1 0 0 6 40.0\n",
+            3.25 + more,
+            3.25 + more,
+            5.207 + more
+        );
+        let input = Input {
+            intensities: [(2, list)].into(),
+            ..Input::default()
+        };
+        supplied(&text, &input, &Options::default()).ok().unwrap()
+    };
+    let near_by = of(1.3);
+    near(near_by.value("Hexagonal/a"), 3.25);
+    assert!(near_by.file("Hexagonal.cif").contains("P 3 m 1"));
+    let far = of(1.4);
+    near(far.value("Hexagonal/a"), 4.65);
+    near(far.value("Hexagonal/c"), 6.607);
+    assert!(far.notes().contains("FILE_HKL"));
+    let list = far.file("Hexagonal.int");
+    assert_eq!(hrpd_engine::read_intensities(list).unwrap().len(), 1);
+    assert!(!far.notes().contains("takes it for a title"));
+    let bare = Input {
+        intensities: [(2, list.replace("   h k l Mult S.Factor\n", ""))].into(),
+        ..Input::default()
+    };
+    let bare = supplied(&text, &bare, &Options::default()).ok().unwrap();
+    assert!(bare.notes().contains("takes it for a title"));
 }
 
 #[test]

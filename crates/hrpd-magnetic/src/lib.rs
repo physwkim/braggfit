@@ -130,6 +130,8 @@ pub enum Error {
     Modulation { atom: usize, what: &'static str },
     #[error("the crenel of atom {atom} is {width} wide, not between 0 and 1")]
     Window { atom: usize, width: f64 },
+    #[error("a crenel cannot go along the combination {0:?} of the waves, which needs a 1 or -1")]
+    WindowAlong([i32; 3]),
     #[error("{0} wave vectors, not 1, 2 or 3")]
     Waves(usize),
     #[error("with several wave vectors {0} is not possible")]

@@ -299,6 +299,7 @@ mod tests {
         };
         near(of(None)[0].size, 3.0);
         let crenel = Crenel {
+            along: Vec::new(),
             centre: 0.2,
             width: 0.5,
             position: Vec::new(),

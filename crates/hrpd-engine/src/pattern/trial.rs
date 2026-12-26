@@ -207,7 +207,7 @@ impl TrialWaves {
                 }
                 if let (Some(a), Some(b)) = (&a.window, &b.window) {
                     ways.push(Way {
-                        orders: [1, 0, 0],
+                        orders: a.along,
                         turn: a.centre - b.centre,
                         kind: Kind::Centre,
                         size: 1.0,
@@ -443,7 +443,9 @@ impl Image<'_> {
                 -window.centre
             } else {
                 window.centre
-            } - self.shift[0];
+            } - (window.along.iter().zip(self.shift))
+                .map(|(n, by)| f64::from(*n) * by)
+                .sum::<f64>();
             if self.is_inverted {
                 // The Legendre polynomials from the first order on.
                 for own in window.shifts.iter_mut().skip(1).step_by(2) {

@@ -248,9 +248,12 @@ pub(super) fn read(
         let crenel = match windows.get(label) {
             None => None,
             Some(&[centre, width]) => {
-                let allowed = modulated.crenel_centres(&made, label)?.unwrap_or_default();
+                let allowed = modulated
+                    .crenel_centres(&made, label, &[])?
+                    .unwrap_or_default();
                 let near = |at: &&f64| is_near(centre - **at, NEAR_CENTRE);
                 Some(Crenel {
+                    along: Vec::new(),
                     centre: allowed.iter().find(near).copied().unwrap_or(centre),
                     width,
                     position: Vec::new(),

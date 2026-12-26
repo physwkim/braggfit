@@ -85,7 +85,8 @@ fn of_single(member: &Member, phase: &str, name: &str, axis: Axis) -> Option<&'s
     }
     match name {
         _ if is("variance_") => Some(variance),
-        _ if is("lorentzian_") || is("shift_") => Some(width),
+        _ if is("lorentzian_") || is("shift_") || is("fwhm_") => Some(width),
+        _ if is("eta_") => Some(""),
         _ => None,
     }
 }
@@ -244,7 +245,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
                 ""
             }
             "a" | "b" | "c" => "angstrom",
-            "delta1" | "diameter" if axis == Axis::Distance => "angstrom",
+            "delta1" | "diameter" | "thickness" if axis == Axis::Distance => "angstrom",
             "delta2" if axis == Axis::Distance => ANGSTROM2,
             "ratio" if axis == Axis::Distance => "",
             "sharpening" if axis == Axis::Distance => "1/angstrom",

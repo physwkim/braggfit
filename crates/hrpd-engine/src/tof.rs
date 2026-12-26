@@ -1636,6 +1636,7 @@ impl Term for Bank {
         Some(Widths {
             variance,
             lorentzian,
+            form: None,
         })
     }
 
@@ -1775,7 +1776,7 @@ impl Shape for Pulsed {
                 _ => 0..x.len(),
             };
             let chains = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
-                let [by_variance, by_lorentzian, rise, fall, share] = slopes[peak];
+                let [by_variance, by_lorentzian, rise, fall, share, ..] = slopes[peak];
                 let [by_fwhm, by_eta] =
                     [fwhm, eta].map(|q| q[1] * by_variance + q[2] * by_lorentzian);
                 (row, [0.0, by_fwhm, by_eta, rise, fall, share])

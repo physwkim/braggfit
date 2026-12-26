@@ -601,6 +601,7 @@ impl Model<'_> {
         let widths = Widths {
             variance: Effect::constant(variance, 0),
             lorentzian: Effect::constant(lorentzian, 0),
+            form: None,
         };
         let fwhm = self.shapes[k].fwhm(self.along(ray), &widths, &at.shapes[k]);
         let own = fwhm.map_or(0.0, |[low, high]| 0.5 * (low + high));

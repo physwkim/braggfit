@@ -510,8 +510,10 @@ direction. A phase takes one of `strain`, `correlated_strain`, `directed_strain`
 may be negative while the widths of the reflection in total are not, and `<phase>/shift_1_0_1` (degrees 2θ), up to 1°
 either way. In a time-of-flight pattern the three are in µs², µs and µs, in an energy-dispersive one in keV², keV and
 keV, and a positive shift is to the later time or the higher energy. A time-of-flight pattern has `<phase>/rise_1_0_1`
-and `<phase>/fall_1_0_1` (1/µs) too, which add to the rates of the pulse; the sums must be positive. They show what a
-rule has to describe. A reflection that only the magnetic structure of the phase has can be one of them; patterns of
+and `<phase>/fall_1_0_1` (1/µs) too, which add to the rates of the pulse; the sums must be positive. A phase whose `shape` is `pseudo_voigt` or
+`split_pseudo_voigt` has `<phase>/fwhm_1_0_1` (degrees, µs or keV) and `<phase>/eta_1_0_1` too, which add to the FWHM
+and to η, held between 0 and 1; with the split shape they are those of the low side, and `<phase>/fwhm_right_1_0_1` and
+`<phase>/eta_right_1_0_1` those of the other. All show what a rule has to describe. A reflection that only the magnetic structure of the phase has can be one of them; patterns of
 X-rays then go without it.
 
 `extinction` divides |F|² by (1 + 0.001 X |F|² λ³ / sin 2θ)^½ with `model = "empirical"`. `model = "sabine"` is the
@@ -586,7 +588,9 @@ atoms, so that only scale, cell and profile are refined: two title lines, then h
 `"area"` (as extracted, corrections included), `"strength"` (multiplicity × |F|²), `"amplitude"` (|F|) or
 `"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). `intensities.<phase> = { … }` under
 `[[pattern]]` does so for one phase in one pattern, each from its own file. A fit names the reflections
-the file lacks; a mixture with such a phase has no weight fractions.
+the file lacks; a mixture with such a phase has no weight fractions. A converted `.pcr` whose `Jbt` is 3 or −3 brings such a file along,
+also one named by `FILE_HKL`; its space group then replaces that of the `.pcr`, and its cell too where the two are far apart, as in
+FullProf.
 
 `lebail = true` under `[[phase]]` lets `hrpd rietveld` take the intensities of this phase from the data and those of the
 other phases from their structure: for an impurity whose cell is known and whose atoms are not. Its scale, atoms and
@@ -841,8 +845,7 @@ Entry n of `occupancy`, `position`, `displacement` and the `waves` of a moment i
 with X the sum of x₄, x₅ and x₆ that entry n of `harmonics` counts. Where the operations exchange wave vectors, one of them
 follows from the other and only its components are parameters; else those of the second and third are `<phase>/kx_2`, `kx_3`
 and so on. An atom whose site exchanges two harmonics needs both of them, and they are refined as one. Reflection lists
-number the satellites by the sum |m| + |n|, −1 being the opposite of 1. Such a phase has no crenel and cannot be
-commensurate.
+number the satellites by the sum |m| + |n|, −1 being the opposite of 1. Such a phase cannot be commensurate.
 
 `satellites = [[1, 0], [0, 1]]`, with one wave vector `[[1], [3]]`, leaves a pattern of the satellites up to `order` only
 these, their opposites and those that the operations take them to. They keep their numbers.
@@ -859,6 +862,10 @@ crenel (Petříček, van der Lee and Evain, Acta Cryst. A51 (1995) 529). Its par
 crenel in steps. Where the symmetry of the site moves the crenel, the site is the mean over the operations that keep it: with x₄
 reversed about 0 and a centre of 0.2 that is one atom of half the occupancy at 0.2 and one at −0.2, and where the two overlap they add
 up. On the few centres that the symmetry leaves in place there is one crenel, and `crenel_centre` is no parameter.
+
+With `further_waves` a crenel goes by x₄ too, or by the sum that its `along` counts, `along = [1, 1]` for x₄ + x₅: the atom is
+there where that sum is within `centre` ± `width`/2, whatever the rest is. One of the numbers has to be 1 or −1. FullProf
+stops at a crenel in a phase with several wave vectors.
 
 Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
 
@@ -1577,6 +1584,8 @@ diameters = { NaCl = 50 }          # Å: phases that are spheres, `<phase>/diame
 
 `diameters = { NaCl = { mean = 50, degree = 4 } }` is for spheres of many sizes: the diameters d are distributed over the
 atoms as dⁿ exp(-d (n + 1)/mean), n the degree from 3 to 100, with the variance mean²/(n + 1).
+`thicknesses = { clay = 20 }` is for phases that are sheets of this thickness in Å, many times as long and wide,
+`<phase>/thickness`. FullProf's description of G(r) has their formula, its MolPDF no keyword for them.
 
 Narrow peaks can go with the molecule in place of the distance: `molecules = { urea = "all" }` takes all atoms where the
 phase lists them as one molecule, and `{ urea = [["C1", "O1", "N1 -x,-y,z"]] }` names the atoms of each; two atoms will do for a

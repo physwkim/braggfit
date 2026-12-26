@@ -76,8 +76,9 @@ pub struct Vibration {
     pub sine: [f64; 6],
 }
 
-/// Petříček, van der Lee & Evain, Acta Cryst. A51 (1995) 529: a crenel function, with one wave
-/// only. The atom is there for x₄ from `centre` − `width`/2 to `centre` + `width`/2 alone; an atom
+/// Petříček, van der Lee & Evain, Acta Cryst. A51 (1995) 529: a crenel function. The
+/// atom is there for x₄ from `centre` − `width`/2 to `centre` + `width`/2 alone, or for the
+/// combination `along` of x₄, x₅ and x₆; an atom
 /// of a commensurate structure on one of the ends counts half. Inside, t goes from −1 to 1, and order n of the
 /// Legendre polynomials Pₙ(t) is at n − 1 of each list.
 ///
@@ -86,6 +87,8 @@ pub struct Vibration {
 /// occupancy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
+    /// The combination of the waves, with a 1 or −1 in it.
+    pub along: [i32; MOST_WAVES],
     pub centre: f64,
     /// In periods, up to 1.
     pub width: f64,
@@ -692,10 +695,16 @@ fn share(
     });
     check_waves("displacement parameters", vibrations.collect(), tensor)?;
     if let Some(window) = &atom.window {
-        if model.waves.len() > 1 {
-            return Err(Error::SeveralWaves("a window"));
+        let Window {
+            along,
+            centre,
+            width,
+            ..
+        } = *window;
+        let beyond = along[model.waves.len()..].iter().any(|n| *n != 0);
+        if beyond || !along.iter().any(|n| n.abs() == 1) {
+            return Err(Error::WindowAlong(along));
         }
-        let Window { centre, width, .. } = *window;
         if !(width > 0.0 && width <= 1.0 && centre.is_finite()) {
             return Err(Error::Window {
                 atom: number,
