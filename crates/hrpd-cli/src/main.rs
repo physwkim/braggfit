@@ -3,7 +3,6 @@ mod axes;
 mod calculate;
 mod change;
 mod combine;
-mod control_file;
 mod crystal;
 mod fragment;
 mod groups;
@@ -41,6 +40,7 @@ use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::bragg::fitted;
+use hrpd_project::control_file::ControlFile;
 use hrpd_project::given::Given;
 use hrpd_project::moments::{problems_of, without_form_factors};
 use hrpd_project::notes::sorted;
@@ -1678,7 +1678,9 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             }
         }
         Action::Pcr { input, out, anyway } => {
-            for left in control_file::write(&open(input)?.1.snapshot(), out, *anyway)? {
+            let made = ControlFile::new(&open(input)?.1.snapshot(), out, *anyway)?;
+            made.write(false)?;
+            for left in &made.left {
                 eprintln!("{left}");
             }
         }
