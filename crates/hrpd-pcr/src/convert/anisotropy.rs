@@ -619,7 +619,56 @@ impl Covariance {
     }
 }
 
+/// The variance of 1/d² of Str 2 with a strain model, by calculations with the program: Str1 to
+/// Str3 are independent deviations of a, b, c (10⁻⁴ Å) at fixed angles, whatever the model. β
+/// alone counts among the angles. With one threefold or sixfold axis they are those of a and c, and
+/// the sine of Str3 (degrees) is their correlation.
+fn of_lengths(crystal: &Crystal, str3: f64) -> Covariance {
+    let [a, b, c, _, beta, _] = crystal.cell;
+    let form =
+        |parts: &[(&str, f64)]| -> Form { parts.iter().map(|&(p, x)| (powers(p), x)).collect() };
+    if crystal.has_one_threefold_axis() {
+        let x = 8.0 / (3.0 * a.powi(3));
+        return Covariance {
+            forms: vec![
+                form(&[("200", x), ("110", x), ("020", x)]),
+                form(&[("002", 2.0 / c.powi(3))]),
+            ],
+            correlations: vec![(0, 1, By::Number(str3.to_radians().sin()))],
+        };
+    }
+    let forms = {
+        let (sin, cos) = beta.to_radians().sin_cos();
+        // The cosine of a right angle is not quite 0.
+        let cos = if beta == 90.0 { 0.0 } else { cos };
+        let own = |x: f64| 2.0 / (x.powi(3) * sin * sin);
+        let cross = |x: f64, z: f64| -2.0 * cos / (x * x * z * sin * sin);
+        let with = |p, x: f64, z: f64| {
+            let mut parts = vec![(p, own(x))];
+            if cos != 0.0 {
+                parts.push(("101", cross(x, z)));
+            }
+            form(&parts)
+        };
+        vec![
+            with("200", a, c),
+            form(&[("020", 2.0 / b.powi(3))]),
+            with("002", c, a),
+        ]
+    };
+    Covariance {
+        forms,
+        correlations: Vec::new(),
+    }
+}
+
 impl Crystal {
+    /// Threefold rotations and their negatives have the trace 0.
+    fn has_one_threefold_axis(&self) -> bool {
+        let trace = |r: &&Rotation| r[0][0] + r[1][1] + r[2][2] == 0;
+        self.rotations.iter().filter(trace).count() == 4
+    }
+
     /// Of the Laue class.
     pub fn rotations(&self) -> &[Rotation] {
         &self.rotations
@@ -1432,10 +1481,29 @@ fn strain(
     let forms = |list, params: &[Param], links: &mut Links, log: &mut Log| {
         crystal.forms(&format!("{owner}/s"), list, params, gain, links, log)
     };
+    let correlated = |own: &Covariance, params: &[Param], links: &mut Links, log: &mut Log| {
+        let entry = match crystal.correlated(owner, own, params, gain, links, log) {
+            Some(own) => own,
+            None => {
+                let (name, terms) = (format!("{owner}/s"), own.products());
+                if let Err(reason) = crystal.products(&name, &terms, params, gain, links, log) {
+                    return refuse(reason, log);
+                }
+                "strain = { start = 1e-3, mixing = 0 }".to_owned()
+            }
+        };
+        Some(entry)
+    };
     if kind == 2 && model != 0 {
         active(&three)?;
-        let reason = "Str 2 with a strain model: the manual does not give the law of the program";
-        return refuse(reason, log);
+        let own = of_lengths(crystal, value(sample.str3));
+        if own.forms.len() < three.len() && links.refines(sample.str3) {
+            let reason = "the correlation of the deviations of a and c stays at the value";
+            log.drop(sample.str3.line, "code of Str3", reason);
+        }
+        let entry = correlated(&own, &three, links, log)?;
+        share(reader, owner, links, log);
+        return Some(entry);
     }
     if kind != 0 {
         idle(&three, STRAINS, log);
@@ -1526,22 +1594,12 @@ fn strain(
             10 => idle(&params[6..], "Str7 and Str8", log),
             _ => {}
         }
-        let Some(correlated) = covariance(model, crystal, axis) else {
+        let Some(own) = covariance(model, crystal, axis) else {
             return refuse(&format!("strain model {model}"), log);
         };
-        let own = crystal.correlated(owner, &correlated, &params, gain, links, log);
-        if own.is_some() {
-            share(reader, owner, links, log);
-            return own;
-        }
-        let terms = correlated.products();
-        if let Err(reason) =
-            crystal.products(&format!("{owner}/s"), &terms, &params, gain, links, log)
-        {
-            return refuse(reason, log);
-        }
+        let entry = correlated(&own, &params, links, log)?;
         share(reader, owner, links, log);
-        return entry;
+        return Some(entry);
     }
     None
 }

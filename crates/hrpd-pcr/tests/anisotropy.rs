@@ -601,6 +601,60 @@ fn strain_along_the_diagonals() {
     assert!(phase.contains_key("strain"));
 }
 
+/// Str 2 with a strain model, behind a size of 0.
+fn deviating(
+    group: &str,
+    cell: &str,
+    strain: &str,
+    codes: &str,
+) -> (toml::Table, toml::Table, String) {
+    let lines = "0 0 0 0 0 0\n0 0 0 0 0 0\n0.3 201\n";
+    strained_kind(2, group, cell, strain, codes, lines)
+}
+
+#[test]
+fn deviations_of_the_cell_lengths() {
+    // Δ(1/d²) = 2h²·Δa/a³ and so on, whatever the number of the model.
+    for strain in ["8 7 6 2", "8 7 6 7", "8 7 6 14"] {
+        let (phase, p, _) = deviating(ORTHORHOMBIC, "4 5 5 90 90 90", strain, "191 0 0");
+        let own = |i: usize, x| std::array::from_fn(|j| if i == j { x } else { 0.0 });
+        has_forms(&phase, &[own(0, 0.03125), own(1, 0.016), own(2, 0.016)]);
+        check(&p, "strain1", 8.0);
+        check(&p, "strain3", 6.0);
+        check(&p, "strain_mixing", 0.3);
+        assert!(is_free(&p, "strain1") && is_free(&p, "strain_mixing"));
+    }
+    let (phase, ..) = deviating("P 1 2/m 1", "4 5 6 90 120 90", "8 7 6 1", "0 0 0");
+    let a = [1.0 / 24.0, 0.0, 0.0, 0.0, 1.0 / 72.0, 0.0];
+    let c = [0.0, 0.0, 1.0 / 81.0, 0.0, 1.0 / 108.0, 0.0];
+    has_forms(&phase, &[a, [0.0, 0.016, 0.0, 0.0, 0.0, 0.0], c]);
+}
+
+#[test]
+fn deviations_of_hexagonal_lengths_are_correlated_by_the_sine_of_the_third() {
+    let of = |codes| deviating("P 6/m m m", "3 3 5 90 90 120", "8 7 30 1", codes);
+    let (phase, p, notes) = of("191 0 0");
+    let x = 8.0 / 81.0;
+    has_forms(
+        &phase,
+        &[[x, x, 0.0, 0.0, 0.0, x], [0.0, 0.0, 0.016, 0.0, 0.0, 0.0]],
+    );
+    check(&p, "strain1_2", 0.5);
+    assert!(!notes.contains("Str3"), "{notes}");
+    let (_, p, notes) = of("0 0 191");
+    assert!(notes.contains("code of Str3"), "{notes}");
+    assert!(!is_free(&p, "strain1_2"));
+}
+
+#[test]
+fn deviations_of_unequal_lengths_need_a_group_that_allows_them() {
+    let of = |strain| deviating(TETRAGONAL, "4 4 5 90 90 90", strain, "0 0 0");
+    let (phase, _, notes) = of("8 7 6 1");
+    assert!(!phase.contains_key("strain") && !phase.contains_key("correlated_strain"));
+    assert!(notes.contains("without the symmetry"), "{notes}");
+    assert!(of("8 8 6 1").0.contains_key("strain"));
+}
+
 #[test]
 fn the_strain_of_lanthanum_nickel() {
     let more = "0.2 0 0 0 0\n0 0 0 0 0\n0 0\n";
