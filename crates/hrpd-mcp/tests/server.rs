@@ -1904,7 +1904,7 @@ fn a_plane_through_a_map_is_shown_and_written() {
     assert!((top / highest.height - 1.0).abs() < 0.01, "{top}");
     assert_eq!(cut.levels[0].len(), ((top - mean) / (2.0 * rms)) as usize);
 
-    for file in ["plane.png", "plane.svg", "plane.txt"] {
+    for file in ["plane.png", "plane.svg", "plane.ps", "plane.txt"] {
         let asked = json!({
             "kind": "density", "path": file, "map": { "kind": "calculated" }, "section": section
         });
@@ -2624,7 +2624,7 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
     );
 
     let refused = write("a.jpg", json!({})).unwrap_err();
-    assert!(refused.contains(".png or .svg"), "{refused}");
+    assert!(refused.contains(".eps or .ps"), "{refused}");
     assert!(!folder.join("a.jpg").exists());
     let refused = write("b.png", json!({ "intensities": [5, 5] })).unwrap_err();
     assert!(refused.contains("from 5 to 5"), "{refused}");
@@ -5534,6 +5534,16 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
         "frames.h5, frame 2 by the efficiency of share.xye"
     );
     assert_eq!(even["points"], share["points"]);
+    let own = json!({ "adjust": { "shift": [0.5, 0, 0], "factor": 2 } });
+    let asked = json!({
+        "file": share["path"], "as": "columns:1,2", "change": own, "path": "moved.xye"
+    });
+    let moved = client.call("change_pattern", asked).unwrap();
+    let title = "share.xye (columns:1,2): places + 0.5, × 2";
+    assert_eq!(moved["made_of"], title);
+    let asked = json!({ "frame": 2, "as": "columns:1,2", "change": own, "path": "moved.xye" });
+    let told = client.call("change_pattern", asked).unwrap_err();
+    assert!(told.contains("of a data file"), "{told}");
     let area = json!({ "file": "frames.h5", "frame": 2, "ends": 0 });
     let area = client.call("integrate_pattern", area).unwrap();
     assert_eq!(area["points"], made["points"]);
@@ -6301,7 +6311,7 @@ fn every_command_has_a_tool() {
             "anomalous": { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } },
             "own_widths": true,
             "lebail": true,
-            "extraction": { "region": [20.0, 60.0], "listed": [[1.0, 0.0, 0.0]], "overlap": { "within": 0.3, "spread": 1.4 } },
+            "extraction": { "region": [20.0, 60.0], "listed": [[1.0, 0.0, 0.0]], "start": [{ "hkl": [1.0, 0.0, 0.0], "area": 2.0 }], "overlap": { "within": 0.3, "spread": 1.4 } },
             "particle_um": { "g": 28.0 },
             "restraints": [],
             "bodies": [],
@@ -7242,6 +7252,18 @@ fn a_cell_is_found_from_the_peaks() {
     let index = |base: u64| client.call("index", json!({ "base_revision": base, "threads": 2 }));
     let early = index(base).unwrap_err();
     assert!(early.contains("the list has 0 in use"), "{early}");
+    let of = |n: f64| 4.157 / n.sqrt();
+    let places = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 9.0, 10.0, 11.0].map(of);
+    let plain = json!({
+        "base_revision": base, "threads": 2, "systems": ["cubic"],
+        "places": { "kind": "d", "places": places, "errors": [0.001] },
+    });
+    let job = client.call("index", plain).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["pattern"], Value::Null, "{status}");
+    let edge = status["cells"][0]["constants"][0].as_f64().unwrap();
+    assert!((edge - 4.157).abs() < 0.001, "{status}");
 
     let by = json!({ "by": "fourier", "points": 4 });
     let asked = json!({ "base_revision": base, "smoothing": by });

@@ -20,7 +20,7 @@ use hrpd_mcp::density::{AskedSection, Cut, Drawn, density, given as given_densit
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::planes;
-use hrpd_mcp::plot::{Format, Plot, picture};
+use hrpd_mcp::plot::{Format, Plot, converted, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
@@ -314,7 +314,7 @@ pub enum Export {
         phase: Option<String>,
         asked: Coordination,
     },
-    /// PNG or SVG, by the name of the file.
+    /// In the format of the name of the file.
     Plot(Plot),
 }
 
@@ -1632,7 +1632,7 @@ impl Worker {
             Export::CrystalList(text) | Export::PowderList(text) => {
                 return Ok(text.clone().into_bytes());
             }
-            Export::Picture(file) => return Ok(file.clone()),
+            Export::Picture(file) => return converted(file, path),
             Export::Cif(text) => return Ok(text.clone().into_bytes()),
             Export::Rod(found) => return Ok(found.file(path).into_bytes()),
             Export::Layers(found) => return found.file(path),

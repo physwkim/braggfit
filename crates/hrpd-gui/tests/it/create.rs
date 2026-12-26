@@ -474,3 +474,23 @@ fn what_a_cif_has_wrong_is_said_when_it_is_added_and_when_a_project_is_opened() 
         told["notes"]
     );
 }
+
+#[test]
+fn a_cif_opens_for_its_distances() {
+    let there = folder("cif_alone");
+    let path = there.join("alone.cif");
+    std::fs::copy(cif(), &path).unwrap();
+    let mut screen = Screen::sized("cif_alone", Some(&path), SIZES[0]).ready();
+    assert_eq!(
+        screen.session().view().snapshot.experiment.patterns[0]
+            .setup
+            .phases[0]
+            .name,
+        "alone"
+    );
+    screen.reach("Calculate distances and angles");
+    screen.click("Calculate distances and angles");
+    screen.until("distances", |s| s.session().place().geometry.is_some());
+    screen.picture("cif-alone");
+    no_clash(&screen);
+}

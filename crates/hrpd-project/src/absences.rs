@@ -26,8 +26,10 @@ pub struct Reflection {
 pub struct Judge {
     /// Reflections nearer to each other than so many widths count as one.
     pub apart: f64,
-    /// What is seen, in percent of the strongest. With an esd it has to be above 3σ too.
+    /// What is seen, in percent of the strongest.
     pub seen: f64,
+    /// And above so many σ, where the list has them.
+    pub sigmas: f64,
     /// The places that are used.
     pub range: [f64; 2],
     /// Groups with a centred lattice too.
@@ -39,6 +41,7 @@ impl Default for Judge {
         Self {
             apart: 1.0,
             seen: 1.0,
+            sigmas: 3.0,
             range: [f64::NEG_INFINITY, f64::INFINITY],
             centred: true,
         }
@@ -79,8 +82,6 @@ pub struct Absences {
     /// Sets of groups with more against them.
     pub refused: usize,
 }
-
-const SHOWS: f64 = 3.0;
 
 /// A cell that has the system and nothing more.
 const fn example(system: System) -> [f64; 6] {
@@ -180,6 +181,9 @@ pub fn absences(system: System, list: &[Reflection], judge: &Judge) -> Result<Ab
             "the distance is in widths, from 0 up, and what is seen between 0 and 100 %".into(),
         );
     }
+    if !(judge.sigmas >= 0.0 && judge.sigmas.is_finite()) {
+        return Err("what is seen is above a number of σ, from 0 up".into());
+    }
     let [from, to] = judge.range;
     let mut list: Vec<Reflection> = list.to_vec();
     list.retain(|own| own.place >= from && own.place <= to);
@@ -233,7 +237,7 @@ pub fn absences(system: System, list: &[Reflection], judge: &Judge) -> Result<Ab
         let esd = esds.map(|own| own.iter().map(|esd| esd * esd).sum::<f64>().sqrt());
         let over_sigma = esd.map(|esd| intensity / esd);
         let percent = 100.0 * intensity / strongest;
-        (percent >= judge.seen && over_sigma.is_none_or(|own| own > SHOWS)).then_some((
+        (percent >= judge.seen && over_sigma.is_none_or(|own| own > judge.sigmas)).then_some((
             place.clone(),
             percent,
             over_sigma,

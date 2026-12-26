@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use hrpd_io::Uxd;
+use hrpd_io::{Measurement, Unreadable, Uxd};
 
 use crate::model::{Pattern, Pcr};
 use crate::text::Issue;
@@ -65,15 +65,14 @@ pub(crate) fn numbers(text: &str) -> Vec<f64> {
         .collect()
 }
 
-fn uxd(text: &str) -> Result<Data, Issue> {
-    let Uxd { pattern, remark } =
-        Uxd::parse(text).map_err(|error| Issue::new(error.line, error.item, error.reason))?;
+fn of_a_laboratory(read: Result<Measurement, Unreadable>) -> Result<Data, Issue> {
+    let read = read.map_err(|error| Issue::new(error.line, error.item, error.reason))?;
     Ok(Data {
-        two_theta: pattern.two_theta,
-        intensity: pattern.intensity,
-        sigma: pattern.sigma,
-        remarks: remark.into_iter().collect(),
-        ..Data::default()
+        two_theta: read.pattern.two_theta,
+        intensity: read.pattern.intensity,
+        sigma: read.pattern.sigma,
+        temperature: None,
+        remarks: read.remarks,
     })
 }
 
@@ -93,6 +92,25 @@ impl Data {
         Self::of_bank(text, ins, 0, false)
     }
 
+    /// The bank `index`, from 0, of a file whose control file is not known. `by_time`: a file of
+    /// GSAS (`ins` = 12) is by time of flight.
+    pub fn of_file(text: &str, ins: i32, index: usize, by_time: bool) -> Result<Self, Issue> {
+        let banks = matches!(ins, 0 | 14) || ins == 12 && by_time;
+        if index > 0 && !banks {
+            let reason = format!("{ins}: this data format has one bank only");
+            return Err(Issue::new(1, "Ins", reason));
+        }
+        let data = Self::of_bank(text, ins, index, by_time)?;
+        let twice = || {
+            Issue::new(
+                1,
+                "x",
+                "a place comes twice, and nothing says how sure it is",
+            )
+        };
+        data.merged().ok_or_else(twice)
+    }
+
     /// The bank `index` in the order of the file, by its times or by its angles.
     fn of_bank(text: &str, ins: i32, index: usize, by_time: bool) -> Result<Self, Issue> {
         let lines: Vec<Numbered> = (1..).zip(text.lines()).collect();
@@ -107,12 +125,12 @@ impl Data {
             6 => detectors(&lines),
             7 => triples(&lines),
             8 => apart(&lines),
-            9 => uxd(text),
+            9 => of_a_laboratory(Uxd::parse(text).map(Measurement::from)),
             10 => headed_columns(&lines),
             11 => timed(&lines),
             // The program goes to the next bank with times only.
             12 => gsas(&lines, if by_time { index } else { 0 }, by_time),
-            13 => crate::panalytical::parse(text),
+            13 => of_a_laboratory(hrpd_io::panalytical::parse(text)),
             14 => bank(&lines, index),
             _ => Err(Issue::new(
                 1,

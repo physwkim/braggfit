@@ -49,7 +49,7 @@ use phasesmith_workflows::SiteCoordinateModel;
 use crate::data::Data;
 use crate::model::{
     Atom, Background, Beta, Coded, Contribution, Crenel, ELECTRONS, Form, Microabsorption, Param,
-    Pattern, Pcr, Phase, Point, SimulatedList, Symmetry, WHITE,
+    Pattern, Pcr, Phase, Point, SimulatedList, Symmetry, Temperature, WHITE,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, anisotropy};
@@ -345,6 +345,26 @@ struct Setting<'a> {
     /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
     /// cos θ. The control file alone says so, whatever is in the resolution file.
     shifts_about_an_axis: bool,
+    /// Of the sample, in K, as far as it is known.
+    temperature: Option<f64>,
+}
+
+impl Setting<'_> {
+    /// Whether a restraint acts at the temperature of the sample, with a word on it if not.
+    fn acts(&self, when: Option<Temperature>, line: usize, what: &str, log: &mut Log) -> bool {
+        let Some(when) = when else { return true };
+        let Some(now) = self.temperature else {
+            let reason = "it depends on a temperature that is not known here; give the \
+                          temperature of the sample";
+            log.drop(line, what, reason);
+            return false;
+        };
+        if !when.holds(now) {
+            let reason = format!("does not act at {now} K; left out");
+            log.note(line, what, reason);
+        }
+        when.holds(now)
+    }
 }
 
 struct Member<'a> {
@@ -611,6 +631,12 @@ fn files(
         }));
     }
     let none = Input::default();
+    let of_the_data = match &inputs[..] {
+        [only] if pcr.patterns.len() == 1 => only.data.as_ref().and_then(|data| data.temperature),
+        _ => None,
+    };
+    let given = inputs.iter().find_map(|input| input.temperature);
+    let temperature = given.or(of_the_data);
     let mut settings = Vec::new();
     for (place, &index) in chosen.iter().enumerate() {
         let phases = pcr.phases.iter().zip(&names).enumerate();
@@ -645,6 +671,7 @@ fn files(
             scope: scopes.get(place).cloned(),
             shifts_about_an_axis: is_about_an_axis(&as_given.patterns[origin])
                 && !inputs.get(place).unwrap_or(&none).shifts_with_cos_theta,
+            temperature,
         };
         if setting.phases.is_empty() {
             log.fatal(setting.line(), "phases", "none contributes to this pattern");
@@ -907,9 +934,12 @@ fn pattern_tables(
         let own = setting.input.extraction.get(&member.number);
         let (mut own, held) = own.map_or_else(Default::default, |own| extraction(own, name));
         match &converted.known {
-            Some(known @ Known::Extracted(_)) => {
+            Some(known @ Known::Extracted(list)) => {
                 let file = format!("{name}.hkl");
                 own.insert(0, format!("listed = \"{file}\""));
+                if list.iter().any(|(_, area)| area.is_some()) {
+                    own.insert(1, format!("start = \"{file}\""));
+                }
                 if place.is_none() {
                     files.push((file, known.text()));
                 }
@@ -1133,7 +1163,7 @@ fn curve(
 }
 
 fn is_extracted(phase: &Phase) -> bool {
-    phase.control.item.jbt == 2
+    phase.control.item.jbt.abs() == 2
 }
 
 fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
@@ -1324,7 +1354,7 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
     };
     for region in &setting.pattern.excluded {
         let [a, b] = region.item.map(Number::get);
-        if setting.phases[0].phase.control.item.jbt == 2 && a > first && b < last && a < b {
+        if is_extracted(setting.phases[0].phase) && a > first && b < last && a < b {
             let reason = "intensities of peaks inside this gap in the data are not determined";
             log.note(region.line, "excluded region", reason);
         }
@@ -2789,7 +2819,7 @@ fn structure(
         }
         let own = restraints(phase, name, group, &structure, log);
         structure.tables.extend(own);
-        let own = restraints_of_moments(phase, name, &structure, log);
+        let own = restraints_of_moments(setting, phase, name, &structure, log);
         structure.tables.extend(own);
     }
     Some(structure)

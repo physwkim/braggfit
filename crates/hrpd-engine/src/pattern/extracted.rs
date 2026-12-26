@@ -164,6 +164,8 @@ impl PhaseModel {
 pub(crate) struct Division {
     /// The area of one that is no unknown.
     pub held: Vec<Option<f64>>,
+    /// The areas that the partition starts from, in units of their mean.
+    pub start: Vec<f64>,
     pub pairs: Vec<Pair>,
     pub warnings: Vec<String>,
 }
@@ -176,6 +178,10 @@ pub(crate) struct Pair {
     /// Of [`Tie::Weight`], by how near they are; 1 for the other.
     pub share: f64,
 }
+
+/// Of the mean start. The partition only multiplies, so a reflection alone at its place would never
+/// leave zero; beside another one this stays next to nothing.
+const NO_START: f64 = 1.0e-6;
 
 /// Difference of [`Pair::share`] that a fit does not have to follow.
 const SAME_SHARE: f64 = 1.0e-3;
@@ -600,6 +606,7 @@ impl Model<'_> {
     pub(crate) fn division(&self, params: &Params) -> Result<Division, EngineError> {
         let mut division = Division {
             held: vec![None; self.extracted_count()],
+            start: vec![1.0; self.extracted_count()],
             pairs: Vec::new(),
             warnings: Vec::new(),
         };
@@ -674,13 +681,26 @@ impl Model<'_> {
                     division.held[*number] = Some(0.0);
                 }
             }
-            let absent = self.hold(p, params, &asked.held, &mut division.held[numbers.clone()])?;
-            if absent > 0 {
-                division.warnings.push(format!(
-                    "{absent} of {} held intensities of {} belong to no reflection inside the data",
-                    asked.held.len(),
-                    phase.name
-                ));
+            for (given, what) in [(&asked.held, "held"), (&asked.start, "starting")] {
+                let is_start = what == "starting";
+                let (found, absent) = self.areas_of(p, params, given, is_start)?;
+                if absent > 0 {
+                    division.warnings.push(format!(
+                        "{absent} of {} {what} intensities of {} belong to no reflection inside the \
+                         data",
+                        given.len(),
+                        phase.name
+                    ));
+                }
+                let mean = found.values().sum::<f64>() / found.len() as f64;
+                for (r, area) in found {
+                    let number = numbers.start + r;
+                    if !is_start {
+                        division.held[number] = Some(area);
+                    } else if mean > 0.0 {
+                        division.start[number] = (area / mean).max(NO_START);
+                    }
+                }
             }
             let empty = division.held[numbers].iter();
             let empty = empty.filter(|held| **held == Some(0.0)).count();
@@ -741,17 +761,18 @@ impl Model<'_> {
         Ok(division)
     }
 
-    /// Writes the areas of `given` to their reflections of a phase; how many have none.
-    fn hold(
+    /// The areas of `given` by the numbers of their reflections in a phase; how many have none.
+    /// Equivalents add up or are refused.
+    fn areas_of(
         &self,
         p: usize,
         params: &Params,
         given: &[Held],
-        held: &mut [Option<f64>],
-    ) -> Result<usize, EngineError> {
+        adds_up: bool,
+    ) -> Result<(BTreeMap<usize, f64>, usize), EngineError> {
         let group = self.phases[p].lattice.space_group();
         let indices = self.indices(p, params)?;
-        let mut taken = vec![false; indices.len()];
+        let mut found = BTreeMap::new();
         let mut absent = 0;
         for Held { hkl, area } in given {
             let images = equivalents(group, *hkl);
@@ -760,16 +781,17 @@ impl Model<'_> {
                 absent += 1;
                 continue;
             };
-            if std::mem::replace(&mut taken[r], true) {
+            let own = found.get(&r).copied();
+            if own.is_some() && !adds_up {
                 let [h, k, l] = hkl;
                 let name = &self.setup.phases[p].name;
                 return Err(unsupported(format!(
                     "{name}: extraction: {h} {k} {l} or an equivalent is held twice"
                 )));
             }
-            held[r] = Some(*area);
+            found.insert(r, own.unwrap_or(0.0) + area);
         }
-        Ok(absent)
+        Ok((found, absent))
     }
 
     /// Those of the extracted reflections that have a place, by their numbers and without esds.

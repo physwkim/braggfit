@@ -933,7 +933,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern], cry: i32) -> R
     };
 
     let is_group = control.isy == 2 && matches!(control.jbt, 10 | -10 | -6);
-    let in_superspace = control.jbt.abs() == 7 || control.jbt == 2 && control.isy == 2;
+    let in_superspace = control.jbt.abs() == 7 || control.jbt.abs() == 2 && control.isy == 2;
     let mut kinds = first.at("D".to_owned());
     if in_superspace {
         nuclear_waves(lines, &mut kinds)?;
@@ -1064,8 +1064,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern], cry: i32) -> R
 
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
-        0 | 2 | 3 | -3 | 4 | 5 | 1 | -1 | 6 | -6 | 7 | -7 | 10 | -10 => None,
-        -2 => Some("profile matching with structure factors is"),
+        0 | 2 | -2 | 3 | -3 | 4 | 5 | 1 | -1 | 6 | -6 | 7 | -7 | 10 | -10 => None,
         15 | -15 => Some("commensurate modulated structures are"),
         _ => Some("this kind of phase is"),
     };
@@ -1091,7 +1090,7 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
         return Err(row.issue("Isy", reason));
     }
     let moments = matches!(control.jbt, 1 | -1 | 5 | -6 | 7 | -7 | 10 | -10);
-    let in_superspace = control.jbt.abs() == 7 || control.jbt == 2 && control.isy == 2;
+    let in_superspace = control.jbt.abs() == 7 || control.jbt.abs() == 2 && control.isy == 2;
     if control.isy.abs() == 2 && !moments && !in_superspace {
         let reason = format!(
             "{}: this group without moments is not supported",
@@ -2617,20 +2616,9 @@ fn restrained_sum(lines: &mut Lines) -> Result<At<RestrainedSum>> {
     let when = match rest {
         [] => None,
         [word, ..] => {
-            let (is_above, limit) = if let Some(limit) = word.strip_prefix("T>") {
-                (true, limit)
-            } else if let Some(limit) = word.strip_prefix("T<") {
-                (false, limit)
-            } else {
-                let reason = format!("{word:?} is not a condition T>x or T<x");
-                return Err(Issue::new(line.number, WHAT, reason));
-            };
-            let limit = parse_number(line, "temperature", limit)?;
-            Some(if is_above {
-                Temperature::Above(limit)
-            } else {
-                Temperature::Below(limit)
-            })
+            let reason = || format!("{word:?} is not a condition T>x or T<x");
+            let when = Temperature::parse(word);
+            Some(when.ok_or_else(|| Issue::new(line.number, WHAT, reason()))?)
         }
     };
     let names = ["coefficient", "number of a parameter"].repeat(count);

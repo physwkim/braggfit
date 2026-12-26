@@ -8,17 +8,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Average, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud,
-    Crenel, DirectedPart, DisplacementWave, EnergyAbsorption, EnergyDispersive, ExtinctionModel,
-    ExtraSize, Flipping, Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Hump,
-    Image, IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
-    ListFile, Listed, Listing, LorentzLaw, Magnetic, MagneticAtom, MagneticCurve,
-    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
-    OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
-    PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, Sides,
-    SizeShape, SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount,
-    StackLayer, StackTransition, Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Weighting,
+    Amount, AngleCurve, Anomalous, Average, BackgroundSpec, BeamAbsorption, BeckerCoppensForm,
+    Body, CellAxis, Cloud, Crenel, DirectedPart, DisplacementWave, EnergyAbsorption,
+    EnergyDispersive, ExtinctionModel, ExtinctionPart, ExtraSize, Flipping, Formula, FourierMoment,
+    Harmonic, HklFactor, HklRule, HklShift, Hump, Image, IncidentSpectrum, IntensityFormat,
+    IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing, LorentzLaw,
+    Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom,
+    ModulatedMoment, Moments, MosaicSpread, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals,
+    Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation,
+    Restraint, SOrbital, Sampling, Shell, Sides, SizeShape, SlaterDensity, SlaterMultipole, Solid,
+    SpecimenShape, SpectrumCurve, StackCount, StackLayer, StackTransition, Stacked, State,
+    StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -211,6 +211,16 @@ fn everything() -> Project {
     second.background_least = Some(0.1 + 0.2);
     let slit = TermSpec::VariableSlit.build(&second.phases).unwrap();
     second.terms.push(slit);
+    let extinction = TermSpec::BeckerCoppens {
+        phase: 0,
+        solution: BeckerCoppensForm::Published,
+        distribution: MosaicSpread::Gaussian,
+        part: ExtinctionPart::Both,
+        radius: 0.1 + 0.2,
+        mosaic: 250.0,
+        path: 1.5,
+    };
+    (second.terms).push(extinction.build(&second.phases).unwrap());
     second.phases[0].lengths = [
         ("O1".to_owned(), 5.803.into()),
         ("Pb1".to_owned(), [0.1 + 0.2, -13.82].into()),
@@ -407,6 +417,10 @@ fn everything() -> Project {
                 held: vec![hrpd_engine::Held {
                     hkl: [1.0, 0.0, 0.0],
                     area: 25.5,
+                }],
+                start: vec![hrpd_engine::Held {
+                    hkl: [1.0, 1.0, 0.0],
+                    area: 2.0,
                 }],
                 overlap: Some(hrpd_engine::Overlap {
                     within: 0.3,
@@ -1178,6 +1192,7 @@ versions! {
     version_55 55
     version_56 56
     version_57 57
+    version_58 58
 }
 
 #[test]

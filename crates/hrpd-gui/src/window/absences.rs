@@ -26,6 +26,7 @@ pub struct Form {
     to: String,
     apart: String,
     seen: String,
+    sigmas: String,
 }
 
 impl Form {
@@ -46,6 +47,7 @@ impl Form {
             to: parse_optional(&self.to)?,
             apart: parse_optional(&self.apart)?,
             seen: parse_optional(&self.seen)?,
+            sigmas: parse_optional(&self.sigmas)?,
             most: None,
         })
     }
@@ -113,6 +115,7 @@ impl Form {
             ("to", "the last place", &mut self.to),
             ("apart", "1 FWHM, nearer ones count as one", &mut self.apart),
             ("seen from", "1 % of the strongest", &mut self.seen),
+            ("and above", "3 σ", &mut self.sigmas),
         ] {
             field(ui, desk, (label, hint, OF), text);
         }

@@ -5,19 +5,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, Body, Calibration, Capillary,
-    CellAxis, Cloud, CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption,
-    EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction,
-    Film, FilmLayer, FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held,
-    HeldBackground, HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image,
-    IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Inverse,
-    LeastMeasured, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths,
-    Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain,
-    MagneticDomains, MagneticLines, March, Measured, Member, ModeAmplitudes, Modulated, Molecule,
-    Moments, Offset, Oriented, OverallDisplacement, Overflow, Overlap, PairDistribution, Part,
-    PeakShape, Phase, PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points,
-    PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
-    Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
+    Amount, AngleCurve, Anomalous, Background, Bank, BeamAbsorption, BeckerCoppens,
+    BeckerCoppensForm, Body, Calibration, Capillary, CellAxis, Cloud, CorrelatedStrain, Debye,
+    DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
+    Extinction, ExtinctionModel, ExtinctionPart, ExtraSize, Extraction, Film, FilmLayer,
+    FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held, HeldBackground,
+    HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
+    IntensityCurve, IntensityList, Internal, Interpolation, Inverse, LeastMeasured, Line,
+    LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind,
+    Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain, MagneticDomains, MagneticLines, March,
+    Measured, Member, ModeAmplitudes, Modulated, Molecule, Moments, MosaicSpread, Offset, Oriented,
+    OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
+    PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
+    PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
+    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
     SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
     SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
     TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
@@ -1341,6 +1342,7 @@ struct PhaseFile {
     #[serde(default)]
     single: Vec<[i32; 3]>,
     extinction: Option<ExtinctionEntry>,
+    becker_coppens: Option<BeckerCoppensEntry>,
     /// Displacement of the whole phase (Å²) to start from, one parameter for each pattern.
     b_overall: Option<f64>,
     /// Adds shifts of the lines of this phase alone: `<phase>/zero`, `<phase>/shift_cos_theta` and
@@ -1401,6 +1403,7 @@ struct ExtractionEntry {
     only: Option<Part>,
     listed: Option<ListedEntry>,
     held: Option<HeldEntry>,
+    start: Option<HeldEntry>,
     overlap: Option<Overlap>,
 }
 
@@ -1553,6 +1556,44 @@ struct ExtinctionEntry {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BeckerCoppensEntry {
+    #[serde(default)]
+    solution: BeckerCoppensForm,
+    #[serde(default)]
+    distribution: MosaicSpread,
+    part: ExtinctionPart,
+    /// Of the crystallites, µm, to start from.
+    radius: Option<f64>,
+    /// g, per radian, to start from.
+    mosaic: Option<f64>,
+    /// Mean way through the crystal, mm.
+    path: Option<f64>,
+}
+
+impl BeckerCoppensEntry {
+    fn build(&self, index: usize, phase: &Phase) -> Result<BeckerCoppens, String> {
+        for (value, is_used, key) in [
+            (self.radius, self.part.has_radius(), "radius"),
+            (self.mosaic, self.part.has_mosaic(), "mosaic"),
+            (self.path, self.part.has_path(), "path"),
+        ] {
+            if value.is_some() != is_used {
+                let what = if is_used { "needs" } else { "has no" };
+                return Err(format!(
+                    "{}: becker_coppens: this part of the extinction {what} `{key}`",
+                    phase.name
+                ));
+            }
+        }
+        let of = (self.solution, self.distribution, self.part);
+        let start = [self.radius, self.mosaic].map(Option::unwrap_or_default);
+        let path = self.path.unwrap_or_default();
+        BeckerCoppens::new(index, phase, of, start, path).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LayersEntry {
     stacking: CellAxis,
     /// How many layer spacings the cell is long.
@@ -1639,14 +1680,17 @@ impl PhaseFile {
         phase.own_widths = self.own_widths;
         phase.lebail = self.lebail;
         if let Some(entry) = &self.extraction {
-            let held = entry.held.as_ref().map(|own| own.read(directory));
-            let held = held.transpose()?.unwrap_or_default();
+            let areas = |own: &Option<HeldEntry>| {
+                let own = own.as_ref().map(|own| own.read(directory));
+                Ok::<_, EngineError>(own.transpose()?.unwrap_or_default())
+            };
             let listed = entry.listed.as_ref().map(|own| own.read(directory));
             phase.extraction = Extraction {
                 region: entry.region,
                 only: entry.only,
                 listed: listed.transpose()?.unwrap_or_default(),
-                held,
+                held: areas(&entry.held)?,
+                start: areas(&entry.start)?,
                 overlap: entry.overlap,
             };
         }
@@ -1962,9 +2006,40 @@ impl Input {
                 &"a project of GSAS-II is not read: start a new refinement from its CIF, data and \
                   .instprm",
             ),
+            () if Self::is_structure(path) => of_file(
+                &"a structure alone: this needs a project or an input file, which has the \
+                  instrument",
+            ),
             () => of_file(&"neither a project (.json) nor an input file (.toml)"),
         });
         Ok(read?)
+    }
+
+    /// Whether the file at `path` is a structure alone.
+    pub fn is_structure(path: &Path) -> bool {
+        (path.extension()).is_some_and(|own| {
+            ["cif", "mcif"]
+                .iter()
+                .any(|cif| own.eq_ignore_ascii_case(cif))
+        })
+    }
+
+    /// As [`Self::read`], or the phase of a CIF, in neutrons of 1 Å.
+    pub fn read_or_structure(path: &Path) -> Result<Self, Error> {
+        if !Self::is_structure(path) {
+            return Self::read(path);
+        }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = stem.replace(
+            |c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)),
+            "_",
+        );
+        let name = if name == "pattern" { "phase" } else { &*name };
+        let file = Path::new(path.file_name().unwrap_or_default());
+        Ok(serde_json::from_value(serde_json::json!({
+            "instrument": { "wavelength": 1.0, "radiation": "neutron" },
+            "phase": [{ "name": name, "cif": file }],
+        }))?)
     }
 
     /// The input, or one without anything else, with the stages of a file that has only those.
@@ -2234,6 +2309,9 @@ impl Input {
             let extinction = entry.extinction.as_ref().filter(|_| has_extinction);
             if let Some(&ExtinctionEntry { model, start }) = extinction {
                 terms.push(Arc::new(Extinction::new(index, phase, model, start)));
+            }
+            if let Some(entry) = entry.becker_coppens.as_ref().filter(|_| has_extinction) {
+                terms.push(Arc::new(entry.build(index, phase)?));
             }
             if let Some(&MarchEntry {
                 direction,
@@ -4561,6 +4639,25 @@ mod tests {
         assert!(with.contains("c: a list of intensities has no"), "{with}");
         let unknown = error("wavelength = 0.71", "");
         assert!(unknown.contains("wavelength"), "{unknown}");
+    }
+
+    #[test]
+    fn a_part_of_the_extinction_takes_only_its_own_keys() {
+        let cif = "../hrpd-engine/tests/data/general.cif";
+        let phase = Phase::from_cif("g", cif.as_ref()).unwrap();
+        let built = |text: &str| {
+            let entry: BeckerCoppensEntry = toml::from_str(text).unwrap();
+            entry.build(0, &phase).map(drop)
+        };
+        assert_eq!(
+            built("part = \"both\"\nradius = 2\nmosaic = 500\npath = 1.5"),
+            Ok(())
+        );
+        assert_eq!(built("part = \"primary\"\nradius = 2"), Ok(()));
+        let error = built("part = \"type_1\"\nmosaic = 500").unwrap_err();
+        assert!(error.contains("needs `path`"), "{error}");
+        let error = built("part = \"type_2\"\nradius = 2\npath = 1\nmosaic = 500").unwrap_err();
+        assert!(error.contains("has no `mosaic`"), "{error}");
     }
 
     #[test]

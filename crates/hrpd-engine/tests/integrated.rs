@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel, Formula,
-    IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, OwnBeam, Param,
-    Params, Phase, Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting,
-    calculate, calculate_all, initial_parameters, lebail, rietveld, sigma_of,
+    Anomalous, BeckerCoppens, BeckerCoppensForm, Component, Control, EngineError, Experiment,
+    Extinction, ExtinctionModel, ExtinctionPart, Formula, IntensityFormat, IntensityList, Line,
+    ListFile, ListKind, Member, MosaicSpread, Outcome, OwnBeam, Param, Params, Phase, Radiation,
+    Sampling, Setup, Shell, State, Status, TermSpec, Weighting, calculate, calculate_all,
+    initial_parameters, lebail, rietveld, sigma_of,
 };
 use hrpd_io::{Intensities, Pattern};
 
@@ -150,7 +151,7 @@ fn clusters() -> Setup {
 }
 
 /// What is refined, its true value and how far off it starts.
-const TRUTH: [(&str, f64, f64); 22] = [
+const TRUTH: [(&str, f64, f64); 24] = [
     ("half_wavelength", 0.04, 0.02),
     ("extinction11", 0.0009, 0.0002),
     ("extinction22", 0.0006, 0.0002),
@@ -160,6 +161,8 @@ const TRUTH: [(&str, f64, f64); 22] = [
     ("extinction23", 0.0001, 0.0001),
     ("scale", 0.4, 0.05),
     ("extinction", 0.02, 0.005),
+    ("extinction_radius", 12.0, 0.4),
+    ("extinction_mosaic", 800.0, 50.0),
     ("twin2", 0.35, 0.05),
     ("Pb1/x", 0.151, 0.004),
     ("Pb1/y", 0.219, -0.004),
@@ -325,6 +328,88 @@ fn a_share_of_half_the_wavelength_in_a_white_beam_is_recovered() {
 #[test]
 fn an_extinction_that_depends_on_the_direction_is_recovered() {
     recovers_the_truth(Experiment::from(directional()), 20);
+}
+
+fn of_becker_and_coppens(
+    mut own: Setup,
+    of: (BeckerCoppensForm, MosaicSpread, ExtinctionPart),
+    path: f64,
+) -> Setup {
+    let term = BeckerCoppens::new(0, &own.phases[0], of, [4.0, 900.0], path).unwrap();
+    own.terms[1] = Arc::new(term);
+    own
+}
+
+/// The part of each intensity that the extinction leaves.
+fn left_by_extinction(setup: &Setup, params: &Params) -> Vec<f64> {
+    let with = calculate(setup, params).unwrap().calculated;
+    let mut none = params.clone();
+    let own = |name: &str| name.contains("/extinction");
+    for (_, param) in none.iter_mut().filter(|(name, _)| own(name)) {
+        param.value = 0.0;
+    }
+    let without = calculate(setup, &none).unwrap().calculated;
+    with.iter().zip(&without).map(|(y, all)| y / all).collect()
+}
+
+#[test]
+fn the_extinction_of_becker_and_coppens_is_recovered() {
+    use BeckerCoppensForm::{Published, Revised};
+    use ExtinctionPart::{Both, Primary, TypeOne, TypeTwo};
+    use MosaicSpread::{Fresnel, Gaussian, Lorentzian};
+    for (of, path, parameters) in [
+        ((Revised, Lorentzian, Both), 4.0, 16),
+        ((Published, Gaussian, Both), 4.0, 16),
+        ((Revised, Gaussian, TypeOne), 4.0, 15),
+        ((Revised, Fresnel, TypeTwo), 0.05, 15),
+        ((Published, Lorentzian, Primary), 1.0, 15),
+    ] {
+        let experiment = Experiment::from(of_becker_and_coppens(in_a_white_beam(), of, path));
+        let (params, _) = at_the_truth(&experiment);
+        let left = left_by_extinction(&experiment.patterns[0].setup, &params);
+        let least = left.iter().copied().fold(1.0, f64::min);
+        println!("{of:?}: {least:.3}");
+        assert!((0.2..0.95).contains(&least), "{of:?}: {least}");
+        recovers_the_truth(experiment, parameters);
+    }
+}
+
+/// The fit of 1974 is meant for weak extinction, and says so where it is off; the form of 2026
+/// goes on.
+#[test]
+fn the_form_of_1974_is_told_where_it_is_off() {
+    let warnings = |form, radius: f64| {
+        let of = (form, MosaicSpread::Gaussian, ExtinctionPart::Primary);
+        let experiment = Experiment::from(of_becker_and_coppens(twinned(), of, 1.0));
+        let (mut params, _) = at_the_truth(&experiment);
+        params.get_mut("g/extinction_radius").unwrap().value = radius;
+        for param in params.values_mut() {
+            param.state = State::Fixed;
+        }
+        params.get_mut("g/scale").unwrap().state = FREE;
+        let mut experiment = experiment;
+        let data = Arc::make_mut(&mut experiment.patterns[0].setup.data);
+        data.intensity = data.two_theta.iter().map(|_| 1.0).collect();
+        data.sigma = Some(data.intensity.clone());
+        let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+        let found = outcome.warnings.into_iter();
+        found.filter(|w| w.contains("Becker")).collect::<Vec<_>>()
+    };
+    let strong = warnings(BeckerCoppensForm::Published, 60.0);
+    assert_eq!(strong.len(), 1);
+    assert!(strong[0].contains("the form of 1974"), "{strong:?}");
+    assert!(warnings(BeckerCoppensForm::Published, 1.0).is_empty());
+    assert!(warnings(BeckerCoppensForm::Revised, 60.0).is_empty());
+}
+
+#[test]
+fn a_phase_has_one_law_of_extinction() {
+    let mut own = twinned();
+    let of = Default::default();
+    let second = BeckerCoppens::new(0, &own.phases[0], of, [1.0, 100.0], 1.0).unwrap();
+    own.terms.push(Arc::new(second));
+    let error = initial_parameters(&own).unwrap_err().to_string();
+    assert!(error.contains("extinction"), "{error}");
 }
 
 #[test]

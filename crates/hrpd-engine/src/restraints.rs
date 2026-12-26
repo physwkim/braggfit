@@ -360,6 +360,25 @@ pub(crate) fn as_given(phase: &Phase) -> Result<Params, EngineError> {
     Ok(list.into_iter().map(named).collect())
 }
 
+/// The esds in the file of a phase, by the names of [`as_given`] and of what symmetry gives.
+pub(crate) fn given_esds(phase: &Phase) -> BTreeMap<String, f64> {
+    let structure = &phase.structure;
+    let cell = ["a", "b", "c", "alpha", "beta", "gamma"].map(str::to_owned);
+    let mut list: Vec<(String, Option<f64>)> =
+        (cell.into_iter().zip(structure.cell_standard_uncertainties)).collect();
+    for site in &structure.sites {
+        let label = site.site_id.replace('/', "_");
+        let xyz = site.fractional_xyz_standard_uncertainty;
+        for (axis, esd) in ["x", "y", "z"].iter().zip(xyz) {
+            list.push((format!("{label}/{axis}"), esd));
+        }
+        list.push((format!("{label}/occ"), site.occupancy_standard_uncertainty));
+    }
+    list.into_iter()
+        .filter_map(|(name, esd)| Some((format!("{}/{name}", phase.name), esd?)))
+        .collect()
+}
+
 impl<'a> Frame<'a> {
     fn new(phase: &'a Phase, params: &Params) -> Result<Self, EngineError> {
         let structure = &phase.structure;
@@ -766,6 +785,16 @@ impl Covariance {
             )));
         }
         Ok(Self { names, matrix })
+    }
+
+    pub(crate) fn independent(variances: BTreeMap<String, f64>) -> Self {
+        let size = variances.len();
+        let mut matrix = vec![0.0; size * size];
+        for (i, variance) in variances.values().enumerate() {
+            matrix[i * size + i] = *variance;
+        }
+        let names = variances.into_keys().collect();
+        Self { names, matrix }
     }
 
     #[must_use]

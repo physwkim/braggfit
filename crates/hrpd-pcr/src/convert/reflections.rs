@@ -7,8 +7,8 @@ use crate::model::Superspace;
 
 /// What the file says beside a structure or for an extraction.
 pub enum Known {
-    /// h, k, l of the reflections that are extracted.
-    Extracted(Vec<[f64; 3]>),
+    /// h, k, l of the reflections that are extracted, and the areas they start from.
+    Extracted(Vec<([f64; 3], Option<f64>)>),
     /// h, k, l and a factor of the only reflections that the phase has.
     Factors(Vec<[f64; 4]>),
 }
@@ -20,7 +20,9 @@ impl Known {
             words.join(" ") + "\n"
         };
         match self {
-            Self::Extracted(list) => list.iter().map(|own| line(own)).collect(),
+            Self::Extracted(list) => (list.iter())
+                .map(|(hkl, area)| line(&hkl.iter().chain(area).copied().collect::<Vec<_>>()))
+                .collect(),
             Self::Factors(list) => list.iter().map(|own| line(own)).collect(),
         }
     }
@@ -50,12 +52,7 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
         }
         return None;
     };
-    let own = Lines::read(
-        text,
-        &waves,
-        phase.superspace.as_ref().map(order),
-        irf == 2 && !is_extracted,
-    );
+    let own = Lines::read(text, &waves, phase.superspace.as_ref().map(order), irf == 2);
     if let Some(number) = own.swallowed {
         let reason = format!(
             "line {number} of the file of the reflections counts here; the program takes it for a \
@@ -76,7 +73,20 @@ pub fn known(input: &Input, member: &Member, group: &SpaceGroup, log: &mut Log) 
         return None;
     }
     if is_extracted {
-        return Some(Known::Extracted(own.lines.iter().map(|l| l.hkl).collect()));
+        let is_amplitude = phase.control.item.jbt < 0;
+        if let Some(own) = own.lines.iter().find(|l| l.value < 0.0 && !is_amplitude) {
+            let [h, k, l] = own.hkl;
+            let reason = format!("the intensity {} of {h} {k} {l} is negative", own.value);
+            log.fatal(line, "Irf", reason);
+            return None;
+        }
+        let has_areas = irf == 2 && own.lines.iter().any(|l| l.value != 0.0);
+        let area = |own: &Line| match is_amplitude {
+            true => own.multiplicity * own.value * own.value,
+            false => own.value,
+        };
+        let list = (own.lines.iter()).map(|own| (own.hkl, has_areas.then(|| area(own))));
+        return Some(Known::Extracted(list.collect()));
     }
     let mut families = Vec::new();
     let mut factors: Vec<[f64; 4]> = Vec::new();

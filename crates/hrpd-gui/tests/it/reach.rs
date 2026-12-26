@@ -533,6 +533,11 @@ fn every_command_has_a_widget() {
     );
     enters(
         &mut screen,
+        &own("starting areas", "starting areas"),
+        "1 0 0: 2; 1 1 0: 1",
+    );
+    enters(
+        &mut screen,
         &own("overlaps alike", "overlaps alike"),
         "0.3 and 1.4",
     );
@@ -542,6 +547,7 @@ fn every_command_has_a_widget() {
     assert_eq!(extraction.only, Some(hrpd_engine::Part::Main));
     assert_eq!(extraction.listed, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
     assert_eq!(extraction.held.len(), 2);
+    assert_eq!(extraction.start[0].area, 2.0);
     assert_eq!(
         extraction.overlap.map(|own| own.tie),
         Some(hrpd_engine::Tie::Spread(1.4))

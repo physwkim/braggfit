@@ -114,6 +114,10 @@ pub fn corrections() -> Vec<Value> {
         json!({ "overall_displacement": { "phase": 0, "b": 0.0 } }),
         json!({ "extinction": { "phase": 0, "model": "sabine", "start": 0.0 } }),
         json!({ "extinction": { "phase": 0, "model": "anisotropic", "start": 0.0 } }),
+        json!({ "becker_coppens": {
+            "phase": 0, "solution": "2026", "distribution": "lorentzian", "part": "type_1",
+            "radius": 10.0, "mosaic": 1000.0, "path": 1.0,
+        } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
             "spectrum": null, "absorption": { "cylinder": { "mu_r": 0.1, "per_angstrom": 0.1 } },

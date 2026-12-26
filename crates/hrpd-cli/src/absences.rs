@@ -37,6 +37,9 @@ pub struct Absences {
     /// What is seen, in percent of the strongest [default: 1]
     #[arg(long)]
     seen: Option<f64>,
+    /// And above so many σ [default: 3]
+    #[arg(long)]
+    sigmas: Option<f64>,
 }
 
 pub fn run(args: &Absences) -> Result<(), Error> {
@@ -51,6 +54,7 @@ pub fn run(args: &Absences) -> Result<(), Error> {
         to: args.to,
         apart: args.apart,
         seen: args.seen,
+        sigmas: args.sigmas,
         most: None,
     };
     let found = from_reflections(&asked, || {
