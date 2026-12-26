@@ -145,6 +145,8 @@ impl<'a> Patterns<'a> {
 
 pub(crate) enum Reflections<'a> {
     None,
+    /// None either, but a pattern may have a value of its own in these.
+    Placed(&'a Params),
     Calculated(&'a Params),
     Observed(&'a Params),
 }
@@ -260,9 +262,9 @@ impl<'a> Stack<'a> {
         let mut parts: Vec<Part> = Vec::new();
         let now = match reflections {
             Reflections::None => None,
-            Reflections::Calculated(params) | Reflections::Observed(params) => {
-                Some(Resolved::new(params)?)
-            }
+            Reflections::Placed(params)
+            | Reflections::Calculated(params)
+            | Reflections::Observed(params) => Some(Resolved::new(params)?),
         };
         for &(name, weight, setup) in &patterns.members {
             let explain = |error| match alone {
@@ -293,7 +295,7 @@ impl<'a> Stack<'a> {
                 part.model = part.model.with_steps(|local| now.slopes(&names[local]));
             }
             let model = match reflections {
-                Reflections::None => Ok(part.model),
+                Reflections::None | Reflections::Placed(_) => Ok(part.model),
                 Reflections::Calculated(params) => {
                     let local = part.local(params)?;
                     part.model.with_reflections(&local)

@@ -5,6 +5,10 @@ use std::process::Command;
 
 struct Place(PathBuf);
 
+/// Of `oblique.cif`. The vertical is along x of the usual axes: a along x, b in the plane of x and y.
+const MATRIX: &str =
+    "0.0176711,-0.0189555,0.1447695,0.2000000,0.0000000,0.0000000,0.0649839,0.1752437,-0.0000000";
+
 fn input(head: &str, moment: f64, scale: f64) -> String {
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/oblique.cif");
     format!(
@@ -106,8 +110,6 @@ fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
     assert!(rows(&bare).iter().all(|row| *row.last().unwrap() == 0.0));
     assert_eq!(rows(&bare).len(), rows(&text).len());
 
-    // The vertical is along x of the usual axes: a along x, b in the plane of x and y.
-    let matrix = "0.0176711,-0.0189555,0.1447695,0.2000000,0.0000000,0.0000000,0.0649839,0.1752437,-0.0000000";
     let polarized = ["--polarization", "0.9", "--counts", "1000000"];
     let ratios = |more: &[&str]| {
         let text = place
@@ -115,7 +117,7 @@ fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
             .unwrap();
         rows(&text)
     };
-    let turned = ratios(&["--orientation", matrix]);
+    let turned = ratios(&["--orientation", MATRIX]);
     assert!(turned.iter().any(|row| (row[4] - 1.0).abs() > 0.2));
     assert_eq!(
         turned,
@@ -148,13 +150,61 @@ fn a_model_with_what_a_crystal_alone_has_is_simulated() {
         pairs.filter(|(a, b)| b[4] < 0.99 * a[4]).count()
     };
     assert!(less(&weakened) > 0, "no extinction");
-    // Moments along one line are their own domain of the other sense.
-    let shared = made(&|text| {
-        let same = "magnetic_domains = [{ rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], conjugate = true }]";
-        let own = "[phase.magnetic]\n";
-        text.replace(own, &format!("{same}\n{own}")) + "\"g/domain2\" = 0.3\n"
-    });
-    assert_eq!(plain, shared);
+
+    // The cell that the matrix is compared with comes without a powder pattern.
+    let polarized = ["--polarization", "0.9", "--orientation", MATRIX];
+    let ratios = rows(&place.made("ratios.hkl", &polarized).unwrap());
+    assert!(ratios.iter().any(|row| (row[4] - 1.0).abs() > 0.2));
+}
+
+/// Intensities by index of a square cell with one moment.
+fn square(place: &Place, moment: [f64; 3], domain2: Option<f64>) -> Vec<([i32; 3], f64)> {
+    let mut text = String::from(
+        "[instrument]\nwavelength = 0.8\nradiation = \"neutron\"\n[model]\nbackground_terms = 0\n\
+         [[phase]]\nname = \"g\"\ncif = \"square.cif\"\n",
+    );
+    if domain2.is_some() {
+        text += "magnetic_domains = [{ rotation = [[0, -1, 0], [1, 0, 0], [0, 0, 1]] }]\n";
+    }
+    text += &format!(
+        "[phase.magnetic]\nwaves = [[0, 0, 0]]\n[[phase.magnetic.moments.atoms]]\nname = \"m\"\n\
+         site = \"Pb1\"\nform_factor = {{ table = [[0, 1], [0.3, 0.6], [0.6, 0.2], [1.3, 0]] }}\n\
+         moments = [{{ real = {moment:?} }}]\n"
+    );
+    if let Some(share) = domain2 {
+        text += &format!("[parameters]\n\"g/domain2\" = {share}\n");
+    }
+    std::fs::write(place.0.join("model.toml"), text).unwrap();
+    let made = rows(&place.made("square.hkl", &[]).unwrap());
+    let mut made: Vec<_> = (made.iter())
+        .map(|row| ([0, 1, 2].map(|i| row[i] as i32), row[row.len() - 2]))
+        .collect();
+    made.sort_by_key(|own| own.0);
+    made
+}
+
+#[test]
+fn a_domain_turned_by_a_quarter_has_the_moment_along_the_other_axis() {
+    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("domains"));
+    std::fs::create_dir_all(&place.0).unwrap();
+    let cif = "data_square\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 7\n\
+               _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+               _symmetry_space_group_name_H-M 'P 1'\nloop_\n_atom_site_label\n\
+               _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+               _atom_site_fract_z\n_atom_site_occupancy\nPb1 Pb 0 0 0 1\nO1 O 0.1 0.3 0.2 1\n";
+    std::fs::write(place.0.join("square.cif"), cif).unwrap();
+    let along_a = square(&place, [3.0, 0.0, 0.0], None);
+    let along_b = square(&place, [0.0, 3.0, 0.0], None);
+    let both = square(&place, [3.0, 0.0, 0.0], Some(0.3));
+    assert!(along_a.len() > 100 && both.len() == along_a.len());
+    let mut most: f64 = 0.0;
+    for ((a, b), found) in along_a.iter().zip(&along_b).zip(&both) {
+        assert!(a.0 == b.0 && a.0 == found.0);
+        let mean = 0.7 * a.1 + 0.3 * b.1;
+        assert!((found.1 - mean).abs() < 1.0e-4 * mean, "{found:?} {mean}");
+        most = most.max((a.1 - found.1).abs() / found.1);
+    }
+    assert!(most > 0.05, "{most}");
 }
 
 #[test]
@@ -163,13 +213,12 @@ fn an_orientation_is_compared_with_the_cell_of_the_parameters() {
     std::fs::create_dir_all(&place.0).unwrap();
     let text = input("", 2.0, 0.5) + "\"g/a\" = 10.0\n";
     std::fs::write(place.0.join("model.toml"), text).unwrap();
-    let of_cif = "0.0176711,-0.0189555,0.1447695,0.2000000,0.0000000,0.0000000,0.0649839,0.1752437,-0.0000000";
     let of_double = "0.00883555,-0.0189555,0.1447695,0.1000000,0.0000000,0.0000000,0.03249195,0.1752437,-0.0000000";
     let made = |matrix| {
         let more = ["--polarization", "0.9", "--orientation", matrix];
         place.made("made.hkl", &more)
     };
-    let refused = made(of_cif).unwrap_err();
+    let refused = made(MATRIX).unwrap_err();
     assert!(refused.contains("not one of the cell"), "{refused}");
     made(of_double).unwrap();
 }

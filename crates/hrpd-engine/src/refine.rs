@@ -51,7 +51,7 @@ pub fn phases_at<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
 ) -> Result<Vec<Vec<Phase>>, EngineError> {
-    let stack = Stack::new(&patterns.into(), &Reflections::None)?;
+    let stack = Stack::new(&patterns.into(), &Reflections::Placed(params))?;
     let params = stack.known.resolve(params)?.params;
     (stack.parts.iter())
         .map(|part| {

@@ -59,8 +59,8 @@ pub struct Generated {
     pub spots: Vec<Spot>,
 }
 
-/// With the structure, the overall displacement and the extinction that the phase has in `pattern`
-/// at these parameters.
+/// With the structure, the overall displacement, the extinction and the magnetic domains that the
+/// phase has in `pattern` at these parameters.
 pub fn generate<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
@@ -187,6 +187,9 @@ fn alone(setup: &Setup, phase: usize) -> Result<Setup, EngineError> {
             model,
             start,
         }),
+        TermSpec::MagneticDomains { phase: of, domains } if of == phase => {
+            Some(TermSpec::MagneticDomains { phase: 0, domains })
+        }
         _ => None,
     });
     let terms = kept
