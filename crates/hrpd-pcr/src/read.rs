@@ -55,6 +55,9 @@ const REAL: &[&str] = &[
     "Pr3", "ATZ", "Brind", "RMua", "RMub", "RMuc", "Ph_Shift",
 ];
 
+/// More than all satellites of three waves up to the order 4 of each.
+const MOST_HARMONICS: usize = 1000;
+
 /// `Npr` of a pseudo-Voigt function convoluted with back-to-back exponentials, with those of
 /// thermal and epithermal neutrons, and with the pulse of Ikeda and Carpenter.
 const BACK_TO_BACK: i32 = 9;
@@ -1426,7 +1429,9 @@ fn superspace(lines: &mut Lines, mut kinds: At<String>, waves: usize) -> Result<
                 let words = line.words();
                 let word = words.get(1).copied().unwrap_or_default();
                 let count = whole(line.number, "N_qc", parse_number(line, "N_qc", word)?)?;
-                let Some(count) = usize::try_from(count).ok().filter(|n| (1..=12).contains(n))
+                let Some(count) = usize::try_from(count)
+                    .ok()
+                    .filter(|n| (1..=MOST_HARMONICS).contains(n))
                 else {
                     let reason = format!("{count} is not a number of harmonics");
                     return Err(Issue::new(line.number, "N_qc", reason));

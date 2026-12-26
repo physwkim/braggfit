@@ -922,6 +922,81 @@ fn of_wave(symbol: &str, vector: &str) -> String {
     with(&text, "KVECT 0.0 0.0 0.31", &format!("KVECT {vector}"))
 }
 
+/// With a second wave vector along a.
+fn twice_modulated(more: &str) -> String {
+    let text = with(&modulated(more), "-x,-y,-z,-t,1", "-x,-y,-z,-t,-u,1");
+    let text = with(
+        &text,
+        "-x,-y,z,t,1;-x,y,-z,-t,1",
+        "-x,-y,z,t,-u,1;-x,y,-z,-t,-u,1",
+    );
+    let text = with(&text, "NKVECT 1 1", "NKVECT 2 2");
+    let text = with(
+        &text,
+        "0.0 0.0 0.31\n",
+        "0.0 0.0 0.31\n  KVECT 0.21 0.0 0.0\n",
+    );
+    with(&text, "Q_COEFF 1", "Q_COEFF 1 0\n  Q_COEFF 0 1")
+}
+
+#[test]
+fn a_phase_with_two_wave_vectors_has_the_satellites_that_are_listed() {
+    let satellites = |text: &str| -> Vec<Vec<i64>> {
+        let project = Project::of(text);
+        let own = &project.phase()["modulated"];
+        let numbers = |own: &toml::Value| -> Vec<i64> {
+            let all = own.as_array().unwrap().iter();
+            all.map(|n| n.as_integer().unwrap()).collect()
+        };
+        assert_eq!(own["wave"].as_array().unwrap()[2].as_float(), Some(0.31));
+        let further = own["further_waves"].as_array().unwrap();
+        assert_eq!(further[0].as_array().unwrap()[0].as_float(), Some(0.21));
+        let listed = own.get("satellites").or(own.get("harmonics")).unwrap();
+        listed.as_array().unwrap().iter().map(numbers).collect()
+    };
+    assert_eq!(satellites(&twice_modulated("")), [[1, 0], [0, 1]]);
+    let sum = with(
+        &twice_modulated(""),
+        "Q_COEFF 0 1",
+        "Q_COEFF 0 1\n  Q_COEFF -1 1\n  Q_COEFF 1 1",
+    );
+    assert_eq!(satellites(&sum), [[1, 0], [0, 1], [1, -1], [1, 1]]);
+    let mut boxed = satellites(&twice_modulated("  SATELLITES 2 1\n"));
+    boxed.sort();
+    let wanted = [[0, 1], [1, -1], [1, 0], [1, 1], [2, -1], [2, 0], [2, 1]];
+    assert_eq!(boxed, wanted);
+}
+
+#[test]
+fn components_are_refined_in_all_wave_vectors_together() {
+    let project = Project::of(&ordered(&twice_modulated(""), "", "VARY KVECT"));
+    project.is("Salt/kx_2", 0.21);
+    assert!(project.is_free("Salt/kz") && project.is_free("Salt/kx_2"));
+    assert!(project.0["parameters"].get("Salt/kx").is_none());
+    let project = Project::of(&ordered(&twice_modulated(""), "", "VARY KX"));
+    assert!(project.is_free("Salt/kx_2") && project.0["parameters"].get("Salt/kz").is_none());
+}
+
+#[test]
+fn known_satellites_of_two_waves_have_two_orders_in_the_file() {
+    let file = twice_modulated("  Fixed_Intensities known.hkl\n");
+    let beside = |_: &str| Some("1 0 2 -1 1 7.5\n".to_owned());
+    let made = rewrite_pawley(&file, &beside).unwrap();
+    let held = &made.extraction[&1].held[0];
+    assert!((held.hkl[0] - 1.21).abs() < 1e-12 && (held.hkl[2] - 1.69).abs() < 1e-12);
+    assert_eq!(held.area, 7.5);
+}
+
+/// The program calculates no lower order that is not named.
+#[test]
+fn a_single_harmonic_of_a_higher_order_stands_alone() {
+    let project = Project::of(&with(&modulated(""), "Q_COEFF 1", "Q_COEFF 2"));
+    let own = project.phase()["modulated"]["satellites"]
+        .as_array()
+        .unwrap();
+    assert_eq!(own, &[toml::Value::from(vec![2])]);
+}
+
 #[test]
 fn a_superspace_group_is_taken_by_its_symbol() {
     let is_in = |text: &str, wanted: &[&str]| {
@@ -1011,15 +1086,20 @@ fn a_wave_that_cannot_be_converted_is_refused() {
     for (old, new, word) in [
         ("Q_COEFF 1", "Q_COEFF 13", "from 0 to 12"),
         ("KVECT 0.0 0.0 0.31", "KVECT 0.1 0.0 0.31", "another wave"),
-        ("  NKVECT 1 1\n", "", "with one wave"),
-        ("  NKVECT 1 1\n", "  NKVECT 2 1\n", "with one wave"),
+        ("  NKVECT 1 1\n", "", "one to three waves"),
+        ("  NKVECT 1 1\n", "  NKVECT 4 1\n", "one to three waves"),
+        (
+            "  NKVECT 1 1\n",
+            "  NKVECT 2 1\n",
+            "one line KVECT for each",
+        ),
         ("-x,-y,-z,-t,1", "-x,-y,-z,1", "without t"),
     ] {
         let told = rewritten(&with(&text, old, new)).unwrap_err();
         assert!(told.contains(word), "{told}");
     }
     let told = rewritten(&ordered(&text, "", "VARY KX2")).unwrap_err();
-    assert!(told.contains("one wave"), "{told}");
+    assert!(told.contains("stand for all wave vectors"), "{told}");
     let told = rewritten(&ordered(FILE, "", "VARY KZ")).unwrap_err();
     assert!(told.contains("no such parameter"), "{told}");
 }

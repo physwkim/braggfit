@@ -245,7 +245,7 @@ One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts, sizes and strains that
 depend on the direction (quadratic, platelet, needle, by rules, harmonics; quartic, along an axis, harmonics), satellites of
-one wave with the symbol of a superspace group (`Pnma(0,0,g)0s0`) or its operators, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
+up to three wave vectors with the operators of a superspace group, of one also with its symbol (`Pnma(0,0,g)0s0`), magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
 Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting

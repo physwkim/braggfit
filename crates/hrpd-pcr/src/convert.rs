@@ -68,7 +68,7 @@ use specimen::Specimen;
 use spline::Corners;
 pub(crate) use spline::Spline;
 use superspace::{Site, superspace};
-pub(crate) use superspace::{average, in_space, members, standard};
+pub(crate) use superspace::{average, in_space, members, standard, wave_directions};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
