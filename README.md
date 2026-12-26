@@ -210,6 +210,11 @@ along from the `.spr` file beside it. `hrpd rietveld` refines the same file from
 A PCR file that calculates the list of a crystal (`Cry` 4) becomes a project without data. A note has the command of
 `hrpd simulate-crystal` with the range of angles and, for flipping ratios, the orientation and the beam.
 
+Atoms that a PCR file puts under some of the operators only (`In`, `Fin`) get the group of the operators they all share; the
+images that it does not give become atoms of their own (`O_2`, ...), whose coordinates, occupancy and displacements are
+tied to the first. FullProf multiplies one reflection by the number of its images under the whole group; here all of them
+are calculated, so the intensities differ from it where the atoms do not have its symmetry.
+
 A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
 occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
 has two origins, the first is taken and named.

@@ -178,7 +178,7 @@ pub struct Links {
     known: Option<String>,
 }
 
-const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
+pub const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
 
 impl Links {
     pub fn new(automatic: bool, count: i32) -> Self {

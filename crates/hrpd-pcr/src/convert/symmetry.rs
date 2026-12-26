@@ -106,7 +106,7 @@ fn generated(
 
 /// `SYMM x,y,z`, the first part of `SHUB x,y,z u,v,w`, or three rows of three integers and a
 /// translation.
-fn read(text: &str) -> Result<SymmetryOperation, String> {
+pub fn read(text: &str) -> Result<SymmetryOperation, String> {
     let text = shub(text).map_or(text, |[position, _]| position);
     let numbers: Option<Vec<f64>> = text.split_whitespace().map(|w| w.parse().ok()).collect();
     let Some(numbers) = numbers else {

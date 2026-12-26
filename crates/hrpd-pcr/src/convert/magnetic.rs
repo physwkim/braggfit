@@ -375,7 +375,7 @@ pub fn moves(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
     Ok(moves)
 }
 
-fn translation(operation: &SymmetryOperation) -> [f64; 3] {
+pub fn translation(operation: &SymmetryOperation) -> [f64; 3] {
     let parts = operation.translation();
     parts.map(|t| t.numerator() as f64 / t.denominator() as f64)
 }
