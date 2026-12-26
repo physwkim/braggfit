@@ -174,11 +174,16 @@ const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
 pub fn magnetic(screen: &mut Screen) {
+    moments(screen, "0 0 1/2");
+}
+
+/// Moments of the phase g with the wave vector `k`.
+pub fn moments(screen: &mut Screen, k: &str) {
     screen.settle();
     screen.reach("Magnetic structure of g");
     screen.click("Magnetic structure of g");
     screen.reach("wave vector k g");
-    screen.typed("wave vector k g", "0 0 1/2");
+    screen.typed("wave vector k g", k);
     enters(
         screen,
         "moment of an atom g: moment of an atom",

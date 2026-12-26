@@ -4,10 +4,10 @@ use std::sync::mpsc::{Receiver, channel};
 
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, Experiment, Extraction, Flipping, Formula, IntensityFormat, Least,
-    Line, ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape,
-    Radiation, Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition,
-    Stacked, State, Tie, TimeOfFlight, Weighting,
+    Amount, EnergyDispersive, Experiment, Extraction, Formula, IntensityFormat, Least, Line,
+    ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation,
+    Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition, Stacked, State, Tie,
+    TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::change::Layout;
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
 use super::desk::{Desk, colored, fact, heading, name};
+use super::flipping::Beam;
 use super::layers::Stacking;
 use super::magnetic::Structures;
 use super::modulated::Waves;
@@ -38,8 +39,8 @@ pub struct Model {
     energies: String,
     pairs: PairsForm,
     list: ListForm,
-    pub phase_name: String,
     restraint: restraints::Form,
+    pub phase_name: String,
     pub resolution: Resolution,
     pub atoms: Atoms,
     pub magnetic: Structures,
@@ -370,7 +371,7 @@ struct ListForm {
     weights: String,
     partial: String,
     twins: String,
-    flipping: String,
+    beam: Beam,
     half_wavelength: bool,
     domain_scales: bool,
     transmission: bool,
@@ -390,42 +391,6 @@ impl ListForm {
                 _ => Err(format!("twins: “{text}” is not nine numbers, row by row")),
             }
         };
-        let beam: Vec<&str> = self.flipping.split(';').map(str::trim).collect();
-        let flipping = match beam[..] {
-            [""] => None,
-            [field, ref rest @ ..] => {
-                let (angles, shares): (Vec<&str>, Vec<&str>) =
-                    (rest.iter()).partition(|text| text.starts_with("angle"));
-                let angle = match angles[..] {
-                    [] => None,
-                    [text] => number(&text["angle".len()..], "flipping ratios")?,
-                    _ => return Err("flipping ratios: more than one angle".into()),
-                };
-                let axes = |field: &str| {
-                    let words = field.split([' ', ',']).filter(|word| !word.is_empty());
-                    let axes: Result<Vec<f64>, _> = words.map(cells::parse_value).collect();
-                    match axes.as_deref() {
-                        Ok(&[a, b, c]) => Ok([a, b, c]),
-                        _ => Err(format!("flipping ratios: “{field}” is not three numbers")),
-                    }
-                };
-                let share = |place: usize| {
-                    let text = shares.get(place).copied().unwrap_or_default();
-                    number(text, "flipping ratios").map(|share| share.unwrap_or(1.0))
-                };
-                Some(Flipping {
-                    field: axes(field)?,
-                    polarization: share(0)?,
-                    flipper: share(1)?,
-                    listed_nuclei: false,
-                    twin_fields: (shares.iter().skip(2))
-                        .map(|field| axes(field))
-                        .collect::<Result<_, _>>()?,
-                    angle,
-                })
-            }
-            [] => None,
-        };
         Ok(Other::List {
             list: Box::new(ListFile {
                 phase: self.phase.clone().filter(|name| phases.contains(name)),
@@ -433,7 +398,7 @@ impl ListForm {
                 twins: matrices.map(matrix).collect::<Result<_, _>>()?,
                 half_wavelength: self.half_wavelength,
                 domain_scales: self.domain_scales,
-                flipping,
+                flipping: self.beam.read()?,
                 min_over_sigma: match number(&self.weakest, "weakest I/σ") {
                     Ok(least) => least.map(Least::All),
                     Err(_) => Some(Least::ByPhase(by_phase(&self.weakest, "weakest I/σ")?)),
@@ -512,11 +477,6 @@ impl ListForm {
                 &mut self.partial,
                 "not taken; 1 or 10; in flipping ratios all of the nuclei",
             ),
-            (
-                "flipping ratios",
-                &mut self.flipping,
-                "no, or field; polarization; flipper; its fields in twins; of a powder: angle 90",
-            ),
         ] {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, label);
@@ -525,6 +485,7 @@ impl ListForm {
                 name(ui.ctx(), response.id, &format!("{label} of the list"));
             });
         }
+        self.beam.show(ui, desk);
         let mut chosen = None;
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");
@@ -633,7 +594,6 @@ impl Part {
                             || !phase.anomalous.sites.is_empty()
                             || !phase.form_factors.is_empty()
                             || !phase.shells.is_empty()
-            restraint: restraints::Form::default(),
                     })
             }
             Self::Magnetic => setup.radiation == Radiation::Neutron,
@@ -673,6 +633,7 @@ impl Model {
             energies: String::new(),
             pairs: PairsForm::default(),
             list: ListForm::default(),
+            restraint: restraints::Form::default(),
             bank: BankForm {
                 two_theta: String::new(),
                 dif_c: String::new(),
@@ -1848,6 +1809,26 @@ fn list(
         }
         desk.form(ui, &key, spec, phases, changed);
         desk.more(ui, &key, spec, examples, changed);
+        if kind == "intensities" {
+            let has_beam = spec.pointer("/intensities/flipping").is_some();
+            let (word, words) = match has_beam {
+                true => (
+                    "No flipping ratios",
+                    "Takes the numbers of the list as intensities",
+                ),
+                false => (
+                    "Flipping ratios",
+                    "Takes the numbers of the list as ratios of the intensities with the flipper \
+                     off and on. The field is then along c until it is typed",
+                ),
+            };
+            let button = ui.button(word).on_hover_text(words);
+            if button.clicked()
+                && let Ok(commands) = changed(model::with_beam(spec, !has_beam))
+            {
+                desk.change(commands);
+            }
+        }
         if matches!(kind, "roughness" | "pitschke") && !has_mu_r {
             let words = "Multiplies the intensities by the absorption of a capillary, as FullProf \
                          does with muR";
@@ -2076,46 +2057,5 @@ fn takes_shape(member: &Member) -> bool {
             TimeOfFlight::of(&member.setup).is_some_and(|bank| bank.pulse == PulseShape::Symmetric)
         }
         Axis::Number | Axis::Distance => false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn beam(typed: &str) -> Result<Option<Flipping>, String> {
-        let form = ListForm {
-            flipping: typed.into(),
-            ..ListForm::default()
-        };
-        match form.read(&[])? {
-            Other::List { list, .. } => Ok(list.flipping),
-            _ => unreachable!(),
-        }
-    }
-
-    #[test]
-    fn the_beam_of_flipping_ratios_is_read() {
-        let of = |polarization, flipper| {
-            Some(Flipping {
-                field: [0.0, 0.0, 1.0],
-                polarization,
-                flipper,
-                listed_nuclei: false,
-                twin_fields: Vec::new(),
-                angle: None,
-            })
-        };
-        assert_eq!(beam(" "), Ok(None));
-        assert_eq!(beam("0 0 1"), Ok(of(1.0, 1.0)));
-        assert_eq!(beam("0, 0, 1; 0.95"), Ok(of(0.95, 1.0)));
-        assert_eq!(beam("0 0 1; 0.95; 0.98"), Ok(of(0.95, 0.98)));
-        let twins = beam("0 0 1; 0.95; ; 0 1 0; 1 0 0").unwrap().unwrap();
-        assert_eq!(twins.twin_fields, [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]);
-        let powder = beam("0 0 1; 0.95; angle 60").unwrap().unwrap();
-        assert_eq!((powder.angle, powder.flipper), (Some(60.0), 1.0));
-        for wrong in ["0 1", "0 0 1; angle x", "0 0 1; x", "0 0 1; 1; 1; 1"] {
-            assert!(beam(wrong).is_err(), "{wrong}");
-        }
     }
 }
