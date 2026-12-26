@@ -82,8 +82,9 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
 /// the field over that with the flipper on. Extinction acts on each state of the spin by itself,
 /// before the mean over those of a beam that is not fully polarized. A phase with
 /// moments of k = 0 has the interference of the nuclear amplitude with the magnetic one, and a
-/// satellite what the hand of its moments makes of the two directions.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// satellite what the hand of its moments makes of the two directions. Of twins each of the two
+/// intensities is the sum over their shares.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flipping {
     /// Direction of the field at the crystal, in components along a, b, c. A moment along it makes
@@ -99,6 +100,10 @@ pub struct Flipping {
     /// count: the moments alone follow the model.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub listed_nuclei: bool,
+    /// The same direction in the axes of each further twin of the phase with moments, from
+    /// [`Component::domain`] 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub twin_fields: Vec<[f64; 3]>,
 }
 
 fn one() -> f64 {
@@ -106,12 +111,21 @@ fn one() -> f64 {
 }
 
 impl Flipping {
+    /// In the axes of each twin, from the first.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+        std::iter::once(self.field).chain(self.twin_fields.iter().copied())
+    }
+
     fn check(&self, list: &IntensityList, setup: &Setup) -> Result<(), EngineError> {
         let share = |value: f64| value > 0.0 && value <= 1.0;
         // A quotient of two shares may come back a little above 1.
         let turned = self.polarization * self.flipper;
         let is_beam = share(self.polarization) && share(turned / (1.0 + 1.0e-12));
-        let field = self.field;
+        let is_magnetic = |own: &&Component| {
+            (setup.phases.get(own.phase)).is_some_and(|phase| phase.magnetic.is_some())
+        };
+        let own = list.observations.iter().flatten().filter(is_magnetic);
+        let twins = own.map(|own| own.domain).max().unwrap_or(0);
         let turns_atoms = setup.terms.iter().any(|term| match term.spec() {
             Some(TermSpec::MagneticDomains { domains, .. }) => {
                 domains.iter().any(|domain| domain.turns_atoms)
@@ -123,7 +137,8 @@ impl Flipping {
             (list.kind == ListKind::Powder, "are not of a powder"),
             (setup.radiation != Radiation::Neutron, "are of neutrons"),
             (
-                field == [0.0; 3] || field.iter().any(|c| !c.is_finite()),
+                self.fields()
+                    .any(|field| field == [0.0; 3] || field.iter().any(|c| !c.is_finite())),
                 "need the direction of the field",
             ),
             (
@@ -154,11 +169,9 @@ impl Flipping {
                 "take no amplitude of the nuclei for a satellite, which has none",
             ),
             (
-                list.observations
-                    .iter()
-                    .flatten()
-                    .any(|own| own.domain != 0),
-                "are of one domain, along whose axes the field is",
+                self.twin_fields.len() != twins,
+                "need twin_fields, the field in the axes of every twin of the phase with moments \
+                 but the first",
             ),
         ];
         match refused.iter().find(|(is, _)| *is) {
@@ -392,7 +405,9 @@ impl Integrated {
                         "that is no number"
                     } else if list.kind == ListKind::Powder {
                         "and is of a powder"
-                    } else if has_waves && !list.flipping.is_some_and(|own| own.listed_nuclei) {
+                    } else if has_waves
+                        && !list.flipping.as_ref().is_some_and(|own| own.listed_nuclei)
+                    {
                         "and is of a phase that is magnetic or modulated"
                     } else if list.half_wavelength {
                         "for λ and none for λ/2, of which the list has a share"

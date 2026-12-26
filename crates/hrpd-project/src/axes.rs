@@ -571,6 +571,9 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
             *observations = Arc::new(all);
             if let Some(flipping) = flipping {
                 flipping.field = turn.vector(flipping.field);
+                for field in &mut flipping.twin_fields {
+                    *field = turn.vector(*field);
+                }
             }
         }
         TermSpec::Turbostratic {

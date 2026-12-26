@@ -3278,10 +3278,10 @@ impl<'a> Model<'a> {
                 .map(|set| self.faulted(p, (&own, stack), params, asked, set))
                 .collect();
         }
-        if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
+        if let Some(flipping) = self.terms.list().and_then(|list| list.flipping.as_ref())
             && self.phases[p].waves.is_some()
         {
-            return self.polarized(p, d, params, &flipping);
+            return self.polarized(p, d, params, flipping);
         }
         self.check_tables_of_moments(p, d, params)?;
         self.calculated(p, d, params)

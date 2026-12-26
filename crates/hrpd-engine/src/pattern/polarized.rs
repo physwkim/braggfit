@@ -14,7 +14,8 @@ impl Model<'_> {
     /// & Johnson, Phys. Rev. 55 (1939) 898). A beam is a mixture of spins along the field and
     /// against it, and either leaves with its spin kept, |N ± F⊥·P|², or turned: a structure for
     /// each of the four, in this order, since each has the extinction of its own, and then those of
-    /// the next magnetic domain. A satellite has no N, and there P·(F⊥* × F⊥) alone tells the two
+    /// the next magnetic domain, and all of these for the next twin, which has the field along other
+    /// axes. A satellite has no N, and there P·(F⊥* × F⊥) alone tells the two
     /// directions of the beam apart.
     pub(super) fn polarized(
         &self,
@@ -23,7 +24,6 @@ impl Model<'_> {
         params: &Params,
         flipping: &Flipping,
     ) -> Result<Vec<Structure>, EngineError> {
-        let field = flipping.field;
         let phase = &self.phases[p];
         let name = &self.setup.phases[p].name;
         let main = phase.hkl.len();
@@ -68,22 +68,24 @@ impl Model<'_> {
         };
         let i = Complex64::i();
         let anisotropic = phase.sites.iter().any(|site| site.tensors.is_some());
-        let mut structures = Vec::with_capacity(CHANNELS * domains.len());
-        for (number, domain) in domains.iter().enumerate() {
-            // An arrangement that is turned with its atoms has their part at the same indices as
-            // that of its moments.
-            let own = match (&of_atoms, domain.turns_atoms) {
-                (Some(_), true) => {
-                    let turned = |hkl: &[i32; 3]| {
-                        std::array::from_fn(|j| {
-                            (0..3).map(|i| hkl[i] * domain.rotation[i][j]).sum()
-                        })
-                    };
-                    let hkl: Vec<[i32; 3]> = phase.hkl.iter().map(turned).collect();
-                    Some(sums(&hkl)?)
-                }
-                _ => None,
-            };
+        // An arrangement that is turned with its atoms has their part at the same indices as that
+        // of its moments.
+        let of_turned = |domain: &hrpd_magnetic::Domain| match (&of_atoms, domain.turns_atoms) {
+            (Some(_), true) => {
+                let turned = |hkl: &[i32; 3]| {
+                    std::array::from_fn(|j| (0..3).map(|i| hkl[i] * domain.rotation[i][j]).sum())
+                };
+                let hkl: Vec<[i32; 3]> = phase.hkl.iter().map(turned).collect();
+                sums(&hkl).map(Some)
+            }
+            _ => Ok(None),
+        };
+        let of_turned = domains.iter().map(of_turned);
+        let of_turned = of_turned.collect::<Result<Vec<_>, _>>()?;
+        let mut structures = Vec::new();
+        let each = (flipping.fields())
+            .flat_map(|field| (of_turned.iter().enumerate()).map(move |own| (field, own)));
+        for (field, (number, own)) in each {
             let of_atoms = own.as_ref().or(of_atoms.as_ref());
             let rows = execution().map_ordered(d.len(), 4, |r| {
                 let satellite = match r.checked_sub(main) {

@@ -390,6 +390,7 @@ fn what_the_joint_search_cannot_do_is_said() {
         polarization: 0.9,
         flipper: 1.0,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
     });
     assert!(reason(tried(ratios)).contains("flipping ratios"));
 

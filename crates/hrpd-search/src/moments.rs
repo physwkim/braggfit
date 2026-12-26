@@ -238,7 +238,7 @@ impl Beams {
 
     fn new(setup: &Setup) -> Result<Option<Self>, SearchError> {
         let Some((list, own)) =
-            IntensityList::of(setup).and_then(|list| list.flipping.map(|own| (list, own)))
+            IntensityList::of(setup).and_then(|list| list.flipping.clone().map(|own| (list, own)))
         else {
             return Ok(None);
         };

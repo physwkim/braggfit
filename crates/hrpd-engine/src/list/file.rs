@@ -251,18 +251,28 @@ impl ListFile {
                 "domain_scales needs a list with reflections of more than one domain".into(),
             ));
         }
-        let flipping = match (self.flipping, &file.ratios) {
+        let mut flipping = match (&self.flipping, &file.ratios) {
             (None, Some(ratios)) => Some(beam(ratios, phase)?),
-            (given, _) => given,
+            (given, _) => given.clone(),
         };
+        if let Some(own) = &mut flipping {
+            own.listed_nuclei = self.partial.is_some();
+            if !self.twins.is_empty() {
+                if !own.twin_fields.is_empty() {
+                    return Err(unsupported(
+                        "the matrices of the twins turn the field too, so it takes no twin_fields"
+                            .into(),
+                    ));
+                }
+                let turned = self.twins.iter().map(|twin| turned_field(twin, own.field));
+                own.twin_fields = turned.collect();
+            }
+        }
         let list = IntensityList {
             kind,
             half_wavelength: self.half_wavelength,
             domain_scales: self.domain_scales,
-            flipping: flipping.map(|own| Flipping {
-                listed_nuclei: self.partial.is_some(),
-                ..own
-            }),
+            flipping,
             observations: Arc::new(observations),
         };
         Ok((list, data))
@@ -317,6 +327,18 @@ fn beam(ratios: &Ratios, phase: &Phase) -> Result<Flipping, EngineError> {
         polarization: up,
         flipper: down / up,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
+    })
+}
+
+/// The components along the axes of a twin, which has h, k, l turned by the matrix: the product of
+/// a direction with a scattering vector is the same in both.
+fn turned_field(twin: &[[f64; 3]; 3], field: [f64; 3]) -> [f64; 3] {
+    let size = determinant(twin);
+    std::array::from_fn(|i| {
+        let mut other = *twin;
+        other[i] = field;
+        determinant(&other) / size
     })
 }
 

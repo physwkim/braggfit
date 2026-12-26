@@ -152,7 +152,7 @@ pub fn generate<'a>(
         .unzip();
     let ratios = match asked.flipping {
         Some(_) if !places.is_empty() => {
-            let ratios = of(asked.flipping, &places)?;
+            let ratios = of(asked.flipping.clone(), &places)?;
             ratios.into_iter().map(Some).collect()
         }
         _ => vec![None; places.len()],
@@ -504,6 +504,7 @@ mod tests {
             polarization: 0.95,
             flipper: 0.98,
             listed_nuclei: false,
+            twin_fields: Vec::new(),
         };
         let plain = generated(&setup, &ASKED);
         let ratios = generated(
@@ -534,6 +535,7 @@ mod tests {
                 polarization: 0.95,
                 flipper: 0.98,
                 listed_nuclei: false,
+                twin_fields: Vec::new(),
             }),
             ..ASKED
         };

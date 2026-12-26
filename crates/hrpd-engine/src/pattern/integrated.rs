@@ -482,8 +482,8 @@ impl Model<'_> {
             indices.push(self.indices(p, params)?);
             cells.push(self.cell(p, params)?);
         }
-        let flipping = self.terms.list().and_then(|list| list.flipping);
-        let beams = match &flipping {
+        let flipping = self.terms.list().and_then(|list| list.flipping.as_ref());
+        let beams = match flipping {
             None => vec![None],
             Some(own) => vec![
                 Some(own.polarization),
@@ -499,16 +499,20 @@ impl Model<'_> {
                 let sets: Vec<(usize, Option<usize>, f64)> = match beam {
                     // A phase without moments has one structure for all spins.
                     Some(polarization) if structures[p].len() > 1 => {
-                        let shares = shares(polarization).into_iter().cycle().enumerate();
-                        let of_domain = |(set, share)| {
-                            let (domain, channel) = (set / CHANNELS, set % CHANNELS);
-                            let channel = match part.is_opposite {
-                                true => opposite(channel),
-                                false => channel,
-                            };
-                            (domain * CHANNELS + channel, Some(domain), share)
+                        let domains = self.terms.domains(p).len();
+                        let first = part.component.domain * domains;
+                        let of_domain = |domain| {
+                            let shares = shares(polarization).into_iter().enumerate();
+                            shares.map(move |(channel, share)| {
+                                let channel = match part.is_opposite {
+                                    true => opposite(channel),
+                                    false => channel,
+                                };
+                                let set = (first + domain) * CHANNELS + channel;
+                                (set, Some(domain), share)
+                            })
                         };
-                        shares.map(of_domain).take(structures[p].len()).collect()
+                        (0..domains).flat_map(of_domain).collect()
                     }
                     _ => vec![(self.phases[p].set[0], None, 1.0)],
                 };
@@ -1076,6 +1080,7 @@ pub(super) mod tests {
         polarization: 0.93,
         flipper: 0.96,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
     };
 
     fn as_ratios(mut setup: Setup, field: [f64; 3]) -> Setup {
@@ -1204,6 +1209,30 @@ pub(super) mod tests {
         let set = [("g/extinction", 0.02), (HALF, 0.05)];
         check(&own, &[&set[1..], &shares].concat());
         check(&with_extinction(own, 0.02), &[&set[..], &shares].concat());
+    }
+
+    #[test]
+    fn derivatives_of_flipping_ratios_of_twins_match_finite_differences() {
+        for (waves, satellites) in [
+            (&[[0.0; 3]][..], &[0][..]),
+            (&[[0.13, 0.21, 0.0], [0.0; 3]], &[0, 1, -1]),
+        ] {
+            for (domain_scales, name) in [(false, "g/twin2"), (true, "g/scale2")] {
+                let own = directional(waves, true);
+                let own = list(own, ListKind::Crystal, twinned(some(satellites)));
+                let mut list = IntensityList::of(&own).unwrap();
+                list.domain_scales = domain_scales;
+                list.flipping = Some(crate::Flipping {
+                    twin_fields: vec![[0.3, 1.0, 0.8]],
+                    ..BEAM
+                });
+                let mut own = with_domains(own, &DOMAINS);
+                own.terms[0] = TermSpec::Intensities(list).build(&own.phases).unwrap();
+                let own = with_extinction(with_half_wavelength(own), 0.02);
+                let set = [(name, 0.3), ("g/extinction", 0.02), (HALF, 0.05)];
+                check(&own, &[&set[..], &SHARES].concat());
+            }
+        }
     }
 
     #[test]

@@ -403,6 +403,7 @@ fn flipping_ratios_give_the_amplitude_of_the_moments() {
         polarization: 0.93,
         flipper: 0.98,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
     };
     let all = sphere(&[], &[0], 1.0);
     let (mut setup, params) = crystal(phase(&[[0.0; 3]], false), all, Some(flipping));
@@ -433,6 +434,7 @@ fn half_the_wavelength_tells_no_amplitude_of_its_own() {
         polarization: 0.93,
         flipper: 0.98,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
     };
     let own = phase(&[[0.0; 3]], false);
     let (mut setup, mut params) = crystal(own, sphere(&[], &[0], 1.0), Some(flipping));
@@ -573,6 +575,7 @@ fn what_has_no_map_of_its_moments_is_refused() {
         polarization: 0.9,
         flipper: 1.0,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
     };
     let (mut setup, _) = crystal(phase(&zero, false), sphere(&[], &[0], 1.5), Some(beam));
     let opposite = MagneticDomain {

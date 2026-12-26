@@ -182,6 +182,7 @@ fn crystal_with(
         intensity: vec![1.0; count],
         sigma: Some(vec![1.0; count]),
     });
+    let has_ratios = flipping.is_some();
     let list = TermSpec::Intensities(IntensityList {
         kind: ListKind::Crystal,
         half_wavelength: false,
@@ -192,9 +193,9 @@ fn crystal_with(
     setup.background_terms = 0;
     // In the place of the texture.
     setup.terms[0] = list.build(&setup.phases).unwrap();
-    let mut values = match flipping {
-        Some(_) => parameters(&setup).unwrap(),
-        None => known(&setup),
+    let mut values = match has_ratios {
+        true => parameters(&setup).unwrap(),
+        false => known(&setup),
     };
     for (name, value) in given {
         values.get_mut(*name).unwrap().value = *value;
@@ -315,6 +316,7 @@ fn shares_of_domains_come_back_with_the_moments() {
 fn shares_of_domains_come_back_from_flipping_ratios() {
     let flipping = Flipping {
         listed_nuclei: false,
+        twin_fields: Vec::new(),
         field: [0.3, 1.0, 0.2],
         polarization: 0.93,
         flipper: 0.97,
@@ -415,6 +417,7 @@ fn shares_keep_to_their_limits() {
 fn flipping_ratios_give_the_moments_with_their_sign() {
     let flipping = Flipping {
         listed_nuclei: false,
+        twin_fields: Vec::new(),
         field: [0.3, 1.0, 0.2],
         polarization: 0.93,
         flipper: 0.97,

@@ -570,6 +570,7 @@ fn everything() -> Project {
                     polarization: 0.95,
                     flipper: 0.98,
                     listed_nuclei: false,
+                    twin_fields: Vec::new(),
                 }),
                 ..ListFile::new(IntensityFormat::Columns)
             },

@@ -80,6 +80,7 @@ impl Polarized {
             polarization: self.polarization,
             flipper: self.flipper,
             listed_nuclei: false,
+            twin_fields: Vec::new(),
         })
     }
 }

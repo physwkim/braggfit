@@ -249,7 +249,7 @@ impl Model<'_> {
     /// observed flipping ratios: of the two roots of the equation of second degree the one nearer
     /// to the model, then to the mean of the equivalents (Nathans et al., J. Phys. Chem. Solids 10 (1959) 138).
     pub(super) fn flipped(&self, p: usize, params: &Params) -> Result<Vec<Flipped>, EngineError> {
-        let flipping = self.terms.list().and_then(|list| list.flipping);
+        let flipping = self.terms.list().and_then(|list| list.flipping.as_ref());
         let refuse = |why: &str| {
             let name = &self.setup.phases[p].name;
             unsupported(format!("no density of {name}: {why}"))
@@ -259,6 +259,11 @@ impl Model<'_> {
         if domains.len() > 1 {
             return Err(refuse(
                 "the ratios do not tell what each of its magnetic domains has in them",
+            ));
+        }
+        if !flipping.twin_fields.is_empty() {
+            return Err(refuse(
+                "the ratios do not tell what each of its twins has in them",
             ));
         }
         let (spacings, structures) = self.of_list(params)?;

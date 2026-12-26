@@ -372,24 +372,30 @@ impl ListForm {
         let beam: Vec<&str> = self.flipping.split(';').map(str::trim).collect();
         let flipping = match beam[..] {
             [""] => None,
-            [field, ref shares @ ..] if shares.len() <= 2 => {
-                let words = field.split([' ', ',']).filter(|word| !word.is_empty());
-                let axes: Result<Vec<f64>, _> = words.map(cells::parse_value).collect();
-                let Ok(&[a, b, c]) = axes.as_deref() else {
-                    return Err(format!("flipping ratios: “{field}” is not three numbers"));
+            [field, ref shares @ ..] => {
+                let axes = |field: &str| {
+                    let words = field.split([' ', ',']).filter(|word| !word.is_empty());
+                    let axes: Result<Vec<f64>, _> = words.map(cells::parse_value).collect();
+                    match axes.as_deref() {
+                        Ok(&[a, b, c]) => Ok([a, b, c]),
+                        _ => Err(format!("flipping ratios: “{field}” is not three numbers")),
+                    }
                 };
                 let share = |place: usize| {
                     let text = shares.get(place).copied().unwrap_or_default();
                     number(text, "flipping ratios").map(|share| share.unwrap_or(1.0))
                 };
                 Some(Flipping {
-                    field: [a, b, c],
+                    field: axes(field)?,
                     polarization: share(0)?,
                     flipper: share(1)?,
                     listed_nuclei: false,
+                    twin_fields: (shares.iter().skip(2))
+                        .map(|field| axes(field))
+                        .collect::<Result<_, _>>()?,
                 })
             }
-            _ => return Err("flipping ratios: field; polarization; flipper".into()),
+            [] => None,
         };
         Ok(Other::List {
             list: Box::new(ListFile {
@@ -467,7 +473,7 @@ impl ListForm {
             (
                 "flipping ratios",
                 &mut self.flipping,
-                "no, or field; polarization; flipper",
+                "no, or field; polarization; flipper; its fields in twins",
             ),
         ] {
             ui.horizontal(|ui| {
@@ -2014,12 +2020,15 @@ mod tests {
                 polarization,
                 flipper,
                 listed_nuclei: false,
+                twin_fields: Vec::new(),
             })
         };
         assert_eq!(beam(" "), Ok(None));
         assert_eq!(beam("0 0 1"), Ok(of(1.0, 1.0)));
         assert_eq!(beam("0, 0, 1; 0.95"), Ok(of(0.95, 1.0)));
         assert_eq!(beam("0 0 1; 0.95; 0.98"), Ok(of(0.95, 0.98)));
+        let twins = beam("0 0 1; 0.95; ; 0 1 0; 1 0 0").unwrap().unwrap();
+        assert_eq!(twins.twin_fields, [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]);
         for wrong in ["0 1", "0 0 1; x", "0 0 1; 1; 1; 1"] {
             assert!(beam(wrong).is_err(), "{wrong}");
         }

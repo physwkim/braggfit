@@ -117,6 +117,7 @@ fn beam(polarization: f64, flipper: f64) -> Flipping {
         polarization,
         flipper,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
     }
 }
 
@@ -173,12 +174,15 @@ fn inverse_spacing(hkl: [i32; 3]) -> f64 {
 /// |⟨out|A|in⟩|² for a spin along the field and one against it, each kept and turned, with
 /// A = N + σ·M⊥ and the phases of a plane wave exp(ik·r), so with exp(-2πi h·r) for h = k_f - k_i.
 fn channels(hkl: [i32; 3]) -> [[f64; 2]; 2] {
-    channels_of(hkl.map(f64::from), &[[0.0; 3]], |site, _| MOMENTS[site])
+    channels_of(hkl.map(f64::from), FIELD, &[[0.0; 3]], |site, _| {
+        MOMENTS[site]
+    })
 }
 
 /// As [`channels`], for the mean of the cells at these places, each with moments of its own.
 fn channels_of(
     hkl: Vector,
+    field: Vector,
     cells: &[Vector],
     moments: impl Fn(usize, Vector) -> Vector,
 ) -> [[f64; 2]; 2] {
@@ -202,7 +206,7 @@ fn channels_of(
     }
     let i = Complex64::i();
     let matrix = [[n + m[2], m[0] - i * m[1]], [m[0] + i * m[1], n - m[2]]];
-    let [x, y, z] = unit(sum(direct, FIELD));
+    let [x, y, z] = unit(sum(direct, field));
     // Of the spin along the field and against it.
     let up = [Complex64::from(1.0 + z), Complex64::new(x, y)];
     let down = [Complex64::new(-x, y), Complex64::from(1.0 + z)];
@@ -291,7 +295,7 @@ fn ratios_of_satellites_are_those_of_spins_on_the_moments_of_many_cells() {
         let mut last = 1.0;
         for ((hkl, sign), found) in signs.zip(found) {
             let q = std::array::from_fn(|i| f64::from(hkl[i]) + sign * wave[i]);
-            let [up, down] = channels_of(q, &cells, |site, cell| {
+            let [up, down] = channels_of(q, FIELD, &cells, |site, cell| {
                 let (sin, cos) = (TAU * dot(wave, cell)).sin_cos();
                 std::array::from_fn(|i| MOMENTS[site][i] * cos + late[site][i] * sin)
             })
@@ -689,13 +693,94 @@ fn a_ratio_that_makes_no_sense_is_refused() {
         ),
         (
             &|_, list| Arc::make_mut(&mut list.observations)[0][0].domain = 1,
-            "are of one domain",
+            "need twin_fields",
         ),
     ];
     for (change, reason) in cases {
         let said = refusal(change);
         assert!(said.contains(reason), "{said} for {reason}");
     }
+}
+
+/// Every place has one reflection of the first crystal and another of its twin, which has the field
+/// along other axes.
+#[test]
+fn ratios_of_twins_have_the_two_intensities_of_both_crystals() {
+    let fields = [FIELD, [0.4, 1.0, -0.3]];
+    let share = 0.3;
+    let mut setup = setup(Flipping {
+        twin_fields: vec![fields[1]],
+        ..beam(0.93, 0.96)
+    });
+    let mut list = IntensityList::of(&setup).unwrap();
+    let other = |[h, k, l]: [i32; 3]| [k, h, -l];
+    for all in Arc::make_mut(&mut list.observations) {
+        let first = all[0];
+        all.push(Component {
+            hkl: other(first.hkl),
+            domain: 1,
+            ..first
+        });
+    }
+    setup.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+    let mut params = started(&setup);
+    params.get_mut("g/twin2").unwrap().value = share;
+    let found = calculate(&setup, &params).unwrap().calculated;
+    let mut spread = 0.0_f64;
+    for (hkl, found) in hkls().into_iter().zip(found) {
+        let of = |p: f64| {
+            let parts = [(hkl, 1.0 - share), (other(hkl), share)]
+                .into_iter()
+                .zip(fields);
+            let parts = parts.map(|((hkl, share), field)| {
+                let q = hkl.map(f64::from);
+                let own = channels_of(q, field, &[[0.0; 3]], |site, _| MOMENTS[site]);
+                let [up, down] = own.map(|parts| parts.iter().sum::<f64>());
+                0.5 * share * ((1.0 + p) * up + (1.0 - p) * down)
+            });
+            parts.sum::<f64>()
+        };
+        let truth = of(0.93) / of(-0.93 * 0.96);
+        assert!(
+            (found / truth - 1.0).abs() < 1.0e-7,
+            "{hkl:?}: {found} for {truth}"
+        );
+        let alone = intensity(hkl, 0.93, |_| 1.0) / intensity(hkl, -0.93 * 0.96, |_| 1.0);
+        spread = spread.max((truth - alone).abs());
+    }
+    assert!(spread > 0.1);
+}
+
+/// The field stands still while a crystal is turned by 2° about c.
+#[test]
+fn the_matrix_of_a_twin_turns_the_field() {
+    let (sin, cos) = 2.0_f64.to_radians().sin_cos();
+    let back = |[x, y, z]: Vector| [cos * x + sin * y, cos * y - sin * x, z];
+    let (direct, reciprocal) = (edges(), reciprocal());
+    let onto = |axes: [Vector; 3], v: Vector| axes.map(|axis| dot(axis, v));
+    let columns = reciprocal.map(|axis| onto(direct, back(axis)));
+    let own = ListFile {
+        twins: vec![std::array::from_fn(|i| {
+            std::array::from_fn(|j| columns[j][i])
+        })],
+        flipping: Some(beam(0.93, 0.96)),
+        ..ListFile::new(IntensityFormat::Fullprof)
+    };
+    let (phase, text) = (phase(), listed(true));
+    let TermSpec::Intensities(list) = taken(&phase, &own, &text).unwrap().0 else {
+        unreachable!()
+    };
+    let found = list.flipping.unwrap().twin_fields;
+    let truth = onto(reciprocal, back(sum(direct, FIELD)));
+    assert_eq!(found.len(), 1);
+    for (found, truth) in found[0].iter().zip(truth) {
+        assert!((found - truth).abs() < 1.0e-9, "{found} for {truth}");
+    }
+
+    let mut both = own.clone();
+    both.flipping.as_mut().unwrap().twin_fields = vec![[1.0, 0.0, 0.0]];
+    let said = taken(&phase, &both, &text).unwrap_err().to_string();
+    assert!(said.contains("takes no twin_fields"), "{said}");
 }
 
 /// The nuclei of the truth, half of them for a list that takes them times two.

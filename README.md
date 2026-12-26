@@ -840,6 +840,9 @@ A flipping ratio is the quotient of two such sums, one for each direction of the
 write `magnetic_domains` yourself. Satellites take ratios too, which FullProf has none of: the nuclei give them nothing, and the
 ratio is that of the handed part of the moments alone, so a sine wave has 1 everywhere and a helix tells its sense. A
 satellite that falls on a reflection of the nuclei interferes with them and is refused; give such a wave as k = 0. A map of the moments (`hrpd density`) cannot be made from such ratios.
+Ratios of twins, which FullProf does not have either, are quotients of the sums over the crystals. The field is the same for all of them and so
+along other axes in each: the matrices of `twins` turn it, and where the file itself has the domains, `flipping` also takes
+`twin_fields = [[0, 1, 0]]`, the field in the axes of domain 2, 3, ….
 FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
 and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
 reflections; a `flipping` of your own goes before them. `flipper` is the polarization with the flipper on over that with it
@@ -1996,7 +1999,7 @@ Known limits:
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
 - The wavelengths of a list in a white beam are not refined. Flipping ratios
-  are of a crystal without twins, with one magnetic phase that is not in superspace; powder patterns know no polarized beam.
+  are of crystals, with one magnetic phase that is not in superspace; powder patterns know no polarized beam.
 - The extinction of Becker and Coppens has one path for all reflections: paths of their own in a list are not read.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its
