@@ -373,8 +373,8 @@ fn ratios_read(
         return fatal(atom.numbers.line, &atom.label, reason);
     }
     let [up, down] = ratios.polarizations;
-    if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= up) {
-        let reason = format!("polarizations {up} and {down}: only 0 to 1, the second not above");
+    if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= 1.0) {
+        let reason = format!("polarizations {up} and {down}: only above 0 and up to 1");
         return fatal(control.line, "data", &reason);
     }
     if ratios.has_factors {

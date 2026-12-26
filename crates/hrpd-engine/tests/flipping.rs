@@ -216,7 +216,7 @@ fn intensity(hkl: [i32; 3], p: f64, y: impl Fn(f64) -> f64) -> f64 {
 
 #[test]
 fn ratios_are_those_of_spins_on_the_moments() {
-    for (polarization, flipper) in [(1.0, 1.0), (0.93, 0.96)] {
+    for (polarization, flipper) in [(1.0, 1.0), (0.93, 0.96), (0.9, 1.0 / 0.9)] {
         let setup = setup(beam(polarization, flipper));
         let found = calculate(&setup, &started(&setup)).unwrap().calculated;
         let mut spread = 0.0_f64;
@@ -551,7 +551,7 @@ fn a_ratio_that_makes_no_sense_is_refused() {
         ),
         (
             &|_, list| flipping(list, |own| own.polarization = 1.1),
-            "a polarization and a flipper",
+            "a polarization above 0",
         ),
         (
             &|setup, _| setup.phases[0].magnetic = None,
@@ -668,7 +668,13 @@ fn the_beam_of_the_file_gives_way_to_one_that_is_given() {
     assert_eq!(flipping(&own), beam(0.5, 0.6));
 
     own.flipping = None;
-    let odd = text.replace("0.93 0.8928", "0.8 0.93");
+    let stronger = text.replace("0.93 0.8928", "0.7 1.0");
+    let read = match taken(&phase, &own, &stronger).unwrap().0 {
+        TermSpec::Intensities(list) => list.flipping.unwrap(),
+        _ => unreachable!(),
+    };
+    assert!((read.polarization * read.flipper - 1.0).abs() < 1.0e-12);
+    let odd = text.replace("0.93 0.8928", "0.8 1.93");
     let said = taken(&phase, &own, &odd).unwrap_err().to_string();
     assert!(said.contains("polarizations"), "{said}");
 }

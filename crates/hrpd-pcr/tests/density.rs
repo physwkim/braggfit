@@ -171,6 +171,16 @@ fn a_list_of_ratios_gives_the_field_and_the_beam() {
     let (other, notes) = converted(&partial, &ratios(across_c));
     assert_eq!(other, p);
     assert!(notes.contains("no partial structure factors"), "{notes}");
+
+    // FullProf's own example has the beam better polarized with the flipper on.
+    let stronger = ratios(across_c).replace("0.95 0.931", "0.90 0.945");
+    let (p, _) = converted(&text, &stronger);
+    near(
+        p["data"]["intensities"]["flipping"]["flipper"]
+            .as_float()
+            .unwrap(),
+        1.05,
+    );
 }
 
 #[test]
@@ -303,6 +313,6 @@ fn ratios_to_calculate_need_the_matrix_and_a_density() {
             .unwrap_err()
     };
     assert!(refusal(" 0.9 2 0 0.95 0.76 0\n").contains("without UB"));
-    let wrong = refusal(&format!(" 0.9 2 0 0.7 0.8 1\n{matrix}"));
-    assert!(wrong.contains("only 0 to 1"), "{wrong}");
+    let wrong = refusal(&format!(" 0.9 2 0 0.7 1.8 1\n{matrix}"));
+    assert!(wrong.contains("above 0 and up to 1"), "{wrong}");
 }

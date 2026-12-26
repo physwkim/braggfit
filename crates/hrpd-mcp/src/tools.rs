@@ -1695,7 +1695,7 @@ struct AskedCrystal {
     orientation: Option<[[f64; 3]; 3]>,
     /// Of the beam, with `field` or `orientation`; 1 if left out.
     polarization: Option<f64>,
-    /// Efficiency of the flipper, with `field` or `orientation`; 1 if left out.
+    /// Polarization with the flipper on over that with it off, with `field` or `orientation`; 1 if left out.
     flipper: Option<f64>,
 }
 

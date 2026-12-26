@@ -91,7 +91,7 @@ pub struct Flipping {
     /// Polarization of the beam with the flipper off.
     #[serde(default = "one")]
     pub polarization: f64,
-    /// What share of the polarization points against the field with the flipper on.
+    /// The polarization against the field with the flipper on, as a multiple of that with it off.
     #[serde(default = "one")]
     pub flipper: f64,
     /// [`Component::partial`] is the whole amplitude of the nuclei, and that of the atoms does not
@@ -107,6 +107,9 @@ fn one() -> f64 {
 impl Flipping {
     fn check(&self, list: &IntensityList, setup: &Setup) -> Result<(), EngineError> {
         let share = |value: f64| value > 0.0 && value <= 1.0;
+        // A quotient of two shares may come back a little above 1.
+        let turned = self.polarization * self.flipper;
+        let is_beam = share(self.polarization) && share(turned / (1.0 + 1.0e-12));
         let field = self.field;
         let several = setup.phases.iter().filter(|phase| phase.magnetic.is_some());
         let refused = [
@@ -117,8 +120,8 @@ impl Flipping {
                 "need the direction of the field",
             ),
             (
-                !share(self.polarization) || !share(self.flipper),
-                "need a polarization and a flipper above 0 and up to 1",
+                !is_beam,
+                "need a polarization above 0 and up to 1 with the flipper off and on",
             ),
             (
                 several.count() != 1,

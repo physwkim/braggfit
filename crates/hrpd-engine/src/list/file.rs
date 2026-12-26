@@ -305,10 +305,10 @@ impl ListFile {
 fn beam(ratios: &Ratios, phase: &Phase) -> Result<Flipping, EngineError> {
     let refuse = |what: String| unsupported(format!("{}: {what}", phase.name));
     let [up, down] = ratios.polarizations;
-    if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= up) {
+    if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= 1.0) {
         return Err(refuse(format!(
-            "the polarizations {up} and {down} of the file are not from 0 to 1 with the second not \
-             above the first; give those of the beam with flipping"
+            "the polarizations {up} and {down} of the file are not above 0 and up to 1; \
+             give those of the beam with flipping"
         )));
     }
     let (field, _) = field_of(ratios, cell_array(&phase.structure.cell)).map_err(refuse)?;

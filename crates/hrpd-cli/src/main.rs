@@ -202,7 +202,7 @@ enum Action {
         /// Of the beam, for flipping ratios
         #[arg(long, default_value_t = 1.0)]
         polarization: f64,
-        /// Efficiency of the flipper, for flipping ratios
+        /// Polarization with the flipper on over that with it off, for flipping ratios
         #[arg(long, default_value_t = 1.0)]
         flipper: f64,
     },

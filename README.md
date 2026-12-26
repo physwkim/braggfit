@@ -815,7 +815,8 @@ further domain, and `{ amplitudes = 1 }` in `magnetic_domains` takes the first o
 What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists without flipping ratios; in one of a powder every line is the sum over the domains, each with its share.
 FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
 and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
-reflections; a `flipping` of your own goes before them. The structure factors of the nuclei come from the atoms. With `partial`
+reflections; a `flipping` of your own goes before them. `flipper` is the polarization with the flipper on over that with it
+off, and may be above 1. The structure factors of the nuclei come from the atoms. With `partial`
 those of the list (Nreal and Nimag) stand in their place, as in FullProf, and only the moments follow the model. FullProf means by them the
 sum over a primitive cell, and in a centrosymmetric group half of it, in 10⁻¹² cm: `partial` is 10, times the lattice
 points in the cell, times 2 with a centre of symmetry.
