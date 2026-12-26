@@ -10,8 +10,9 @@ use hrpd_engine::{
 };
 use hrpd_project::calibration::offered;
 use hrpd_project::groups::{Group, group};
+use hrpd_project::instrument::{Choice, Given};
 use hrpd_project::resolution::file_of_pattern;
-use hrpd_project::{Command, Method, Project, Snapshot, VERSION};
+use hrpd_project::{Author, Caller, Command, Method, Project, Snapshot, VERSION};
 
 use common::{project, refine, setup, sqrt};
 
@@ -64,6 +65,7 @@ fn every_constant_of_a_bank_has_a_unit_that_follows_its_pulse() {
             absorption: Some(BeamAbsorption::Cylinder {
                 mu_r: 0.1,
                 per_angstrom: 0.2,
+                smallest: None,
             }),
             ..TimeOfFlight::new(90.0, 4000.0, pulse)
         };
@@ -625,4 +627,95 @@ fn a_bank_with_another_pulse_keeps_its_calibration() {
         // One name, another meaning.
         assert!(params.get("pattern/alpha1").is_none_or(|p| p.value != 0.5));
     }
+}
+
+#[test]
+fn a_bank_of_an_instrument_file_of_gsas_goes_onto_a_pattern_of_times() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let file = folder.join("times-old.PRM");
+    let bank_of = |kind: i32| {
+        let text = format!(
+            "INS   BANK      1\nINS   HTYPE   PNTR\n\
+             INS  1 ICONS   5100.00     -2.00      4.00\n\
+             INS  1BNKPAR    1.0000    -80.00\n\
+             INS  1I ITYP    4    0.5000   40.0000     12345\n\
+             INS  1ICOFF1   0.100000E+02   0.200000E+03   0.300000E+02   0.100000E+01\n\
+             INS  1PRCF1{kind:>6}    7   0.00500\n\
+             INS  1PRCF11   0.150000E+01   0.200000E+01   0.250000E+02   0.400000E+02\n\
+             INS  1PRCF12   0.500000E+01   0.600000E+01   0.700000E+01\n"
+        );
+        std::fs::write(&file, text).unwrap();
+        Given::read(&file, Choice::default()).unwrap()
+    };
+    let project = project(50);
+    let given = bank_of(3);
+    let refused = given.commands(&project.snapshot(), "pattern").unwrap_err();
+    assert!(refused.contains("as those of a bank first"), "{refused}");
+    let data = write("old.xy", 4.0);
+    project
+        .execute(load("pattern", &data, Some(bank(5000.0))))
+        .unwrap();
+    set(&project, "pattern/betaQ", 0.5);
+    let ai = Caller {
+        author: Author::Ai,
+        base: None,
+    };
+    for (kind, of_pulse) in [
+        (
+            3,
+            [
+                ("alpha1", 1.5),
+                ("beta0", 2.0),
+                ("beta1", 25.0),
+                ("betaQ", 0.0),
+                ("sigma0", 40.0),
+            ],
+        ),
+        (
+            2,
+            [
+                ("alpha0", 1.5),
+                ("alpha1", 2.0),
+                ("beta0", 25.0),
+                ("kappa", 40.0),
+                ("sigma0", 5.0),
+            ],
+        ),
+        (
+            3,
+            [
+                ("alpha1", 1.5),
+                ("beta0", 2.0),
+                ("beta1", 25.0),
+                ("betaQ", 0.0),
+                ("sigma0", 40.0),
+            ],
+        ),
+    ] {
+        let given = bank_of(kind);
+        let commands = given.commands(&project.snapshot(), "pattern").unwrap();
+        project.change(ai, commands).unwrap();
+        let now = project.snapshot();
+        let own = [
+            ("difC", 5100.0),
+            ("difA", -2.0),
+            ("zero", 4.0),
+            ("difB", 0.0),
+        ];
+        for (name, value) in own.into_iter().chain(of_pulse) {
+            assert_eq!(
+                now.params[&format!("pattern/{name}")].value,
+                value,
+                "{name}"
+            );
+        }
+        let bank = TimeOfFlight::of(&now.experiment.patterns[0].setup).unwrap();
+        assert_eq!(bank.two_theta, 80.0);
+        assert!(bank.spectrum.is_some());
+        calculates(&now);
+    }
+    let angles = "INS   BANK      1\nINS   HTYPE   PNCR\nINS  1 ICONS  1.900000\n";
+    std::fs::write(&file, angles).unwrap();
+    let given = Given::read(&file, Choice::default()).unwrap();
+    assert!(given.commands(&project.snapshot(), "pattern").is_err());
 }

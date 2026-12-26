@@ -2,13 +2,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Component, Extinction, ExtinctionModel, Formula, FourierMoment, IntensityList, Line, ListKind,
-    Magnetic, MagneticAtom, MagneticFormFactor, March, Member, Moments, Phase, RadialTerm,
-    Radiation, Sampling, ScatteringLength, Setup, State, TermSpec, TextureAxis, Weighting,
-    calculate, parameters,
+    Component, Extinction, ExtinctionModel, Flipping, Formula, FourierMoment, IntensityList, Line,
+    ListKind, Magnetic, MagneticAtom, MagneticDomain, MagneticDomains, MagneticFormFactor, March,
+    Member, MomentForm, Moments, Phase, RadialTerm, Radiation, Sampling, ScatteringLength, Setup,
+    State, TermSpec, TextureAxis, Weighting, calculate, parameters,
 };
 use hrpd_io::Pattern;
-use hrpd_project::search::{Found, SearchMoments};
+use hrpd_project::search::{Beside, Found, SearchMoments};
 use hrpd_project::{Command, End, Project, Reply, Search};
 use hrpd_search::{Around, Contact, Options, Scale};
 
@@ -241,11 +241,14 @@ fn moments_by_size_and_angles_come_back_so_and_what_has_no_meaning_is_refused() 
         with(&|search| search.limits = [own.clone()].into())
     };
     assert!(limits("A/Mn1/x").contains("no moment parameter of A"));
+    assert!(limits("A/domain2").contains("only with `shares`"));
     assert!(limits("A/one/size").contains("no moment parameter of A"));
     let refused = with(&|search| search.bodies = Some(Vec::new()));
     assert!(refused.contains("no use for `bodies`"), "{refused}");
     let refused = with(&|search| search.moments.as_mut().unwrap().largest = 0.0);
     assert!(refused.contains("above zero"), "{refused}");
+    let refused = with(&|search| search.moments.as_mut().unwrap().shares = true);
+    assert!(refused.contains("A has no magnetic domains"), "{refused}");
     let state = State::Tied(Formula::parse("{A/two/mx}").unwrap());
     let name = "A/one/size".into();
     project.execute(Command::SetState { name, state }).unwrap();
@@ -310,6 +313,15 @@ fn joint(runs: usize) -> Search {
 
 #[test]
 fn atoms_moments_and_extinction_are_found_together_and_taken() {
+    joint_with_extinction(false);
+}
+
+#[test]
+fn extinction_is_taken_beside_moments_by_size_and_angles() {
+    joint_with_extinction(true);
+}
+
+fn joint_with_extinction(spherical: bool) {
     let mut own = over(setup([0.0; 3], IN_THE_CELL), &hkls());
     let law = Extinction::new(0, &own.phases[0], ExtinctionModel::Empirical, 0.0);
     own.terms.push(Arc::new(law));
@@ -320,6 +332,11 @@ fn atoms_moments_and_extinction_are_found_together_and_taken() {
     let data = Arc::make_mut(&mut own.data);
     data.sigma = Some(made.iter().map(|v| 0.01 * v + 0.01).collect());
     data.intensity = made;
+    if spherical
+        && let Moments::Atoms(atoms) = &mut own.phases[0].magnetic.as_mut().unwrap().moments
+    {
+        atoms[0].form = MomentForm::Spherical;
+    }
     let patterns = ["n", "m"].map(|name| Member {
         name: name.into(),
         weight: 1.0,
@@ -355,7 +372,74 @@ fn atoms_moments_and_extinction_are_found_together_and_taken() {
     let weakened = params["n/A/extinction"].value;
     assert!((weakened - 0.4).abs() < 0.02, "{weakened}");
     assert_eq!(params["m/A/extinction"].value, 0.0);
-    assert!(off(&project) < 0.02, "{}", off(&project));
+    if spherical {
+        assert!(params["A/one/size"].value > 1.0);
+    } else {
+        assert!(off(&project) < 0.02, "{}", off(&project));
+    }
+}
+
+#[test]
+fn shares_of_domains_are_found_and_taken() {
+    let mut own = setup([0.0; 3], IN_THE_CELL);
+    let phase = &mut own.phases[0];
+    let ([a, b, c, ..], sites) = (phase.cell(), phase.sites());
+    phase.restore([a, b, c, 90.0, 90.0, 90.0], &sites).unwrap();
+    let mut own = over(own, &hkls());
+    let turned = MagneticDomain {
+        amplitudes: 0,
+        rotation: [[-1, 0, 0], [0, 1, 0], [0, 0, -1]],
+        turns_atoms: false,
+        conjugate: false,
+    };
+    let domains = MagneticDomains::new(0, &own.phases[0], &[turned]).unwrap();
+    own.terms.push(Arc::new(domains));
+    let mut truth = parameters(&own).unwrap();
+    truth.get_mut("A/scale").unwrap().value = SCALE;
+    truth.get_mut("A/domain2").unwrap().value = 0.3;
+    let made = calculate(&own, &truth).unwrap().calculated;
+    let data = Arc::make_mut(&mut own.data);
+    data.sigma = Some(made.iter().map(|v| 0.01 * v + 0.01).collect());
+    data.intensity = made;
+    let patterns = ["n", "m"].map(|name| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: own.clone(),
+    });
+    for atoms in [false, true] {
+        let project = unsolved(hrpd_engine::Experiment {
+            patterns: patterns.to_vec(),
+            restraints: Vec::new(),
+            bodies: Vec::new(),
+        });
+        let mut search = joint(6);
+        search.pattern = Some("n".into());
+        let own = search.moments.as_mut().unwrap();
+        (own.atoms, own.shares) = (atoms, true);
+        search.limits = [("n/A/domain2".into(), [0.0, 0.9])].into();
+        let found = found(&project, search);
+        let best = &found.candidates[0];
+        let told = best.moments.last().unwrap();
+        assert_eq!((&*told.name, told.largest), ("domain2", None));
+        assert_eq!(
+            told.values,
+            [("domain2".into(), best.solved.values["n/A/domain2"])]
+        );
+        take(&project, &found);
+        let params = project.snapshot().params.clone();
+        let share = params["n/A/domain2"].value;
+        assert!(
+            (share - 0.3).abs().min((share - 0.7).abs()) < 1.0e-3,
+            "{share}"
+        );
+        assert_eq!(params["m/A/domain2"].value, 0.5);
+        assert!(off(&project) < 0.01, "{}", off(&project));
+        // The other domain as the first explains the data as well.
+        let same = |own: &&String| own.contains("which of the domains is called the first");
+        let both = found.candidates.len() > 1 && found.candidates[1].cost < 1.0e-9;
+        assert_eq!(found.warnings.iter().any(|own| same(&own)), both);
+        println!("{atoms} {both} {:?}", found.warnings);
+    }
 }
 
 #[test]
@@ -378,7 +462,7 @@ fn atoms_and_moments_of_a_powder_move_near_their_values_and_the_rest_is_refused(
         reply.map(|_| ()).unwrap_err().to_string()
     };
     search.limits = [("A/scale".into(), [0.0, 1.0])].into();
-    assert!(refused(&search).contains("no position, moment or extinction"));
+    assert!(refused(&search).contains("no position, moment, share or extinction"));
     search.limits.clear();
     search.moments.as_mut().unwrap().atoms = false;
     assert!(refused(&search).contains("unless the `atoms` move"));
@@ -428,4 +512,202 @@ fn moments_are_found_from_the_points_of_a_profile_over_the_own_list() {
     let reply = powder.execute(Command::Search(Box::new(search)));
     let refused = reply.map(|_| ()).unwrap_err().to_string();
     assert!(refused.contains("the pattern is none"), "{refused}");
+}
+
+#[test]
+fn flipping_ratios_give_the_moments_of_the_project() {
+    let mut own = over(setup([0.0; 3], IN_THE_CELL), &hkls());
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: Some(Flipping {
+            listed_nuclei: false,
+            field: [0.3, 1.0, 0.2],
+            polarization: 0.93,
+            flipper: 0.97,
+        }),
+        observations: Arc::new(
+            (hkls().into_iter())
+                .map(|hkl| {
+                    vec![Component {
+                        hkl,
+                        ..Component::default()
+                    }]
+                })
+                .collect(),
+        ),
+    });
+    own.terms = vec![list.build(&own.phases).unwrap()];
+    let truth = parameters(&own).unwrap();
+    let made = calculate(&own, &truth).unwrap().calculated;
+    let data = Arc::make_mut(&mut own.data);
+    data.sigma = Some(made.iter().map(|_| 0.01).collect());
+    data.intensity = made;
+    let project = unsolved(own);
+    let mut alone = search();
+    alone.options.runs = 6;
+    let found = found(&project, alone);
+    assert_eq!(found.observed(), hkls().len());
+    take(&project, &found);
+    let Ok(Reply::Calculated { patterns, .. }) =
+        project.execute(Command::Calculate { revision: None })
+    else {
+        panic!("no ratios");
+    };
+    let snapshot = project.snapshot();
+    let ratios = &snapshot.experiment.patterns[0].setup.data.intensity;
+    let pairs = ratios.iter().zip(&patterns[0].calculated);
+    let far = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    assert!(far < 0.01, "{far}");
+
+    let mut atoms = search();
+    atoms.moments = None;
+    let reply = project.execute(Command::Search(Box::new(atoms))).unwrap();
+    let refused = format!("{:?}", reply.job().unwrap().wait().end.unwrap());
+    assert!(refused.contains("search the moments"), "{refused}");
+}
+
+#[test]
+fn what_a_pattern_has_of_its_own_comes_before_what_is_shared() {
+    let mut own = over(setup([0.0; 3], IN_THE_CELL), &hkls());
+    let mut truth = parameters(&own).unwrap();
+    let shared = truth["A/O1/uiso"].value;
+    truth.get_mut("A/O1/uiso").unwrap().value = 10.0 * shared;
+    Arc::make_mut(&mut own.data).intensity = calculate(&own, &truth).unwrap().calculated;
+    // Before the phase in the alphabet, and after it.
+    for name in ["1", "n"] {
+        let patterns = [name, "other"].map(|name| Member {
+            name: name.into(),
+            weight: 1.0,
+            setup: own.clone(),
+        });
+        let project = unsolved(hrpd_engine::Experiment {
+            patterns: patterns.to_vec(),
+            restraints: Vec::new(),
+            bodies: Vec::new(),
+        });
+        set(&project, &format!("{name}/A/O1/uiso"), 10.0 * shared);
+        let mut search = search();
+        search.pattern = Some(name.into());
+        let found = found(&project, search);
+        let cost = found.candidates[0].cost;
+        assert!(cost < 1.0e-9, "{name}: {cost}");
+    }
+}
+
+/// Two planes of one crystal with two domains, and X-rays of it that see no moments.
+fn planes_and_x_rays() -> hrpd_engine::Experiment {
+    let mut made = setup([0.0; 3], IN_THE_CELL);
+    let phase = &mut made.phases[0];
+    let ([a, b, c, ..], sites) = (phase.cell(), phase.sites());
+    phase.restore([a, b, c, 90.0, 90.0, 90.0], &sites).unwrap();
+    let turned = MagneticDomain {
+        amplitudes: 0,
+        rotation: [[-1, 0, 0], [0, 1, 0], [0, 0, -1]],
+        turns_atoms: false,
+        conjugate: false,
+    };
+    let of = |seen: &dyn Fn(&[i32; 3]) -> bool, neutrons: bool, scale: f64| {
+        let all =
+            (0..=4).flat_map(|h| (-4..=4).flat_map(move |k| (-4..=4).map(move |l| [h, k, l])));
+        let hkls: Vec<[i32; 3]> = all.filter(|hkl| *hkl != [0; 3] && seen(hkl)).collect();
+        let mut own = made.clone();
+        if !neutrons {
+            own.radiation = Radiation::XRay { polarization: 0.5 };
+            own.phases[0].magnetic = None;
+            own.phases[0].lengths.clear();
+        }
+        let mut own = over(own, &hkls);
+        if neutrons {
+            let domains = MagneticDomains::new(0, &own.phases[0], &[turned]).unwrap();
+            own.terms.push(Arc::new(domains));
+        }
+        let mut truth = parameters(&own).unwrap();
+        truth.get_mut("A/scale").unwrap().value = scale;
+        if neutrons {
+            truth.get_mut("A/domain2").unwrap().value = 0.3;
+        }
+        let made = calculate(&own, &truth).unwrap().calculated;
+        let data = Arc::make_mut(&mut own.data);
+        data.sigma = Some(made.iter().map(|v| 0.01 * v + 0.01).collect());
+        data.intensity = made;
+        own
+    };
+    let member = |name: &str, setup| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup,
+    };
+    hrpd_engine::Experiment {
+        patterns: vec![
+            member("x", of(&|[h, k, l]| h + k.abs() + l.abs() < 5, false, 0.2)),
+            member("floor", of(&|[_, _, l]| *l == 0, true, SCALE)),
+            member("wall", of(&|[h, _, _]| *h == 0, true, 0.7 * SCALE)),
+        ],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    }
+}
+
+#[test]
+fn two_planes_give_the_moments_and_one_set_of_shares() {
+    let project = unsolved(planes_and_x_rays());
+    let mut search = search();
+    search.options.runs = 6;
+    search.pattern = Some("floor".into());
+    search.moments.as_mut().unwrap().shares = true;
+    search.beside = vec![Beside::new("wall")];
+    let mut nothing = search.clone();
+    nothing.beside = vec![Beside::new("x")];
+    let error = project.execute(Command::Search(Box::new(nothing)));
+    let error = error.unwrap_err().to_string();
+    assert!(
+        error.contains("x says nothing of the moments of A"),
+        "{error}"
+    );
+
+    let found = found(&project, search);
+    assert!(found.candidates[0].cost < 1.0e-8, "{:?}", found.candidates);
+    take(&project, &found);
+    let params = project.snapshot().params.clone();
+    let share = params["floor/A/domain2"].value;
+    assert!(
+        (share - 0.3).abs().min((share - 0.7).abs()) < 1.0e-3,
+        "{share}"
+    );
+    assert_eq!(params["wall/A/domain2"].value, share);
+    let ratio = params["wall/A/scale"].value / params["floor/A/scale"].value;
+    assert!((ratio - 0.7).abs() < 1.0e-3, "{ratio}");
+}
+
+#[test]
+fn x_rays_and_neutrons_give_atoms_and_moments_together() {
+    let project = unsolved(planes_and_x_rays());
+    for (i, name) in [
+        "A/Mn1/x", "A/Mn1/y", "A/Mn1/z", "A/O1/x", "A/O1/y", "A/O1/z",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        set(&project, name, 0.05 + 0.13 * i as f64);
+    }
+    let mut search = joint(8);
+    search.moments.as_mut().unwrap().shares = true;
+    // The names of the moments are of the neutrons, whichever is named first.
+    search.pattern = Some("x".into());
+    search.beside = vec![Beside::new("floor"), Beside::new("wall")];
+    let found = found(&project, search);
+    let told: Vec<&str> = found.patterns.iter().map(|own| &*own.pattern).collect();
+    assert_eq!(told, ["floor", "x", "wall"]);
+    let best = &found.candidates[0];
+    assert!(best.cost < 1.0e-6, "{:?}", found.candidates);
+    assert_eq!(best.atoms.len(), 2);
+    take(&project, &found);
+    assert!(off(&project) < 0.01, "{}", off(&project));
+    let params = project.snapshot().params.clone();
+    assert_eq!(
+        params["wall/A/domain2"].value,
+        params["floor/A/domain2"].value
+    );
 }

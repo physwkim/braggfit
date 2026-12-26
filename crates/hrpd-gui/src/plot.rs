@@ -536,7 +536,7 @@ impl PatternPlot {
         let laid = self.other.as_ref().map(|(revision, _)| *revision);
         let laid = laid.is_some() && laid != before_it;
         let params = &shown.values.params;
-        let places = Places::of(&member.setup, params, &member.name).ok();
+        let places = Places::of(&shown.values.experiment, params, &member.name).ok();
         let ruler = Ruler::new(self.across, places.map(Arc::new));
         let turned = ruler.across() != self.ruler.across();
         self.ruler = ruler;

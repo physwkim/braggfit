@@ -1,5 +1,6 @@
 //! Absorption in the specimen and what it does to the peaks.
 
+use std::array;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -213,14 +214,18 @@ pub(crate) fn transmission(mu_r: f64, two_theta: f64, angles: usize, radii: usiz
 }
 
 /// As [`transmission`] for a hollow cylinder of outer radius 1, averaged over its material; what
-/// is within `inner` absorbs nothing. A, ∂A/∂μR, ∂A/∂inner and ∂²A/∂inner∂μR.
+/// is within `inner` absorbs nothing. A holder stands outside of 1 and within `inner`, each of its
+/// walls of this thickness and absorption for the length 1. A, ∂A/∂μR, ∂A/∂inner, ∂²A/∂inner∂μR
+/// and ∂A/∂ the absorption of the walls.
 pub(crate) fn hollow_transmission(
     mu_r: f64,
     two_theta: f64,
     inner: f64,
+    [thickness, mu_wall]: [f64; 2],
     angles: usize,
     radii: usize,
-) -> [f64; 4] {
+) -> [f64; 5] {
+    let bore = (inner - thickness).max(0.0);
     let (u, w) = gauss_legendre(angles);
     let (v, q) = gauss_legendre(radii);
     let nodes = |u: &[f64], w: &[f64]| -> Vec<[f64; 2]> {
@@ -229,26 +234,38 @@ pub(crate) fn hollow_transmission(
         each.map(|(t, w)| [t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t) * w])
             .collect()
     };
-    let (turns, rings) = (nodes(u, w), nodes(v, q));
-    // Weight, path and -∂path/∂inner about the circle of radius r.
-    let about = |r: f64, add: &mut dyn FnMut(f64, f64, f64)| {
+    // The slope by the inner radius grows as a logarithm there: denser at the ends.
+    let rings: Vec<[f64; 2]> = (v.iter().zip(q))
+        .map(|(v, q)| {
+            let t = 0.5 * (1.0 + v);
+            let place = t.powi(3) * (10.0 + t * (6.0 * t - 15.0));
+            [place, 30.0 * (t * (1.0 - t)).powi(2) * q]
+        })
+        .collect();
+    let turns = nodes(u, w);
+    // Weight, path and -∂path/∂inner about the circle of radius r, and path and ∂path/∂inner in
+    // the walls.
+    let about = |r: f64, add: &mut dyn FnMut(f64, [f64; 4])| {
         // A way through the hollow has |sin| < inner/r; at its edges and where the way out of a
         // point near the surface grazes it the path has a kink.
-        let shade = match inner > 0.0 {
-            true => (inner / r).asin(),
-            false => 0.0,
-        };
-        let mut ends = [
-            -shade,
-            shade,
-            two_theta + PI - shade,
-            two_theta + PI + shade,
+        let mut ends = vec![
             FRAC_PI_2,
             -FRAC_PI_2,
             two_theta + FRAC_PI_2,
             two_theta - FRAC_PI_2,
-        ]
-        .map(|angle| angle.rem_euclid(TAU));
+        ];
+        for radius in [Some(inner), (thickness > 0.0).then_some(bore)] {
+            let shade = match radius {
+                None => continue,
+                Some(radius) if radius > 0.0 => (radius / r).asin(),
+                Some(_) => 0.0,
+            };
+            let back = two_theta + PI;
+            ends.extend([-shade, shade, back - shade, back + shade]);
+        }
+        for angle in &mut ends {
+            *angle = angle.rem_euclid(TAU);
+        }
         ends.sort_by(f64::total_cmp);
         for i in 0..ends.len() {
             let low = ends[i];
@@ -259,48 +276,76 @@ pub(crate) fn hollow_transmission(
                     let across = (r * sin).powi(2);
                     let whole = r * cos + (1.0 - across).sqrt();
                     let half = (inner * inner - across).max(0.0).sqrt();
-                    match cos > 0.0 && half > 0.0 {
-                        true => [whole - 2.0 * half, 2.0 * inner / half],
-                        false => [whole, 0.0],
+                    let free = (bore * bore - across).max(0.0).sqrt();
+                    let shell = match thickness > 0.0 {
+                        true => ((1.0 + thickness).powi(2) - across).sqrt() - (1.0 - across).sqrt(),
+                        false => 0.0,
+                    };
+                    if !(cos > 0.0 && half > 0.0) {
+                        return [whole, 0.0, shell, 0.0];
                     }
+                    let opened = 2.0 * inner / half;
+                    let freed = match free > 0.0 {
+                        true => 2.0 * bore / free,
+                        false => 0.0,
+                    };
+                    let through = shell + 2.0 * (half - free);
+                    [whole - 2.0 * half, opened, through, opened - freed]
                 };
                 let (sin_in, cos_in) = phi.sin_cos();
                 let (sin_out, cos_out) = (phi - two_theta).sin_cos();
-                let ([a, b], [c, d]) = (way(cos_in, sin_in), way(-cos_out, sin_out));
-                add((high - low) * w, a + c, b + d);
+                let (into, out) = (way(cos_in, sin_in), way(-cos_out, sin_out));
+                add((high - low) * w, array::from_fn(|i| into[i] + out[i]));
             }
         }
     };
     let area = PI * (1.0 - inner * inner);
     let (mut total, mut slope, mut by_inner, mut mixed) = (0.0, 0.0, 0.0, 0.0);
+    let mut by_wall = 0.0;
     // Where the shadows of the hollow for the two ways, or one and a grazing way, begin to overlap.
     let overlaps = [0.5 * (PI - two_theta), (two_theta - FRAC_PI_2).abs()];
-    let mut edges = overlaps.map(|shade| (inner / shade.sin()).clamp(inner, 1.0));
+    let mut edges = vec![inner, 1.0];
+    for radius in [inner, bore] {
+        edges.extend(overlaps.map(|shade| (radius / shade.sin()).clamp(inner, 1.0)));
+    }
+    if bore < inner {
+        // Of the hollow for one way and the bore for the other.
+        let across = inner * inner + bore * bore - 2.0 * inner * bore * two_theta.cos();
+        edges.push((across.sqrt() / two_theta.sin()).clamp(inner, 1.0));
+    }
     edges.sort_by(f64::total_cmp);
-    for (low, high) in [(inner, edges[0]), (edges[0], edges[1]), (edges[1], 1.0)] {
+    for (&low, &high) in edges.iter().zip(&edges[1..]) {
         if high <= low {
             continue;
         }
         for [s, q] in &rings {
             let r = low + (high - low) * s;
             let ring = q * (high - low) * r / area;
-            about(r, &mut |weight, path, opened| {
-                let part = ring * weight * (-mu_r * path).exp();
+            about(r, &mut |weight, [path, opened, through, grown]| {
+                let part = ring * weight * (-mu_r * path - mu_wall * through).exp();
+                let less = mu_r * opened - mu_wall * grown;
                 total += part;
                 slope -= path * part;
-                by_inner += mu_r * opened * part;
-                mixed += (1.0 - mu_r * path) * opened * part;
+                by_inner += less * part;
+                mixed += (opened - path * less) * part;
+                by_wall -= through * part;
             });
         }
     }
     // A wider hollow takes the material at its edge away, and the mean is over less.
-    about(inner, &mut |weight, path, _| {
-        let part = inner / area * weight * (-mu_r * path).exp();
+    about(inner, &mut |weight, [path, _, through, _]| {
+        let part = inner / area * weight * (-mu_r * path - mu_wall * through).exp();
         by_inner -= part;
         mixed += path * part;
     });
     let less = 2.0 * inner / (1.0 - inner * inner);
-    [total, slope, by_inner + less * total, mixed + less * slope]
+    [
+        total,
+        slope,
+        by_inner + less * total,
+        mixed + less * slope,
+        by_wall,
+    ]
 }
 
 #[cfg(test)]
@@ -345,20 +390,24 @@ mod tests {
         }
     }
 
+    /// No holder.
+    const BARE: [f64; 2] = [0.0; 2];
+
     /// Of points on a fine square grid, with both ways followed in steps.
-    fn counted(mu_r: f64, two_theta: f64, inner: f64) -> f64 {
+    fn counted(mu_r: f64, two_theta: f64, inner: f64, [thickness, mu_wall]: [f64; 2]) -> f64 {
         let side = 160;
         let step = 2.0e-3;
-        let is_solid = |x: f64, y: f64| x.hypot(y) >= inner;
+        let is_solid = |x: f64, y: f64| (inner..1.0).contains(&x.hypot(y));
         let place = |i: i32| (f64::from(i) + 0.5) * 2.0 / f64::from(side) - 1.0;
         let way = |x: f64, y: f64, [dx, dy]: [f64; 2]| {
             let mut length = 0.0;
             let mut s = 0.5 * step;
-            while (x + s * dx).hypot(y + s * dy) < 1.0 {
-                length += if is_solid(x + s * dx, y + s * dy) {
-                    step
-                } else {
-                    0.0
+            while (x + s * dx).hypot(y + s * dy) < 1.0 + thickness {
+                let r = (x + s * dx).hypot(y + s * dy);
+                length += match r {
+                    _ if is_solid(x + s * dx, y + s * dy) => mu_r * step,
+                    _ if r >= inner - thickness => mu_wall * step,
+                    _ => 0.0,
                 };
                 s += step;
             }
@@ -369,7 +418,7 @@ mod tests {
             let (x, y) = (place(i), place(j));
             if x.hypot(y) < 1.0 && is_solid(x, y) {
                 let out = [two_theta.cos(), two_theta.sin()];
-                total += (-mu_r * (way(x, y, [-1.0, 0.0]) + way(x, y, out))).exp();
+                total += (-way(x, y, [-1.0, 0.0]) - way(x, y, out)).exp();
                 count += 1.0;
             }
         }
@@ -381,17 +430,23 @@ mod tests {
         for two_theta in [0.4, 1.6, 2.8_f64] {
             for mu_r in [0.0, 0.7, 5.0, 19.0] {
                 let [full, _] = transmission(mu_r, two_theta, 24, 32);
-                let [none, ..] = hollow_transmission(mu_r, two_theta, 0.0, 24, 32);
+                let [none, ..] = hollow_transmission(mu_r, two_theta, 0.0, BARE, 24, 32);
                 assert!((none / full - 1.0).abs() < 1.0e-5, "{none} {full}");
                 for inner in [0.02, 0.6, 0.95] {
-                    let [own, ..] = hollow_transmission(mu_r, two_theta, inner, 24, 32);
-                    let [finer, ..] = hollow_transmission(mu_r, two_theta, inner, 90, 90);
+                    let [own, ..] = hollow_transmission(mu_r, two_theta, inner, BARE, 24, 32);
+                    let [finer, ..] = hollow_transmission(mu_r, two_theta, inner, BARE, 90, 90);
                     assert!((own / finer - 1.0).abs() < 1.0e-4, "{own} {finer} {inner}");
                 }
             }
-            for (mu_r, inner) in [(0.7, 0.6), (3.0, 0.4)] {
-                let [own, ..] = hollow_transmission(mu_r, two_theta, inner, 24, 32);
-                let other = counted(mu_r, two_theta, inner);
+            for (mu_r, inner, wall) in [
+                (0.7, 0.6, BARE),
+                (3.0, 0.4, BARE),
+                (0.7, 0.6, [0.1, 2.0]),
+                (0.7, 0.05, [0.2, 3.0]),
+                (0.7, 0.0, [0.2, 3.0]),
+            ] {
+                let [own, ..] = hollow_transmission(mu_r, two_theta, inner, wall, 24, 32);
+                let other = counted(mu_r, two_theta, inner, wall);
                 assert!((own / other - 1.0).abs() < 1.0e-2, "{own} {other}");
             }
         }
@@ -401,11 +456,22 @@ mod tests {
     fn a_hollow_cylinder_matches_finite_differences() {
         const STEP: f64 = 1.0e-3;
         for two_theta in [0.4, 1.6, 2.8_f64] {
-            for (mu_r, inner) in [(0.1, 0.02), (0.7, 0.6), (3.0, 0.3), (8.0, 0.95)] {
-                let at = |mu_r, inner| hollow_transmission(mu_r, two_theta, inner, 90, 90);
-                let own = hollow_transmission(mu_r, two_theta, inner, 24, 32);
-                let wider = at(mu_r, inner + STEP);
-                let closer = at(mu_r, inner - STEP);
+            for (mu_r, inner, wall) in [
+                (0.1, 0.02, BARE),
+                (0.7, 0.6, BARE),
+                (3.0, 0.3, BARE),
+                (8.0, 0.95, BARE),
+                (0.7, 0.6, [0.1, 1.0]),
+                (0.7, 0.3, [0.6, 2.0]),
+            ] {
+                let at = |inner, wall| hollow_transmission(mu_r, two_theta, inner, wall, 90, 90);
+                let own = hollow_transmission(mu_r, two_theta, inner, wall, 24, 32);
+                let wider = at(inner + STEP, wall);
+                let closer = at(inner - STEP, wall);
+                let [thickness, mu_wall] = wall;
+                let more = at(inner, [thickness, mu_wall + STEP])[0];
+                let by_wall = (more - at(inner, [thickness, mu_wall - STEP])[0]) / (2.0 * STEP);
+                assert!((own[4] - by_wall).abs() < 1.0e-4, "{} {by_wall}", own[4]);
                 for (place, of) in [(2, 0), (3, 1)] {
                     let slope = (wider[of] - closer[of]) / (2.0 * STEP);
                     let least = 1.0e-3 * slope.abs().max(0.1 * own[of].abs());

@@ -212,8 +212,9 @@ pub fn kind(spec: &Value) -> &str {
 }
 
 /// Parts that need not be there and are one of several kinds.
-pub const PARTS: [&str; 5] = [
+pub const PARTS: [&str; 6] = [
     "/time_of_flight/absorption",
+    "/time_of_flight/absorption/annulus/wall",
     "/time_of_flight/spectrum",
     "/energy_dispersive/absorption",
     "/energy_dispersive/spectrum",
@@ -226,6 +227,7 @@ pub fn part_kind(part: &Value) -> &str {
         Value::Null => "none",
         Value::Array(_) => "table",
         part if part.get("terms").is_some() => "polynomial",
+        part if part.get("thickness").is_some() => "of the holder",
         part => part["shape"].as_str().unwrap_or_else(|| kind(part)),
     }
 }
@@ -255,6 +257,7 @@ pub fn choices(label: &str) -> &'static [&'static str] {
         "law" => &[
             "uniform",
             "l4",
+            "h2l2_k2l2",
             "h2k2_k2l2",
             "h2k2_plus_k2l2_over_n2",
             "h2k2",

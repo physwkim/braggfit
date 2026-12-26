@@ -88,6 +88,7 @@ pub fn corrections() -> Vec<Value> {
                 { "law": { "cosine": [0, 0, 1] }, "start": 0.0 },
                 { "law": "uniform", "start": 0.0 },
                 { "law": "l4", "start": 0.0 },
+                { "law": "h2l2_k2l2", "start": 0.0 },
                 { "law": "h2k2_k2l2", "start": 0.0 },
                 { "law": "h2k2_plus_k2l2_over_n2", "start": 0.0 },
                 { "law": "h2k2", "start": 0.0 },
@@ -120,7 +121,9 @@ pub fn corrections() -> Vec<Value> {
         } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
-            "spectrum": null, "absorption": { "cylinder": { "mu_r": 0.1, "per_angstrom": 0.1 } },
+            "spectrum": null, "absorption": { "cylinder": {
+                "mu_r": 0.1, "per_angstrom": 0.1, "smallest": 0.0,
+            } },
         } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "symmetric", "relative_bins": null,
@@ -146,7 +149,10 @@ pub fn corrections() -> Vec<Value> {
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
             "spectrum": null,
-            "absorption": { "annulus": { "mu_r": 0.1, "per_angstrom": 0.1, "inner": 0.8 } },
+            "absorption": { "annulus": {
+                "mu_r": 0.1, "per_angstrom": 0.1, "inner": 0.8,
+                "wall": { "thickness": 0.02, "mu_r": 0.0, "per_angstrom": 0.01 },
+            } },
         } }),
         json!({ "pair_distribution": {
             "qmax": 25.0, "within": 3.0, "spheres": [{ "phase": 0, "diameter": 50.0, "degree": 4 }],

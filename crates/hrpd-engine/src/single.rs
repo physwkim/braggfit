@@ -333,6 +333,7 @@ mod tests {
             kind: crate::RayKind {
                 magnetic: true,
                 satellite: None,
+                main: None,
             },
             two_theta,
             ..RAY

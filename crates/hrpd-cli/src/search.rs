@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use hrpd_cli::input::{Error, Input};
 use hrpd_cli::{open, open_to_search, print, println, search_of};
+use hrpd_engine::IntensityList;
 use hrpd_project::search::Found;
 use hrpd_project::{Command as Request, End, Method, Project, Reply, Search};
 
@@ -88,17 +89,34 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     note_missing_factors(&project);
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
     let fitted = staged.is_none() || !search.needs_fit(&project.snapshot())?;
+    let snapshot = project.snapshot();
+    let mut patterns = snapshot.experiment.patterns.iter();
+    if !fitted && let Some(list) = patterns.find(|own| IntensityList::of(&own.setup).is_some()) {
+        return Err(format!(
+            "the stages are Le Bail fits, and {} is a list of intensities, which has none: fit \
+             the other patterns in an input without it, enter the values under [parameters] here \
+             and leave out the stages",
+            list.name
+        )
+        .into());
+    }
     if !fitted && !stages(staged, &project, Method::LeBail, None, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
     let atoms_stay = (search.moments.as_ref()).is_some_and(|own| !own.atoms);
     let found = searched(&project, search)?;
     of_engine(&found.warnings, &project.snapshot().experiment);
-    if let Some(of_fit) = &found.factors {
-        print!("Le Bail fit: ");
-        factors(of_fit);
+    let several = found.patterns.len() > 1;
+    for own in &found.patterns {
+        if several {
+            print!("{}, weight {}: ", own.pattern, own.weight);
+        }
+        if let Some(of_fit) = &own.factors {
+            print!("Le Bail fit: ");
+            factors(of_fit);
+        }
+        println!("{} intensities", own.observed);
     }
-    println!("{} intensities", found.observed);
     let unit = if atoms_stay { "μB" } else { "Å" };
     for (index, candidate) in found.candidates.iter().enumerate() {
         println!(
@@ -109,6 +127,9 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
             candidate.cost,
             candidate.spread
         );
+        for (pattern, misfit) in found.misfits(candidate) {
+            println!("  {pattern}: cost {misfit:.4}");
+        }
         for (label, [x, y, z]) in &candidate.atoms {
             println!("  {label:<6} x {x:.5} y {y:.5} z {z:.5}");
         }

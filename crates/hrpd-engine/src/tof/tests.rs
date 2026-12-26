@@ -85,6 +85,7 @@ fn intensities_match_finite_differences() {
             Some(BeamAbsorption::Cylinder {
                 mu_r: 0.2,
                 per_angstrom: 0.3,
+                smallest: None,
             }),
             vec![0.2, 0.3],
         ),
@@ -108,6 +109,16 @@ fn intensities_match_finite_differences() {
                 mu_r: 0.2,
                 per_angstrom: 0.3,
                 inner: 0.7,
+                wall: None,
+            }),
+            vec![0.2, 0.3, 0.7],
+        ),
+        (
+            Some(BeamAbsorption::Annulus {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+                inner: 0.7,
+                wall: Some(WALL),
             }),
             vec![0.2, 0.3, 0.7],
         ),
@@ -160,6 +171,85 @@ fn the_cubic_pieces_follow_the_transmission_of_a_cylinder() {
             assert!((own / exact - 1.0).abs() < 1.0e-5, "{two_theta} {mu_r}");
         }
     }
+}
+
+#[test]
+fn a_cylinder_transmits_no_less_than_its_smallest() {
+    let of = |smallest| {
+        Bank::new(&TimeOfFlight {
+            absorption: Some(BeamAbsorption::Cylinder {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+                smallest,
+            }),
+            ..bank(PulseShape::BackToBack)
+        })
+    };
+    let (free, held) = (of(None).unwrap(), of(Some(0.4)).unwrap());
+    let own = values(PulseShape::BackToBack, &[0.2, 0.3]);
+    let at = |bank: &Bank, d| bank.intensity(&ray(bank, d), &own).unwrap();
+    let bare = Bank::new(&bank(PulseShape::BackToBack)).unwrap();
+    let ([short, long], none) = ([0.3, 4.0], values(PulseShape::BackToBack, &[]));
+    assert_eq!(at(&held, short).value, at(&free, short).value);
+    let least = at(&held, long);
+    let whole = bare.intensity(&ray(&bare, long), &none).unwrap();
+    assert!(at(&free, long).value < least.value);
+    assert!((least.value / whole.value - 0.4).abs() < 1.0e-12);
+    let first = held.first_of_absorption;
+    assert_eq!(least.by_parameters[first..], [0.0, 0.0]);
+    check_at("held", &ray(&held, long), &own, &|ray, v| {
+        held.intensity(ray, v).unwrap()
+    });
+    let refused = of(Some(1.5)).unwrap_err().to_string();
+    assert!(refused.contains("smallest transmission"), "{refused}");
+}
+
+const WALL: HolderWall = HolderWall {
+    thickness: 0.05,
+    mu_r: 0.4,
+    per_angstrom: 0.6,
+};
+
+#[test]
+fn a_specimen_in_a_holder_is_seen_through_its_walls() {
+    let inner = 0.7;
+    let of = |wall| {
+        let absorption = BeamAbsorption::Annulus {
+            mu_r: 0.2,
+            per_angstrom: 0.3,
+            inner,
+            wall,
+        };
+        Bank::new(&TimeOfFlight {
+            absorption: Some(absorption),
+            ..bank(PulseShape::BackToBack)
+        })
+    };
+    let own = of(Some(WALL)).unwrap();
+    let angle = own.spec.two_theta.to_radians();
+    for wavelength in [0.31, 1.0, 2.47, 9.8] {
+        let walls = [WALL.thickness, WALL.mu_r + WALL.per_angstrom * wavelength];
+        let exact = hollow_transmission(0.2 + 0.3 * wavelength, angle, inner, walls, 24, 32)[0];
+        let got = own.cylinder.lined([0.2, 0.3], inner, WALL, wavelength)[0];
+        assert!(
+            (got / exact - 1.0).abs() < 1.0e-6,
+            "{wavelength} {got} {exact}"
+        );
+    }
+    // Walls of nothing change nothing, by either way of keeping the numbers.
+    let none = HolderWall {
+        thickness: 0.0,
+        ..WALL
+    };
+    let bare = own.cylinder.transmission(0.8, inner)[0];
+    let got = own.cylinder.lined([0.2, 0.3], inner, none, 2.0)[0];
+    assert!((got / bare - 1.0).abs() < 1.0e-5, "{got} {bare}");
+    let thick = HolderWall {
+        thickness: 1.5,
+        ..WALL
+    };
+    let refused = of(Some(thick)).unwrap_err().to_string();
+    assert!(refused.contains("walls of the holder"), "{refused}");
 }
 
 /// A beam that enters at 0 and leaves at depth x after the way x + (T - x)/cos 2θ, or back x/|cos|.

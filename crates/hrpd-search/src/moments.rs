@@ -7,24 +7,29 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    AreaSquares, Component, Control, Extracted, IntensityList, ListKind, MomentForm, Moments,
-    Param, Params, Phase, Sampling, Setup, State, TermSpec, calculate, is_scale,
+    AreaSquares, Component, Control, Extracted, Flipping, IntensityList, ListKind, MomentForm,
+    Moments, Param, Params, Phase, Sampling, Setup, State, TermSpec, calculate, is_scale,
     observed_intensities, parameters, phases_at,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
-use crate::anneal::{Move, Options, Report, Run, Searched, Walk, runs};
+use crate::anneal::{Move, Options, Report, Run, Searched, Start, Walk, runs};
 use crate::data::{Observed, Overlap, ProfilePoint, Sum, together};
 use crate::knobs::{Knobs, Settings};
 use crate::random::Random;
-use crate::target::Target;
+use crate::several::{Shown, relative, shown};
+use crate::shares::{Shares, is_share, share_name};
+use crate::target::{Cost, Target};
 use crate::{SearchError, input};
 
 /// Below this part of the largest ones a coefficient is rounding.
 const ROUNDED: f64 = 1.0e-9;
 /// How far, against the largest intensity, the polynomial may be off.
 const OFF: f64 = 1.0e-6;
+
+/// Two solutions whose shares differ by more are not the same.
+const SAME_SHARE: f64 = 0.1;
 
 const POINTS: usize = 50;
 
@@ -125,6 +130,14 @@ pub fn moments(setup: &Setup, phase: &str, values: &Params) -> Result<Params, Se
     Ok(all)
 }
 
+/// The shares of the magnetic domains of `phase`, all fixed at `values`, beside the first, which has
+/// what they leave. A search of moments takes them as it takes these.
+pub fn domain_shares(setup: &Setup, phase: &str, values: &Params) -> Result<Params, SearchError> {
+    let (_, mut all, _) = placed(setup, phase, values)?;
+    all.retain(|name, _| is_share(phase, name));
+    Ok(all)
+}
+
 /// Puts the values and ties of `chosen` into `all`, and gives the names and limits of those that
 /// are free.
 pub(crate) fn searched(
@@ -177,14 +190,17 @@ pub(crate) fn unscaled(all: &mut Params, phase: &str) -> f64 {
     known
 }
 
-/// Its extinction becomes zero.
-pub(crate) fn unextinguished(all: &mut Params, phase: &str) {
+/// Its extinction becomes zero. Whether it was not.
+pub(crate) fn unextinguished(all: &mut Params, phase: &str) -> bool {
+    let mut was = false;
     for (name, param) in all {
         let own = name.strip_prefix(phase).and_then(|v| v.strip_prefix('/'));
         if own.is_some_and(|last| last.starts_with("extinction")) {
+            was |= param.value != 0.0;
             param.value = 0.0;
         }
     }
+    was
 }
 
 /// The values at each of the points, found on every processor.
@@ -204,10 +220,69 @@ fn each(
     Ok(parts.into_iter().flatten().collect())
 }
 
+/// The two intensities of each flipping ratio, which are of the second degree in the moments as the
+/// ratio is not. With U the one of a beam that is not polarized and I the interference, a beam of
+/// the polarization P has U + P I. The engine gives U, and I from a ratio, for which the beam is one
+/// that leaves no intensity zero.
+struct Beams {
+    /// The list as intensities.
+    plain: Setup,
+    /// The list with [`Self::HALF`] of a polarized beam.
+    half: Setup,
+    /// With the spins along the field, and flipped.
+    polarizations: [f64; 2],
+}
+
+impl Beams {
+    const HALF: f64 = 0.5;
+
+    fn new(setup: &Setup) -> Result<Option<Self>, SearchError> {
+        let Some((list, own)) =
+            IntensityList::of(setup).and_then(|list| list.flipping.map(|own| (list, own)))
+        else {
+            return Ok(None);
+        };
+        let place = (setup.terms.iter())
+            .position(|term| matches!(term.spec(), Some(TermSpec::Intensities(_))))
+            .expect("the list is a term");
+        let with = |flipping| -> Result<Setup, SearchError> {
+            let mut setup = setup.clone();
+            let list = IntensityList {
+                flipping,
+                ..list.clone()
+            };
+            setup.terms[place] = TermSpec::Intensities(list).build(&setup.phases)?;
+            Ok(setup)
+        };
+        Ok(Some(Self {
+            plain: with(None)?,
+            half: with(Some(Flipping {
+                polarization: Self::HALF,
+                flipper: 1.0,
+                ..own
+            }))?,
+            polarizations: [own.polarization, -own.polarization * own.flipper],
+        }))
+    }
+
+    /// Of all points with the first beam, then with the other.
+    fn intensities(&self, all: &Params) -> Result<Vec<f64>, SearchError> {
+        let means = calculate(&self.plain, all)?.calculated;
+        let ratios = calculate(&self.half, all)?.calculated;
+        let both: Vec<[f64; 2]> = (means.iter().zip(ratios))
+            .map(|(mean, ratio)| {
+                let part = mean * (ratio - 1.0) / (Self::HALF * (ratio + 1.0));
+                self.polarizations.map(|own| mean + own * part)
+            })
+            .collect();
+        Ok((0..2)
+            .flat_map(|i| both.iter().map(move |own| own[i]))
+            .collect())
+    }
+}
+
 /// The coefficients of the intensities, of each value after the other.
 struct Form {
-    /// Of values.
-    rows: usize,
     constant: Vec<f64>,
     /// By name.
     linear: Vec<Vec<f64>>,
@@ -255,7 +330,6 @@ impl Form {
             }
         }
         let form = Self {
-            rows,
             constant,
             linear,
             square,
@@ -302,6 +376,73 @@ impl Form {
     }
 }
 
+/// The intensities, which are the mean over the domains, each with its share.
+struct Domains {
+    /// One where no share is searched.
+    forms: Vec<Form>,
+    shares: Option<Shares>,
+    /// How many of the parameters, the first ones, the forms have.
+    count: usize,
+}
+
+impl Domains {
+    /// `of` gives the intensities where the parameters of these names have these values.
+    fn new(
+        phase: &str,
+        shares: Option<Shares>,
+        names: &[String],
+        of: impl Fn(&[(String, f64)]) -> Result<Vec<f64>, SearchError> + Sync,
+    ) -> Result<Self, SearchError> {
+        let number = shares.as_ref().map_or(1, Shares::count);
+        let form = |domain: usize| {
+            let alone = (2..=number).map(|n| {
+                let share = f64::from(u8::from(n == domain + 1));
+                (share_name(phase, n), share)
+            });
+            let alone: Vec<_> = alone.collect();
+            Form::new(names.len(), |point| {
+                let own = names.iter().cloned().zip(point.iter().copied());
+                of(&own.chain(alone.iter().cloned()).collect::<Vec<_>>())
+            })
+        };
+        Ok(Self {
+            forms: (0..number).map(form).collect::<Result<_, _>>()?,
+            shares,
+            count: names.len(),
+        })
+    }
+
+    fn at(&self, point: &[f64]) -> Vec<Vec<f64>> {
+        let own = &point[..self.count];
+        self.forms.iter().map(|form| form.at(own)).collect()
+    }
+
+    /// The largest coefficients of the second degree of each moment.
+    fn effects(&self) -> Vec<f64> {
+        let mut all = vec![0.0; self.count];
+        for form in &self.forms {
+            for (all, own) in all.iter_mut().zip(form.effects()) {
+                *all = own.max(*all);
+            }
+        }
+        all
+    }
+
+    fn mean(&self, of_domain: &[Vec<f64>], point: &[f64], out: &mut Vec<f64>) {
+        let Some(shares) = &self.shares else {
+            out.clone_from(&of_domain[0]);
+            return;
+        };
+        out.clear();
+        out.resize(of_domain[0].len(), 0.0);
+        for (share, own) in shares.at(point).into_iter().zip(of_domain) {
+            out.iter_mut()
+                .zip(own)
+                .for_each(|(all, v)| *all += share * v);
+        }
+    }
+}
+
 /// The moments of one phase to search. Data, cell and scale stay as they are.
 pub struct MomentProblem {
     phase: String,
@@ -309,9 +450,14 @@ pub struct MomentProblem {
     setup: Setup,
     all: Params,
     forms: Vec<MomentForm>,
-    form: Form,
+    domains: Domains,
     target: Target,
     knobs: Knobs,
+    limits: Vec<[f64; 2]>,
+    /// The values before the search has put any.
+    given: Vec<f64>,
+    /// Of the warnings, those that are not of [`Self::settle`].
+    known_before: usize,
     /// All moments turned round give the same intensities.
     even: bool,
     scale: Scale,
@@ -320,7 +466,8 @@ pub struct MomentProblem {
 
 impl MomentProblem {
     /// `values` are those of the parameters of `setup` that are known; `moments` is what
-    /// [`moments`] gives, where those that are free, all with limits, are searched. Without
+    /// [`moments`] gives, where those that are free, all with limits, are searched. It can have those
+    /// of [`domain_shares`] too: they stay at or above 0, with 1 as the sum of all domains. Without
     /// `scale` it is fitted if some of the intensities have a part of the nuclei.
     pub fn new(
         setup: &Setup,
@@ -332,14 +479,27 @@ impl MomentProblem {
     ) -> Result<Self, SearchError> {
         let (mut setup, mut all, forms) = placed(setup, phase, values)?;
         let (names, limits) = searched(&mut all, phase, moments)?;
-        if names.is_empty() {
+        let pairs = names.into_iter().zip(limits);
+        let (parts, pairs): (Vec<_>, Vec<_>) = pairs.partition(|(name, _)| is_share(phase, name));
+        let count = pairs.len();
+        let (names, limits): (Vec<String>, Vec<_>) = pairs.into_iter().chain(parts).unzip();
+        if count == 0 {
             return Err(input(format!("no moment of {phase} is left to search")));
         }
-        unextinguished(&mut all, phase);
+        let mut warnings = Vec::new();
+        if unextinguished(&mut all, phase) {
+            warnings.push(format!(
+                "the extinction of {phase} is left out: refine it after the search"
+            ));
+        }
         let known = unscaled(&mut all, phase);
-        let own = |names: &[String], point: &[f64]| {
+        let held = |domain: usize| all[&share_name(phase, domain + 1)].value;
+        let shares = Shares::new(phase, &all, &names, held)?;
+        let shares = shares.is_searched().then_some(shares);
+        let moving = &names[..count];
+        let own = |chosen: &[(String, f64)]| {
             let mut all = all.clone();
-            for (name, value) in names.iter().zip(point) {
+            for (name, value) in chosen {
                 all.insert(
                     name.clone(),
                     Param {
@@ -350,34 +510,47 @@ impl MomentProblem {
             }
             all
         };
-        let (form, observed) = match intensities {
+        let beams = Beams::new(&setup)?;
+        let is_ratio = beams.is_some();
+        let (domains, observed) = match intensities {
             Intensities::Areas(list, overlap) => {
                 let observed = together(list, phase, overlap)?;
                 let sums: Vec<&[usize]> = observed.iter().map(|own| &*own.members).collect();
                 extracting(&mut setup, phase);
-                let of =
-                    |point: &[f64]| areas(&setup, phase, &own(&names, point), list, list, &sums);
+                let of = |chosen: &[_]| areas(&setup, phase, &own(chosen), list, list, &sums);
                 let target =
                     Target::of_sums(&of_list(observed.iter().map(|own| (own.value, own.sigma))));
-                (Form::new(names.len(), of)?, target)
+                (Domains::new(phase, shares, moving, of)?, target)
             }
             Intensities::Profile(list, squares) => {
                 let each: Vec<usize> = (0..squares.reflections.len()).collect();
                 let sums: Vec<&[usize]> = each.chunks(1).collect();
                 extracting(&mut setup, phase);
-                let of = |point: &[f64]| {
-                    let all = own(&names, point);
+                let of = |chosen: &[_]| {
+                    let all = own(chosen);
                     areas(&setup, phase, &all, list, &squares.reflections, &sums)
                 };
-                (Form::new(names.len(), of)?, Target::of_profile(squares)?)
+                let target = Target::of_profile(squares)?;
+                (Domains::new(phase, shares, moving, of)?, target)
             }
             Intensities::List(overlap) => {
                 let (places, observed) = listed(&setup, phase, overlap)?;
-                let of = |point: &[f64]| {
-                    let all = calculate(&setup, &own(&names, point))?.calculated;
-                    Ok(places.iter().map(|&i| all[i]).collect())
+                let of = |chosen: &[_]| {
+                    let all = own(chosen);
+                    let all = match &beams {
+                        Some(beams) => beams.intensities(&all)?,
+                        None => calculate(&setup, &all)?.calculated,
+                    };
+                    let states = all.chunks(setup.data.two_theta.len());
+                    Ok(states
+                        .flat_map(|own| places.iter().map(|&i| own[i]))
+                        .collect())
                 };
-                (Form::new(names.len(), of)?, Target::of_sums(&observed))
+                let target = match is_ratio {
+                    true => Target::of_ratios(&observed)?,
+                    false => Target::of_sums(&observed),
+                };
+                (Domains::new(phase, shares, moving, of)?, target)
             }
             Intensities::Points(points) => {
                 let setup = singled(&setup, phase)?;
@@ -388,8 +561,8 @@ impl MomentProblem {
                 {
                     return Err(input("a point has reflections that the list does not have"));
                 }
-                let of = |point: &[f64]| {
-                    let all = calculate(&setup, &own(&names, point))?.calculated;
+                let of = |chosen: &[_]| {
+                    let all = calculate(&setup, &own(chosen))?.calculated;
                     // Twice the mean of the two mates, as the factors have half the Lorentz factor
                     // that goes with the scale.
                     let mates: Vec<f64> = all.chunks(2).map(|own| own.iter().sum()).collect();
@@ -400,21 +573,26 @@ impl MomentProblem {
                     Ok(points.iter().map(value).collect())
                 };
                 let observed = of_list(points.iter().map(|own| (own.value, own.sigma)));
-                (Form::new(names.len(), of)?, Target::of_sums(&observed))
+                let target = Target::of_sums(&observed);
+                (Domains::new(phase, shares, moving, of)?, target)
             }
         };
         let largest = |list: &[f64]| list.iter().fold(0.0, |all: f64, v| all.max(v.abs()));
-        let effects = form.effects();
+        let effects = domains.effects();
         let most = largest(&effects);
-        let even = form
-            .linear
-            .iter()
-            .all(|own| largest(own) <= ROUNDED * (largest(&form.constant) + most));
-        let nuclear = largest(&form.constant) > ROUNDED * most;
-        let scale = scale.unwrap_or(match nuclear {
-            true => Scale::Fitted,
-            false => Scale::Kept,
-        });
+        let by_domain = &domains.forms;
+        let constant = by_domain.iter().map(|form| largest(&form.constant));
+        let constant = constant.fold(0.0, f64::max);
+        let even = (by_domain.iter().flat_map(|form| &form.linear))
+            .all(|own| largest(own) <= ROUNDED * (constant + most));
+        let nuclear = constant > ROUNDED * most;
+        // A ratio has none.
+        let scale = match scale {
+            _ if is_ratio => Scale::Fitted,
+            Some(scale) => scale,
+            None if nuclear => Scale::Fitted,
+            None => Scale::Kept,
+        };
         let target = match scale {
             Scale::Fitted => observed,
             Scale::Kept if known > 0.0 => observed.scaled(known),
@@ -425,8 +603,7 @@ impl MomentProblem {
                 )));
             }
         };
-        let mut warnings = Vec::new();
-        if scale == Scale::Fitted && !nuclear {
+        if scale == Scale::Fitted && !nuclear && !is_ratio {
             warnings.push(format!(
                 "no intensity has a part of the nuclei: with a fitted scale the moments of {phase} \
                  have directions and ratios, but no size"
@@ -437,33 +614,38 @@ impl MomentProblem {
                 "the size of the moments is that at {phase}/scale = {known}"
             ));
         }
-        let mut knobs = Knobs::new(names, &limits);
-        let has_effect = |i: usize| effects[i] > ROUNDED * most;
-        knobs.retain(has_effect);
-        for (i, name) in knobs.names.iter().enumerate() {
-            if !has_effect(i) {
-                warnings.push(format!(
-                    "{name} changes none of the intensities and is left out"
-                ));
-            }
-        }
-        if knobs.moves()[0] == 0 {
+        let mut problem = Self {
+            phase: phase.to_owned(),
+            given: names.iter().map(|name| all[name].value).collect(),
+            knobs: Knobs::new(names, &limits),
+            setup,
+            all,
+            forms,
+            domains,
+            target,
+            limits,
+            even,
+            scale,
+            known_before: warnings.len(),
+            warnings,
+        };
+        let (effects, of_domain) = problem.shown();
+        if !effects[..count].contains(&true) {
             return Err(input(format!(
                 "no moment of {phase} changes any of the intensities"
             )));
         }
-        Ok(Self {
-            phase: phase.to_owned(),
-            setup,
-            all,
-            forms,
-            form,
-            target,
-            knobs,
-            even,
-            scale,
-            warnings,
-        })
+        problem.settle(&effects, &of_domain)?;
+        Ok(problem)
+    }
+
+    /// Without a `cost` it is the usual one of what is observed: of flipping ratios
+    /// [`Cost::Absolute`], and otherwise [`Cost::Squares`].
+    pub fn costing(mut self, cost: Option<Cost>) -> Result<Self, SearchError> {
+        if let Some(cost) = cost {
+            self.target = self.target.costing(cost)?;
+        }
+        Ok(self)
     }
 
     /// The limits of these are one place, see [`crate::Problem::joined`].
@@ -487,6 +669,54 @@ impl MomentProblem {
         &self.warnings
     }
 
+    /// Before a search over all of `parts`, and before [`Self::joined`] and [`Self::switched`]: a
+    /// parameter moves if it changes the intensities of one of them, and so with the domains that
+    /// one of them tells apart.
+    pub fn agree(parts: &mut [Self]) -> Result<(), SearchError> {
+        let (effects, of_domain) = shown(parts.iter().map(Self::shown).collect())?;
+        (parts.iter_mut()).try_for_each(|own| own.settle(&effects, &of_domain))
+    }
+
+    fn shown(&self) -> Shown {
+        let effects = self.domains.effects();
+        let most = effects.iter().fold(0.0, |all: f64, v| all.max(v.abs()));
+        let has_effect = |i| effects.get(i).is_none_or(|own| *own > ROUNDED * most);
+        let of_form = |form: &Form| {
+            let rest = form.linear.iter().chain(&form.square).flatten();
+            form.constant.iter().chain(rest).copied().collect()
+        };
+        let of_domain = self.domains.forms.iter().map(of_form).collect();
+        (
+            (0..self.knobs.names.len()).map(has_effect).collect(),
+            relative(of_domain),
+        )
+    }
+
+    /// Leaves out what has no effect, and binds the shares of the domains.
+    fn settle(&mut self, effects: &[bool], of_domain: &[Vec<f64>]) -> Result<(), SearchError> {
+        self.warnings.truncate(self.known_before);
+        self.knobs = Knobs::new(std::mem::take(&mut self.knobs.names), &self.limits);
+        self.knobs.retain(|i| effects[i]);
+        for (name, has_effect) in self.knobs.names.iter().zip(effects) {
+            if !has_effect {
+                self.warnings.push(format!(
+                    "{name} changes none of the intensities and is left out"
+                ));
+            }
+        }
+        let mut values = self.given.clone();
+        if let Some(shares) = &self.domains.shares {
+            let own = shares.bind(&mut self.knobs, &mut values, of_domain)?;
+            self.warnings.extend(own);
+        }
+        for (name, value) in self.knobs.names.iter().zip(values) {
+            if let Some(own) = self.all.get_mut(name) {
+                own.value = value;
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn scale(&self) -> Scale {
         self.scale
@@ -495,7 +725,7 @@ impl MomentProblem {
     /// How many intensities, or sums of those that overlap, the moments have to explain.
     #[must_use]
     pub fn observed(&self) -> usize {
-        self.form.rows
+        self.target.observed()
     }
 
     /// The phase with the moments of a run.
@@ -511,6 +741,11 @@ impl MomentProblem {
     ) -> Result<BTreeMap<String, f64>, SearchError> {
         let all = self.with(values);
         named(&self.setup, &self.phase, &all, &self.forms, values)
+    }
+
+    fn values(&self) -> Vec<f64> {
+        let of_all = |name: &String| self.all[name].value;
+        self.knobs.names.iter().map(of_all).collect()
     }
 
     fn with(&self, values: &BTreeMap<String, f64>) -> Params {
@@ -552,6 +787,7 @@ pub(crate) fn named(
     }
     let mut setup = setup.clone();
     *find(&mut setup, phase)? = phase_at(&setup, phase, all, forms)?;
+    let given = |name: &String| (!is_moment(phase, name)).then(|| values.get(name))?;
     let angular = |name: &str| {
         let last = name.rsplit('/').next().unwrap_or(name);
         let kind = last.split('_').next().unwrap_or(last);
@@ -561,7 +797,10 @@ pub(crate) fn named(
     let own = |name: &str| angular(name) || values.contains_key(name);
     Ok((parameters(&setup)?.into_iter())
         .filter(|(name, _)| own(name))
-        .map(|(name, param)| (name, param.value))
+        .map(|(name, param)| {
+            let value = given(&name).copied().unwrap_or(param.value);
+            (name, value)
+        })
         .collect())
 }
 
@@ -650,9 +889,6 @@ pub(crate) fn listed(
     let list =
         IntensityList::of(setup).ok_or_else(|| input("the pattern is no list of intensities"))?;
     overlap.check()?;
-    if list.flipping.is_some() {
-        return Err(input("flipping ratios are no intensities"));
-    }
     let Some(sigma) = setup.data.sigma.clone().or_else(|| setup.sigma()) else {
         return Err(input(
             "the intensities of the list have no σ: choose the weights",
@@ -660,7 +896,7 @@ pub(crate) fn listed(
     };
     let of_phase = |own: &Component| setup.phases[own.phase].name == phase;
     let data = setup.data.two_theta.iter().zip(&setup.data.intensity);
-    let (places, values): (Vec<_>, Vec<_>) = (data.zip(sigma).enumerate())
+    let (mut places, mut values): (Vec<_>, Vec<_>) = (data.zip(sigma).enumerate())
         .filter(|(_, ((number, _), _))| {
             list.observations[**number as usize - 1]
                 .iter()
@@ -668,6 +904,8 @@ pub(crate) fn listed(
         })
         .map(|(i, ((_, value), sigma))| (i, (*value, overlap.sigma(*value, sigma))))
         .unzip();
+    overlap.cut(&mut places);
+    overlap.cut(&mut values);
     match values[..] {
         [] => Err(input(format!(
             "the list has no intensity that is of {phase} alone"
@@ -722,24 +960,30 @@ pub(crate) fn singled(setup: &Setup, phase: &str) -> Result<Setup, SearchError> 
 pub(crate) struct Now<'a> {
     problem: &'a MomentProblem,
     point: Settings,
-    values: Vec<f64>,
+    /// By domain.
+    values: Vec<Vec<f64>>,
     cost: f64,
     /// Of the last attempt.
-    next: Vec<f64>,
+    next: Vec<Vec<f64>>,
     next_cost: f64,
     /// Whose place the target uses.
     work: Vec<f64>,
 }
 
 impl Now<'_> {
-    fn misfit(&mut self) -> f64 {
-        self.work.clone_from(&self.next);
+    fn misfit(&mut self, point: &Settings) -> f64 {
+        let domains = &self.problem.domains;
+        domains.mean(&self.next, &point.values, &mut self.work);
         self.problem.target.misfit(&mut self.work)
     }
 }
 
 impl Walk for Now<'_> {
     type Point = Settings;
+
+    fn value(&self, point: &Settings, at: usize) -> f64 {
+        point.values[at]
+    }
 
     fn moves(&self) -> [usize; 2] {
         self.problem.knobs.moves()
@@ -761,16 +1005,18 @@ impl Walk for Now<'_> {
         self.problem.knobs.moved(&self.point, by, step, random)
     }
 
-    fn attempt(&mut self, point: &Settings, by: Move) -> Result<f64, SearchError> {
+    fn attempt(&mut self, point: &Settings, _: Move) -> Result<f64, SearchError> {
         self.next.clone_from(&self.values);
-        let mut from = self.point.values.clone();
-        for at in self.problem.knobs.changed(by) {
-            let by = point.values[at] - from[at];
-            if by != 0.0 {
-                self.problem.form.shift(&mut from, at, by, &mut self.next);
+        let domains = &self.problem.domains;
+        for (form, next) in domains.forms.iter().zip(&mut self.next) {
+            let mut from = self.point.values[..domains.count].to_vec();
+            for (at, by) in Knobs::differing(&self.point, point) {
+                if at < domains.count {
+                    form.shift(&mut from, at, by, next);
+                }
             }
         }
-        self.next_cost = self.misfit();
+        self.next_cost = self.misfit(point);
         Ok(self.next_cost)
     }
 
@@ -781,8 +1027,8 @@ impl Walk for Now<'_> {
     }
 
     fn place(&mut self, point: Settings) -> Result<(), SearchError> {
-        self.next = self.problem.form.at(&point.values);
-        self.next_cost = self.misfit();
+        self.next = self.problem.domains.at(&point.values);
+        self.next_cost = self.misfit(&point);
         self.accept(point);
         Ok(())
     }
@@ -796,7 +1042,8 @@ impl Walk for Now<'_> {
     }
 
     fn residuals(&mut self) -> Vec<f64> {
-        self.work.clone_from(&self.values);
+        let (domains, point) = (&self.problem.domains, &self.point.values);
+        domains.mean(&self.values, point, &mut self.work);
         self.problem.target.residuals(&mut self.work)
     }
 }
@@ -804,10 +1051,11 @@ impl Walk for Now<'_> {
 impl Searched for MomentProblem {
     type Walk<'a> = Now<'a>;
 
-    fn start<'a>(&'a self, random: &mut Random, _: &Options) -> Result<Now<'a>, SearchError> {
-        let of_all = |name: &String| self.all[name].value;
-        let values = self.knobs.names.iter().map(of_all).collect();
-        let point = self.knobs.anywhere(values, random);
+    fn start<'a>(&'a self, random: &mut Random, options: &Options) -> Result<Now<'a>, SearchError> {
+        let point = match options.start {
+            Start::Anywhere => self.anywhere(random),
+            Start::Present => self.knobs.present(self.values())?,
+        };
         let mut now = Now {
             problem: self,
             point: point.clone(),
@@ -821,6 +1069,18 @@ impl Searched for MomentProblem {
         Ok(now)
     }
 
+    fn anywhere(&self, random: &mut Random) -> Settings {
+        self.knobs.anywhere(self.values(), random)
+    }
+
+    fn ranges(&self) -> Vec<Vec<(String, f64)>> {
+        self.knobs.moving()
+    }
+
+    fn place_of(&self, name: &str) -> Option<usize> {
+        self.knobs.place(name)
+    }
+
     fn ended(&self, now: &Now<'_>, number: usize, temperatures: usize) -> Run {
         Run {
             number,
@@ -829,19 +1089,32 @@ impl Searched for MomentProblem {
             cost: now.cost,
             temperatures,
             values: self.knobs.values(&now.point).collect(),
+            undetermined: Vec::new(),
+            misfits: Vec::new(),
         }
     }
 
-    /// In μB, of the parameter that differs most.
+    fn watched(&self) -> Vec<(usize, String, f64)> {
+        let own = self.knobs.parts();
+        own.map(|(i, name, range)| (i, name.to_owned(), range))
+            .collect()
+    }
+
+    /// In μB, of the parameter that differs most, where no share differs by more than
+    /// [`SAME_SHARE`].
     fn difference(
         &self,
         a: &BTreeMap<String, f64>,
         b: &BTreeMap<String, f64>,
         within: f64,
     ) -> Result<Option<f64>, SearchError> {
+        if !same_shares(&self.phase, a, b) {
+            return Ok(None);
+        }
         let off = |sign: f64| {
             let each = a
                 .iter()
+                .filter(|(name, _)| !is_share(&self.phase, name))
                 .map(|(name, a)| (a - sign * b.get(name).unwrap_or(&0.0)).abs());
             each.fold(0.0, f64::max)
         };
@@ -851,6 +1124,15 @@ impl Searched for MomentProblem {
         };
         Ok((off <= within).then_some(off))
     }
+}
+
+pub(crate) fn same_shares(
+    phase: &str,
+    a: &BTreeMap<String, f64>,
+    b: &BTreeMap<String, f64>,
+) -> bool {
+    let mut own = a.iter().filter(|(name, _)| is_share(phase, name));
+    own.all(|(name, a)| b.get(name).is_none_or(|b| (a - b).abs() <= SAME_SHARE))
 }
 
 /// As [`crate::search`]: with [`Options::same_within`] in μB, and no contacts.

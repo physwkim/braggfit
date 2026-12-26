@@ -540,6 +540,12 @@ struct Boxes<'a, 'b> {
     trials: f64,
 }
 
+fn by_place(one: &[f64], other: &[f64]) -> std::cmp::Ordering {
+    let mut each = one.iter().zip(other).map(|(a, b)| a.total_cmp(b));
+    each.find(|order| order.is_ne())
+        .unwrap_or(one.len().cmp(&other.len()))
+}
+
 struct Best(Vec<(f64, Vec<f64>)>);
 
 impl Best {
@@ -551,7 +557,9 @@ impl Best {
     }
 
     fn trim(&mut self) {
-        self.0.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // Which of equal ones stay must not depend on the threads that found them.
+        self.0
+            .sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| by_place(&a.1, &b.1)));
         self.0.truncate(REFINED);
     }
 }
@@ -702,5 +710,23 @@ impl<'a, 'b> Boxes<'a, 'b> {
             middle[along] += sign * half[along];
             self.halve(middle, half.clone(), &left, best, tried);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Best, REFINED};
+
+    #[test]
+    fn which_of_equal_ones_stay_does_not_depend_on_their_order() {
+        let of = |places: &mut dyn Iterator<Item = usize>| {
+            let mut best = Best(Vec::new());
+            places.for_each(|n| best.add(1.0, vec![n as f64]));
+            best.trim();
+            best.0
+        };
+        let up = of(&mut (0..3 * REFINED));
+        assert_eq!(up.len(), REFINED);
+        assert_eq!(up, of(&mut (0..3 * REFINED).rev()));
     }
 }

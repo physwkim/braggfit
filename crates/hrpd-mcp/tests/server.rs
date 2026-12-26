@@ -21,6 +21,8 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
+use hrpd_mcp::magnetic::Own;
+use hrpd_mcp::structure::{Basis, Choice, Mode, drawn};
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::background;
@@ -1821,6 +1823,59 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         ),
         "{text}"
     );
+    let text = write("reflections", "pb.cdr", Value::Null).unwrap();
+    assert!(text.lines().next().unwrap().len() <= 80, "{text}");
+    assert!(
+        text.ends_with(
+            "\nLATTICE\n1\nSYMMETRY\nX,Y,Z\n-X+1/2,-Y,Z+1/2\n-X,Y+1/2,-Z+1/2\nX+1/2,-Y+1/2,-Z\n\
+             CONTENT\n 82     4\n 16     4\n  8     4\n&CONTROL IPOW=1, IFFORM=0, RVMIN=1./\n"
+        ),
+        "{text}"
+    );
+    let text = write("reflections", "pb.pow", Value::Null).unwrap();
+    // 3I4, F16.4, 2I3, I5, F8.3, F11.5, F9.5
+    let widths = [4, 4, 4, 16, 3, 3, 5, 8, 11, 9];
+    let lines: Vec<Vec<f64>> = (text.lines())
+        .map(|line| {
+            assert_eq!(line.len(), 67, "{line:?}");
+            let mut rest = line;
+            let mut next = |width| {
+                let (own, after) = rest.split_at(width);
+                rest = after;
+                own.trim().parse().unwrap()
+            };
+            widths.map(&mut next).to_vec()
+        })
+        .collect();
+    assert!(lines.is_sorted_by(|a, b| a[7] <= b[7]));
+    let groups: Vec<_> = lines.chunk_by(|_, b| b[6] == 0.0).collect();
+    assert!(groups.iter().any(|group| group.len() > 1));
+    assert!(groups.iter().any(|group| group.len() == 1));
+    let mut scale = None;
+    for pair in groups.windows(2) {
+        let [last, first] = [pair[0].last().unwrap(), &pair[1][0]];
+        assert!(first[7] - last[7] > 0.7 * 0.5 * (first[9] + last[9]) - 0.002);
+    }
+    for group in groups {
+        assert_eq!(group[0][6], 1.0);
+        let mut total = 0.0;
+        for own in group {
+            assert_eq!(own[5], group.len() as f64);
+            assert_eq!(own[3], group[0][3]);
+            let told = |name| of(&own[..3], name).unwrap();
+            assert!((own[7] - told("two_theta")).abs() < 0.05, "{own:?}");
+            assert!((own[8] - told("d")).abs() < 1.0e-4, "{own:?}");
+            assert!((own[9] - told("fwhm")).abs() < 1.0e-4, "{own:?}");
+            total += own[4] * told("f2_observed");
+        }
+        if total <= 0.0 {
+            assert_eq!(group[0][3], 0.0, "{group:?}");
+            continue;
+        }
+        let share = group[0][3] / total.sqrt();
+        let scale = *scale.get_or_insert(share);
+        assert!((share / scale - 1.0).abs() < 1.0e-3, "{group:?}");
+    }
     let text = write("reflections", "pb.ins", Value::Null).unwrap();
     let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
     let file = place.root.join("whole.ins");
@@ -3661,6 +3716,57 @@ fn a_drawing_goes_out_with_what_was_asked() {
     }
 }
 
+#[test]
+fn one_mode_is_drawn_alone() {
+    let shared = project(300, 5);
+    let place = Place::new("one-mode", Some(shared.clone()));
+    let client = place.client();
+    let of = |atoms: Value, vectors: Value| {
+        json!({ "representation":
+            { "k": [0.0, 0.0, 0.5], "number": 1, "atoms": atoms, "vectors": vectors } })
+    };
+    let known = Mode::Representation(Basis {
+        wave: [0.0, 0.0, 0.5],
+        number: 1,
+        atoms: vec!["Pb1".into()],
+        vectors: vec![2],
+        own: Own::default(),
+    });
+    let mode = of(json!(["Pb1"]), json!([2]));
+    let found = client.call("structure", json!({ "mode": mode })).unwrap();
+    let choice = Choice {
+        displacements: true,
+        ..Choice::default()
+    };
+    let snapshot = shared.snapshot();
+    let made = drawn(&snapshot, &BTreeMap::new(), None, Some(&known), &choice).unwrap();
+    assert!(!made.pointers.is_empty());
+    let told = serde_json::to_value(made.told(&choice, None).unwrap()).unwrap();
+    for (key, value) in told.as_object().unwrap() {
+        assert_eq!(&found[key], value, "{key}");
+    }
+
+    let asked = json!({ "kind": "drawing", "path": "one.vesta", "drawing": { "mode": mode } });
+    client.call("export", asked).unwrap();
+    let written = std::fs::read_to_string(place.root.join("project/one.vesta")).unwrap();
+    let look = Look {
+        mode: Some(known),
+        ..Look::default()
+    };
+    let own = drawing(&shared, None, None, &look, Path::new("one.vesta")).unwrap();
+    assert_eq!(written, own.text);
+
+    for (mode, about) in [
+        (json!({}), "`amplitudes` or by `representation`"),
+        (json!({ "amplitudes": ["Q1"] }), "no amplitudes"),
+        (of(json!([]), json!([1])), "name one atom"),
+    ] {
+        let refused = client.call("structure", json!({ "mode": mode }));
+        let refused = refused.unwrap_err();
+        assert!(refused.contains(about), "{refused}");
+    }
+}
+
 /// The names of all variants, as serde lists them for `other`, which does not exist.
 fn variants<T: DeserializeOwned>(other: Value) -> BTreeSet<String> {
     let error = serde_json::from_value::<T>(other).err().unwrap();
@@ -4883,7 +4989,14 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     let refused = call("load_data", wrong).unwrap_err();
     assert!(refused.contains("two_theta"), "{refused}");
     let load = json!({ "path": "times.xy", "max": 23000, "time_of_flight": bank });
+    let gsas = "INS   BANK      1\nINS   HTYPE   PNTR\nINS  1 ICONS   5000.00      0.00      0.00\n\
+                INS  1BNKPAR    1.0000     90.00\n";
+    std::fs::write(folder.join("bank.prm"), gsas).unwrap();
+    let import = json!({ "path": "bank.prm" });
+    let refused = call("import_model", import.clone()).unwrap_err();
+    assert!(refused.contains("as those of a bank first"), "{refused}");
     call("load_data", load).unwrap();
+    call("import_model", import).unwrap();
     let changes = json!([
         { "name": "pattern/zero", "value": 20.0 },
         { "name": "pattern/difA", "value": -3.0 },
@@ -5236,6 +5349,61 @@ fn example(name: &str) -> Place {
     let folders = Folders::new(&folder, None).unwrap();
     let server = Server::new(None, folders, Arc::new(hrpd_cli::read));
     Place::serving(root, server)
+}
+
+#[test]
+fn a_search_of_two_patterns_tells_the_cost_of_each() {
+    let place = example("search-beside");
+    let folder = place.root.join("project");
+    let list: String = (1..5)
+        .flat_map(|h| (0..5).map(move |k| format!("{h} {k} 1 {} 1\n", 10 + 3 * h * k)))
+        .collect();
+    std::fs::write(folder.join("few.hkl"), list).unwrap();
+    let pattern = |name: &str| {
+        format!(
+            "[[pattern]]\nname = {name:?}\n[pattern.data]\nfile = \"few.hkl\"\n\
+             intensities = {{ format = \"columns\" }}\n[pattern.instrument]\n\
+             wavelength = 0.71\npolarization = 0.5\n"
+        )
+    };
+    let text = pattern("one")
+        + &pattern("two")
+        + "[[phase]]\nname = \"sulfate\"\ncif = \"search.cif\"\n[search]\npattern = \"one\"\n\
+           options = { runs = 1, cycles = 1, temperatures = 2 }\n[[search.beside]]\n\
+           pattern = \"two\"\nweight = 0.25\ncost = \"absolute\"\noverlap = { error = 0.05 }\n";
+    std::fs::write(folder.join("two.toml"), text).unwrap();
+    let client = place.client();
+    let opened = json!({ "path": "two.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut search = opened["search"].clone();
+    let beside = &search["beside"][0];
+    assert_eq!(beside["pattern"], "two", "{search}");
+    assert_eq!(beside["weight"], 0.25, "{search}");
+    assert_eq!(beside["cost"], "absolute", "{search}");
+    assert_eq!(beside["overlap_error"], 0.05, "{search}");
+    search["base_revision"] = opened["revision"].clone();
+    let job = client.call("search", search.clone()).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let ended = client.until(job, |status| status["state"] != "running");
+    assert_eq!(ended["intensities"], 40, "{ended}");
+    let patterns = &ended["patterns"];
+    assert_eq!(patterns[0]["pattern"], "one", "{ended}");
+    assert_eq!(patterns[1]["weight"], 0.25, "{ended}");
+    let best = &ended["solutions"][0];
+    let own = |name: &str| best["cost_by_pattern"][name].as_f64().unwrap();
+    let mean = (own("one") + 0.25 * own("two")) / 1.25;
+    assert!(
+        (best["cost"].as_f64().unwrap() - mean).abs() < 1.0e-3,
+        "{ended}"
+    );
+
+    search["beside"][0]["pattern"] = json!("three");
+    let refused = client.call("search", search).unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("no pattern is named three"),
+        "{refused:?}"
+    );
 }
 
 #[test]

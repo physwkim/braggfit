@@ -59,6 +59,7 @@ pub mod valence;
 pub mod view;
 pub mod waves;
 pub mod williamson_hall;
+mod xlens;
 pub mod zone;
 
 pub use create::{Created, create};

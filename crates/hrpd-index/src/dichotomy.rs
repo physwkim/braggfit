@@ -3,11 +3,9 @@
 //! reflection (Boultif & Louër 1991, 2004). The form is linear in its constants, so that the
 //! intervals are exact.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-
 use crate::form::{Hkl, Lattice, System};
-use crate::index::{Task, hold};
+use crate::index::Task;
+use crate::jobs::{self, Job};
 use crate::merit::{Cell, SHORTEST, polish};
 
 /// Six constants, then the zero shift.
@@ -47,8 +45,6 @@ struct Walk<'a> {
     hkls: Vec<Hkl>,
     /// Halving ends when the box is this small in Q at the last line.
     leaf: f64,
-    found: Mutex<Vec<Cell>>,
-    done: AtomicBool,
 }
 
 fn product(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
@@ -136,10 +132,6 @@ fn least([low, high]: [f64; 2]) -> f64 {
 }
 
 impl Walk<'_> {
-    fn stopped(&self) -> bool {
-        self.done.load(Ordering::Relaxed) || self.task.control.stopped()
-    }
-
     /// The box of all cells in question.
     fn whole(&self) -> Region {
         let task = self.task;
@@ -277,10 +269,10 @@ impl Walk<'_> {
         windows: &Windows,
         list: &mut Vec<Reach>,
         start: usize,
-        count: &mut u64,
+        job: &mut Job<'_>,
     ) {
-        *count += 1;
-        if *count & 0xfff == 0 && self.stopped() {
+        job.tried += 1;
+        if job.tried & 0xfff == 0 && job.over() {
             return;
         }
         let end = list.len();
@@ -289,23 +281,23 @@ impl Walk<'_> {
             let near: Vec<Hkl> = (list[start..end].iter())
                 .map(|reach| self.hkls[reach.row as usize])
                 .collect();
-            self.leaf(region, &near);
+            self.leaf(region, &near, job);
             return;
         }
         for (half, cut) in Self::halves(region, side) {
             let moved = (side == self.size).then(|| self.windows(half.side(side)));
             let windows = moved.as_ref().unwrap_or(windows);
             if self.sound(&half) && self.holds(windows, list, start..end, cut) {
-                self.walk(&half, windows, list, end, count);
+                self.walk(&half, windows, list, end, job);
             }
             list.truncate(end);
-            if self.stopped() {
+            if job.over() {
                 return;
             }
         }
     }
 
-    fn leaf(&self, region: &Region, near: &[Hkl]) {
+    fn leaf(&self, region: &Region, near: &[Hkl], job: &mut Job<'_>) {
         let task = self.task;
         let mut own = [0.0; 6];
         for (i, own) in own.iter_mut().enumerate().take(self.size) {
@@ -319,16 +311,14 @@ impl Walk<'_> {
                 other.iter().zip(&own).all(|(a, b)| near(*a, *b))
             })
         };
-        if self.found.lock().unwrap().iter().any(known) {
+        if job.found.iter().any(known) {
             return;
         }
         let near = (2.0, Some(near));
         let cell = polish(task.system, &own, zero, task.lines, &task.rules, near);
         if let Some(cell) = cell.filter(|cell| task.admits(cell)) {
-            if self.size > 2 && cell.rank >= task.enough {
-                self.done.store(true, Ordering::Relaxed);
-            }
-            hold(&mut self.found.lock().unwrap(), cell);
+            let enough = self.size > 2 && cell.rank >= task.enough;
+            job.keep(cell, enough);
         }
     }
 }
@@ -344,8 +334,6 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
         rows: Vec::new(),
         hkls: Vec::new(),
         leaf: (last.slope * last.tolerance).abs(),
-        found: Mutex::new(Vec::new()),
-        done: AtomicBool::new(false),
     };
     let whole = walk.whole();
     let reach = |i: usize| ((last.q * 1.05 / whole.low[i]).sqrt() as i32).min(24);
@@ -402,21 +390,9 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
             break;
         }
     }
-    let next = AtomicUsize::new(0);
-    let boxes = AtomicU64::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..task.control.threads.min(parts.len()) {
-            scope.spawn(|| {
-                let mut count = 0;
-                while let Some((region, list)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut list = list.clone();
-                    let windows = walk.windows(region.side(size));
-                    walk.walk(region, &windows, &mut list, 0, &mut count);
-                }
-                boxes.fetch_add(count, Ordering::Relaxed);
-            });
-        }
-    });
-    task.control.note(boxes.into_inner());
-    walk.found.into_inner().unwrap()
+    jobs::run(task.control, parts.len(), |i, job| {
+        let (region, list) = &parts[i];
+        let windows = walk.windows(region.side(size));
+        walk.walk(region, &windows, &mut list.clone(), 0, job);
+    })
 }

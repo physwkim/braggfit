@@ -4,11 +4,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use hrpd_engine::{Line, Radiation};
-use hrpd_io::{Form, InstprmBank, Irf, read_instprm};
+use hrpd_io::{Form, InstprmBank, Irf, is_gsas_instrument, read_instprm};
 
 use crate::axis::Axis;
 use crate::create::{Beam, Instrument, Polarization, Resolution, Widths};
-use crate::{Command, Snapshot};
+use crate::{Command, Snapshot, mirror};
+
+mod old_gsas;
+
+pub use old_gsas::Flight;
 
 /// What a file does not say itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,6 +36,8 @@ pub struct Given {
     pub instrument: Instrument,
     pub wavelength: Option<f64>,
     pub second: Option<Second>,
+    /// Only of a file for times of flight.
+    pub flight: Option<Flight>,
     /// What was converted, and what was left out, in words.
     pub notes: Vec<String>,
 }
@@ -41,6 +47,21 @@ pub struct Given {
 pub fn needs_res(path: &Path) -> bool {
     is(path, &["irf"])
 }
+
+/// Whether the file is that of an instrument of another program. An `.ins` may as well be a
+/// structure of SHELX.
+#[must_use]
+pub fn is_of_other_program(path: &Path) -> bool {
+    let has_records = || {
+        let text = std::fs::read(path).unwrap_or_default();
+        is_gsas_instrument(&String::from_utf8_lossy(&text))
+    };
+    is(path, &["instprm", "instparm", "irf"])
+        || is(path, &OLD_GSAS)
+        || is(path, &["ins"]) && has_records()
+}
+
+const OLD_GSAS: [&str; 3] = ["prm", "inst", "iparm"];
 
 fn is(path: &Path, ends: &[&str]) -> bool {
     let own = path.extension().unwrap_or_default().to_string_lossy();
@@ -54,11 +75,13 @@ impl Given {
             let bytes = std::fs::read(path).map_err(|error| fail(error.to_string()))?;
             Ok::<_, String>(String::from_utf8_lossy(&bytes).into_owned())
         };
-        if is(path, &["instprm", "instparm"]) {
+        let is_old = is(path, &OLD_GSAS) || is(path, &["ins"]);
+        if is_old || is(path, &["instprm", "instparm"]) {
             if choice.res.is_some() {
                 return Err(fail("Res is for a resolution file (.irf)".into()));
             }
-            let mut given = gsas(&text()?, choice.bank).map_err(fail)?;
+            let read = if is_old { old_gsas::read } else { gsas };
+            let mut given = read(&text()?, choice.bank).map_err(fail)?;
             given.instrument.name = stem(path);
             Ok(given)
         } else if needs_res(path) {
@@ -72,15 +95,25 @@ impl Given {
                 ..Self::default()
             })
         } else {
-            let reason = match is(path, &["prm", "ins", "inst"]) {
-                true => {
-                    "the instrument files of the first GSAS are not read: import it in GSAS-II and save its instrument parameters as .instprm"
-                }
-                false => "an instrument is a file .json, .instprm (GSAS-II) or .irf (FullProf)",
-            };
+            let reason = "an instrument is a file .json, .instprm (GSAS-II), .prm, .ins, .inst or \
+                          .iparm (GSAS) or .irf (FullProf)";
             Err(fail(reason.into()))
         }
     }
+}
+
+/// S/L and H/L, which are above 0 both or not at all.
+fn halved([s, d]: [f64; 2], notes: &mut Vec<String>, names: &str) -> Option<[f64; 2]> {
+    if s > 0.0 && d > 0.0 {
+        return Some([s, d]);
+    }
+    let sum = s.max(d);
+    (sum > 0.0).then(|| {
+        notes.push(format!(
+            "only one of {names} is above 0, and each starts from half of its {sum}"
+        ));
+        [0.5 * sum; 2]
+    })
 }
 
 fn stem(path: &Path) -> String {
@@ -219,6 +252,7 @@ fn gsas(text: &str, bank: Option<usize>) -> Result<Given, String> {
         wavelength: first.or(one),
         second,
         notes,
+        ..Given::default()
     })
 }
 
@@ -259,18 +293,7 @@ fn fullprof(path: &Path, text: &str, choice: Choice) -> Result<Given, String> {
              with K of the control file. Give the polarized fraction yourself"
         ));
     }
-    let axial = bank.asymmetry.and_then(|[s, d]| {
-        if s > 0.0 && d > 0.0 {
-            return Some([s, d]);
-        }
-        let sum = s.max(d);
-        (sum > 0.0).then(|| {
-            notes.push(format!(
-                "only one of S_L and D_L is above 0, and each starts from half of its {sum}"
-            ));
-            [0.5 * sum; 2]
-        })
-    });
+    let axial = (bank.asymmetry).and_then(|own| halved(own, &mut notes, "S_L and D_L"));
     let [first, second, ratio] = bank.wavelengths.unwrap_or_default();
     notes.push("the widths of the resolution file are added to U V W X Y, which start at 0".into());
     Ok(Given {
@@ -291,18 +314,39 @@ fn fullprof(path: &Path, text: &str, choice: Choice) -> Result<Given, String> {
             ratio,
         }),
         notes,
+        ..Given::default()
     })
 }
 
 impl Given {
+    /// Refused for a new refinement, which starts from angles.
+    pub fn of_angles(self) -> Result<Self, String> {
+        match self.flight {
+            None => Ok(self),
+            Some(_) => Err(
+                "it is for times of flight: load the data into a project as those of \
+                            a bank, then import the file onto that pattern"
+                    .into(),
+            ),
+        }
+    }
+
     /// What puts these values on a pattern of an open project. States stay, and what the file does
     /// not have stays as it is.
     pub fn commands(&self, snapshot: &Snapshot, pattern: &str) -> Result<Vec<Command>, String> {
         let mut patterns = snapshot.experiment.patterns.iter();
         let member = (patterns.find(|own| own.name == pattern))
             .ok_or_else(|| format!("there is no pattern {pattern}"))?;
-        if Axis::of(&member.setup) != Axis::Angle {
-            return Err(format!("{pattern} is not a pattern of angles"));
+        match (&self.flight, Axis::of(&member.setup)) {
+            (Some(flight), Axis::Time) => return flight.commands(snapshot, pattern),
+            (Some(_), _) => {
+                return Err(format!(
+                    "the file is for times of flight and {pattern} is not: load its data as those \
+                     of a bank first"
+                ));
+            }
+            (None, Axis::Angle) => {}
+            (None, _) => return Err(format!("{pattern} is not a pattern of angles")),
         }
         let pattern = || member.name.clone();
         let own = &self.instrument;
@@ -356,8 +400,9 @@ impl Given {
                 wavelengths: None,
             });
         }
+        let owner = mirror::owner(&snapshot.experiment, &member.name);
         for (name, value) in own.starts() {
-            let name = format!("{}/{name}", member.name);
+            let name = format!("{owner}/{name}");
             if snapshot.params.contains_key(&name) {
                 commands.push(Command::Set { name, value });
             } else if value != 0.0 {

@@ -8,7 +8,7 @@ mod nxazint;
 use nxazint::Azint;
 
 /// Input files by name, without the ending: phases, wavelength and what else they have.
-const MODELS: [(&str, &str); 9] = [
+const MODELS: [(&str, &str); 10] = [
     ("edge", "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n"),
     ("far", "[[phase]]\nname = \"LaB6\"\ncif = \"LaB6.cif\"\n"),
     (
@@ -27,6 +27,11 @@ const MODELS: [(&str, &str); 9] = [
          period = { incommensurate = { order = 1 } }\noperations = [\"x1,x2,x3,x4,1\"]\n\
          [[phase.modulated.atoms]]\nsite = \"Mn1\"\n\
          position = [{ cosine = [0.02, 0, 0], sine = [0, 0, 0] }]\n",
+    ),
+    (
+        "modes",
+        "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\namplitudes = [\"Q1\"]\n[parameters]\n\
+         \"PbSO4/O1/x\" = { tie = \"0.32 + 0.7 * {PbSO4/amplitude_Q1}\" }\n",
     ),
     ("solve", SEARCH),
     ("faulted", FAULTED),
@@ -60,6 +65,7 @@ const MOLECULE: &str = "peroxide\n\n\n  4  3  0  0  0  0            999 V2000\n 
 /// Commands in the prose, and what stands in place of signs that are no values.
 const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ("hrpd zone cold.toml", &[]),
+    ("hrpd sequence lab6.h5 --list run.txt", &[]),
     (
         "hrpd layers draw faulted.toml --layers 60 --seed 2 --hold \"11-20: A\"",
         &[],
@@ -310,10 +316,15 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-/// The first serves until its client goes, the second opens a window.
-const NOT_RUN: [&str; 2] = [
+/// The first serves until its client goes, the second opens a window, and the others are run by the
+/// tests of hrpd-gui.
+const NOT_RUN: [&str; 5] = [
     "hrpd mcp [input] --folder DIR [--export DIR]",
     "hrpd-gui [input]",
+    "hrpd-gui picture model.toml model.png",
+    "hrpd-gui picture lab6.h5 lab6.png --plane 1,1,0 --cells 2 2 1 --without-bonds La-B \
+     --surface difference --level 0.4",
+    "hrpd-gui picture --help",
 ];
 /// A crate, no command.
 const CRATES: [&str; 1] = ["hrpd-project"];
@@ -390,6 +401,18 @@ const OPTIONS: &[(&str, &str)] = &[
     (
         "--along u,v,w",
         "hrpd density model.h5 --moment --along 1,0,0",
+    ),
+    (
+        "--amplitudes Q1",
+        "hrpd draw modes.toml --out modes.vesta @",
+    ),
+    (
+        "--wave 0,0,0.5 --representation 2",
+        "hrpd draw pbso4.toml --out one.vesta @",
+    ),
+    (
+        "--atoms Pb --vectors 1,3",
+        "hrpd draw pbso4.toml --out one.vesta --wave 0,0,0.5 --representation 1 @",
     ),
     (
         "--arrows displacements",
@@ -503,6 +526,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--out a.mcif", "hrpd cif model.h5 @"),
     ("--out calc.itx", "hrpd calc lab6.h5 @"),
     ("--out calc.tsv", "hrpd calc lab6.h5 @"),
+    ("--out lab6.cdr", "hrpd reflections lab6.h5 @"),
     ("--out lab6.edma", "hrpd reflections lab6.h5 @"),
     ("--out lab6.fou", "hrpd density lab6.h5 @"),
     ("--out lab6.hkl", "hrpd reflections lab6.h5 @"),
@@ -514,6 +538,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "hrpd lebail examples/lab6-lebail.toml --save lebail.h5 && hrpd reflections lebail.h5 @",
     ),
     ("--out lab6.mstf", "hrpd reflections model.h5 @"),
+    ("--out lab6.pow", "hrpd reflections lab6.h5 @"),
     ("--out lab6.prf", "hrpd density lab6.h5 @"),
     ("--out lab6.sir", "hrpd reflections lab6.h5 @"),
     ("--out map.ccp4", LEVELS),
@@ -806,13 +831,15 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     // The model has the nuclear reflections of the cold one, and satellites besides.
     run("cp model.xye cold.xye && cp A.cif Mn1.cif");
     run(
-        "cp pbso4.xye sample.xye && cp pbso4.xye can.xye && cp pbso4.xye solve.xye && cp pbso4.xye faulted.xye",
+        "cp pbso4.xye sample.xye && cp pbso4.xye can.xye && cp pbso4.xye modes.xye && cp pbso4.xye solve.xye && cp pbso4.xye faulted.xye",
     );
     write("data/nist660c/100a.xye", &points(20.0, 5000));
     run(
         "hrpd simulate examples/lab6.toml --out made.xye --counts 10000 && mv made.xye data/nist660c/100a.xye",
     );
-    run("cp data/nist660c/100a.xye run/a.xye && cp run/a.xye run/b.xye && cp run/a.xye run/c.xye");
+    run(
+        "cp data/nist660c/100a.xye run/a.xye && cp run/a.xye run/b.xye && cp run/a.xye run/c.xye && echo 'run/a.xye 5' > run.txt",
+    );
     frames(&folder);
     folder
 }

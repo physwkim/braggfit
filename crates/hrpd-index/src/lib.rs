@@ -9,6 +9,7 @@ pub mod flight;
 pub mod form;
 mod given;
 mod index;
+mod jobs;
 mod limits;
 mod merit;
 pub mod peaks;

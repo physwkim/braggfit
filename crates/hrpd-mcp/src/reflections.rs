@@ -14,6 +14,7 @@ use crate::charge_flipping;
 use crate::cif::{measurement, quoted};
 use crate::shelxs;
 use crate::view::{self, one, words};
+use crate::xlens;
 
 /// Those of `pattern`, or of the only one, and of one phase if it is given.
 pub fn reflections(
@@ -71,7 +72,7 @@ fn chosen(
 /// of the name, a CIF (.cif), the sums over reflections that overlap in a Le Bail fit (.int), the
 /// input of a program that looks for a density without phases (.inflip) or for the atoms in it
 /// (.edma), the magnetic structure factors (.mstf), or else a table. Of either the crystal and
-/// |F|² for SHELXS (.ins, .hkl) and SIR97 (.sir, .hkl).
+/// |F|² for SHELXS (.ins, .hkl) and SIR97 (.sir, .hkl); of a pattern also for XLENS (.cdr, .pow).
 pub fn file_text(
     project: &Project,
     revision: Option<u64>,
@@ -86,6 +87,8 @@ pub fn file_text(
             let stem = charge_flipping::stem(path)?;
             return shelxs::sir(&*view::shown(project, revision)?, found, &stem);
         }
+        "cdr" => return xlens::cdr(&*view::shown(project, revision)?, found),
+        "pow" => return xlens::pow(&*view::shown(project, revision)?, found),
         "hkl" => return shelxs::hkl(&*view::shown(project, revision)?, found),
         _ => {}
     }

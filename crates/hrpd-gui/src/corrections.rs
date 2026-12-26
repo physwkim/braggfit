@@ -338,6 +338,29 @@ pub fn grouped(examples: &[Value]) -> Vec<(Option<&'static str>, Vec<&Value>)> {
 pub fn field(kind: &str, pointer: &str) -> Option<Named> {
     let last = pointer.rsplit('/').next()?;
     let (title, hint) = match (kind, last) {
+        _ if pointer.contains("/wall/") => match last {
+            "thickness" => (
+                "holder, thickness",
+                "Of one wall, by the outer radius R of the specimen",
+            ),
+            "mu_r" => (
+                "holder, μR",
+                "Absorption coefficient of the wall times the R of the specimen",
+            ),
+            "per_angstrom" => (
+                "holder, per Å",
+                "What its μR gains with each Å of wavelength",
+            ),
+            _ => return None,
+        },
+        (_, "inner") => (
+            "inner radius",
+            "By the outer one; 0 for a specimen without a hollow",
+        ),
+        (_, "smallest") => (
+            "at least",
+            "The transmission where it would be less; empty without",
+        ),
         (_, "mu_r") => ("μR", "Absorption coefficient times the radius"),
         (_, "mu_t") => ("μt", "Absorption coefficient times the thickness"),
         (_, "mu_per_cm") => ("μ (1/cm)", "Absorption coefficient of the packed powder"),

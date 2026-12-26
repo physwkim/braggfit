@@ -11,19 +11,21 @@ use hrpd_engine::{
     magnetic_images, parameters,
 };
 
-use crate::anneal::{Move, Options, Report, Run, Searched, Walk, runs};
+use crate::anneal::{Move, Options, Report, Run, Searched, Start, Walk, runs};
 use crate::contacts::Contact;
 use crate::data::{Observed, Reflection, Sum, cell, together};
 use crate::geometry::Vector;
 use crate::knobs::{Knobs, Settings};
 use crate::moments::{
     Intensities, Scale, areas, extracting, find, is_moment, listed, of_list, place, placed,
-    searched, singled, unextinguished, unscaled,
+    same_shares, searched, singled, unextinguished, unscaled,
 };
 use crate::problem::{Point, Problem};
 use crate::random::Random;
 use crate::scattering::Complex;
-use crate::target::Target;
+use crate::several::{Shown, relative, shown};
+use crate::shares::{Shares, is_share};
+use crate::target::{Cost, Target};
 use crate::{SearchError, input, walk};
 
 /// Below this part of the largest ones a value is rounding.
@@ -188,15 +190,21 @@ struct Ray {
     factor: f64,
     /// Its place among the nuclear reflections.
     nuclear: Option<usize>,
-    /// Magnetic reflection and share of each domain; they add up by themselves.
-    magnetic: Vec<(usize, f64)>,
+    /// Magnetic reflection of each domain; they add up by themselves.
+    magnetic: Vec<(usize, usize)>,
     /// By parameter of the extinction: how much X·|F|² weakens it.
     rates: Vec<f64>,
 }
 
 impl Ray {
-    /// `extinction` are the values of its parameters.
-    fn square(&self, nuclear: &[[Complex; 2]], magnetic: &[Three], extinction: &[f64]) -> f64 {
+    /// `extinction` are the values of its parameters, `shares` those of the domains.
+    fn square(
+        &self,
+        nuclear: &[[Complex; 2]],
+        magnetic: &[Three],
+        extinction: &[f64],
+        shares: &[f64],
+    ) -> f64 {
         let x: f64 = self.rates.iter().zip(extinction).map(|(r, x)| r * x).sum();
         let weakened = |all: f64| all / (1.0 + x * all).max(LEAST).sqrt();
         let nuclear = self.nuclear.map_or(0.0, |row| {
@@ -205,7 +213,7 @@ impl Ray {
         match self.magnetic[..] {
             [] => weakened(nuclear),
             _ => (self.magnetic.iter())
-                .map(|&(row, share)| share * weakened(nuclear + square(&magnetic[row])))
+                .map(|&(row, domain)| shares[domain] * weakened(nuclear + square(&magnetic[row])))
                 .sum(),
         }
     }
@@ -293,7 +301,10 @@ impl Tried {
                 value: *value,
                 state: State::Fixed,
             };
-            all.insert(name.clone(), fixed);
+            // In a phase without a magnetic structure there is nothing that it would move.
+            if let Some(param) = all.get_mut(name) {
+                *param = fixed;
+            }
         }
         Ok((setup, all))
     }
@@ -351,7 +362,8 @@ fn is_followed(setup: &Setup, own: &Weakening) -> bool {
 }
 
 /// Every parameter beside the positions that [`JointProblem`] can search, all fixed at `values`:
-/// the moments of `phase`, and its extinction where the data are intensities of a crystal.
+/// the moments of `phase`, and its extinction where the data are intensities of a crystal. The shares
+/// of its magnetic domains are those of [`crate::domain_shares`].
 pub fn beside_positions(
     setup: &Setup,
     phase: &str,
@@ -374,10 +386,16 @@ pub struct JointProblem {
     rays: Vec<Ray>,
     target: Target,
     knobs: Knobs,
+    limits: Vec<[f64; 2]>,
     /// Where the parameters that move start, and those that do not are.
     values: Vec<f64>,
+    /// The values before the search has put any.
+    given: Vec<f64>,
+    /// Of the warnings, those that are not of [`Self::settle`].
+    known_before: usize,
     /// Of the extinction: the place among the parameters, or the value.
     extinction: Vec<Result<usize, f64>>,
+    shares: Shares,
     /// Which of the parameters are moments.
     moments: Vec<bool>,
     tried: Tried,
@@ -388,10 +406,11 @@ pub struct JointProblem {
 
 impl JointProblem {
     /// `values` are those of the parameters of `setup` that are known. `positions` and `contacts`
-    /// are as in [`Problem::new`], `beside` is what [`beside_positions`] gives, where those that are
+    /// are as in [`Problem::new`]. `beside` is what [`beside_positions`] gives, where those that are
     /// free, all with limits, are searched. With none of them free the moments stay as they are
-    /// while the atoms move. Without `scale` it is fitted if some of the intensities have a part of
-    /// the nuclei.
+    /// while the atoms move. A phase without a magnetic structure takes those of a pattern of
+    /// neutrons too, without effect: they have one in a search over both. Without `scale` it is
+    /// fitted if some of the intensities have a part of the nuclei.
     #[expect(clippy::too_many_arguments)]
     pub fn new(
         setup: &Setup,
@@ -406,6 +425,13 @@ impl JointProblem {
         let mut warnings = Vec::new();
         let (mut setup, mut all, forms) = placed(setup, phase, values)?;
         isotropic(&mut setup, phase, &mut warnings)?;
+        if find(&mut setup, phase)?.magnetic.is_none() {
+            for (name, own) in beside {
+                if is_moment(phase, name) || is_share(phase, name) {
+                    all.entry(name.clone()).or_insert_with(|| own.clone());
+                }
+            }
+        }
         let (names, limits) = searched(&mut all, phase, beside)?;
         let law = weakening(&setup, phase);
         let weakens = |all: &Params, own: &Weakening| {
@@ -465,6 +491,12 @@ impl JointProblem {
                 (units, groups, Target::of_profile(squares)?)
             }
             Intensities::List(overlap) => {
+                if IntensityList::of(&setup).is_some_and(|list| list.flipping.is_some()) {
+                    return Err(input(
+                        "flipping ratios are searched for moments alone: hold the atoms, which \
+                         intensities without a field place better",
+                    ));
+                }
                 let (places, observed) = listed(&setup, phase, overlap)?;
                 let groups = (0..places.len()).map(|i| vec![i]).collect();
                 (Units::List(places), groups, Target::of_sums(&observed))
@@ -544,18 +576,30 @@ impl JointProblem {
             let (setup, all) = tried.at(&first, &without(&chosen, &x))?;
             Ok(magnetic_images(&setup, phase, &all)?)
         })?;
+        let held = |domain: usize| {
+            let own = reflections.iter().find(|own| own.domain == domain);
+            own.map_or(0.0, |own| own.share)
+        };
+        let shares = Shares::new(phase, &tried.all, &names, held)?;
+        let mut knobs = Knobs::new(names.clone(), &limits);
+        let (parts, room) = shares.searched();
+        knobs.share(parts, room)?;
+        let values: Vec<f64> = (names.iter())
+            .map(|name| known_value(name, &x, &tried.all))
+            .collect();
         let mut problem = Self {
             rays: tried.rays(own, &candidates, &rows, &reflections)?,
             moments: names.iter().map(|name| is_moment(phase, name)).collect(),
-            values: names
-                .iter()
-                .map(|name| known_value(name, &x, &tried.all))
-                .collect(),
+            given: values.clone(),
+            values,
+            limits,
+            known_before: 0,
             extinction: x
                 .iter()
                 .map(|(name, value)| names.iter().position(|own| own == name).ok_or(*value))
                 .collect(),
-            knobs: Knobs::new(names, &limits),
+            knobs,
+            shares,
             positions,
             magnetism,
             target: observed,
@@ -568,7 +612,9 @@ impl JointProblem {
         problem.compare(&x, &mut random)?;
         problem.add_up(&groups);
         problem.choose_scale(scale, known)?;
-        problem.leave_out();
+        problem.known_before = problem.warnings.len();
+        let (effects, of_domain) = problem.shown()?;
+        problem.settle(&effects, &of_domain)?;
         Ok(problem)
     }
 
@@ -591,7 +637,8 @@ impl JointProblem {
             let chosen = without(&self.named_values(values), x);
             theirs.push(self.tried.intensities(places, &chosen)?);
             let (nuclear, magnetic) = self.structure_factors(places, values);
-            let own = |ray: &Ray| ray.square(&nuclear, &magnetic, &vec![0.0; x.len()]);
+            let shares = self.shares.at(values);
+            let own = |ray: &Ray| ray.square(&nuclear, &magnetic, &vec![0.0; x.len()], &shares);
             squares.push(self.rays.iter().map(own).collect::<Vec<f64>>());
         }
         let mut first = 0;
@@ -687,30 +734,62 @@ impl JointProblem {
         Ok(())
     }
 
-    /// The parameters that change nothing do not move.
-    fn leave_out(&mut self) {
-        let of_rays: Vec<bool> = {
-            let mut used = vec![false; self.magnetism.rows];
-            let rows = self.rays.iter().flat_map(|ray| &ray.magnetic);
-            rows.for_each(|&(row, _)| used[row] = true);
-            used
+    /// As [`crate::MomentProblem::agree`].
+    pub fn agree(parts: &mut [Self]) -> Result<(), SearchError> {
+        let all: Vec<Shown> = parts.iter().map(Self::shown).collect::<Result<_, _>>()?;
+        let (effects, of_domain) = shown(all)?;
+        (parts.iter_mut()).try_for_each(|own| own.settle(&effects, &of_domain))
+    }
+
+    fn shown(&self) -> Result<Shown, SearchError> {
+        let mut used = vec![false; self.magnetism.rows];
+        let rows = self.rays.iter().flat_map(|ray| &ray.magnetic);
+        rows.for_each(|&(row, _)| used[row] = true);
+        let has_effect = |i: usize| {
+            !self.moments[i]
+                || (self.magnetism.atoms.iter())
+                    .any(|own| own.by.contains(&i) && own.entries.iter().any(|(row, _)| used[*row]))
         };
-        let has_effect: Vec<bool> = (0..self.moments.len())
-            .map(|i| {
-                !self.moments[i]
-                    || self.magnetism.atoms.iter().any(|own| {
-                        own.by.contains(&i) && own.entries.iter().any(|(row, _)| of_rays[*row])
-                    })
-            })
-            .collect();
-        self.knobs.retain(|i| has_effect[i]);
-        for (name, has_effect) in self.knobs.names.iter().zip(has_effect) {
+        let effects = (0..self.moments.len()).map(has_effect).collect();
+        if !self.shares.is_searched() {
+            return Ok((effects, Vec::new()));
+        }
+        let mut random = Random::new(1, 1);
+        let mut of_domain = vec![Vec::new(); self.shares.count()];
+        for _ in 0..3 {
+            let (places, values) = self.anywhere(&mut random)?;
+            let (_, magnetic) = self.structure_factors(&places, &values);
+            for (domain, all) in of_domain.iter_mut().enumerate() {
+                let mut own = vec![0.0; self.target.count()];
+                for ray in &self.rays {
+                    for &(row, _) in ray.magnetic.iter().filter(|own| own.1 == domain) {
+                        own[ray.observation] += ray.factor * square(&magnetic[row]);
+                    }
+                }
+                all.extend(own);
+            }
+        }
+        Ok((effects, relative(of_domain)))
+    }
+
+    /// Leaves out what has no effect, and binds the shares of the domains.
+    fn settle(&mut self, effects: &[bool], of_domain: &[Vec<f64>]) -> Result<(), SearchError> {
+        self.warnings.truncate(self.known_before);
+        self.values.clone_from(&self.given);
+        self.knobs = Knobs::new(std::mem::take(&mut self.knobs.names), &self.limits);
+        self.knobs.retain(|i| effects[i]);
+        for (name, has_effect) in self.knobs.names.iter().zip(effects) {
             if !has_effect {
                 self.warnings.push(format!(
                     "{name} changes none of the intensities and is left out"
                 ));
             }
         }
+        if self.shares.is_searched() {
+            let own = (self.shares).bind(&mut self.knobs, &mut self.values, of_domain)?;
+            self.warnings.extend(own);
+        }
+        Ok(())
     }
 
     fn anywhere(&self, random: &mut Random) -> Result<(Vec<Vector>, Vec<f64>), SearchError> {
@@ -749,10 +828,19 @@ impl JointProblem {
         let x: Vec<f64> = (self.extinction.iter())
             .map(|own| own.map_or_else(|fixed| fixed, |at| values[at]))
             .collect();
+        let shares = self.shares.at(values);
         out.fill(0.0);
         for ray in &self.rays {
-            out[ray.observation] += ray.factor * ray.square(nuclear, magnetic, &x);
+            out[ray.observation] += ray.factor * ray.square(nuclear, magnetic, &x, &shares);
         }
+    }
+
+    /// Without a `cost` it is [`Cost::Squares`].
+    pub fn costing(mut self, cost: Option<Cost>) -> Result<Self, SearchError> {
+        if let Some(cost) = cost {
+            self.target = self.target.costing(cost)?;
+        }
+        Ok(self)
     }
 
     /// With the two limits of these parameters as one place, positions and moments.
@@ -788,7 +876,7 @@ impl JointProblem {
     /// How many intensities there are.
     #[must_use]
     pub fn observed(&self) -> usize {
-        self.target.count()
+        self.target.observed()
     }
 
     /// As [`Problem::atoms`].
@@ -987,7 +1075,7 @@ impl Tried {
                     let mut domains = BTreeMap::new();
                     for &row in &found {
                         let own = &reflections[row];
-                        domains.entry(own.domain).or_insert((row, own.share));
+                        domains.entry(own.domain).or_insert((row, own.domain));
                     }
                     let hkl = own.magnetic.first().copied().unwrap_or_default();
                     let rates = rates(model, &geometry, hkl, own.wavelength);
@@ -997,7 +1085,7 @@ impl Tried {
                         ray(nuclear, Vec::new(), Vec::new());
                     }
                     for row in found {
-                        ray(None, vec![(row, 1.0)], Vec::new());
+                        ray(None, vec![(row, reflections[row].domain)], Vec::new());
                     }
                 }
             }
@@ -1087,6 +1175,14 @@ impl Now<'_> {
 impl Walk for Now<'_> {
     type Point = Place;
 
+    fn value(&self, point: &Place, at: usize) -> f64 {
+        let knobs = &point.beside.values;
+        match at.checked_sub(knobs.len()) {
+            None => knobs[at],
+            Some(at) => point.atoms.scalars[at],
+        }
+    }
+
     fn moves(&self) -> [usize; 2] {
         let [a, b] = [self.atoms.moves(), self.problem.knobs.moves()];
         [a[0] + b[0], a[1] + b[1]]
@@ -1144,13 +1240,8 @@ impl Walk for Now<'_> {
             }
             self.atoms.advanced()
         } else {
-            let mut from = self.point.beside.values.clone();
-            for at in problem.knobs.changed(by) {
-                let by = values[at] - from[at];
-                if by != 0.0 {
-                    plus(&mut next.total, by, &self.sums[at]);
-                    from[at] = values[at];
-                }
+            for (at, by) in Knobs::differing(&self.point.beside, &point.beside) {
+                plus(&mut next.total, by, &self.sums[at]);
             }
             (self.atoms.total(), self.atoms.cost())
         };
@@ -1230,9 +1321,12 @@ impl Searched for JointProblem {
     type Walk<'a> = Now<'a>;
 
     fn start<'a>(&'a self, random: &mut Random, options: &Options) -> Result<Now<'a>, SearchError> {
-        let point = Place {
-            atoms: self.positions.anywhere(random),
-            beside: self.knobs.anywhere(self.values.clone(), random),
+        let point = match options.start {
+            Start::Anywhere => Searched::anywhere(self, random),
+            Start::Present => Place {
+                atoms: self.positions.present()?,
+                beside: self.knobs.present(self.values.clone())?,
+            },
         };
         let mut now = Now {
             problem: self,
@@ -1249,6 +1343,29 @@ impl Searched for JointProblem {
         Ok(now)
     }
 
+    fn anywhere(&self, random: &mut Random) -> Place {
+        Place {
+            atoms: self.positions.anywhere(random),
+            beside: self.knobs.anywhere(self.values.clone(), random),
+        }
+    }
+
+    fn places_tried(&self, random: &mut Random) -> Result<Vec<Vector>, SearchError> {
+        self.positions.places(&self.positions.anywhere(random))
+    }
+
+    fn ranges(&self) -> Vec<Vec<(String, f64)>> {
+        let mut all = self.positions.ranges();
+        all.extend(self.knobs.moving());
+        all
+    }
+
+    /// The knobs before the atoms.
+    fn place_of(&self, name: &str) -> Option<usize> {
+        let atom = || Some(self.knobs.names.len() + self.positions.place_of(name)?);
+        self.knobs.place(name).or_else(atom)
+    }
+
     fn ended(&self, now: &Now<'_>, number: usize, temperatures: usize) -> Run {
         let mut values = self.positions.values(&now.point.atoms);
         values.extend(self.knobs.values(&now.point.beside));
@@ -1259,7 +1376,16 @@ impl Searched for JointProblem {
             cost: now.cost,
             temperatures,
             values,
+            undetermined: Vec::new(),
+            misfits: Vec::new(),
         }
+    }
+
+    fn watched(&self) -> Vec<(usize, String, f64)> {
+        let first = self.positions.freedom();
+        let own = self.knobs.parts();
+        own.map(|(i, name, range)| (first + i, name.to_owned(), range))
+            .collect()
     }
 
     /// Å, of the atoms. They are not alike where the magnetic intensities differ, nor where the
@@ -1273,16 +1399,20 @@ impl Searched for JointProblem {
         let Some(off) = self.positions.difference(a, b, within)? else {
             return Ok(None);
         };
+        if !same_shares(&self.tried.phase, a, b) {
+            return Ok(None);
+        }
         let of = |own: &BTreeMap<String, f64>| -> Result<_, SearchError> {
             let given = self.knobs.names.iter().zip(&self.values);
             let values: Vec<f64> = given
                 .map(|(name, start)| own.get(name).copied().unwrap_or(*start))
                 .collect();
             let total = self.magnetism.total(&self.places(own)?, &values);
+            let shares = self.shares.at(&values);
             let mut all = vec![0.0; self.target.count()];
             for ray in &self.rays {
-                let own = ray.magnetic.iter();
-                let sum: f64 = own.map(|&(row, share)| share * square(&total[row])).sum();
+                let own = (ray.magnetic.iter()).map(|&(row, n)| shares[n] * square(&total[row]));
+                let sum: f64 = own.sum();
                 all[ray.observation] += ray.factor * sum;
             }
             let own = values.iter().zip(&self.moments).filter(|(_, is)| **is);

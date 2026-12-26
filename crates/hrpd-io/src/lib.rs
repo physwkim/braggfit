@@ -10,6 +10,7 @@ mod coefficients;
 mod crystal;
 mod distances;
 mod gsas;
+mod gsas_instrument;
 mod indexing;
 mod instprm;
 mod intensities;
@@ -25,6 +26,9 @@ pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
 pub use coefficients::{Coefficient, USUAL_COLUMNS};
 pub use crystal::{CrystalData, CrystalFile, Measured, Spot};
 pub use distances::Distances;
+pub use gsas_instrument::{
+    GsasBank, GsasIncident, GsasInstrument, GsasProfile, is_gsas_instrument, read_gsas_instrument,
+};
 pub use indexing::{IndexingLine, IndexingList, IndexingProgram};
 pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Beam, Indexed, Intensities, IntensityFormat, Observation};

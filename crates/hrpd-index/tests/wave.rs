@@ -1,5 +1,9 @@
 //! Propagation vectors from lines that were calculated with one.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use hrpd_index::Line;
 use hrpd_index::wave::{Basic, Kind, Options, Solution, search};
 
@@ -318,4 +322,31 @@ fn harmonics_count_as_satellites() {
         .iter()
         .filter(|line| line.of.is_some_and(|of| of.order == 3));
     assert!(third.count() >= 4, "{:?}", own[0]);
+}
+
+#[test]
+fn the_vectors_do_not_depend_on_the_threads() {
+    // Four vectors agree equally well.
+    let basic = Basic {
+        cell: [8.1, 9.7, 12.3, 90.0, 90.0, 90.0],
+        primitive: ONE,
+        rotations: Vec::new(),
+    };
+    let lines = lines(&basic, [0.137, 0.291, 0.223], 16, 0.006);
+    let options = Options::default();
+    let alone = search(&basic, &lines, &options, 1, &|_| {}, &|| false).unwrap();
+    let seen = Mutex::new(HashSet::new());
+    // Every other thread is held back.
+    let stop = || {
+        let late = {
+            let mut seen = seen.lock().unwrap();
+            seen.insert(std::thread::current().id()) && seen.len() % 2 == 1
+        };
+        if late {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+    let late = search(&basic, &lines, &options, 8, &|_| {}, &stop).unwrap();
+    assert_eq!(format!("{late:?}"), format!("{alone:?}"));
 }

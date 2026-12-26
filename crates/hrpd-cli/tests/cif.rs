@@ -3,6 +3,8 @@ use std::process::Command;
 
 use hrpd_engine::Coordination;
 use hrpd_mcp::drawing::{Look, drawing};
+use hrpd_mcp::magnetic::Own;
+use hrpd_mcp::structure::{Basis, Mode};
 use hrpd_mcp::view::{structure, structure_file};
 
 #[test]
@@ -160,6 +162,44 @@ fn a_drawing_is_that_of_the_project() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), known.text);
         let printed = String::from_utf8(done.stdout).unwrap();
         assert_eq!(printed.trim_end(), known.about);
+    }
+}
+
+#[test]
+fn a_drawing_of_one_representation_is_that_of_the_project() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-representation.vesta");
+    let run = |words: &[&str]| {
+        let mut own = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        own.arg("draw").arg(&input).args(words).arg("--out");
+        own.arg(&path).output().unwrap()
+    };
+    let wave = ["--wave", "0,0,-0.5", "--representation", "1"];
+    let done = run(&[&wave[..], &["--atoms", "Pb1", "--vectors", "1,3"]].concat());
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}");
+    let look = Look {
+        mode: Some(Mode::Representation(Basis {
+            wave: [0.0, 0.0, -0.5],
+            number: 1,
+            atoms: vec!["Pb1".into()],
+            vectors: vec![1, 3],
+            own: Own::default(),
+        })),
+        ..Look::default()
+    };
+    let project = hrpd_cli::open(&input).unwrap().1;
+    let known = drawing(&project, None, None, &look, &path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), known.text);
+
+    for (words, about) in [
+        (&["--representation", "1"][..], "--wave"),
+        (&["--wave", "0,0", "--representation", "1"], "three numbers"),
+        (&["--amplitudes", "Q1"], "no amplitudes"),
+    ] {
+        let refused = run(words);
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success() && said.contains(about), "{said}");
     }
 }
 

@@ -5,7 +5,7 @@ mod pattern;
 
 use std::sync::Arc;
 
-use hrpd_engine::{Line, Radiation, Sampling, Setup, Weighting};
+use hrpd_engine::{Experiment, Line, Radiation, Sampling, Setup, State, Weighting};
 use hrpd_index::{Search, same_lattice};
 use hrpd_io::Pattern;
 use hrpd_project::compare::{Compared, Trial};
@@ -516,6 +516,20 @@ fn a_cell_goes_straight_to_a_le_bail_fit() {
     ] {
         let own = now.params[name].value;
         assert!((own - known).abs() < 0.001, "{name} {own}");
+    }
+}
+
+#[test]
+fn a_cell_frees_what_the_only_pattern_has_under_a_name_of_its_own() {
+    let project = measured(PBNM.0, pbnm, &[]);
+    let mut experiment = Experiment::clone(&project.snapshot().experiment);
+    experiment.patterns[0].name = "lab6".into();
+    let project = Project::new(experiment).unwrap();
+    project.execute(add("new", Some("P b n m"))).unwrap();
+    let now = project.snapshot();
+    for name in ["pattern/zero", "pattern/background/0"] {
+        let state = &now.params[name].state;
+        assert!(matches!(state, State::Free { .. }), "{name} {state:?}");
     }
 }
 

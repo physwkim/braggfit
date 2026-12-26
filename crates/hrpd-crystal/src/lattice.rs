@@ -238,6 +238,18 @@ fn is_hall_like(text: &str) -> bool {
         && rest.all(|own| own.starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// [`named`], for a cell that has its symmetry.
+pub fn of_cell(text: &str, metric: &Matrix) -> Result<(String, SpaceGroup), CrystalError> {
+    let own = named(text)?;
+    if !fits(metric, &own.1) {
+        return Err(CrystalError::Refused(format!(
+            "the cell does not have the symmetry of the group {}",
+            own.0
+        )));
+    }
+    Ok(own)
+}
+
 /// From a Hermann-Mauguin symbol of a space group or, primitive then, of a point group, or from a
 /// Hall symbol.
 pub fn named(text: &str) -> Result<(String, SpaceGroup), CrystalError> {

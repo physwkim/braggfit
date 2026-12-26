@@ -448,6 +448,7 @@ const HOLLOW: Case = Case {
                 mu_r: 0.0,
                 per_angstrom: 0.5,
                 inner: 0.5,
+                wall: None,
             }),
             ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
         };

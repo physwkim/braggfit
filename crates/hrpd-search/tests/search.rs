@@ -10,8 +10,9 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
-    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, Sum,
-    Weights, group, observed_points, positions, read_intensities, search, write_intensities,
+    Around, Contact, Cost, HeldSum, Observed, Options, Overlap, Problem, Reflection, Report,
+    SearchError, Start, Sum, Weights, group, observed_points, positions, read_intensities, search,
+    search_several, write_intensities,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -132,6 +133,7 @@ fn simulated(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, d_min: f64) -> V
         within: 0.4,
         error: 0.0,
         equal: false,
+        first: None,
     };
     group(&peaks, &phase.name, overlap).unwrap()
 }
@@ -822,6 +824,7 @@ fn peaks_that_overlap_are_one_observation() {
         within: 0.5,
         error: 0.0,
         equal: false,
+        first: None,
     };
     let found = group(&list, "A", overlap).unwrap();
     let hkl: Vec<Vec<i32>> = (found.iter())
@@ -836,6 +839,7 @@ fn peaks_that_overlap_are_one_observation() {
         within: 0.5,
         error: 0.1,
         equal: false,
+        first: None,
     };
     let found = group(&list, "A", overlap).unwrap();
     assert!((found[0].sigma - 18.0_f64.sqrt()).abs() < 1.0e-12);
@@ -1389,7 +1393,7 @@ fn kinds_of_contacts_count_by_their_weights_from_a_given_temperature() {
 
     let below = [
         Options {
-            first_temperature: Some(0.0),
+            first_temperature: Some(-0.1),
             ..Options::default()
         },
         Options {
@@ -1403,4 +1407,373 @@ fn kinds_of_contacts_count_by_their_weights_from_a_given_temperature() {
     for options in below {
         assert!(search(&problem, &options, &Control::default(), &|_| {}).is_err());
     }
+}
+
+/// Four atoms that stand where they belong, and their search.
+fn in_place(observed: impl Fn(&mut Vec<Observed>)) -> (Problem, Values) {
+    let phase = salt();
+    let mut params = positions(&phase, &[]).unwrap();
+    for own in params.values_mut() {
+        own.state = State::Free {
+            min: Some(0.0),
+            max: Some(1.0),
+        };
+    }
+    let mut list = simulated(&phase, &atoms(&phase), 1.3);
+    observed(&mut list);
+    let problem = problem_of(&phase, &[], &params, Radiation::Neutron, &list, &[]).unwrap();
+    (problem, values(&params))
+}
+
+#[test]
+fn a_search_may_start_at_the_present_values() {
+    let (problem, truth) = in_place(|_| {});
+    let options = Options {
+        runs: 1,
+        cycles: 5,
+        temperatures: 1,
+        first_temperature: Some(0.0),
+        start: Start::Present,
+        ..Options::default()
+    };
+    // Downhill alone, so that the places are kept.
+    let report = run(&problem, &options);
+    let best = &report.runs[0];
+    assert!(best.misfit < 1.0e-3, "{best:?}");
+    for (name, value) in &truth {
+        assert!((best.values[name] - value).abs() < 0.01, "{name}");
+    }
+
+    let phase = salt();
+    let mut params = positions(&phase, &[]).unwrap();
+    for own in params.values_mut() {
+        own.state = State::Free {
+            min: Some(own.value + 0.1),
+            max: Some(own.value + 0.2),
+        };
+    }
+    let list = simulated(&phase, &atoms(&phase), 1.3);
+    let far = problem_of(&phase, &[], &params, Radiation::Neutron, &list, &[]).unwrap();
+    let refused = search(&far, &options, &Control::default(), &|_| {}).unwrap_err();
+    assert!(refused.to_string().contains("no search can start"));
+}
+
+#[test]
+fn a_run_ends_by_its_steps_or_by_what_it_accepts() {
+    let (problem, truth) = in_place(|_| {});
+    let base = Options {
+        runs: 1,
+        cycles: 20,
+        cooling: 0.8,
+        ..Options::default()
+    };
+    let temperatures = |options: &Options| run(&problem, options).runs[0].temperatures;
+    let usual = temperatures(&base);
+    let coarse = Options {
+        last_step: 0.3,
+        ..base.clone()
+    };
+    assert!(temperatures(&coarse) < usual);
+    let half = Options {
+        least_accepted: 0.5,
+        settling: 5,
+        ..base.clone()
+    };
+    assert!(temperatures(&half) < usual);
+
+    // Steps as they are find the end by themselves, where nothing is taken any more.
+    let name = truth.keys().next().unwrap();
+    let fixed = Options {
+        fixed_steps: true,
+        steps: truth.keys().map(|name| (name.clone(), 0.2)).collect(),
+        ..base.clone()
+    };
+    let done = temperatures(&fixed);
+    assert!(done > 1 && done < base.temperatures, "{done}");
+
+    let refused = |options: Options| {
+        let error = search(&problem, &options, &Control::default(), &|_| {}).unwrap_err();
+        error.to_string()
+    };
+    let steps = |name: &str, step: f64| Options {
+        steps: [(name.to_owned(), step)].into(),
+        ..base.clone()
+    };
+    assert!(refused(steps("Xx9/x", 0.1)).contains("does not move"));
+    assert!(refused(steps(name, 0.0)).contains("above 0"));
+    let settling = Options {
+        settling: 20,
+        ..base.clone()
+    };
+    assert!(refused(settling).contains("fewer"));
+    let present = Options {
+        trials: 10,
+        start: Start::Present,
+        ..base.clone()
+    };
+    assert!(refused(present).contains("trials at random"));
+}
+
+#[test]
+fn trials_at_random_give_the_best_of_them_refined() {
+    let phase = salt();
+    let params = kept_near(positions(&phase, &[]).unwrap(), 0.1);
+    let list = simulated(&phase, &atoms(&phase), 1.3);
+    let problem = problem_of(&phase, &[], &params, Radiation::Neutron, &list, &[]).unwrap();
+    let truth = values(&params);
+    let few = Options {
+        runs: 4,
+        trials: 1,
+        ..Options::default()
+    };
+    let many = Options {
+        trials: 3000,
+        ..few.clone()
+    };
+    let (one, best) = (run(&problem, &few), run(&problem, &many));
+    let cost = |report: &Report| report.best().unwrap().cost;
+    assert!(cost(&best) < cost(&one));
+    assert!(best.runs.iter().all(|run| run.temperatures == 0));
+    assert!(found(&problem, &best, &truth) > 0);
+}
+
+#[test]
+fn absolute_deviations_give_the_usual_r_and_do_not_mind_the_errors() {
+    let spoil = |list: &mut Vec<Observed>| {
+        list[3].value *= 1.5;
+        list[5].sigma *= 100.0;
+    };
+    let (problem, truth) = in_place(spoil);
+    let (mut list, phase) = (Vec::new(), salt());
+    list.extend(simulated(&phase, &atoms(&phase), 1.3));
+    let calculated: Vec<f64> = list.iter().map(|own| own.value).collect();
+    spoil(&mut list);
+    let ratio = list.iter().map(|own| own.value).sum::<f64>() / calculated.iter().sum::<f64>();
+    let off = |(own, c): (&Observed, &f64)| (own.value - ratio * c).abs();
+    let r = list.iter().zip(&calculated).map(off).sum::<f64>()
+        / list.iter().map(|own| own.value).sum::<f64>();
+    let start = Options {
+        runs: 1,
+        cycles: 1,
+        temperatures: 1,
+        first_temperature: Some(0.0),
+        start: Start::Present,
+        ..Options::default()
+    };
+    let problem = problem.costing(Cost::Absolute).unwrap();
+    let report = run(&problem, &start);
+    let misfit = report.runs[0].misfit;
+    assert!(misfit <= r + 1.0e-9 && misfit > 0.5 * r, "{misfit} {r}");
+    let whole = run(&problem, &Options::default());
+    assert!(found(&problem, &whole, &truth) > 0);
+}
+
+#[test]
+fn a_kept_scale_is_that_of_the_data() {
+    let options = Options {
+        runs: 1,
+        cycles: 1,
+        temperatures: 1,
+        first_temperature: Some(0.0),
+        start: Start::Present,
+        ..Options::default()
+    };
+    let (phase, places) = (salt(), atoms(&salt()));
+    let of = |scale: f64| {
+        let (problem, _) = in_place(|list| {
+            for own in list {
+                let squares = own.reflections.iter();
+                let sum = squares.map(|one| one.factor * square(&phase, &places, one.hkl));
+                own.value = 2.0 * sum.sum::<f64>();
+            }
+        });
+        problem.scaled(scale)
+    };
+    let misfit = |scale| run(&of(scale).unwrap(), &options).runs[0].misfit;
+    assert!(misfit(2.0) < 1.0e-9);
+    assert!(misfit(1.0) > 0.05);
+    assert!(of(0.0).is_err());
+}
+
+#[test]
+fn sums_of_coordinates_are_held() {
+    let (problem, _) = in_place(|_| {});
+    let held = |value: f64| Options {
+        runs: 2,
+        cycles: 40,
+        contact_weight: 1.0,
+        sums: vec![HeldSum {
+            sum: [("A/O1/x".to_owned(), 1.0), ("A/O2/x".to_owned(), -2.0)].into(),
+            value,
+            sigma: 1.0e-3,
+        }],
+        ..Options::default()
+    };
+    for value in [0.11, 0.37] {
+        for run in &run(&problem, &held(value)).runs {
+            let sum = run.values["A/O1/x"] - 2.0 * run.values["A/O2/x"];
+            assert!((sum - value).abs() < 5.0e-3, "{sum} {value}");
+            assert!((run.cost - run.misfit - run.contacts).abs() < 1.0e-6);
+        }
+    }
+    let refused = |own: HeldSum| {
+        let options = Options {
+            sums: vec![own],
+            ..Options::default()
+        };
+        let error = search(&problem, &options, &Control::default(), &|_| {}).unwrap_err();
+        error.to_string()
+    };
+    let one = |name: &str, sigma: f64| HeldSum {
+        sum: [(name.to_owned(), 1.0)].into(),
+        value: 0.0,
+        sigma,
+    };
+    assert!(refused(one("A/scale", 0.1)).contains("moves by itself"));
+    assert!(refused(one("A/O1/x", 0.0)).contains("σ"));
+}
+
+/// The scattering lengths of two patterns: one does not tell P from O, the other not Sr from P.
+const BLIND: [[(&str, f64); 3]; 2] = [
+    [("Sr", 9.0), ("P", 5.5), ("O", 5.5)],
+    [("Sr", 7.0), ("P", 7.0), ("O", 3.0)],
+];
+
+/// Two patterns find together what each alone leaves open.
+fn each_leaves_atoms_open(parts: &[Problem; 2], right: &Values, options: &Options) {
+    let [one, two] = parts;
+    let is_right = |values: &Values| one.difference(values, right, 0.1).unwrap().is_some();
+    for alone in parts {
+        let report = run(alone, options);
+        let best = report.best().unwrap().misfit;
+        let as_good = report.runs.iter().filter(|run| run.misfit < 1.1 * best);
+        let wrong = as_good.filter(|run| !is_right(&run.values)).count();
+        assert!(wrong > 0, "one pattern is enough: {:?}", report.solutions);
+    }
+    let together = |weights: [f64; 2]| {
+        let parts = [(weights[0], one), (weights[1], two)];
+        search_several(&parts, options, &Control::default(), &|_| {}).unwrap()
+    };
+    let report = together([1.0, 1.0]);
+    let best = report.best().unwrap();
+    assert!(is_right(&best.values), "{best:?}");
+    for run in &report.runs {
+        assert_eq!(run.misfits.len(), 2);
+        assert!((run.misfit - 0.5 * (run.misfits[0] + run.misfits[1])).abs() < 1.0e-12);
+        assert!(is_right(&run.values) || run.misfit > 2.0 * best.misfit);
+    }
+    // Only the ratio of the weights counts.
+    assert_eq!(together([3.0, 3.0]), report);
+    let own = &together([3.0, 1.0]).runs[0];
+    let mean = 0.75 * own.misfits[0] + 0.25 * own.misfits[1];
+    assert!((own.misfit - mean).abs() < 1.0e-12);
+}
+
+fn blind(d_min: [f64; 2], contacts: &[Contact]) -> ([Problem; 2], Values) {
+    let params = positions(&salt(), &[]).unwrap();
+    let parts = [0, 1].map(|i| {
+        let phase = with_lengths(salt(), &BLIND[i]);
+        let observed = simulated(&phase, &atoms(&phase), d_min[i]);
+        problem_of(
+            &phase,
+            &[],
+            &params,
+            Radiation::Neutron,
+            &observed,
+            contacts,
+        )
+        .unwrap()
+    });
+    (parts, values(&params))
+}
+
+#[test]
+fn lists_of_two_patterns_find_what_each_leaves_open() {
+    // One list is more than twice as long as the other.
+    let (parts, right) = blind([1.0, 1.6], &[]);
+    let [many, few] = [1.0, 1.6].map(|d_min| simulated(&salt(), &atoms(&salt()), d_min).len());
+    assert!(many > 2 * few, "{many} {few}");
+    each_leaves_atoms_open(&parts, &right, &Options::default());
+}
+
+#[test]
+fn trials_over_two_patterns_find_what_each_leaves_open() {
+    // One pattern does not see P, the other not Sr.
+    let params = kept_near(positions(&salt(), &[]).unwrap(), 0.1);
+    let unseen = [
+        [("Sr", 7.0), ("P", 0.0), ("O", 5.8)],
+        [("Sr", 0.0), ("P", 5.1), ("O", 5.8)],
+    ];
+    let parts = unseen.map(|lengths| {
+        let phase = with_lengths(salt(), &lengths);
+        let list = simulated(&phase, &atoms(&phase), 1.3);
+        problem_of(&phase, &[], &params, Radiation::Neutron, &list, &[]).unwrap()
+    });
+    let trials = Options {
+        runs: 4,
+        trials: 3000,
+        ..Options::default()
+    };
+    each_leaves_atoms_open(&parts, &values(&params), &trials);
+}
+
+#[test]
+fn points_of_two_profiles_find_what_each_leaves_open() {
+    let params = positions(&salt(), &[]).unwrap();
+    let parts = [0, 1].map(|i| {
+        let phase = with_lengths(salt(), &BLIND[i]);
+        let (squares, ..) = profile(&phase, &atoms(&phase), 4);
+        let setup = setup_of(&phase, Radiation::Neutron);
+        Problem::of_profile(&setup, &phase.name, &[], &params, &squares, &[]).unwrap()
+    });
+    each_leaves_atoms_open(&parts, &values(&params), &Options::default());
+}
+
+#[test]
+fn what_two_patterns_cannot_share_is_refused() {
+    let (parts, _) = blind([1.6, 1.6], &[]);
+    let reason = |parts: &[(f64, &Problem)]| {
+        let options = Options::default();
+        let report = search_several(parts, &options, &Control::default(), &|_| {});
+        report.err().unwrap().to_string()
+    };
+    let [one, two] = &parts;
+    for weight in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(reason(&[(1.0, one), (weight, two)]).contains("a number above 0"));
+    }
+    assert!(reason(&[]).contains("no pattern"));
+    let mut held = positions(&salt(), &[]).unwrap();
+    held.get_mut("A/P1/x").unwrap().state = State::Fixed;
+    let phase = with_lengths(salt(), &BLIND[1]);
+    let list = simulated(&phase, &atoms(&phase), 1.6);
+    let fewer = problem_of(&phase, &[], &held, Radiation::Neutron, &list, &[]).unwrap();
+    assert!(reason(&[(1.0, one), (1.0, &fewer)]).contains("the same parameters"));
+}
+
+#[test]
+fn contacts_count_once_beside_two_patterns() {
+    let phase = salt();
+    let shortest = distances(&phase, atoms(&phase)["P1"], atoms(&phase)["O1"])[0];
+    let contact = Contact::Nearest {
+        atom: "P1".into(),
+        to: vec!["O1".into()],
+        number: 1,
+        distance: shortest + 0.4,
+        sigma: 0.1,
+    };
+    let (parts, _) = blind([1.6, 1.6], &[contact]);
+    let options = Options {
+        start: Start::Present,
+        runs: 1,
+        temperatures: 1,
+        cycles: 1,
+        first_temperature: Some(0.0),
+        ..Options::default()
+    };
+    let weighted = [(1.0, &parts[0]), (3.0, &parts[1])];
+    let report = search_several(&weighted, &options, &Control::default(), &|_| {}).unwrap();
+    let run = &report.runs[0];
+    assert!(run.contacts > 0.0);
+    let cost = run.misfit + options.contact_weight * run.contacts;
+    assert!((run.cost - cost).abs() < 1.0e-9, "{run:?}");
 }

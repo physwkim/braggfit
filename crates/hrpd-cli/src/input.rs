@@ -10,7 +10,7 @@ use hrpd_engine::{
     DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
     Extinction, ExtinctionModel, ExtinctionPart, ExtraSize, Extraction, Film, FilmLayer,
     FixedIncidence, FormFactor, Formula, HarmonicStrain, Harmonics, Held, HeldBackground,
-    HklFactor, HklFactors, HklShift, HklShifts, Hump, Humps, Image, IncidentSpectrum,
+    HklFactor, HklFactors, HklShift, HklShifts, HolderWall, Hump, Humps, Image, IncidentSpectrum,
     IntensityCurve, IntensityList, Internal, Interpolation, Inverse, LeastMeasured, Line,
     LineAbsorption, LineRatio, LineThickness, LineWavelength, LineWidths, Link, ListFile, ListKind,
     Listing, Lorentz, LorentzLaw, Magnetic, MagneticDomain, MagneticDomains, MagneticLines, March,
@@ -792,6 +792,7 @@ enum AbsorptionEntry {
         mu_r: f64,
         #[serde(default)]
         per_angstrom: f64,
+        smallest: Option<f64>,
     },
     Plate {
         #[serde(default)]
@@ -812,6 +813,7 @@ enum AbsorptionEntry {
         #[serde(default)]
         per_angstrom: f64,
         inner: f64,
+        wall: Option<HolderWall>,
     },
 }
 
@@ -849,9 +851,15 @@ impl BankEntry {
             }),
         };
         let absorption = self.absorption.map(|entry| match entry {
-            AbsorptionEntry::Cylinder { mu_r, per_angstrom } => {
-                BeamAbsorption::Cylinder { mu_r, per_angstrom }
-            }
+            AbsorptionEntry::Cylinder {
+                mu_r,
+                per_angstrom,
+                smallest,
+            } => BeamAbsorption::Cylinder {
+                mu_r,
+                per_angstrom,
+                smallest,
+            },
             AbsorptionEntry::Plate { mu_t, per_angstrom } => {
                 BeamAbsorption::Plate { mu_t, per_angstrom }
             }
@@ -865,10 +873,12 @@ impl BankEntry {
                 mu_r,
                 per_angstrom,
                 inner,
+                wall,
             } => BeamAbsorption::Annulus {
                 mu_r,
                 per_angstrom,
                 inner,
+                wall,
             },
         });
         Ok(TimeOfFlight {
@@ -3466,7 +3476,8 @@ mod tests {
                 Some(table),
                 Some(BeamAbsorption::Cylinder {
                     mu_r: 0.0,
-                    per_angstrom: 0.16
+                    per_angstrom: 0.16,
+                    smallest: None,
                 })
             )
         );

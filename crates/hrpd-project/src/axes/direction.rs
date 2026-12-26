@@ -32,6 +32,7 @@ fn slopes(term: &dyn Term, index: usize, hkl: [f64; 3], cell: [f64; 6]) -> Vec<f
         kind: RayKind {
             magnetic: false,
             satellite: None,
+            main: None,
         },
         cell,
         line: Line::sharp(1.0),

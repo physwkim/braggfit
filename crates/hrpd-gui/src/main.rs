@@ -2,14 +2,17 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
+use hrpd_gui::draw::Picture;
 use hrpd_gui::window::App;
 use hrpd_gui::{files, settings};
 
 /// Powder diffraction Rietveld and Le Bail refinement in a window.
 #[derive(Parser)]
-#[command(name = "hrpd-gui", version)]
+#[command(name = "hrpd-gui", version, args_conflicts_with_subcommands = true)]
 struct Cli {
+    #[command(subcommand)]
+    action: Option<Action>,
     /// Project, input file, CIF or control file of FullProf (.pcr) to open.
     input: Option<PathBuf>,
     /// Folder where files are looked for until a project is opened.
@@ -17,8 +20,26 @@ struct Cli {
     folder: PathBuf,
 }
 
+#[derive(Subcommand)]
+enum Action {
+    /// Draw the structure of a phase into a file, as the view "Structure" of the window shows it.
+    Picture(Box<Picture>),
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(Action::Picture(picture)) = cli.action {
+        return match picture.draw() {
+            Ok(said) => {
+                println!("{said}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("hrpd")

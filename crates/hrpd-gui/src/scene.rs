@@ -897,7 +897,8 @@ impl Scene {
         let mut half = [0.0_f32; 3];
         for (at, by) in &self.reach {
             for (half, from) in half.iter_mut().zip((*at - self.middle).to_array()) {
-                *half = half.max(from.abs() + by);
+                // What lies on the box itself is cut off or not as the card rounds.
+                *half = half.max(from.abs() + by + 0.3);
             }
         }
         let half = Vec3::from_array(half);

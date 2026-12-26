@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::calculate::{Unit, plain, two_theta};
 use crate::lattice::{
-    cell as cell_of, determinant, inverse, length, metric, named, product, real, times, transposed,
+    cell as cell_of, determinant, inverse, length, metric, named, of_cell, product, real, times,
+    transposed,
 };
 use crate::{CrystalError, Hkl, Matrix, Vector, refuse};
 
@@ -128,7 +129,8 @@ pub fn planes(
 ) -> Result<Planes, CrystalError> {
     let metric = metric(cell)?;
     let reciprocal = inverse(&metric);
-    let known = group.map(named).transpose()?.map(|own| own.1);
+    let known = group.map(|own| of_cell(own, &metric)).transpose()?;
+    let known = known.map(|own| own.1);
     let hkl = match d_min {
         Some(d_min) => {
             let all = match &known {
@@ -449,7 +451,7 @@ pub fn points(
         None
     };
     let nearest = match (group, points) {
-        (Some(group), &[a, b]) => Some(nearest(&metric, &named(group)?.1, a, b)?),
+        (Some(group), &[a, b]) => Some(nearest(&metric, &of_cell(group, &metric)?.1, a, b)?),
         (Some(_), _) => return refuse("a group goes with two points only"),
         (None, _) => None,
     };
@@ -569,6 +571,22 @@ mod tests {
         assert!(position(0.75, Some(1.5)).unwrap().two_theta.is_some());
         assert!(d_of(60.0, Unit::TwoTheta, None).is_err());
         assert!(d_of(0.0, Unit::Q, None).is_err());
+    }
+
+    #[test]
+    fn a_group_that_the_cell_cannot_have_is_refused() {
+        const BRICK: [f64; 6] = [5.0, 6.0, 8.0, 90.0, 90.0, 90.0];
+        let [a, b] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let of_planes = planes(BRICK, Some("P m -3 m"), None, &[a, b], None);
+        let of_points = points(BRICK, Some("P m -3 m"), &[a, b]);
+        for error in [of_planes.unwrap_err(), of_points.unwrap_err()] {
+            assert!(
+                error.to_string().contains("symmetry of the group"),
+                "{error}"
+            );
+        }
+        assert!(planes(BRICK, Some("P m m m"), None, &[a, b], None).is_ok());
+        assert!(points(BRICK, Some("P m m m"), &[a, b]).is_ok());
     }
 
     /// 1/d² = (4/3)(h² + hk + k²)/a² + l²/c²
