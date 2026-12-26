@@ -299,6 +299,27 @@ pub enum Temperature {
     Below(Number),
 }
 
+impl Temperature {
+    /// `T>x` or `T<x`, without a gap.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        let limit = |text: &str| text.parse().ok().and_then(Number::new);
+        match word.strip_prefix("T>") {
+            Some(text) => limit(text).map(Self::Above),
+            None => word.strip_prefix("T<").and_then(limit).map(Self::Below),
+        }
+    }
+
+    /// Whether it holds at `now`, in K.
+    #[must_use]
+    pub fn holds(self, now: f64) -> bool {
+        match self {
+            Self::Above(limit) => now > limit.get(),
+            Self::Below(limit) => now < limit.get(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
     /// Whether the pattern takes part, and its weight; the single layout has neither.

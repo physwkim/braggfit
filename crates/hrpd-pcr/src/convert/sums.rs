@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::links::{LAST, Links};
 use super::{Log, Setting, is_extracted};
-use crate::model::{RestrainedSum, Temperature};
+use crate::model::RestrainedSum;
 
 /// `[[restraint]]` for each that a project can hold.
 pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String {
@@ -36,34 +36,10 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
         log.note(first.line, WHAT, reason);
     }
 
-    let of_the_data = match settings {
-        [only] if pcr.patterns.len() == 1 => {
-            (only.input.data.as_ref()).and_then(|data| data.temperature)
-        }
-        _ => None,
-    };
-    let given = settings
-        .iter()
-        .find_map(|setting| setting.input.temperature);
-    let temperature = given.or(of_the_data);
     for sum in &pcr.sums {
         let what = format!("linear restraint {}", sum.item.name);
-        if let Some(when) = sum.item.when {
-            let Some(now) = temperature else {
-                let reason = "it depends on a temperature that is not known here; give the \
-                              temperature of the sample";
-                log.drop(sum.line, &what, reason);
-                continue;
-            };
-            let holds = match when {
-                Temperature::Above(limit) => now > limit.get(),
-                Temperature::Below(limit) => now < limit.get(),
-            };
-            if !holds {
-                let reason = format!("does not act at {now} K; left out");
-                log.note(sum.line, &what, reason);
-                continue;
-            }
+        if !settings[0].acts(sum.item.when, sum.line, &what, log) {
+            continue;
         }
         match restraint(&sum.item, links) {
             Ok((table, scaled)) => {

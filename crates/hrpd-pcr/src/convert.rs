@@ -48,7 +48,7 @@ use phasesmith_workflows::SiteCoordinateModel;
 use crate::data::Data;
 use crate::model::{
     Atom, Background, Beta, Coded, Contribution, Crenel, ELECTRONS, Form, Microabsorption, Param,
-    Pattern, Pcr, Phase, Point, Symmetry, WHITE,
+    Pattern, Pcr, Phase, Point, Symmetry, Temperature, WHITE,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, anisotropy};
@@ -354,6 +354,26 @@ struct Setting<'a> {
     /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
     /// cos θ. The control file alone says so, whatever is in the resolution file.
     shifts_about_an_axis: bool,
+    /// Of the sample, in K, as far as it is known.
+    temperature: Option<f64>,
+}
+
+impl Setting<'_> {
+    /// Whether a restraint acts at the temperature of the sample, with a word on it if not.
+    fn acts(&self, when: Option<Temperature>, line: usize, what: &str, log: &mut Log) -> bool {
+        let Some(when) = when else { return true };
+        let Some(now) = self.temperature else {
+            let reason = "it depends on a temperature that is not known here; give the \
+                          temperature of the sample";
+            log.drop(line, what, reason);
+            return false;
+        };
+        if !when.holds(now) {
+            let reason = format!("does not act at {now} K; left out");
+            log.note(line, what, reason);
+        }
+        when.holds(now)
+    }
 }
 
 struct Member<'a> {
@@ -613,6 +633,12 @@ fn files(
         }));
     }
     let none = Input::default();
+    let of_the_data = match &inputs[..] {
+        [only] if pcr.patterns.len() == 1 => only.data.as_ref().and_then(|data| data.temperature),
+        _ => None,
+    };
+    let given = inputs.iter().find_map(|input| input.temperature);
+    let temperature = given.or(of_the_data);
     let mut settings = Vec::new();
     for (place, &index) in chosen.iter().enumerate() {
         let phases = pcr.phases.iter().zip(&names).enumerate();
@@ -647,6 +673,7 @@ fn files(
             scope: scopes.get(place).cloned(),
             shifts_about_an_axis: is_about_an_axis(&as_given.patterns[origin])
                 && !inputs.get(place).unwrap_or(&none).shifts_with_cos_theta,
+            temperature,
         };
         if setting.phases.is_empty() {
             log.fatal(setting.line(), "phases", "none contributes to this pattern");
@@ -2794,7 +2821,7 @@ fn structure(
         }
         let own = restraints(phase, name, group, &structure, log);
         structure.tables.extend(own);
-        let own = restraints_of_moments(phase, name, &structure, log);
+        let own = restraints_of_moments(setting, phase, name, &structure, log);
         structure.tables.extend(own);
     }
     Some(structure)

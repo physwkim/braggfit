@@ -2586,20 +2586,9 @@ fn restrained_sum(lines: &mut Lines) -> Result<At<RestrainedSum>> {
     let when = match rest {
         [] => None,
         [word, ..] => {
-            let (is_above, limit) = if let Some(limit) = word.strip_prefix("T>") {
-                (true, limit)
-            } else if let Some(limit) = word.strip_prefix("T<") {
-                (false, limit)
-            } else {
-                let reason = format!("{word:?} is not a condition T>x or T<x");
-                return Err(Issue::new(line.number, WHAT, reason));
-            };
-            let limit = parse_number(line, "temperature", limit)?;
-            Some(if is_above {
-                Temperature::Above(limit)
-            } else {
-                Temperature::Below(limit)
-            })
+            let reason = || format!("{word:?} is not a condition T>x or T<x");
+            let when = Temperature::parse(word);
+            Some(when.ok_or_else(|| Issue::new(line.number, WHAT, reason()))?)
         }
     };
     let names = ["coefficient", "number of a parameter"].repeat(count);

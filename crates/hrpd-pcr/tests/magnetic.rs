@@ -67,11 +67,15 @@ struct Project {
 }
 
 fn convert(text: &str, table: Option<&str>) -> Result<Project, String> {
-    let pcr = Pcr::parse(text).unwrap().pcr;
     let input = Input {
         magnetic_form_factors: table.map(String::from),
         ..Input::default()
     };
+    supplied(text, input)
+}
+
+fn supplied(text: &str, input: Input) -> Result<Project, String> {
+    let pcr = Pcr::parse(text).unwrap().pcr;
     let conversion = convert_with(&pcr, &[input], &Options::default())
         .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
     Ok(Project {
@@ -1805,6 +1809,29 @@ fn restraints_of_moments_by_size() {
     let text = with(MOMENTS, &[(HEADER, &header), (ATOM, &atoms)]);
     let text = restrained(&text, &header, "Fe 2.5 0.02\n");
     assert_eq!(restraints(&project(&text)), [[2.5, 0.02]]);
+    let of = |when: &str, kelvin| {
+        let input = Input {
+            temperature: kelvin,
+            magnetic_form_factors: Some(TABLE.into()),
+            ..Input::default()
+        };
+        supplied(&text.replace("0.02", &format!("0.02  {when}")), input)
+    };
+    assert_eq!(
+        restraints(&of("T>15.0", Some(20.0)).unwrap()),
+        [[2.5, 0.02]]
+    );
+    assert_eq!(restraints(&of("T<15.0", Some(8.0)).unwrap()), [[2.5, 0.02]]);
+    let left_out = of("T>15.0", Some(8.0)).unwrap();
+    assert!(!left_out.toml.contains_key("restraint"));
+    let reason = "restraint of a moment: does not act at 8 K";
+    assert!(left_out.notes.contains(reason), "{}", left_out.notes);
+    let reason = of("T>15.0", None).err().unwrap();
+    assert!(
+        reason.contains("give the temperature of the sample"),
+        "{reason}"
+    );
+
     let other = text.replace("Fe 2.5 0.02", "FE 2.5 0.02");
     assert!(refusal(&other).contains("no atom is called FE"));
 }
