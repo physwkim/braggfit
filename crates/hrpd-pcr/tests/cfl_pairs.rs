@@ -13,7 +13,10 @@ fn made(text: &str) -> Result<Conversion, String> {
     let beside = |name: &str| match name {
         "a.gr" => Some("# r G\nof 2 atoms\n1.0 0.5 0.1\n1.1 0.6 0.2\n".to_owned()),
         "four.gr" => Some("1.0 0.5 0 0.1\n1.1 0.6 0 0.2\n".to_owned()),
-        "near.txt" => Some("DFIX 1.80 0.02 Zr O1\nTFIX 10 1 Zr O1 O2 O1\n".to_owned()),
+        "near.txt" => Some(
+            "DFIX 1.80 0.02 Zr O1\nTFIX 10 1 Zr O1 O2 O1\nTFIX 180 2 Zr O1 O2 O1_1.655\n"
+                .to_owned(),
+        ),
         _ => None,
     };
     convert_pairs("one", text, &beside).map_err(|issue| issue.to_string())
@@ -217,6 +220,17 @@ fn near_pairs_are_sharpened_by_a_factor_or_an_exponent() {
     assert_eq!(pairs["molecules"]["one"].to_string(), "[[\"Zr\", \"O1\"]]");
     assert!(told(&made, "one half") && told(&made, "TFIX"));
     assert_eq!(p["restraint"][0]["target"].as_float(), Some(1.8));
+    // The turn that is not a half one stays out.
+    let restraints = p["restraint"].as_array().unwrap();
+    let torsions: Vec<_> = restraints
+        .iter()
+        .filter_map(|own| own.get("torsion"))
+        .collect();
+    assert_eq!(torsions.len(), 1);
+    assert_eq!(
+        torsions[0].as_array().unwrap()[3].as_str(),
+        Some("O1 x+1,y,z")
+    );
 
     assert!(sharp(exponent).is_err());
     assert!(sharp("SHARPF 0.7\nMODEL_SHARPF Factor Some_Dist\n").is_err());

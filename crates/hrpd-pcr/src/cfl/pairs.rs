@@ -338,11 +338,8 @@ impl Pairs<'_> {
         let list = last(block, "RESTR_FILE");
         let list = list.map(|line| self.file(line)).transpose()?;
         let list = list.as_deref().map(statements).unwrap_or_default();
-        let is_known = |line: &&Statement| ["DFIX", "AFIX"].contains(&&*line.keyword);
+        let is_known = |line: &&Statement| ["DFIX", "AFIX", "TFIX"].contains(&&*line.keyword);
         let restraints = crystal.restraints(list.iter().filter(is_known))?;
-        if list.iter().any(|line| line.keyword == "TFIX") {
-            self.note(line, "TFIX", "a torsion cannot be restrained here");
-        }
         let sphere = self.sphere(block)?;
         let sharpened = self.sharpened(block, &restraints)?;
         for (word, is_there) in [("sharpf", sharpened.is_some()), ("size", sphere.is_some())] {
@@ -586,6 +583,7 @@ impl Pairs<'_> {
                 let (what, atoms) = match &restraint.quantity {
                     Quantity::Distance { atoms, .. } => ("distance", &atoms[..]),
                     Quantity::Angle { atoms, .. } => ("angle", &atoms[..]),
+                    Quantity::Torsion { atoms, .. } => ("torsion", &atoms[..]),
                     _ => continue,
                 };
                 let atoms = atoms.iter().map(|atom| format!("{:?}", atom.to_string()));

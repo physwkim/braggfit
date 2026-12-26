@@ -578,7 +578,7 @@ pub fn atoms_of(body: &Body) -> String {
 pub fn measured(found: &Found) -> String {
     let unit = match found.quantity {
         Quantity::Distance { .. } | Quantity::Difference { .. } => " Å",
-        Quantity::Angle { .. } => " degrees",
+        Quantity::Angle { .. } | Quantity::Torsion { .. } => " degrees",
         Quantity::Moment { .. } => " μ_B",
         Quantity::Sum(_) => "",
     };

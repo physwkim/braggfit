@@ -1213,8 +1213,18 @@ fn angles_and_torsions_are_those_of_the_nearest_images() {
 
     let (problem, report) = at_rest(&turned(), &[angle(110.0), torsion(0.0)], Options::default());
     let restraints = problem.restraints(&report.runs[0].values).unwrap();
-    assert_eq!(restraints.len(), 1);
+    assert_eq!(restraints.len(), 2);
     assert_eq!((restraints[0].target, restraints[0].sigma), (110.0, 5.0));
+    assert_eq!((restraints[1].target, restraints[1].sigma), (0.0, 10.0));
+    let phase = turned();
+    let mut params = positions(&phase, &[]).unwrap();
+    let names = ["a", "b", "c", "alpha", "beta", "gamma"];
+    for (name, value) in names.iter().zip(phase.cell()) {
+        let state = State::Fixed;
+        params.insert(format!("A/{name}"), Param { value, state });
+    }
+    let held = restraints[1].quantity.measure(&[phase], &params).unwrap();
+    assert!((held.value - 60.0).abs() < 1.0e-3, "{}", held.value);
     assert!(restraints[0].quantity.to_string().contains("Sr1 – P1 – O1"));
 }
 

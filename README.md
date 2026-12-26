@@ -245,7 +245,8 @@ background. A shape of the instrument over times of flight is not converted; wha
 One of `MolPDF` with a measured G(r) (`PDFGETFILE`) becomes a project for `hrpd rietveld` in the same ways: several patterns of
 X-rays and neutrons, phases with their fractions, `DELTAS`, `SPHSIZE`, `SHARPF` with its model, `VARY`, `FIX`,
 `EQUAL`, `GVARY`, `GFIX`, and the distances and angles of `RESTR_FILE`. That program calculates G(r) a little differently, and
-notes say where, so values refined there are a start and not the end. A supercell is refused.
+notes say where, so values refined there are a start and not the end. A supercell is refused. `TFIX` is taken over at 0° and 180°, as the sign of other
+torsions is not settled; a restraint of a `torsion` holds those.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
@@ -1141,6 +1142,10 @@ angle = ["O1", "S", "O3 x,1/2-y,z"]   # at S, degrees; an operation picks the im
 target = 109.5
 sigma = 1.0
 [[restraint]]
+torsion = ["O1", "S", "O2", "Pb x,y,z"]   # about S–O2, degrees, positive clockwise; whole turns make no difference
+target = 60.0
+sigma = 5.0
+[[restraint]]
 difference = [["S", "O1"], ["S", "O2"]]   # the first distance less the second: SADI and SAME of SHELX
 target = 0.0
 sigma = 0.02
@@ -1977,7 +1982,7 @@ if not; that of Sabine is left out with a warning. Without `atoms` none of these
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
-as one step of the history, and the phase gets the scale that fits. `nearest` and `angle` contacts become restraints, in place of those
+as one step of the history, and the phase gets the scale that fits. `nearest`, `angle` and `torsion` contacts become restraints, in place of those
 of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
 cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
 `hrpd rietveld solved.h5 --stages FILE` takes a TOML file with only `[[stage]]`.

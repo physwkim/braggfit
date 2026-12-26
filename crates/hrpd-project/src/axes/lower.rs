@@ -869,6 +869,9 @@ impl LowerSymmetry {
                 Quantity::Angle { phase, atoms } if *phase == self.phase => {
                     atoms.iter_mut().try_for_each(&mut image)?;
                 }
+                Quantity::Torsion { phase, atoms } if *phase == self.phase => {
+                    atoms.iter_mut().try_for_each(&mut image)?;
+                }
                 Quantity::Difference { phase, atoms } if *phase == self.phase => {
                     atoms.iter_mut().flatten().try_for_each(&mut image)?;
                 }

@@ -505,6 +505,7 @@ impl StackLayers {
             let is_own = match &own.quantity {
                 Quantity::Distance { phase, .. }
                 | Quantity::Angle { phase, .. }
+                | Quantity::Torsion { phase, .. }
                 | Quantity::Difference { phase, .. }
                 | Quantity::Moment { phase, .. } => *phase == self.phase,
                 Quantity::Sum(terms) => {
