@@ -817,6 +817,7 @@ const PIECES: &[Entry] = &[
         FLIGHT,
     ),
     ("profile = true", &[], "[search]\n@"),
+    ("equal = true", &[], "[search]\noverlap = { @ }"),
     (
         "weights = { valences = 0.5 }",
         &[],

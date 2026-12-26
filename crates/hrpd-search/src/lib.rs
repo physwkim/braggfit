@@ -16,8 +16,8 @@ mod walk;
 pub use anneal::{Options, Report, Run, Solution, search};
 pub use contacts::{Contact, Weights};
 pub use data::{
-    Observed, Overlap, Reflection, Sum, clusters, group, read_intensities, read_points, sums,
-    write_intensities,
+    Observed, Overlap, ProfilePoint, Reflection, Sum, clusters, group, observed_points,
+    read_intensities, read_points, sums, write_intensities,
 };
 pub use moments::{Intensities, MomentProblem, Scale, moments, search_moments};
 pub use problem::{Around, Problem, positions};

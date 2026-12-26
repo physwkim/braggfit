@@ -9,7 +9,7 @@ use super::links::{Links, Unit};
 use super::{Input, Log, Member, Setting, holds_restraints, is_active};
 use crate::model::{DomainScales, ListScale, Param, Pattern, Pcr, Phase};
 
-const FILE: &str = "list.int";
+pub const FILE: &str = "list.int";
 /// The program has neutron lengths in 10⁻¹² cm and the engine in fm.
 const NEUTRON: f64 = 0.01;
 /// The Lorentz factor of the program is half of ours.
@@ -258,13 +258,6 @@ pub fn tables(
     };
     if setting.scope.is_none() {
         toml.push_str("\n[model]\n");
-    }
-    let search = setting.pcr.control.item.cry;
-    if search > 1 {
-        let reason = format!(
-            "{search}: a search; the project starts a refinement from the values of the file"
-        );
-        log.note(setting.pcr.control.line, "Cry", reason);
     }
     files.push((name, text));
     let given = Given {

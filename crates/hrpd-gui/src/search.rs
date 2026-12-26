@@ -395,6 +395,8 @@ pub struct Form {
     pub same_within: String,
     pub overlap_within: String,
     pub overlap_error: String,
+    /// Every intensity counts alike, whatever its esd.
+    pub equal: bool,
     /// Every point of the pattern in place of the intensities.
     pub profile: bool,
     /// Those of the input, in place of the rigid bodies of the model.
@@ -456,6 +458,7 @@ impl Default for Form {
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
+            equal: overlap.equal,
             profile: false,
             bodies: None,
             apart: BTreeSet::new(),
@@ -503,6 +506,7 @@ impl Form {
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
+            equal: overlap.equal,
             profile: search.profile,
             bodies: search.bodies,
             apart: BTreeSet::new(),
@@ -570,6 +574,15 @@ impl Form {
         let mut patterns = experiment.patterns.iter();
         let member = patterns.find(|member| member.name == self.pattern);
         member.is_some_and(|member| IntensityList::of(&member.setup).is_some())
+    }
+
+    /// Whether there is a list whose reflections the points of a profile can be of.
+    #[must_use]
+    pub fn has_list(&self, experiment: &Experiment) -> bool {
+        match self.moments {
+            true => self.of_list(experiment),
+            false => self.list.is_some(),
+        }
     }
 
     fn bodies(&self, experiment: &Experiment) -> Vec<Body> {
@@ -716,7 +729,7 @@ impl Form {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
             intensities: self.list.clone().filter(|_| !self.moments),
-            points: self.points.clone().filter(|_| !self.moments),
+            points: self.points.clone().filter(|_| self.has_list(experiment)),
             bodies: self.changed_bodies(experiment),
             limits: limits.collect::<Result<_, String>>()?,
             around: self.near()?,
@@ -737,6 +750,7 @@ impl Form {
                 false => Overlap {
                     within: number("overlap", &self.overlap_within)?,
                     error: number("added error", &self.overlap_error)?,
+                    equal: self.equal,
                 },
             },
             profile: self.profile,
@@ -1111,6 +1125,7 @@ mod tests {
             overlap: Overlap {
                 within: 0.6,
                 error: 0.04,
+                equal: true,
             },
             profile: false,
             options: Options {

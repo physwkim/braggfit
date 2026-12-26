@@ -11,8 +11,8 @@ use hrpd_engine::{
     Outcome, Params, Phase, Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
 };
 use hrpd_search::{
-    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group, positions,
-    read_intensities, read_points,
+    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group,
+    observed_points, positions, read_intensities,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,8 +50,8 @@ pub struct Search {
     pub pattern: Option<String>,
     /// A list in place of those, see [`hrpd_search::read_intensities`].
     pub intensities: Option<PathBuf>,
-    /// The points of a profile as sums over the reflections of `intensities`, compared in place of
-    /// its values, see [`hrpd_search::read_points`].
+    /// The points of a profile as sums over the reflections of `intensities`, or for moments over
+    /// those of the list that the pattern is, compared in place of its values, see [`hrpd_search::read_points`].
     pub points: Option<PathBuf>,
     /// Searches the magnetic moments, or the amplitudes of their basis vectors, in place of the
     /// atoms. The fields for parameters are then for theirs, in μB.
@@ -260,9 +260,9 @@ fn listed(
     snapshot: &Snapshot,
     member: usize,
     name: &str,
-    error: f64,
+    overlap: Overlap,
 ) -> Result<Vec<Observed>, String> {
-    if !(error >= 0.0 && error.is_finite()) {
+    if !(overlap.error >= 0.0 && overlap.error.is_finite()) {
         return refuse("the error of the intensities must be a number from zero on".into());
     }
     let patterns = &snapshot.experiment.patterns;
@@ -333,13 +333,17 @@ fn listed(
             reflections: reflections.collect(),
             sum: Sum::Intensities,
             value: *value,
-            sigma: sigma.hypot(error * value),
+            sigma: overlap.sigma(*value, sigma),
         });
     }
     match observed[..] {
         [] => refuse(format!("the list has no intensity that is of {name} alone")),
         _ => Ok(observed),
     }
+}
+
+fn text(path: &Path) -> Result<String, String> {
+    hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn words(error: impl std::fmt::Display) -> String {
@@ -456,10 +460,39 @@ impl Search {
                 _ => {}
             }
         }
+        // Values that are no positions but move some, as the amplitudes of displacement modes.
+        let mut others = Vec::new();
+        loop {
+            let ties: Vec<String> = (params.values())
+                .filter_map(|param| match &param.state {
+                    State::Tied(formula) => Some(formula.to_string()),
+                    _ => None,
+                })
+                .collect();
+            let more: Vec<_> = (start.params.iter())
+                .filter(|(name, _)| !params.contains_key(*name))
+                .filter(|(name, _)| ties.iter().any(|tie| tie.contains(&format!("{{{name}}}"))))
+                .map(|(name, param)| (name.clone(), param.clone()))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            others.extend(more.iter().map(|(name, _)| name.clone()));
+            params.extend(more);
+        }
         self.limit(
             &mut params,
             &format!("position parameter of {}", phase.name),
         )?;
+        let open = |name: &&String| match &params[*name].state {
+            state @ State::Free { .. } => !limited(state),
+            _ => false,
+        };
+        if let Some(name) = others.iter().find(open) {
+            return refuse(format!(
+                "{name} moves atoms, and needs limits to be searched"
+            ));
+        }
         if let Some(around) = &self.around {
             let limited = around.limit(phase, &start.experiment.bodies, &mut params);
             limited.map_err(words)?;
@@ -505,10 +538,22 @@ impl Search {
                 moments.check(self)?;
             }
             self.own_list(snapshot)?;
-            if self.points.is_some() && self.intensities.is_none() {
-                return refuse(
-                    "`points` counts the reflections of `intensities`, which is missing".into(),
-                );
+            if self.points.is_some() {
+                match &self.moments {
+                    None if self.intensities.is_none() => {
+                        return refuse(
+                            "`points` counts the reflections of `intensities`, which is missing"
+                                .into(),
+                        );
+                    }
+                    Some(_) if self.own_list(snapshot)?.is_none() => {
+                        return refuse(
+                            "`points` counts the reflections of a list, but the pattern is none"
+                                .into(),
+                        );
+                    }
+                    _ => {}
+                }
             }
             if self.profile && (self.intensities.is_some() || self.own_list(snapshot)?.is_some()) {
                 return refuse("a list of intensities has no profile to search with".into());
@@ -633,21 +678,22 @@ impl Search {
                 None => group(&fitted.fitted.extracted, name, self.overlap).map_err(words)?,
             }
         } else if let Some(path) = &self.intensities {
-            let text = |path: &Path| {
-                hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
-            };
             let list = read_intensities(&text(path)?, self.phase(&setup)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            match &self.points {
-                Some(path) => read_points(&text(path)?, &list)
+            let mut list = match &self.points {
+                Some(path) => observed_points(&text(path)?, &list)
                     .map_err(|error| format!("{}: {error}", path.display()))?,
                 None => list,
+            };
+            if self.overlap.equal {
+                list.iter_mut().for_each(|own| own.sigma = 1.0);
             }
+            list
         } else {
             let list = self
                 .own_list(start)?
                 .ok_or("the search has no intensities")?;
-            listed(&list, start, member, name, self.overlap.error)?
+            listed(&list, start, member, name, self.overlap)?
         };
         let bodies = &start.experiment.bodies;
         let contacts = &self.contacts;

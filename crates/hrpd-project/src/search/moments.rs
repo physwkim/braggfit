@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use hrpd_engine::{Member, Param, Params, Phase, State};
-use hrpd_search::{Intensities, MomentProblem, Scale, Solution, search_moments};
+use hrpd_engine::{IntensityList, Member, Param, Params, Phase, State};
+use hrpd_search::{Intensities, MomentProblem, Scale, Solution, read_points, search_moments};
 use serde::{Deserialize, Serialize};
 
-use super::{Candidate, Ended, Found, Inputs, LeBail, Search, Solved, refuse, words};
+use super::{Candidate, Ended, Found, Inputs, LeBail, Search, Solved, refuse, text, words};
 use crate::Snapshot;
 use crate::moments::{entries, largest};
 
@@ -188,7 +188,24 @@ impl SearchMoments {
         let mut factors = None;
         let problem = match &fitted {
             None => {
-                let given = Intensities::List(search.overlap.error);
+                let points = match &search.points {
+                    Some(path) => {
+                        let list = IntensityList::of(&setup);
+                        let list = list.ok_or("the pattern is no list of intensities")?;
+                        let count = list.observations.iter().map(Vec::len).sum();
+                        let mut points = read_points(&text(path)?, count)
+                            .map_err(|error| format!("{}: {error}", path.display()))?;
+                        if search.overlap.equal {
+                            points.iter_mut().for_each(|own| own.sigma = 1.0);
+                        }
+                        Some(points)
+                    }
+                    None => None,
+                };
+                let given = match &points {
+                    Some(points) => Intensities::Points(points),
+                    None => Intensities::List(search.overlap),
+                };
                 MomentProblem::new(&setup, name, &values, params, given, self.scale)
             }
             Some(own) => {
