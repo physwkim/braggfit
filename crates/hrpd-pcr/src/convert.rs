@@ -909,9 +909,12 @@ fn pattern_tables(
         let own = setting.input.extraction.get(&member.number);
         let (mut own, held) = own.map_or_else(Default::default, |own| extraction(own, name));
         match &converted.known {
-            Some(known @ Known::Extracted(_)) => {
+            Some(known @ Known::Extracted(list)) => {
                 let file = format!("{name}.hkl");
                 own.insert(0, format!("listed = \"{file}\""));
+                if list.iter().any(|(_, area)| area.is_some()) {
+                    own.insert(1, format!("start = \"{file}\""));
+                }
                 if place.is_none() {
                     files.push((file, known.text()));
                 }
@@ -1135,7 +1138,7 @@ fn curve(
 }
 
 fn is_extracted(phase: &Phase) -> bool {
-    phase.control.item.jbt == 2
+    phase.control.item.jbt.abs() == 2
 }
 
 fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
@@ -1326,7 +1329,7 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
     };
     for region in &setting.pattern.excluded {
         let [a, b] = region.item.map(Number::get);
-        if setting.phases[0].phase.control.item.jbt == 2 && a > first && b < last && a < b {
+        if is_extracted(setting.phases[0].phase) && a > first && b < last && a < b {
             let reason = "intensities of peaks inside this gap in the data are not determined";
             log.note(region.line, "excluded region", reason);
         }

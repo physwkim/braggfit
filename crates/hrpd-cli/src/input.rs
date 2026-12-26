@@ -1403,6 +1403,7 @@ struct ExtractionEntry {
     only: Option<Part>,
     listed: Option<ListedEntry>,
     held: Option<HeldEntry>,
+    start: Option<HeldEntry>,
     overlap: Option<Overlap>,
 }
 
@@ -1679,14 +1680,17 @@ impl PhaseFile {
         phase.own_widths = self.own_widths;
         phase.lebail = self.lebail;
         if let Some(entry) = &self.extraction {
-            let held = entry.held.as_ref().map(|own| own.read(directory));
-            let held = held.transpose()?.unwrap_or_default();
+            let areas = |own: &Option<HeldEntry>| {
+                let own = own.as_ref().map(|own| own.read(directory));
+                Ok::<_, EngineError>(own.transpose()?.unwrap_or_default())
+            };
             let listed = entry.listed.as_ref().map(|own| own.read(directory));
             phase.extraction = Extraction {
                 region: entry.region,
                 only: entry.only,
                 listed: listed.transpose()?.unwrap_or_default(),
-                held,
+                held: areas(&entry.held)?,
+                start: areas(&entry.start)?,
                 overlap: entry.overlap,
             };
         }

@@ -510,7 +510,10 @@ fn a_list_gives_the_order_of_a_satellite() {
     let pcr = Pcr::parse(&text).unwrap().pcr;
     let made = convert_with(&pcr, &[input], &Options::default()).unwrap();
     let own = made.files.iter().find(|(name, _)| name == "Moments.hkl");
-    assert_eq!(own.unwrap().1, "0 0 1\n0 0 0.69\n0 0 1.31\n1 0 0.31\n");
+    assert_eq!(
+        own.unwrap().1,
+        "0 0 1 5\n0 0 0.69 4\n0 0 1.31 4\n1 0 0.31 4\n"
+    );
     let left_out = |note: &&hrpd_pcr::Issue| note.to_string().contains("1 lines of the file");
     assert_eq!(made.notes.iter().filter(left_out).count(), 1);
 }

@@ -20,7 +20,7 @@ pub use density::{
     Synthesis,
 };
 pub use extracted::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
-pub(crate) use extracted::{Areas, Pair};
+pub(crate) use extracted::{Areas, Division, Pair};
 use faulted::StackedModel;
 pub use generated::{Generated, Generation, Spot, generate};
 pub use images::{MagneticImages, SiteImage, magnetic_images};

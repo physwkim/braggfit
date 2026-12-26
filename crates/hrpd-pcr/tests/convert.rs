@@ -2895,6 +2895,44 @@ fn intensities_of_a_list_in_place_of_the_atoms() {
 }
 
 #[test]
+fn an_extraction_starts_from_the_values_of_its_file() {
+    let header = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
+    let of = |jbt: i32, irf: i32, values: [f64; 2]| {
+        let text = header.replacen("1.0   0   0", &format!("1.0   {jbt}   {irf}"), 1);
+        let [a, b] = values;
+        let list = format!("one\ntwo\n 1 0 0 6 {a}\n 0 0 2 2 {b}\n");
+        let input = Input {
+            intensities: [(2, list)].into(),
+            ..Input::default()
+        };
+        supplied(&with(SINGLE, header, &text), &input, &Options::default())
+    };
+    let cases = [
+        (2, 1, None, "1 0 0\n0 0 2\n"),
+        (2, 2, Some("Hexagonal.hkl"), "1 0 0 40\n0 0 2 10\n"),
+        (-2, 1, None, "1 0 0\n0 0 2\n"),
+        // Multiplicity times |F|².
+        (-2, 2, Some("Hexagonal.hkl"), "1 0 0 9600\n0 0 2 200\n"),
+    ];
+    for (jbt, irf, start, list) in cases {
+        let p = of(jbt, irf, [40.0, 10.0]).ok().unwrap();
+        let phase = &p.toml["phase"][1];
+        assert_eq!(phase["lebail"].as_bool(), Some(true));
+        let extraction = &phase["extraction"];
+        assert_eq!(extraction["listed"].as_str(), Some("Hexagonal.hkl"));
+        assert_eq!(extraction.get("start").and_then(|own| own.as_str()), start);
+        assert_eq!(p.file("Hexagonal.hkl"), list);
+    }
+    let nothing = of(2, 2, [0.0; 2]).ok().unwrap();
+    assert!(
+        nothing.toml["phase"][1]["extraction"]
+            .get("start")
+            .is_none()
+    );
+    assert!(of(2, 2, [40.0, -1.0]).is_err() && of(-2, 2, [40.0, -1.0]).is_ok());
+}
+
+#[test]
 fn intensities_of_a_list_are_those_of_each_pattern() {
     let i = MULTI.find("Cubic in both").unwrap();
     let j = MULTI.find("Cubic in the second").unwrap();
@@ -2972,7 +3010,7 @@ fn an_extraction_takes_the_reflections_of_the_file() {
     let p = beside_reflections("2   2", list).unwrap();
     let phase = &p.toml["phase"][1];
     let path = phase["extraction"]["listed"].as_str().unwrap();
-    assert_eq!(p.file(path), "1 0 0\n0 0 2\n");
+    assert_eq!(p.file(path), "1 0 0 20\n0 0 2 0\n");
 }
 
 const HEXAGONAL: &str = "0.000   0   7   0\nP 63 m c";

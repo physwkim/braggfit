@@ -718,7 +718,8 @@ struct SetModel {
     /// data; `only` "main", "satellites" or "magnetic"; `listed` [[1, 0, 0]], only these and their equivalents;
     /// `held`, areas that stay as given, [{"hkl": [1, 0, 0], "area": 25.5}], with those of all
     /// equivalents in one; reflections outside `region`, `only` or `listed` and not among `held`
-    /// have none; `overlap` {"within": 0.3, "spread": 1.4}:
+    /// have none; `start`, areas or multiplicity times |F|² in any unit and of the form of `held`:
+    /// reflections at one place keep this ratio, equal areas without it; `overlap` {"within": 0.3, "spread": 1.4}:
     /// neighbours nearer than 0.3 FWHM have |F|² that are alike within 1.4 times their mean, or
     /// {"within": 0.3, "weight": 1.0}: the closer they are the more alike, against what the data
     /// say of each, as with Restraint_Weight in the Pawley program of FullProf.

@@ -927,7 +927,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     };
 
     let is_group = control.isy == 2 && matches!(control.jbt, 10 | -10 | -6);
-    let in_superspace = control.jbt.abs() == 7 || control.jbt == 2 && control.isy == 2;
+    let in_superspace = control.jbt.abs() == 7 || control.jbt.abs() == 2 && control.isy == 2;
     let mut kinds = first.at("D".to_owned());
     if in_superspace {
         nuclear_waves(lines, &mut kinds)?;
@@ -1057,8 +1057,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
 
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
-        0 | 2 | 3 | -3 | 4 | 5 | 1 | -1 | 6 | -6 | 7 | -7 | 10 | -10 => None,
-        -2 => Some("profile matching with structure factors is"),
+        0 | 2 | -2 | 3 | -3 | 4 | 5 | 1 | -1 | 6 | -6 | 7 | -7 | 10 | -10 => None,
         15 | -15 => Some("commensurate modulated structures are"),
         _ => Some("this kind of phase is"),
     };
@@ -1084,7 +1083,7 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
         return Err(row.issue("Isy", reason));
     }
     let moments = matches!(control.jbt, 1 | -1 | 5 | -6 | 7 | -7 | 10 | -10);
-    let in_superspace = control.jbt.abs() == 7 || control.jbt == 2 && control.isy == 2;
+    let in_superspace = control.jbt.abs() == 7 || control.jbt.abs() == 2 && control.isy == 2;
     if control.isy.abs() == 2 && !moments && !in_superspace {
         let reason = format!(
             "{}: this group without moments is not supported",

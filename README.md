@@ -533,7 +533,10 @@ Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "k
 = 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"`, `"satellites"`, to which those of moments alone belong, or `"magnetic"`, also those at the place of a nuclear one) keep
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
 `held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
-takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
+takes only these reflections and their equivalents from the data, and a warning names those that the data do not have.
+`start = "start.hkl"` or `start = [[3, 3, 3, 1.0], [5, 1, 1, 3.0]]` says where the division of overlaps begins, by areas or by
+multiplicity × |F|² in any unit: reflections at one place, between which the data cannot tell, keep this ratio, and without it they
+have equal areas. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it. `overlap = { within = 0.1,
 weight = 1.0 }` instead is the restraint of FullProf's Pawley program (`Overlap_Fraction`, `Restraint_Weight`): stiffer the
 closer two reflections are, neighbours or not, and measured against what the data say of each. Its FWHM leaves out the size,

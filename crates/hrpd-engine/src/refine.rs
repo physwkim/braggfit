@@ -13,7 +13,7 @@ use crate::likelihood::{Counts, following};
 use crate::model::{
     Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value, Watched,
 };
-use crate::pattern::{Areas, Column, Extracted, Floor, Intensities, Model, Pair, excess};
+use crate::pattern::{Areas, Column, Division, Extracted, Floor, Intensities, Model, Pair, excess};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
 use crate::terms::{Condition, HeldBackground, beyond};
@@ -691,13 +691,13 @@ fn undetermined<'a>(
     refined.filter_map(|(name, _)| Some((name, stack.no_lebail(name)?)))
 }
 
-/// I_k ← Σ_i (y_i - b_i) I_k φ_ki / (r_i + Σ_j I_j φ_ji), from equal intensities: exactly
-/// overlapped reflections stay equal. r is what the phases that are not extracted calculate. Those
+/// I_k ← Σ_i (y_i - b_i) I_k φ_ki / (r_i + Σ_j I_j φ_ji), from those of [`Division::start`],
+/// whose ratio exactly overlapped reflections keep. r is what the phases that are not extracted calculate. Those
 /// that are `held` stay so. With the derivatives by the intensities.
 fn partition(
     (setup, model): (&Setup, &Model),
     params: &Params,
-    held: &[Option<f64>],
+    Division { held, start, .. }: &Division,
 ) -> Result<(Vec<f64>, Vec<Column>), EngineError> {
     let count = held.len();
     if count == 0 {
@@ -719,7 +719,9 @@ fn partition(
             above.map(|(y, b)| (y - b).max(0.0)).collect()
         }
     };
-    let mut intensities: Vec<f64> = held.iter().map(|held| held.unwrap_or(1.0)).collect();
+    let mut intensities: Vec<f64> = (held.iter().zip(start))
+        .map(|(held, start)| held.unwrap_or(*start))
+        .collect();
     for _ in 0..PARTITION_CYCLES {
         let mut calculated = rest.clone();
         for (column, intensity) in shapes.reflections.iter().zip(&intensities) {
@@ -934,7 +936,7 @@ fn refine_with(
         let local = part.local(params)?;
         let explain = |error| part.explain(error);
         let division = part.model.division(&local).map_err(explain)?;
-        let start = partition((part.setup, &part.model), &local, &division.held)?;
+        let start = partition((part.setup, &part.model), &local, &division)?;
         let own = part.setup.sigma().ok_or(EngineError::NoWeighting)?;
         alike.extend(
             (division.pairs.iter())

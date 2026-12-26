@@ -119,7 +119,7 @@ pub fn tables(
     let control = &setting.pattern.control;
     let member = setting.phases.first()?;
     if let Some(other) =
-        (setting.phases.iter()).find(|m| matches!(m.phase.control.item.jbt, 2 | 3 | -3))
+        (setting.phases.iter()).find(|m| matches!(m.phase.control.item.jbt.abs(), 2 | 3))
     {
         let reason = "integrated intensities without a structure";
         log.fatal(other.phase.control.line, "Jbt", reason);

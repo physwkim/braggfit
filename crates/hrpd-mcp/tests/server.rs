@@ -6311,7 +6311,7 @@ fn every_command_has_a_tool() {
             "anomalous": { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } },
             "own_widths": true,
             "lebail": true,
-            "extraction": { "region": [20.0, 60.0], "listed": [[1.0, 0.0, 0.0]], "overlap": { "within": 0.3, "spread": 1.4 } },
+            "extraction": { "region": [20.0, 60.0], "listed": [[1.0, 0.0, 0.0]], "start": [{ "hkl": [1.0, 0.0, 0.0], "area": 2.0 }], "overlap": { "within": 0.3, "spread": 1.4 } },
             "particle_um": { "g": 28.0 },
             "restraints": [],
             "bodies": [],

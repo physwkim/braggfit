@@ -780,6 +780,51 @@ fn only_listed_reflections_are_taken_from_the_data() {
 }
 
 #[test]
+fn reflections_at_one_place_keep_the_ratio_they_start_from() {
+    let (setup, params, truth) = made(0.0, false);
+    let of = |hkl: [f64; 3], area: f64| Held { hkl, area };
+    let is = |one: &Extracted, hkl: [f64; 3]| one.hkl.map(f64::abs) == hkl;
+    let area = |found: &Outcome, hkl: [f64; 3]| {
+        let list = &found.patterns[0].extracted;
+        list.iter().find(|one| is(one, hkl)).unwrap().area
+    };
+    let [first, second, alone] = [[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, 2.0]];
+    let list = |areas: [f64; 2]| vec![of(first, areas[0]), of(second, areas[1])];
+    let twice = [list([1.0, 1.0]), vec![of([-1.0, 2.0, 0.0], 3.0)]].concat();
+    let none = [list([0.0, 5.0]), vec![of(alone, 0.0)]].concat();
+    for (start, share) in [
+        (Vec::new(), 0.5),
+        (list([4.0, 1.0]), 0.8),
+        (twice, 0.8),
+        (none, 0.0),
+    ] {
+        let asked = Extraction {
+            start,
+            ..Extraction::default()
+        };
+        let found = fit(&with(&setup, asked), &params);
+        let sum = area(&found, first) + area(&found, second);
+        let true_sum: f64 = (truth.iter())
+            .filter(|one| is(one, first) || is(one, second))
+            .map(|one| one.area)
+            .sum();
+        assert!((sum / true_sum - 1.0).abs() < 1.0e-4, "{sum} {true_sum}");
+        assert!(
+            (area(&found, first) / sum - share).abs() < 1.0e-3,
+            "{share}"
+        );
+        let own = truth.iter().find(|one| is(one, alone)).unwrap().area;
+        assert!((area(&found, alone) / own - 1.0).abs() < 1.0e-3);
+    }
+    let asked = Extraction {
+        start: vec![of(first, 0.0)],
+        ..Extraction::default()
+    };
+    let error = rietveld(&with(&setup, asked), &params, &Control::default()).unwrap_err();
+    assert!(error.to_string().contains("zero"), "{error}");
+}
+
+#[test]
 fn a_list_of_indices_is_read() {
     let read = read_indices("# h k l\n1 0 0 25.5\n\n0,1,0.31\n").unwrap();
     assert_eq!(read, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.31]]);

@@ -418,6 +418,10 @@ fn everything() -> Project {
                     hkl: [1.0, 0.0, 0.0],
                     area: 25.5,
                 }],
+                start: vec![hrpd_engine::Held {
+                    hkl: [1.0, 1.0, 0.0],
+                    area: 2.0,
+                }],
                 overlap: Some(hrpd_engine::Overlap {
                     within: 0.3,
                     tie: hrpd_engine::Tie::Weight(1.4),
