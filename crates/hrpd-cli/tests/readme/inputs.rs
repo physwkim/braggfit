@@ -558,7 +558,7 @@ const PIECES: &[Entry] = &[
     (
         "signs = [1, 0, -1]",
         &[],
-        "[[phase]]\nsize = { extra = [{ listed = { coefficients = [1, 0, 0], @ } }] }",
+        "[[phase]]\nsize = { diameter = 500, mixing = 1.0, extra = [{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1, @ } }] }",
     ),
     ("form = 2", &[], "[[phase]]\nshifts = [{ @ }]"),
     (
@@ -879,6 +879,11 @@ const PIECES: &[Entry] = &[
         "z_matrix = [{}, { distance = 1.5 }, { distance = 1.5, angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 1, 2] }]",
         &[],
         "[[body]]\nname = \"so4\"\natoms = [\"S\", \"O1\", \"O2\", \"O3\"]\ncentre = \"S\"\n@",
+    ),
+    (
+        "uiso = { O1 = 0.005 }",
+        &[],
+        "[[phase]]\ncif = \"alone.cif\"\n[[body]]\nname = \"so4\"\natoms = [\"S\", \"O1\"]\ncentre = \"S\"\ncartesian = [[0, 0, 0], [0, 0, 1.5]]\ntls = { t = [0.01, 0.01, 0.01, 0, 0, 0], @ }",
     ),
     (
         "angles = [θ, φ, χ]",

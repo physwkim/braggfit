@@ -847,7 +847,7 @@ crenel's `position` and `displacement` is multiplied by the Legendre polynomial 
 crenel (Petříček, van der Lee and Evain, Acta Cryst. A51 (1995) 529). Its parameters are `crenel_centre`, `crenel_width`,
 `x_l1`, `uiso_l1` and so on. In a commensurate structure centre and width are no parameters, as cells enter and leave the
 crenel in steps. Where the symmetry of the site moves the crenel, the site is the mean over the operations that keep it: with x₄
-reversed about 0 and `centre = 0.2` that is one atom of half the occupancy at 0.2 and one at −0.2, and where the two overlap they add
+reversed about 0 and a centre of 0.2 that is one atom of half the occupancy at 0.2 and one at −0.2, and where the two overlap they add
 up. On the few centres that the symmetry leaves in place there is one crenel, and `crenel_centre` is no parameter.
 
 Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
