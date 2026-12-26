@@ -1861,7 +1861,7 @@ fn background(
             if setting.input.background.is_none() {
                 log.fatal(line, "background", "its file (.bac) is missing");
             }
-            return from_file(setting, given, links, log);
+            return from_file(setting, given, data.whole.two_theta.len(), links, log);
         }
         _ => {}
     }
@@ -2198,7 +2198,13 @@ fn through_corners(
     )
 }
 
-fn from_file(setting: &Setting, given: &Background, links: &mut Links, log: &mut Log) -> String {
+fn from_file(
+    setting: &Setting,
+    given: &Background,
+    points: usize,
+    links: &mut Links,
+    log: &mut Log,
+) -> String {
     let mut keys = format!("file = \"{}\"\n", setting.file(BACKGROUND));
     match given {
         Background::File(parameters) => {
@@ -2215,12 +2221,29 @@ fn from_file(setting: &Setting, given: &Background, links: &mut Links, log: &mut
                 links.refine(name, param, Unit::scale(1.0), log);
             }
         }
-        Background::Filter(window) => match window.item.first().copied().map(usize::try_from) {
-            Some(Ok(window)) if window > 0 => {
-                writeln!(keys, "filter = {window}").expect("a String takes all");
+        Background::Filter(At { line, item: given }) => {
+            match given.first().copied().map(usize::try_from) {
+                Some(Ok(mut window)) if window > 0 => {
+                    if 6 * window < points {
+                        // By runs of the program.
+                        let least = (points as f64 / 6.0).round() as usize + 1;
+                        let reason = format!(
+                            "{window} of {points} points; the program takes no less than a sixth \
+                             of them, and {least} here"
+                        );
+                        log.note(*line, "FWINDOW", reason);
+                        window = least;
+                    }
+                    if given.get(1).is_some_and(|cycles| *cycles > 1) {
+                        let reason = "left out: it says in which cycles the program renews the \
+                                  background, and here peaks and background are found together";
+                        log.note(*line, "win_cyc", reason);
+                    }
+                    writeln!(keys, "filter = {window}").expect("a String takes all");
+                }
+                _ => log.fatal(*line, "FWINDOW", "is not positive"),
             }
-            _ => log.fatal(window.line, "FWINDOW", "is not positive"),
-        },
+        }
         _ => {}
     }
     keys

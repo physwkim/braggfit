@@ -184,7 +184,17 @@ fn lookup(names: &'static [&'static str], values: Vec<Param>) -> impl Fn(&str) -
 }
 
 fn integers(lines: &mut Lines, what: &str, names: &[&str]) -> Result<At<Vec<i32>>> {
-    let read = lines.numbers(what, names, 0)?;
+    some_integers(lines, what, names, 0)
+}
+
+/// The last `optional` may be missing.
+fn some_integers(
+    lines: &mut Lines,
+    what: &str,
+    names: &[&str],
+    optional: usize,
+) -> Result<At<Vec<i32>>> {
+    let read = lines.numbers(what, names, optional)?;
     let values = read.item.iter().zip(names);
     let values = values.map(|(value, name)| whole(read.line, name, *value));
     Ok(At {
@@ -854,7 +864,12 @@ fn background(lines: &mut Lines, nba: i32, points: Vec<Point>) -> Result<Backgro
             "background from a file",
             &["b1", "b2", "b3", "b4"],
         )?),
-        -2 => Background::Filter(integers(lines, "background filter", &["FWINDOW"])?),
+        -2 => Background::Filter(some_integers(
+            lines,
+            "background filter",
+            &["FWINDOW", "win_cyc"],
+            1,
+        )?),
         2.. => Background::Linear(points),
         _ => Background::Spline(points),
     })

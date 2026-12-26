@@ -539,7 +539,8 @@ the bank may then be left out; in a project
 `[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
 `background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for
 the Debye scattering of an amorphous part (over times of flight and energies too, with Q from the calibration of the bank as it is refined; over angles Q follows the zero shift and a refined wavelength, but not a displacement of the specimen), `file` for a measured one, and `filter = 400`, which takes from what the
-fit leaves all waves longer than that many points. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
+fit leaves all waves longer than that many points. A converted `.pcr` has no less than a sixth of the points of the pattern there,
+as in fp2k. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
 pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the sides; their parameters are
 `pattern/background/position1`, `area1`, `fwhm1` and `eta1` (`fwhm_left1`, `fwhm_right1`, …), and so on for each peak.
 `inverse = { at = 10, terms = 3 }` adds b₁ (10/2θ) + b₂ (10/2θ)² + b₃ (10/2θ)³ for a background that rises towards the beam;
