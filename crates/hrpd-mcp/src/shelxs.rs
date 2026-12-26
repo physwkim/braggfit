@@ -221,6 +221,10 @@ pub fn tabulated(
     isotope: Option<u32>,
     of: &str,
 ) -> Result<ScatteringLength, String> {
+    let (name, isotope) = match name {
+        "D" => ("H", Some(2)),
+        _ => (name, isotope),
+    };
     match tabulated_length(name, isotope) {
         TabulatedLength::Agreed(length) | TabulatedLength::Disputed(length, _) => {
             Ok(ScatteringLength::from(length))
@@ -270,7 +274,10 @@ fn contents(phase: &Phase, radiation: Radiation) -> Result<String, String> {
             }
             Some(length) => {
                 let radius = covalent_radius(name).unwrap_or(1.0);
-                let mass = atomic_mass(name).unwrap_or(1.0);
+                let mass = match name.as_str() {
+                    "D" => 2.014,
+                    _ => atomic_mass(name).unwrap_or(1.0),
+                };
                 let _ = writeln!(
                     text,
                     "SFAC {name} 0 0 0 0 0 0 0 0 {:.4} 0 {:.4} 0 {radius:.2} {mass:.3}",
@@ -464,5 +471,13 @@ mod tests {
         let text = contents(&own, Radiation::Neutron).unwrap();
         assert!(text.contains(" 9.4024 0 0.0000 0 "), "{text}");
         assert!(contents(&own, Radiation::Electron).is_err());
+        let own = bare("_chemical_formula_sum 'H2 D6 O4'\n_cell_formula_units_Z 1\n").unwrap();
+        let text = contents(&own, Radiation::Neutron).unwrap();
+        for own in [
+            "SFAC H 0 0 0 0 0 0 0 0 -3.74",
+            " 6.6681 0 0.0000 0 0.31 2.014",
+        ] {
+            assert!(text.contains(own), "{text}");
+        }
     }
 }
