@@ -273,3 +273,46 @@ fn what_a_search_of_waves_cannot_do_is_refused() {
     let values = known(&still);
     assert!(reason(waves(&still, "A", &values)).contains("no waves to search"));
 }
+
+#[test]
+fn waves_along_two_wave_vectors_are_found_from_areas() {
+    let mut setup = made();
+    let mut data = (*setup.data).clone();
+    data.two_theta.truncate(120);
+    data.intensity.truncate(120);
+    data.sigma = data.sigma.map(|own| own[..120].to_vec());
+    setup.data = data.into();
+    let own = setup.phases[0].modulated.as_mut().unwrap();
+    own.operations = vec!["-x1,-x2,-x3,-x4,-x5".into()];
+    own.further_waves = vec![[0.29, 0.0, 0.17]];
+    own.atoms.truncate(1);
+    own.atoms[0].position.push(Harmonic {
+        cosine: [0.018, 0.026, -0.022],
+        sine: [0.0, -0.03, 0.013],
+    });
+    let values = known(&setup);
+    let mut all = waves(&setup, "A", &values).unwrap();
+    all.retain(|name, _| !name.contains("/x_"));
+    let truth = truth(&all);
+    assert_eq!(truth.len(), 8, "{truth:?}");
+    limited(&mut all);
+    let list = areas(&setup);
+    let own = Intensities::Areas(&list, OVERLAP);
+    let problem = WaveProblem::new(&setup, "A", &values, &all, own, None).unwrap();
+    let options = Options {
+        runs: 1,
+        cycles: 20,
+        cooling: 0.8,
+        ..Options::default()
+    };
+    let report = search_waves(&problem, &options, &Control::default(), &|_| {}).unwrap();
+    let best = &report.best().unwrap().values;
+    // Each of the two waves has its own origin at a centre of symmetry.
+    for wave in ["1", "2"] {
+        let part = |all: &Values| -> Values {
+            let own = all.iter().filter(|(name, _)| name.ends_with(wave));
+            own.map(|(name, value)| (name.clone(), *value)).collect()
+        };
+        assert!(off(&part(best), &part(&truth)) < 0.01, "{best:?} {truth:?}");
+    }
+}

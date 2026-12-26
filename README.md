@@ -2034,7 +2034,8 @@ same_within = 0.1                             # runs are one solution where no c
 
 Left out these are 0.05, 0.5, 10, fitted if some of the intensities are of main reflections, and 0.1. A crenel is searched over the whole period; waves of
 displacement parameters stay, unless they have `limits`. The cost is as above, over one pattern with a Le Bail fit, by `profile = true` too, or one that is itself a
-list. Descriptions that differ only by the origin along the fourth axis are one solution. **No distance between atoms is looked at**, so check
+list. Descriptions that differ only by the origin along the fourth axis, or the axes of further wave vectors, are one solution; with
+several of them a trial takes much longer. **No distance between atoms is looked at**, so check
 the shortest ones after it. The moments of a phase without `modulated` waves are for `[search.moments]`. FullProf has no such search; this one was checked on synthetic data only.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
