@@ -168,7 +168,7 @@ const GROUPS: [Group; 8] = [
                 "size",
                 "Size of the crystallites",
                 "Widths from the size by direction, with a part for platelets, needles or \
-                 reflections of a rule",
+                 reflections of a rule, also of the one equivalent FullProf lists",
             ),
             (
                 "turbostratic",

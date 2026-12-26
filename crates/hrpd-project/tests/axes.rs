@@ -739,7 +739,7 @@ fn a_size_and_a_texture_by_direction_go_along() {
 }
 
 #[test]
-fn a_listed_shift_stays_on_its_axes() {
+fn a_listed_shift_or_size_stays_on_its_axes() {
     let listed = |shift| TermSpec::HklShifts {
         phase: 0,
         shifts: vec![shift],
@@ -752,6 +752,14 @@ fn a_listed_shift_stays_on_its_axes() {
         let project = with_terms(MONOCLINIC, vec![listed(shift)]);
         refused(&project, TO_C, "a listed shift");
     }
+    let size = TermSpec::Size {
+        phase: 0,
+        diameter: 400.0,
+        mixing: 0.8,
+        shape: SizeShape::Harmonics(0),
+        extra: vec![ExtraSize::Listed(rule)],
+    };
+    refused(&with_terms(MONOCLINIC, vec![size]), TO_C, "a listed size");
 }
 
 #[test]

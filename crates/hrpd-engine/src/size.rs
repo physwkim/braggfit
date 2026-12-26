@@ -167,6 +167,44 @@ pub enum ExtraSize {
     Needle([i32; 3]),
     /// The reflections that follow a rule, as those that faults broaden: `<phase>/size_rule1`, …
     Rule(HklRule),
+    /// Like [`Self::Rule`] and counted with those, but asked of the one of the equivalent
+    /// reflections that FullProf lists, and in the order of the list: the first that holds is the
+    /// only one that counts, also with a parameter of 0. By calculations with the program.
+    Listed(HklRule),
+}
+
+#[derive(Debug)]
+enum ExtraPart {
+    Of(Selector),
+    Listed(HklRule),
+}
+
+/// Which of the equivalent reflections FullProf lists, by the rotations of the Laue class.
+#[derive(Debug)]
+struct Listing(Vec<Rotation>);
+
+impl Listing {
+    fn new(rotations: &[Rotation]) -> Self {
+        let opposite = rotations.iter().map(|own| own.map(|row| row.map(|v| -v)));
+        let laue: BTreeSet<Rotation> = opposite.chain(rotations.iter().copied()).collect();
+        Self(laue.into_iter().collect())
+    }
+
+    fn check(&self, phase: &Phase, what: &str) -> Result<(), EngineError> {
+        if listed_image([1, 2, 4], &self.0).is_some() {
+            return Ok(());
+        }
+        Err(EngineError::Unsupported(format!(
+            "{}: which of the equivalent reflections FullProf lists is not known for this setting \
+             of the axes, so a listed {what} has no meaning",
+            phase.name
+        )))
+    }
+
+    /// The indices FullProf lists the reflection by, or its main reflection.
+    fn of(&self, ray: &Ray) -> Option<[i32; 3]> {
+        listed_image(ray.kind.main.or_else(|| whole(ray.hkl))?, &self.0)
+    }
 }
 
 #[derive(Debug)]
@@ -230,8 +268,9 @@ pub struct Size {
     phase: usize,
     name: String,
     rotations: Vec<Rotation>,
+    listing: Listing,
     shape: Shape,
-    extra: Vec<Selector>,
+    extra: Vec<ExtraPart>,
     /// Without the mixing.
     parameters: Vec<Parameter>,
     mixing: f64,
@@ -281,19 +320,31 @@ impl Size {
                 Parameter::new(&name, one / (UNIT * diameter))
             })
             .collect();
-        let mut selectors = Vec::new();
+        let listing = Listing::new(&rotations);
+        let mut parts = Vec::new();
         let mut rules = 0;
+        let mut next_rule = || {
+            rules += 1;
+            format!("rule{rules}")
+        };
         for part in extra {
-            let (label, selector) = match *part {
-                ExtraSize::Platelet(axis) => ("plate".to_owned(), Selector::Cosine(axis)),
-                ExtraSize::Needle(axis) => ("needle".to_owned(), Selector::Sine(axis)),
-                ExtraSize::Rule(rule) => {
-                    rules += 1;
-                    (format!("rule{rules}"), Selector::Rule(rule))
+            let (label, part) = match *part {
+                ExtraSize::Platelet(axis) => {
+                    ("plate".to_owned(), ExtraPart::Of(Selector::Cosine(axis)))
+                }
+                ExtraSize::Needle(axis) => {
+                    ("needle".to_owned(), ExtraPart::Of(Selector::Sine(axis)))
+                }
+                ExtraSize::Rule(rule) => (next_rule(), ExtraPart::Of(Selector::Rule(rule))),
+                ExtraSize::Listed(rule) => {
+                    listing.check(phase, "size")?;
+                    (next_rule(), ExtraPart::Listed(rule))
                 }
             };
-            selector.check(phase)?;
-            selectors.push(selector);
+            if let ExtraPart::Of(selector) = &part {
+                selector.check(phase)?;
+            }
+            parts.push(part);
             parameters.push(Parameter {
                 limits: [0.0, f64::INFINITY],
                 ..Parameter::new(&format!("{}/size_{label}", phase.name), 0.0)
@@ -309,8 +360,9 @@ impl Size {
             name: phase.name.clone(),
             positive: positive.collect(),
             rotations,
+            listing,
             shape,
-            extra: selectors,
+            extra: parts,
             parameters,
             mixing,
         })
@@ -357,8 +409,15 @@ impl Term for Size {
         }
         let metric = Metric::new(ray.cell);
         let mut parts = self.shape.values(ray.hkl, ray.cell);
-        let extra = self.extra.iter();
-        parts.extend(extra.map(|part| part.value(ray, &metric, &self.rotations)));
+        let is_listed = |part: &ExtraPart| matches!(part, ExtraPart::Listed(_));
+        let listed = (self.extra.iter().any(is_listed)).then(|| self.listing.of(ray));
+        let holds = |hkl| move |part: &ExtraPart| matches!(part, ExtraPart::Listed(rule) if rule.holds(hkl));
+        let first = (listed.flatten()).and_then(|hkl| self.extra.iter().position(holds(hkl)));
+        let extra = self.extra.iter().enumerate();
+        parts.extend(extra.map(|(i, part)| match part {
+            ExtraPart::Of(selector) => selector.value(ray, &metric, &self.rotations),
+            ExtraPart::Listed(_) => (f64::from(u8::from(first == Some(i))), [0.0; 6]),
+        }));
         let theta = (0.5 * ray.two_theta).to_radians();
         let per_sum = (UNIT * ray.line.wavelength / theta.cos()).to_degrees();
         let angle = Angle {
@@ -530,8 +589,7 @@ pub struct HklShifts {
     phase: usize,
     names: Vec<String>,
     rotations: Vec<Rotation>,
-    /// Those of the Laue class.
-    laue: Vec<Rotation>,
+    listing: Listing,
     parts: Vec<ShiftPart>,
 }
 
@@ -540,21 +598,14 @@ impl HklShifts {
     pub fn new(index: usize, phase: &Phase, shifts: &[HklShift]) -> Result<Self, EngineError> {
         unit_cell(phase.cell()).geometry().map_err(upstream)?;
         let rotations = phase.structure.space_group.rotations().to_vec();
-        let opposite = rotations.iter().map(|own| own.map(|row| row.map(|v| -v)));
-        let laue: BTreeSet<Rotation> = opposite.chain(rotations.iter().copied()).collect();
-        let laue: Vec<Rotation> = laue.into_iter().collect();
+        let listing = Listing::new(&rotations);
         let mut names = Vec::new();
         let mut parts = Vec::new();
         let mut rules = 0;
         let mut forms = 0;
         for shift in shifts {
-            let is_listed = matches!(shift, HklShift::Listed(_) | HklShift::ListedForm(_));
-            if is_listed && listed_image([1, 2, 4], &laue).is_none() {
-                return Err(EngineError::Unsupported(format!(
-                    "{}: which of the equivalent reflections FullProf lists is not known for this \
-                     setting of the axes, so a listed shift has no meaning",
-                    phase.name
-                )));
+            if matches!(shift, HklShift::Listed(_) | HklShift::ListedForm(_)) {
+                listing.check(phase, "shift")?;
             }
             let mut add = |label: &str, part| {
                 names.push(format!("{}/shift_{label}", phase.name));
@@ -608,14 +659,9 @@ impl HklShifts {
             phase: index,
             names,
             rotations,
-            laue,
+            listing,
             parts,
         })
-    }
-
-    /// The indices FullProf lists the reflection by, or its main reflection.
-    fn listed(&self, ray: &Ray) -> Option<[i32; 3]> {
-        listed_image(ray.kind.main.or_else(|| whole(ray.hkl))?, &self.laue)
     }
 
     /// The only one of the listed rules that shifts the reflection.
@@ -651,7 +697,7 @@ impl HklShifts {
         let selected = |s: &Selector| s.value(ray, &metric, &self.rotations);
         let is_listed = |part| matches!(part, &ShiftPart::Listed(_) | &ShiftPart::ListedForm(_));
         let listed = (self.parts.iter().any(is_listed))
-            .then(|| self.listed(ray))
+            .then(|| self.listing.of(ray))
             .flatten();
         let first = listed.and_then(|hkl| self.first_listed(hkl));
         // `unit` d² tan θ
@@ -1000,6 +1046,52 @@ mod tests {
                 assert!((found[2] - unit * form).abs() < 1e-15, "{image:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_first_listed_size_that_holds_counts() {
+        let phase = phase("general.cif");
+        let listed = |n, m, r| ExtraSize::Listed(HklRule::new(n, m, r).unwrap());
+        let extra = [
+            listed([1, 0, -1], 3, 1),
+            ExtraSize::Rule(HklRule::new([0, 0, 1], 0, 0).unwrap()),
+            listed([0, 1, 0], 2, 1),
+        ];
+        let size = Size::new(0, &phase, 100.0, 1.0, SizeShape::Harmonics(0), &extra).unwrap();
+        let names: Vec<String> = size.parameters().into_iter().map(|own| own.name).collect();
+        assert_eq!(
+            names[1..4],
+            ["g/size_rule1", "g/size_rule2", "g/size_rule3"]
+        );
+        for (hkl, own) in [
+            ([1, 0, 0], [1.0, 1.0, 0.0]),
+            // The first and the third hold.
+            ([2, 1, 1], [1.0, 0.0, 0.0]),
+            // By the opposite indices.
+            ([0, 1, 1], [1.0, 0.0, 0.0]),
+            ([3, 1, 3], [0.0, 0.0, 1.0]),
+            ([3, 2, 3], [0.0, 0.0, 0.0]),
+        ] {
+            let [h, k, l] = hkl;
+            for image in [hkl, [-h, k, l], [h, -k, l], [-h, -k, -l]] {
+                let ray = Ray {
+                    hkl: image.map(f64::from),
+                    cell: phase.cell(),
+                    two_theta: 60.0,
+                    ..RAY
+                };
+                // A rule whose own size is 0 keeps the later ones out all the same.
+                let widths = size.widths(&ray, &[0.0, 0.0, 0.0, 5.0, 1.0]).unwrap();
+                let by = &widths.lorentzian.by_parameters;
+                assert_eq!([1, 2, 3].map(|i| by[i] / by[0]), own, "{image:?}");
+                assert_eq!(widths.lorentzian.value > 0.0, own[2] > 0.0, "{image:?}");
+            }
+        }
+        let other = super::tests::phase("rhombohedral.cif");
+        let own = [listed([1, 0, 0], 2, 1)];
+        let refused = Size::new(0, &other, 100.0, 1.0, SizeShape::Harmonics(0), &own);
+        let reason = refused.unwrap_err().to_string();
+        assert!(reason.contains("a listed size"), "{reason}");
     }
 
     #[test]

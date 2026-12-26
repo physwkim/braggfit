@@ -155,6 +155,7 @@ fn everything() -> Project {
             extra: vec![
                 ExtraSize::Platelet([0, 0, 1]),
                 ExtraSize::Rule(HklRule::new([1, 1, 0], 2, 1).unwrap()),
+                ExtraSize::Listed(HklRule::new([1, 0, 0], 2, 1).unwrap()),
             ],
         },
         TermSpec::HklShifts {

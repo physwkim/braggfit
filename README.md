@@ -409,7 +409,9 @@ or `"quadratic"` for a size that depends on the direction, and `extra`, a list o
 form of that degree in h k l. FullProf asks its rules of one of the equivalent reflections alone, the one it lists;
 `{ listed = { coefficients = [0, 1, 0], modulus = 3, remainder = 1 } }` and `{ listed_form = [1, 1, 1, 0, 0, 0] }`, one value
 times these multiples of h², k², l², kl, hl and hk (`<phase>/shift_form1`), do the same. Of several `listed` ones the first
-that holds is the only one that counts, and one whose sum is 0 ends the search. They are refused where the choice of
+that holds is the only one that counts, and one whose sum is 0 ends the search. `extra` takes rules of that kind too,
+`{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }`: the first that holds counts alone, even if its
+`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. They are refused where the choice of
 FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
 manual gives its rules for h k l alone and says nothing of satellites. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,

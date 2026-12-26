@@ -103,7 +103,10 @@ pub fn corrections() -> Vec<Value> {
         } }),
         json!({ "size": {
             "phase": 0, "diameter": 1000.0, "mixing": 0.5, "shape": "quadratic",
-            "extra": [{ "needle": [0, 0, 1] }],
+            "extra": [
+                { "needle": [0, 0, 1] },
+                { "listed": { "coefficients": [0, 0, 1], "modulus": 2, "remainder": 1 } },
+            ],
         } }),
         json!({ "hkl_shifts": { "phase": 0, "shifts": [
             { "cosine": [0, 0, 1] },
