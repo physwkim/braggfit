@@ -552,8 +552,9 @@ impl Builder<'_, '_> {
         let given = placement.satellite.item.value.get();
         let numbers = [given.trunc(), (100.0 * given.fract()).round()];
         let member = |number: f64| {
-            let atom = *main.members.get((number as usize).checked_sub(1)?)?;
-            shape.labels.iter().position(|l| *l == self.labels[atom])
+            // Counted over the phase, not over the body.
+            let atom = main.members.iter().find(|i| **i + 1 == number as usize)?;
+            shape.labels.iter().position(|l| *l == self.labels[*atom])
         };
         let ends = match numbers {
             [_, 0.0] => (member(numbers[0]), Some(0)),

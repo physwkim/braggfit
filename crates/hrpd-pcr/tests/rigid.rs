@@ -135,6 +135,56 @@ fn a_satellite_turns_about_the_line_to_its_centre() {
 
 #[test]
 fn torsion_of_a_z_matrix() {
+/// The atoms of the axis have their numbers in the phase.
+#[test]
+fn an_atom_before_the_body_moves_the_numbers_of_its_axis() {
+    let free = "S       S       0.95000  0.62000  0.05000  0.90000  1.00000    0   0   0    0
+                  0.00   161.00     0.00     0.00     0.00\n";
+    let text = with(BODIES, free, "").replacen("Ma1 ", &format!("{free}Ma1 "), 1);
+    let refused = attempt(&text).err().unwrap();
+    assert!(
+        refused.contains("P16: a satellite needs two places"),
+        "{refused}"
+    );
+    let text = with(&text, "15.00000  3.02000", "15.00000  4.03000");
+    let text = with(&text, "0.00000  2.00000    0", "0.00000  3.00000    0");
+    let p = attempt(&text).unwrap();
+    near(p.distance("Ma3", "Hs1"), 1.0);
+    near(p.angle("Ma2", "Ma3", "Hs1"), 120.0);
+    near(p.distance("Ma2", "Hc1"), 0.9);
+}
+
+#[test]
+fn torsion_of_a_z_matrix() {
+/// The atoms of the axis have their numbers in the phase.
+#[test]
+fn an_atom_before_the_body_moves_the_numbers_of_its_axis() {
+    let free = "S       S       0.95000  0.62000  0.05000  0.90000  1.00000    0   0   0    0
+                  0.00   161.00     0.00     0.00     0.00\n";
+    let text = with(BODIES, free, "").replacen("Ma1 ", &format!("{free}Ma1 "), 1);
+    let refused = attempt(&text).err().unwrap();
+    assert!(
+        refused.contains("P16: a satellite needs two places"),
+        "{refused}"
+    );
+    let text = with(&text, "15.00000  3.02000", "15.00000  4.03000");
+    let text = with(&text, "0.00000  2.00000    0", "0.00000  3.00000    0");
+    let p = attempt(&text).unwrap();
+    near(p.distance("Ma3", "Hs1"), 1.0);
+    near(p.angle("Ma2", "Ma3", "Hs1"), 120.0);
+    near(p.distance("Ma2", "Hc1"), 0.9);
+}
+
+#[test]
+fn a_second_body_does_not_move_with_the_first() {
+    let given = "1.00000  1.00000 30.00000 50.00000";
+    let p = attempt(&with(BODIES, given, "1.00000  5.00000 30.00000 50.00000")).unwrap();
+    let bodies = p.toml["body"].as_array().unwrap();
+    let moving = bodies.iter().filter(|body| body.get("tls").is_some());
+    assert_eq!(moving.count(), 1);
+    assert!(p.notes.contains("gives the TLS to the first"));
+}
+
     let p = attempt(BODIES).unwrap();
     near(p.distance("Zm3", "Zm4"), 1.1);
     near(p.angle("Zm2", "Zm3", "Zm4"), 105.0);
