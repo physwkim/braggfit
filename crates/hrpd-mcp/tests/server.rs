@@ -5386,6 +5386,17 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
     assert!(now.params.contains_key("g/twin2"));
     assert_eq!(now.experiment.patterns[0].setup.lines[0].wavelength, 0.71);
     load(json!({ "format": "columns", "min_over_sigma": 3.0 })).unwrap();
+    let weights = |own: &hrpd_project::Snapshot| {
+        let list = IntensityList::of(&own.experiment.patterns[0].setup).unwrap();
+        list.weights.clone()
+    };
+    let by_phase =
+        json!({ "format": "columns", "min_over_sigma": { "g": 3.0 }, "weights": { "g": 4.0 } });
+    load(by_phase).unwrap();
+    assert_eq!(weights(&shared.snapshot()), [4.0]);
+    assert!(load(json!({ "format": "columns", "weights": { "g": 0.0 } })).is_err());
+    load(json!({ "format": "columns", "min_over_sigma": 3.0 })).unwrap();
+    assert!(weights(&shared.snapshot()).is_empty());
     assert!(!shared.snapshot().params.contains_key("g/twin2"));
 
     let shown = client.call("list_models", json!({})).unwrap();

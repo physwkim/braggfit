@@ -268,6 +268,143 @@ fn a_gaussian_size_is_two_variances_that_move_together() {
 }
 
 #[test]
+fn a_size_or_strain_of_both_shapes_is_refined_as_two_widths() {
+    let own = "  ISO_SIZE 500 GAUSS_FRACT 0.4\n  ISO_STRAIN 10 LORENTZ_FRACT 0.3\nEND_PHASE_Salt";
+    let text = with(FILE, "END_PHASE_Salt", own);
+    let degree = 180.0 / std::f64::consts::PI;
+    let square = |fwhm: f64| fwhm * fwhm / (8.0 * 2.0_f64.ln());
+    let size = degree * 1.5 / 500.0;
+    let strain = degree * 1.0e-3 * (8.0 * 2.0_f64.ln()).sqrt();
+    let starts = [
+        ("X", 0.6 * size),
+        ("Y", 0.3 * strain),
+        ("W", square(0.4 * size)),
+        ("U", square(0.4 * size) + square(0.7 * strain)),
+    ];
+    // What is free, with its limits, for the commands; the others move with it.
+    let cases = [
+        ("VARY ISO_SIZE", &["X"][..], &["W", "U"][..], None),
+        ("VARY GAUSS_FRACT", &["X"], &["W", "U"], Some([0.0, size])),
+        (
+            "VARY GAUSS_FRACT\nLIMITS GAUSS_FRACT 0.1 0.5",
+            &["X"],
+            &["W", "U"],
+            Some([0.5 * size, 0.9 * size]),
+        ),
+        ("VARY ISO_SIZE GAUSS_FRACT", &["X", "W"], &["U"], None),
+        ("VARY ISO_STRAIN", &["Y"], &["U"], None),
+        ("VARY LORENTZ_FRACT", &["Y"], &["U"], Some([0.0, strain])),
+        ("VARY ISO_STRAIN LORENTZ_FRACT", &["Y", "U"], &[], None),
+        (
+            "VARY ISO_SIZE ISO_STRAIN LORENTZ_FRACT",
+            &["X", "Y", "U"],
+            &["W"],
+            None,
+        ),
+        (
+            "VARY GAUSS_FRACT ISO_STRAIN",
+            &["X", "Y"],
+            &["W", "U"],
+            None,
+        ),
+    ];
+    for (commands, free, tied, ends) in cases {
+        let project = Project::of(&ordered(&text, "", commands));
+        for (name, value) in starts {
+            let name = format!("Salt/{name}");
+            project.is(&name, value);
+            let is_free = free.iter().any(|own| name.ends_with(own));
+            assert_eq!(project.is_free(&name), is_free, "{commands}: {name}");
+            let is_tied = tied.iter().any(|own| name.ends_with(own));
+            let entry = project.entry(&name);
+            assert_eq!(entry.get("tie").is_some(), is_tied, "{commands}: {name}");
+        }
+        for name in free {
+            let entry = project.entry(&format!("Salt/{name}"));
+            assert!(
+                entry["min"].as_float().unwrap() >= 0.0,
+                "{commands}: {name}"
+            );
+        }
+        if let Some(ends) = ends {
+            let entry = project.entry(&format!("Salt/{}", free[0]));
+            for (key, end) in ["min", "max"].into_iter().zip(ends) {
+                let own = entry[key].as_float().unwrap();
+                assert!((own - end).abs() < 1.0e-9, "{commands}: {own} for {end}");
+            }
+        }
+    }
+
+    for (commands, reason) in [
+        (
+            "VARY ISO_SIZE GAUSS_FRACT\nLIMITS GAUSS_FRACT 0.1 0.5",
+            "limits",
+        ),
+        ("TIE GAUSS_FRACT LORENTZ_FRACT", "tie"),
+    ] {
+        let made = rewritten(&ordered(&text, "", commands)).unwrap();
+        let first = made.unsupported.first().expect(commands).to_string();
+        assert!(first.contains(reason), "{first}");
+    }
+}
+
+#[test]
+fn the_shares_of_a_size_or_strain_by_direction_are_refined() {
+    let width = (std::f64::consts::PI * 2.0_f64.ln()).sqrt().recip();
+    let gain = |share: f64| 1.0 - share + share * width;
+    let mixing = |share: f64| (1.0 - share) / gain(share);
+    let near = |own: &toml::Value, value: f64| {
+        let own = own.as_float().unwrap();
+        assert!((own - value).abs() < 1.0e-9, "{own} for {value}");
+    };
+    let size = "Aniso_SIZE Platelet Gauss_Fract 0.3 Axis 0 0 1 8.0";
+    let of = |line: &str, commands: &str| Project::of(&ordered(&sized(line), "", commands));
+
+    let project = of(
+        size,
+        "VARY GAUSS_ANIS_FRACT\nLIMITS GAUSS_ANIS_FRACT 0.1 0.6",
+    );
+    project.is("Salt/size_mixing", mixing(0.3));
+    let entry = project.entry("Salt/size_mixing");
+    near(&entry["min"], mixing(0.6));
+    near(&entry["max"], mixing(0.1));
+    project.is("Salt/size_plate", 8.0 * gain(0.3));
+    let tie = project.entry("Salt/size_plate")["tie"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (whole, rest) = tie.split_once(" / (1.0 - ").unwrap();
+    let less = rest.split_once(" * {Salt/size_mixing})").unwrap().0;
+    let at = |share: f64| {
+        whole.parse::<f64>().unwrap() / (1.0 - less.parse::<f64>().unwrap() * mixing(share))
+    };
+    for share in [0.0, 0.3, 1.0] {
+        assert!((at(share) - 8.0 * gain(share)).abs() < 1.0e-9, "{share}");
+    }
+
+    let both = of(size, "VARY SIZ1 GAUSS_ANIS_FRACT");
+    assert!(both.is_free("Salt/size_plate") && both.is_free("Salt/size_mixing"));
+
+    let strain = "Aniso_STRAIN Quartic_Form Lorentz_Fract 0.4 2.0 1.0 1.5 1.0 0.5 0.7";
+    let project = of(strain, "VARY LORENTZ_ANIS_FRACT");
+    assert!(project.is_free("Salt/strain_mixing") && !project.is_free("Salt/s400"));
+    project.is("Salt/s400", 2.0);
+
+    for (commands, reason) in [
+        ("VARY SIZ1 GAUSS_ANIS_FRACT\nLIMITS SIZ1 1.0 20.0", "limits"),
+        (
+            "VARY GAUSS_ANIS_FRACT\nLIMITS GAUSS_ANIS_FRACT 1.0 2.0",
+            "between 0 and 1",
+        ),
+        ("TIE GAUSS_ANIS_FRACT SIZ1", "tie"),
+    ] {
+        let made = rewritten(&ordered(&sized(size), "", commands)).unwrap();
+        let first = made.unsupported.first().expect(commands).to_string();
+        assert!(first.contains(reason), "{first}");
+    }
+}
+
+#[test]
 fn a_size_of_one_phase_is_refined_beside_the_width_of_all() {
     let start = FILE.find("PHASE_Salt").unwrap();
     let end = FILE.find("END_PHASE_Salt").unwrap() + "END_PHASE_Salt".len();
@@ -329,7 +466,7 @@ fn a_size_by_direction_keeps_its_shape_and_its_gaussian_share() {
     file = ordered(&file, "", "VARY ANIS_SIZE");
     let made = rewritten(&file).unwrap();
     assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
-    assert_eq!(made.sizes[&(1, 0)], 0.3);
+    assert_eq!(made.sizes[&(1, 0)].gaussian, 0.3);
     let project = Project::of(&file);
     assert!(project.is_free("Salt/size_plate"));
     // The breadths of a Gaussian and a Lorentzian line of one width at half height.
@@ -363,6 +500,18 @@ fn rules_of_a_size_may_be_named_sets() {
     set.is("Salt/size_rule1", 5.0);
     assert!(set.is_free("Salt/size_rule1"));
     assert!(set.0["parameters"].get("Salt/size_rule2").is_none());
+}
+
+#[test]
+fn a_set_with_odd_h_is_one_rule() {
+    let text = sized("Aniso_SIZE Condit_HKL HKL_HODD 5.0");
+    let set = Project::of(&text);
+    set.is("Salt/size_rule1", 5.0);
+    let rule = set.0.to_string();
+    assert!(
+        rule.contains("[1, 0, 0]") && rule.contains("modulus = 2"),
+        "{rule}"
+    );
 }
 
 #[test]
@@ -459,6 +608,154 @@ fn coefficients_that_a_line_leaves_out_are_refined_with_the_others() {
     assert!(named.is_free("Salt/size_6_0"));
     let told = rewritten(&ordered(&cubic, "", "VARY ANIS_SIZE")).err();
     assert!(told.unwrap().contains("the fourth"));
+}
+
+/// `FILE` with this cell, group and line of a strain by direction.
+fn strained(cell: &str, group: &str, strain: &str) -> String {
+    let text = with(FILE, "5.6 5.6 5.6 90 90 90", cell);
+    let line = format!("  Spgr {group}\n  Aniso_STRAIN {strain}\n");
+    with(&text, "  Spgr F m -3 m\n", &line)
+}
+
+const ORTHORHOMBIC: &str = "5.0 5.5 6.0 90 90 90";
+const TETRAGONAL: &str = "5.0 5.0 6.0 90 90 90";
+const HEXAGONAL: &str = "5.0 5.0 6.0 90 90 120";
+
+#[test]
+fn a_strain_along_an_axis_falls_off_with_the_fourth_power_of_the_cosine() {
+    let own = "Uniaxial_Strain Axis 0 0 1 Lorentz_Fract 0.4 12.0";
+    let text = strained(TETRAGONAL, "P 4/m m m", own);
+    let project = Project::of(&ordered(&text, "", "VARY STR1"));
+    project.is("Salt/strain1", 12.0);
+    project.is("Salt/strain_mixing", 0.4);
+    assert!(project.is_free("Salt/strain1"));
+    let bare = strained(TETRAGONAL, "P 4/m m m", "Uniaxial_Strain 0 0 1 -12.0");
+    Project::of(&bare).is("Salt/strain1", 12.0);
+
+    let over_times = timed("Aniso_STRAIN Uniaxial_Strain Axis 0 0 1 12.0");
+    let over_times = with(&over_times, "  Spgr F m -3 m\n", "  Spgr P 4/m m m\n");
+    let over_times = with(&over_times, "5.6 5.6 5.6 90 90 90", TETRAGONAL);
+    Project::of(&over_times).is("Salt/strain1", 12.0);
+
+    let across = strained(TETRAGONAL, "P 4/m m m", "Uniaxial_Strain Axis 1 0 0 12.0");
+    let made = rewritten(&across).unwrap();
+    let pcr = Pcr::parse(&made.text).unwrap().pcr;
+    let told = convert_with(&pcr, &[Input::default()], &Options::default()).unwrap_err();
+    let is_told = |issue: &hrpd_pcr::Issue| issue.to_string().contains("without the symmetry");
+    assert!(told.iter().any(is_told), "{told:?}");
+}
+
+#[test]
+fn harmonics_of_a_strain_have_the_axes_of_the_program() {
+    // The square roots of the mean squares of harmonics that are 1 where they are highest.
+    let (along, across) = (5.0_f64.sqrt().recip(), 2.0 / 15.0_f64.sqrt());
+    let of = |cell: &str, group: &str, own: &str| {
+        let own = format!("Spherical_Harmonics {own}");
+        Project::of(&strained(cell, group, &own))
+    };
+    let project = of(ORTHORHOMBIC, "P m m m", "Lorentz_Fract 0.3 30 6 -8 5");
+    for (name, value) in [
+        ("Salt/strain_0_0", 15.0),
+        ("Salt/strain_2_0", 3.0 * along),
+        ("Salt/strain_2_2+", -4.0 * across),
+        ("Salt/strain_4_0", 2.5 / 3.0),
+        ("Salt/strain_mixing", 0.3),
+    ] {
+        project.is(name, value);
+    }
+
+    // From x along c to x along a, a quarter turn and the 15° of the cell further.
+    let project = of("5.0 5.5 6.0 90 105 90", "P 1 2/m 1", "30 6 8");
+    project.is("Salt/strain_2_0", 3.0 * along);
+    let (sin, cos) = 210.0_f64.to_radians().sin_cos();
+    project.is("Salt/strain_2_2+", 4.0 * cos * across);
+    project.is("Salt/strain_2_2-", -4.0 * sin * across);
+    let project = of("5.0 5.5 6.0 90 105 90", "P -1", "30 6");
+    project.is("Salt/strain_2_0", 3.0 * along);
+
+    // The mean square of sin³θ cosθ cos 3φ is 8/315, its highest value 3√3/16.
+    let third = (8.0_f64 / 315.0).sqrt() * 16.0 / 27.0_f64.sqrt();
+    let project = of(HEXAGONAL, "R -3", "Laue \"-3 R\" 30 0 0 4 6");
+    project.is("Salt/strain_4_3-", 2.0 * third);
+    project.is("Salt/strain_4_3+", -3.0 * third);
+
+    let project = of(HEXAGONAL, "P -3 m 1", "Laue \"-3m1\" 30 0 -9 0 0 0 4");
+    project.is("Salt/strain_4_0", -1.5);
+    // That of sin⁶θ cos 6φ is 512/3003 of its highest value squared.
+    project.is("Salt/strain_6_6+", -2.0 * (512.0_f64 / 3003.0).sqrt());
+}
+
+#[test]
+fn refined_harmonics_of_a_strain_are_each_refined_by_themselves() {
+    let text = strained(ORTHORHOMBIC, "P m m m", "Spherical_Harmonics 30 6");
+    let of = |commands: &str| ordered(&text, "", commands);
+    let notes = |commands: &str| rewritten(&of(commands)).unwrap().notes;
+    let is_told = |commands| {
+        let mut notes = notes(commands).into_iter();
+        notes.any(|note| note.to_string().contains("by one amount"))
+    };
+    assert!(is_told("VARY ANIS_STRAIN") && !is_told("VARY STR1"));
+    let project = Project::of(&of("VARY ANIS_STRAIN"));
+    assert!(project.is_free("Salt/strain_0_0") && project.is_free("Salt/strain_4_4+"));
+}
+
+#[test]
+fn harmonics_of_a_strain_without_a_counterpart_are_told() {
+    let hexagonal = strained(HEXAGONAL, "P 6/m m m", "Spherical_Harmonics 30 6");
+    let made = rewritten(&hexagonal).unwrap();
+    let is_told = |note: &hrpd_pcr::Issue| note.to_string().contains("does not widen");
+    assert!(made.notes.iter().any(is_told));
+    assert!(
+        Project::of(&hexagonal)
+            .phase()
+            .get("harmonic_strain")
+            .is_none()
+    );
+
+    let quadratic = "Spherical_Harmonics 30\n  Aniso_SIZE Quadratic_Form 0.4 0.1 0.2";
+    for (cell, group, own, reason) in [
+        (
+            HEXAGONAL,
+            "P -3 m 1",
+            "Laue \"-3m1\" 30 0 0 5",
+            "over cos 3φ",
+        ),
+        (
+            HEXAGONAL,
+            "P -3",
+            "Laue \"-3\" 30",
+            "no harmonics of a strain",
+        ),
+        (
+            TETRAGONAL,
+            "P 4/m m m",
+            "30 0 0 5",
+            "lacks the fourfold axis",
+        ),
+        (ORTHORHOMBIC, "P m m m", "1 2 3 4 5 6 7", "more than the 6"),
+    ] {
+        let text = strained(cell, group, &format!("Spherical_Harmonics {own}"));
+        let told = match rewritten(&text) {
+            Err(told) => told,
+            Ok(made) => {
+                let pcr = Pcr::parse(&made.text).unwrap().pcr;
+                let input = [Input::default()];
+                let told = convert_with(&pcr, &input, &Options::default()).unwrap_err();
+                format!("{told:?}")
+            }
+        };
+        assert!(told.contains(reason), "{told}");
+    }
+    for (text, reason) in [
+        (strained(ORTHORHOMBIC, "P m m m", quadratic), "Quartic_Form"),
+        (
+            strained("5.6 5.6 5.6 90 90 90", "F m -3 m", "Spherical_Harmonics 30"),
+            "of a cubic crystal",
+        ),
+    ] {
+        let told = rewritten(&text).err().unwrap();
+        assert!(told.contains(reason), "{told}");
+    }
 }
 
 #[test]
@@ -614,6 +911,65 @@ fn satellites_of_a_superspace_group_are_extracted_with_the_main_reflections() {
     let operations = &project.phase()["modulated"]["operations"];
     let mut operations = operations.as_array().unwrap().iter();
     assert!(operations.any(|own| own.as_str() == Some("x+1/2,y+1/2,z,x4+1/2,1")));
+}
+
+fn of_wave(symbol: &str, vector: &str) -> String {
+    let text = with(
+        &modulated(""),
+        "  GENR -x,-y,-z,-t,1\n  GENLIST -x,-y,z,t,1;-x,y,-z,-t,1\n",
+        &format!("  SSG {symbol}\n"),
+    );
+    with(&text, "KVECT 0.0 0.0 0.31", &format!("KVECT {vector}"))
+}
+
+#[test]
+fn a_superspace_group_is_taken_by_its_symbol() {
+    let is_in = |text: &str, wanted: &[&str]| {
+        let project = Project::of(text);
+        let own = project.phase()["modulated"]["operations"].clone();
+        for one in wanted {
+            let is_it = |o: &toml::Value| o.as_str() == Some(*one);
+            assert!(own.as_array().unwrap().iter().any(is_it), "{one} {own:?}");
+        }
+    };
+    let along = "0.0 0.0 0.31";
+    // The second letter is that of the mirror plane.
+    is_in(
+        &of_wave("Pnma(0,0,g)0s0", along),
+        &["x,-y+1/2,z,x4+1/2,1", "-x+1/2,y+1/2,z+1/2,x4,1"],
+    );
+    is_in(&of_wave("P2_1(0,0,g)s", along), &["-x,-y,z+1/2,x4+1/2,1"]);
+    // Half of a* in the vector doubles the cell along a, and the lost translation moves the wave.
+    is_in(
+        &of_wave("Pmmm(1/2,0,g)000", along),
+        &["x+1/2,y,z,x4+1/2,1", "-x,y,z,x4,1"],
+    );
+}
+
+#[test]
+fn a_symbol_that_leaves_the_superspace_group_open_is_refused() {
+    let along = "0.0 0.0 0.31";
+    for (symbol, vector, word) in [
+        ("62.1.9.3", along, "not its number"),
+        ("Pnma", along, "not a symbol"),
+        ("Pnma(0,0,g)00", along, "one letter for each"),
+        ("P4(0,0,g)t", along, "make no group"),
+        ("Pnma1'(0,0,g)0s0s", along, "time reversal"),
+        ("Pnma(0,0,g)0s0", "0.0 0.31 0.0", "for them in the vector"),
+        ("P222(0,0,g)s00", along, "turns the wave"),
+        ("Pmmm(1/2,0,g)000", "0.5 0.0 0.31", "2a, b, c"),
+        ("P4nc(1/2,1/2,g)qq0", along, "which of two waves"),
+        ("P4(a,0,0)0", "0.31 0.0 0.0", "another wave"),
+    ] {
+        let told = rewritten(&of_wave(symbol, vector)).unwrap_err();
+        assert!(told.contains(word), "{symbol}: {told}");
+    }
+    let twice = with(
+        &of_wave("Pnma(0,0,g)0s0", along),
+        "  SSG",
+        "  GENR -x,-y,-z,-t,1\n  SSG",
+    );
+    assert!(rewritten(&twice).unwrap_err().contains("twice"));
 }
 
 /// The reflections that a centring with time reversal takes away can still have moments.
@@ -829,9 +1185,11 @@ fn sizes_and_strains_by_direction_are_taken_over_times() {
     rules.is("Salt/size_rule1", 0.8);
     rules.is("Salt/size_rule2", 0.5);
 
-    let two = "Aniso_SIZE Quadratic_Form 0.05 0.05 0.05\n  Aniso_STRAIN Quartic_Form 2.0 1.0";
-    let told = &rewritten(&timed(two)).unwrap().unsupported;
-    assert_eq!(told.len(), 1, "{told:?}");
+    let forms = "Aniso_SIZE Quadratic_Form 0.05 0.03 0.02\n  Aniso_STRAIN Quartic_Form 2.0 1.0";
+    let project = of(forms);
+    project.is("Salt/size_020", 0.03);
+    project.is("Salt/s400", 2.0);
+    project.is("Salt/s040", 1.0);
 }
 
 #[test]
@@ -853,6 +1211,25 @@ fn a_reflection_over_times_has_a_shift_and_widths_of_its_own() {
     let is_told = |note: &hrpd_pcr::Issue| note.to_string().contains("no use for the widths");
     assert!(made.notes.iter().any(is_told), "{:?}", made.notes);
     Project::of(&plain).is("Salt/shift_2_0_0", 3.0);
+}
+
+#[test]
+fn a_refined_gaussian_width_of_a_reflection_is_refined_as_its_square() {
+    let own = "SPECIAL_REFLECTIONS\n  2 0 0 3.0 10.0 6.0\n  END_SPECIAL_REFLECTIONS";
+    let text = ordered(&timed(own), "", "VARY SGAU_1\n  LIMITS SGAU_1 0.0 20.0");
+    let project = Project::of(&text);
+    assert!(project.is_free("Salt/variance_2_0_0"));
+    let own = project.entry("Salt/variance_2_0_0");
+    let end = |name: &str| own.get(name).and_then(toml::Value::as_float).unwrap();
+    let width = (40.0 * 2.8f64.powi(4) + 60.0 * 2.8f64.powi(2) + 20.0).sqrt();
+    let most = (width + 20.0 * variance(1.0).sqrt()).powi(2) - width.powi(2);
+    assert!(end("min").abs() < 1.0e-6 && (end("max") - most).abs() < 1.0e-3 * most);
+    let tied = text.replace("LIMITS SGAU_1 0.0 20.0", "TIE SGAU_1 SLOR_1");
+    let told = &rewritten(&tied).unwrap().unsupported;
+    assert!(
+        told[0].to_string().contains("its square is refined"),
+        "{told:?}"
+    );
 }
 
 #[test]
@@ -1015,6 +1392,43 @@ fn a_magnetic_group_is_read_by_its_symbol_or_its_operators() {
     }
 }
 
+#[test]
+fn a_magnetic_group_is_read_by_its_other_names() {
+    let mut cases: Vec<(String, &str)> = [
+        ("14.80", "P_a2_1/c"),
+        ("P2_1/c.1'_a[P2_1/c]", "P_a2_1/c"),
+        ("P2_1/c.1'", "P2_1/c1'"),
+        // The axis that goes with time reversal becomes a screw axis along the doubled b.
+        ("P_2b2'", "P_b2_1"),
+        ("P_2b2'/m", "P_b2_1/m"),
+        ("P_2c3_1", "P_c3_2"),
+        ("P_C4mm", "P_C4mm"),
+        ("P_P4mm", "P_C4mm"),
+    ]
+    .map(|(name, own)| (name.to_owned(), own))
+    .to_vec();
+    cases.push(("P 2_1/c.1'_a[P2_1/c]".to_owned(), "P_a2_1/c"));
+    for (name, own) in cases {
+        let lines = |group: &str| magnetic(&format!("SHUB {group}\nReflections All"));
+        let (by_name, known) = (Project::of(&lines(&name)), Project::of(&lines(own)));
+        assert_eq!(
+            by_name.phase().get("magnetic"),
+            known.phase().get("magnetic"),
+            "{name}"
+        );
+        assert_eq!(
+            by_name.phase()["symmetry"],
+            known.phase()["symmetry"],
+            "{name}"
+        );
+        let notes = rewritten(&lines(&name)).unwrap().notes;
+        let is_told = notes
+            .iter()
+            .any(|note| note.to_string().contains("standard axes"));
+        assert_eq!(is_told, name != own, "{name}");
+    }
+}
+
 /// `a` of the file along the standard `c`, `b` along `a` and `c` along `b`.
 #[test]
 fn the_axes_of_a_magnetic_group_are_those_of_the_file_by_the_standard_ones() {
@@ -1066,6 +1480,9 @@ fn either_part_of_a_magnetic_group_can_be_extracted_alone() {
 fn a_magnetic_group_that_cannot_be_converted_is_refused() {
     for (group, word) in [
         ("SHUB P_2s2_1/c", "Genr"),
+        ("SHUB P_2amm'2", "Genr"),
+        ("SHUB I_Pa-3d", "Genr"),
+        ("SHUB 14.90", "Genr"),
         ("SHUB P2_1'/c :: a,b", "axes and an origin"),
         ("SHUB P2_1/c1'\nReflections Magnetic", "time reversal"),
         ("SHUB P2_1'/c\nReflections Some", "Auto, All"),

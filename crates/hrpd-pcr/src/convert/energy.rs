@@ -187,6 +187,16 @@ pub fn optics(
     Some(())
 }
 
+/// What the peaks of a phase are drawn larger by than its scale says.
+pub fn height(setting: &Setting, contribution: &Contribution) -> f64 {
+    let is_split = peaks::function(setting, contribution) == peaks::SPLIT;
+    if setting.pattern.energy.is_some() && is_split {
+        2.0
+    } else {
+        1.0
+    }
+}
+
 /// The peak shape of a phase, if it is not the one with a Lorentzian width of its own.
 pub fn shape(
     setting: &Setting,
@@ -209,6 +219,24 @@ pub fn shape(
             Some("{ name = \"pseudo_voigt\" }".into())
         }
         peaks::NUMERICAL => peaks::of_file(setting, line, " keV", log),
+        peaks::TRIPLE | peaks::SPLIT | peaks::CONVOLUTED => {
+            let twice = if number == peaks::SPLIT {
+                " of twice the area, which the scale takes over"
+            } else {
+                ""
+            };
+            let reason = format!(
+                "{number}: over energies the program draws plain Gaussian peaks with it{twice}; \
+                 what else belongs to this function is left out"
+            );
+            log.note(line, "Npr", reason);
+            Some("{ name = \"gaussian\" }".into())
+        }
+        peaks::PEARSON_VII => {
+            let reason = "6: the program draws no peaks with it over energies";
+            log.fatal(line, "Npr", reason);
+            None
+        }
         _ => {
             let name = peaks::plain(number);
             if name.is_none() {

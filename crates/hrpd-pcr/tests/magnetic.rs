@@ -96,6 +96,19 @@ fn a_command_limits_the_spacing_of_what_the_moments_scatter() {
 }
 
 #[test]
+fn moments_of_a_layer_repeat_along_it_only() {
+    let block = "\nMoments\nCOMMANDS\nLAYER_C 4\nEND COMMANDS\n";
+    let text = with(MOMENTS, &[("\nMoments\n", block)]);
+    let p = project(&text);
+    let layers = &p.toml["phase"][1]["turbostratic"];
+    assert_eq!(layers["layers"].as_integer(), Some(4));
+    assert!(!p.notes.contains("points of rods"));
+    let wave = |k: &str| with(&text, &[("   0.5000000   0.0000000   0.0000000", k)]);
+    let along = refusal(&wave("   0.0000000   0.0000000   0.5000000"));
+    assert!(along.contains("from layer to layer"), "{along}");
+}
+
+#[test]
 fn shares_of_domains_change_nothing_in_a_pattern() {
     let block = "\nMoments\nCOMMANDS\nmagdom u,v,w, 0.0 : 0.4 11.0\nmagdom u,-v,w, 0.0 : 0.6 0.0\n\
                  END COMMANDS\n";
@@ -2020,21 +2033,32 @@ fn restraints_of_moments_by_size() {
     assert!(refusal(&other).contains("no atom is called FE"));
 }
 
-/// With a wave `k` there is a moment of one size only if every cell has it or its opposite.
+/// The program restrains the real part, the project the root mean square over the cells.
 #[test]
-fn a_restrained_moment_with_a_wave_has_one_size() {
-    let of = |nvk: i32, k: [f64; 3]| {
+fn a_restrained_moment_with_a_wave_has_only_a_real_part() {
+    let of = |nvk: i32, k: [f64; 3], imaginary: [f64; 3], phase: f64| {
         let header = control(1, -1, nvk, 1);
-        let atoms = atom("Fe", 0, [1.0, 0.5, 2.0], [0.0; 3], 0.0);
+        let atoms = atom("Fe", 0, [1.0, 0.5, 2.0], imaginary, phase);
         let text = with(MOMENTS, &[(HEADER, &header), (ATOM, &atoms)]);
         let list = format!("{VECTOR}Fe 2.5 0.02\n");
         let text = restrained(&text, &header, &list);
         text.replace(VECTOR, &vectors(&[k]))
             .replace("   0   0   0   0  3 ", "   0   0   0   0  1 ")
     };
-    assert_eq!(restraints(&project(&of(1, [0.5, 0.0, 0.0]))), [[2.5, 0.02]]);
-    let reason = refusal(&of(-1, [0.3, 0.0, 0.0]));
-    assert!(reason.contains("changes from cell to cell"), "{reason}");
+    let none = [0.0; 3];
+    let of_half = project(&of(1, [0.5, 0.0, 0.0], none, 0.0));
+    assert_eq!(restraints(&of_half), [[2.5, 0.02]]);
+    for phase in [0.0, 0.15] {
+        let found = restraints(&project(&of(-1, [0.3, 0.0, 0.0], none, phase)))[0];
+        for (found, expected) in found.iter().zip([2.5, 0.02]) {
+            assert!(
+                (found * 2.0_f64.sqrt() - expected).abs() < 1.0e-6,
+                "{found}"
+            );
+        }
+    }
+    let reason = refusal(&of(-1, [0.3, 0.0, 0.0], [0.0, 0.7, 0.0], 0.0));
+    assert!(reason.contains("the real one"), "{reason}");
 }
 
 /// The program restrains the coefficients of basis functions, taken as components along the axes.

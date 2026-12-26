@@ -1,12 +1,13 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, Experiment, Extraction, Flipping, Formula, IntensityFormat, Line,
-    ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation,
-    Restraint, Sampling, Sphere, StackCount, StackLayer, StackTransition, Stacked, State, Tie,
-    TimeOfFlight, Weighting,
+    Amount, EnergyDispersive, Experiment, Extraction, Flipping, Formula, IntensityFormat, Least,
+    Line, ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape,
+    Radiation, Restraint, Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition,
+    Stacked, State, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::change::Layout;
@@ -129,6 +130,21 @@ const MOMENTS: &str = "A phase with waves has its moments among them, under Modu
 /// A field that the file cannot be read without, and what is typed in it.
 const ANGLE: (&str, &str) = ("angle", "2θ in degrees");
 const DIF_C: (&str, &str) = ("difC", "µs/Å");
+
+/// `Oxide 3; Film 0`
+fn by_phase(text: &str, label: &str) -> Result<BTreeMap<String, f64>, String> {
+    let parts = text
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let one = |part: &str| {
+        let (name, value) = part.rsplit_once(char::is_whitespace)?;
+        Some((name.trim().to_owned(), value.parse().ok()?))
+    };
+    parts
+        .map(|part| one(part).ok_or_else(|| format!("{label}: {part}: a phase and a number")))
+        .collect()
+}
 
 fn needed(text: &str, (label, what): (&str, &str)) -> Result<f64, String> {
     match text.trim() {
@@ -350,6 +366,7 @@ struct ListForm {
     phase: Option<String>,
     wavelength: String,
     weakest: String,
+    weights: String,
     partial: String,
     twins: String,
     flipping: String,
@@ -375,24 +392,38 @@ impl ListForm {
         let beam: Vec<&str> = self.flipping.split(';').map(str::trim).collect();
         let flipping = match beam[..] {
             [""] => None,
-            [field, ref shares @ ..] if shares.len() <= 2 => {
-                let words = field.split([' ', ',']).filter(|word| !word.is_empty());
-                let axes: Result<Vec<f64>, _> = words.map(cells::parse_value).collect();
-                let Ok(&[a, b, c]) = axes.as_deref() else {
-                    return Err(format!("flipping ratios: “{field}” is not three numbers"));
+            [field, ref rest @ ..] => {
+                let (angles, shares): (Vec<&str>, Vec<&str>) =
+                    (rest.iter()).partition(|text| text.starts_with("angle"));
+                let angle = match angles[..] {
+                    [] => None,
+                    [text] => number(&text["angle".len()..], "flipping ratios")?,
+                    _ => return Err("flipping ratios: more than one angle".into()),
+                };
+                let axes = |field: &str| {
+                    let words = field.split([' ', ',']).filter(|word| !word.is_empty());
+                    let axes: Result<Vec<f64>, _> = words.map(cells::parse_value).collect();
+                    match axes.as_deref() {
+                        Ok(&[a, b, c]) => Ok([a, b, c]),
+                        _ => Err(format!("flipping ratios: “{field}” is not three numbers")),
+                    }
                 };
                 let share = |place: usize| {
                     let text = shares.get(place).copied().unwrap_or_default();
                     number(text, "flipping ratios").map(|share| share.unwrap_or(1.0))
                 };
                 Some(Flipping {
-                    field: [a, b, c],
+                    field: axes(field)?,
                     polarization: share(0)?,
                     flipper: share(1)?,
                     listed_nuclei: false,
+                    twin_fields: (shares.iter().skip(2))
+                        .map(|field| axes(field))
+                        .collect::<Result<_, _>>()?,
+                    angle,
                 })
             }
-            _ => return Err("flipping ratios: field; polarization; flipper".into()),
+            [] => None,
         };
         Ok(Other::List {
             list: Box::new(ListFile {
@@ -402,7 +433,11 @@ impl ListForm {
                 half_wavelength: self.half_wavelength,
                 domain_scales: self.domain_scales,
                 flipping,
-                min_over_sigma: number(&self.weakest, "weakest I/σ")?,
+                min_over_sigma: match number(&self.weakest, "weakest I/σ") {
+                    Ok(least) => least.map(Least::All),
+                    Err(_) => Some(Least::ByPhase(by_phase(&self.weakest, "weakest I/σ")?)),
+                },
+                weights: by_phase(&self.weights, "weights of phases")?,
                 partial: number(&self.partial, "partial F")?,
                 transmission: self.transmission,
                 ..ListFile::new(FORMATS[self.format].0)
@@ -460,7 +495,16 @@ impl ListForm {
                 &mut self.wavelength,
                 "of the file or as before",
             ),
-            ("weakest I/σ", &mut self.weakest, "all"),
+            (
+                "weakest I/σ",
+                &mut self.weakest,
+                "all, or a number, or by phase: Oxide 3; Film 0",
+            ),
+            (
+                "weights of phases",
+                &mut self.weights,
+                "1, or by phase: Film 4",
+            ),
             ("twins", &mut self.twins, "none, or 9 numbers; 9 numbers"),
             (
                 "partial F ×",
@@ -470,7 +514,7 @@ impl ListForm {
             (
                 "flipping ratios",
                 &mut self.flipping,
-                "no, or field; polarization; flipper",
+                "no, or field; polarization; flipper; its fields in twins; of a powder: angle 90",
             ),
         ] {
             ui.horizontal(|ui| {
@@ -1900,6 +1944,8 @@ fn faults(ui: &mut Ui, desk: &mut Desk<'_>, phase: &Phase) {
     let words = format!(
         "More layers and transitions go in under “as text”. A transition without a probability \
          takes what the others from the same layer leave. Transition 1 has the parameters {}/stacking_1_…. \
+         \"spread\": [0.01, 0.004] in a transition is the mean square deviation in Å² from its shift, in the plane and \
+         normal to it; six numbers are U11, U22, U33, U23, U13 and U12. \
          \"average\": {{\"cycle\": [1, 1, 1], \"group\": \"R -3 m\"}}, or with a \"cell\" of six numbers in \
          place of the cycle, marks the reflections of that crystal under the pattern. \"width\": [120, 80] gives the \
          layers mean widths in Å, along a and normal to it. \"texture\": {{\"axis\": \"spindle\", \"march\": 0.8}} is for \
@@ -1917,7 +1963,7 @@ fn perfect(phase: &Phase) -> Stacked {
         to: "A".into(),
         probability,
         shift,
-        spread: [0.0; 2],
+        spread: StackSpread::default(),
     };
     Stacked {
         layers: vec![StackLayer {
@@ -2056,13 +2102,19 @@ mod tests {
                 polarization,
                 flipper,
                 listed_nuclei: false,
+                twin_fields: Vec::new(),
+                angle: None,
             })
         };
         assert_eq!(beam(" "), Ok(None));
         assert_eq!(beam("0 0 1"), Ok(of(1.0, 1.0)));
         assert_eq!(beam("0, 0, 1; 0.95"), Ok(of(0.95, 1.0)));
         assert_eq!(beam("0 0 1; 0.95; 0.98"), Ok(of(0.95, 0.98)));
-        for wrong in ["0 1", "0 0 1; x", "0 0 1; 1; 1; 1"] {
+        let twins = beam("0 0 1; 0.95; ; 0 1 0; 1 0 0").unwrap().unwrap();
+        assert_eq!(twins.twin_fields, [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]);
+        let powder = beam("0 0 1; 0.95; angle 60").unwrap().unwrap();
+        assert_eq!((powder.angle, powder.flipper), (Some(60.0), 1.0));
+        for wrong in ["0 1", "0 0 1; angle x", "0 0 1; x", "0 0 1; 1; 1; 1"] {
             assert!(beam(wrong).is_err(), "{wrong}");
         }
     }

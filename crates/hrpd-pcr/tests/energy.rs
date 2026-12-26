@@ -205,7 +205,7 @@ fn what_the_program_or_the_engine_lacks_is_refused() {
     let job = "   0   7   2   2   0   0   1";
     let neutrons = refusal(&with(BEAM, job, "   1   7   2   2   0   0   1"));
     assert!(neutrons.contains("X-rays"), "{neutrons}");
-    let shape = refusal(&with(BEAM, job, "   0   4   2   2   0   0   1"));
+    let shape = refusal(&with(BEAM, job, "   0   6   2   2   0   0   1"));
     assert!(shape.contains("Npr"), "{shape}");
 }
 
@@ -386,5 +386,45 @@ fn a_phase_may_have_another_function() {
         assert_eq!(shape.as_str(), Some(name));
     }
     let reason = refusal(&second(WIDTHS, 6, 2.0));
-    assert!(reason.contains("no such peaks over energies"), "{reason}");
+    assert!(
+        reason.contains("draws no peaks with it over energies"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn functions_that_become_gaussian_over_energies_say_so() {
+    let input = Input {
+        intensities: [(2, "one\ntwo\n 1 1 1 8 40.0\n 2 0 0 6 30.0\n".to_owned())].into(),
+        ..Input::default()
+    };
+    let areas = |text: &str| {
+        let text = with(
+            text,
+            "Second\n!\n   0   0   0 0.0 0.0 1.0   2   0",
+            "Second\n!\n   0   0   0 0.0 0.0 1.0   3   2",
+        );
+        let pcr = Pcr::parse(&text).unwrap().pcr;
+        convert_with(&pcr, std::slice::from_ref(&input), &Options::default()).unwrap()
+    };
+    let codes = "   0.0      41.0   51.0   61.0    0.0     0.0     0.0\n";
+    let right = "   0.00001  0.001  0.090  0.0004  0.02\n   0.0  0.0  0.0  0.0  0.0\n";
+    let end = "  0.0  0.0  0.0 0.0 0.0 0.0  0.0  0.0\n!  2Th1";
+    let more = "  0.0  0.0  0.0 0.0 0.0 0.0  0.0  0.0\n  0.01 0.02 0.0 0.0\n!  2Th1";
+    for (function, scale) in [(4, 1.0), (11, 2.0), (12, 1.0)] {
+        let mut text = with(&second(WIDTHS, function, 0.0), end, more);
+        if function == 11 {
+            let (first, second) = text.split_once("\nSecond\n").unwrap();
+            let second = with(second, codes, &format!("{codes}{right}"));
+            text = format!("{first}\nSecond\n{second}");
+        }
+        let made = areas(&text);
+        let project: toml::Table = made.files[0].1.parse().unwrap();
+        let shape = &project["phase"][1]["shape"]["name"];
+        assert_eq!(shape.as_str(), Some("gaussian"));
+        let parameters = &project["parameters"];
+        assert_eq!(parameters["Second/scale"]["value"].as_float(), Some(scale));
+        let mut notes = made.notes.iter().map(ToString::to_string);
+        assert!(notes.any(|note| note.contains("plain Gaussian peaks")));
+    }
 }

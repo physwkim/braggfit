@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{TermSpec, back_to_back};
+use hrpd_engine::{PulseShape, TermSpec, TimeOfFlight, pulsed};
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_io::Pattern;
 use hrpd_project::peaks::Search;
@@ -124,14 +124,21 @@ fn the_widths_of_the_list_go_to_a_file_and_to_the_pattern() {
 }
 
 /// Peaks of a standard over times of flight, one of them broader than the others, and their list.
-fn of_times() -> Project {
+fn of_times(pulse: PulseShape) -> Project {
     let mut setup = times().snapshot().experiment.patterns[0].setup.clone();
     let count = |(i, at): (usize, &f64)| {
         let peak = |n: i32| {
             let d = 1.7 * 1.08f64.powi(n);
             let wide = if n == 5 { 1.6 } else { 1.0 };
             let widths = [wide * (12.0 * d + 1.5 * d * d), 0.3];
-            60_000.0 * back_to_back(at - 5000.0 * d, widths, [0.3 / d, 0.04])[0]
+            let tails = match pulse {
+                PulseShape::IkedaCarpenter => {
+                    let share = (-81.799 / (40.0 * 2.0 * d * d)).exp();
+                    [1.0 / (1.0 + 2.0 * d), 0.04, share]
+                }
+                _ => [0.3 / d, 0.04, 0.0],
+            };
+            60_000.0 * pulsed(pulse, at - 5000.0 * d, widths, tails)[0]
         };
         90.0 + (i * 37 % 11) as f64 + (0..12).map(peak).sum::<f64>()
     };
@@ -142,6 +149,8 @@ fn of_times() -> Project {
         sigma: None,
     });
     setup.phases.clear();
+    let bank = TermSpec::TimeOfFlight(TimeOfFlight::new(90.0, 5000.0, pulse));
+    setup.terms = vec![bank.build(&setup.phases).unwrap()];
     let project = Project::new(setup).unwrap();
     let find = Command::FindPeaks {
         pattern: "pattern".into(),
@@ -161,7 +170,7 @@ fn of_times() -> Project {
 #[test]
 fn the_widths_over_times_have_a_law_and_values_for_single_peaks() {
     let path = folder("resolution-times").join("p.json");
-    save(&of_times(), &path);
+    save(&of_times(PulseShape::BackToBack), &path);
     let mut screen = Screen::opened("resolution-times", &path, SIZES[0]);
     screen.tool("Instrument widths");
     screen.settle();
@@ -192,4 +201,45 @@ fn the_widths_over_times_have_a_law_and_values_for_single_peaks() {
     });
     assert_eq!(json!(text), theirs["irf"]);
     screen.picture("resolution-times-given");
+}
+
+#[test]
+fn the_widths_with_another_pulse_have_its_constants() {
+    let path = folder("resolution-carpenter").join("p.json");
+    save(&of_times(PulseShape::IkedaCarpenter), &path);
+    let mut screen = Screen::opened("resolution-carpenter", &path, SIZES[0]);
+    screen.tool("Instrument widths");
+    screen.settle();
+    assert!(screen.sees("12 peaks in use"), "{}", screen.names());
+    for own in ["sigma²", "1/beta"] {
+        screen.click(own);
+    }
+    screen.click("Fit the widths");
+    screen.until("the fit", |s| s.sees("Rwp"));
+    screen.settle();
+    let theirs = by_client(&path, json!({ "each": ["sigma", "beta"] }));
+    let told = format!("chi² {:.2}", theirs["chi2"].as_f64().unwrap());
+    assert!(screen.sees(&told), "{told}: {}", screen.names());
+    screen.picture("resolution-carpenter");
+    let fall = theirs["peaks"][8]["time_beta"].as_f64().unwrap();
+    assert!((fall / 25.0 - 1.0).abs() < 0.1, "{theirs}");
+    assert_eq!(theirs["irf"], Value::Null);
+
+    screen.click("1/beta");
+    screen.click("Fit the widths");
+    let theirs = by_client(&path, json!({ "each": ["sigma"] }));
+    let told = format!("chi² {:.2}", theirs["chi2"].as_f64().unwrap());
+    screen.until("the fit of one", |s| s.sees(&told));
+    screen.settle();
+    screen.reach("Give the pattern these widths");
+    screen.click("Give the pattern these widths");
+    screen.settle();
+    let snapshot = screen.session().view().snapshot.clone();
+    let terms = &snapshot.experiment.patterns[0].setup.terms;
+    let text = terms.iter().find_map(|term| match term.spec() {
+        Some(TermSpec::ResolutionFile { text, res: 5, .. }) => Some(text),
+        _ => None,
+    });
+    assert!(text.is_some());
+    assert_eq!(json!(text), theirs["irf"]);
 }

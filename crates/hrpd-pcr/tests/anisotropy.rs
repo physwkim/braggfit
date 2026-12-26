@@ -689,9 +689,14 @@ fn the_strain_of_lanthanum_nickel() {
     assert!(p["Hexagonal/strain_variance1"].get("refine").is_some());
     assert!(!notes.contains("differs between"), "{notes}");
 
+    let more = "-0.2 0 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (_, p, _) = strained_phase(ORTHORHOMBIC, 5.0, "0.5 -0.3 0 9", "191 0 0", more);
+    check(&p, "strain_variance2", -0.3 * unit);
+    check(&p, "strain_variance3", -0.2 * unit);
+
     let more = "0 0 0 0 0\n0 0 0 0 0\n0 0\n";
     let (_, _, notes) = strained_phase(ORTHORHOMBIC, 5.0, "0 0 0.3 9", "0 0 0", more);
-    assert!(notes.contains("h2k2_k2l2"), "{notes}");
+    assert!(notes.contains("`h2l2_k2l2`"), "{notes}");
 }
 
 #[test]
@@ -1082,4 +1087,30 @@ fn a_line_stands_before_the_lorentzian_share_of_a_triclinic_harmonic_strain() {
     let (_, p, _) = strained_kind(4, "P -1", "4 4.5 5 85 95 100", "0 0 0 1", "0 0 0", lines);
     check(&p, "strain_mixing", 0.25);
     check(&p, "strain_0_0", 20.0);
+}
+
+#[test]
+fn a_reflection_of_its_own_is_read_behind_a_strain_of_zero() {
+    let line = "0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63";
+    for (kind, model, own) in [
+        (0, 7, "0 0 1\n0.3 0\n"),
+        (0, 1, "0.3 0\n"),
+        (2, 1, "0 0 0 0 0 0\n0 0 0 0 0 0\n0.3 0\n"),
+    ] {
+        let more = "0 0 0 0 0 0 1.0 0 0 0 0 1 0 0";
+        let special = format!("0.0 0.0 1.0 0 0 0 {kind} 0 0.000 0 7 1\n{more}\nP 63");
+        let text = with(TEXT, line, &special);
+        let (cubic, hexagonal) = text.split_at(text.find("P 63 m c").unwrap());
+        let hexagonal = with(
+            hexagonal,
+            "0.00000   0.00000   0.00000   0.00000   0.00000       0\n",
+            &format!("0 0 0 0 0 {model}\n"),
+        );
+        let last = format!("{LAST}{own}1 0 1 0 0.02 0 0 0 0 0 0 0 0 0\n");
+        let pcr = Pcr::parse(&format!("{cubic}{}", with(&hexagonal, LAST, &last))).unwrap();
+        let result = convert(&pcr.pcr, None, &Options::default()).unwrap();
+        let project = result.files.iter().find(|f| f.0 == "project.toml").unwrap();
+        let project: toml::Table = toml::from_str(&project.1).unwrap();
+        assert_eq!(project["phase"][1]["single"].to_string(), "[[1, 0, 1]]");
+    }
 }

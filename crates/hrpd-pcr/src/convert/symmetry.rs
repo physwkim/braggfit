@@ -106,7 +106,7 @@ fn generated(
 
 /// `SYMM x,y,z`, the first part of `SHUB x,y,z u,v,w`, or three rows of three integers and a
 /// translation.
-fn read(text: &str) -> Result<SymmetryOperation, String> {
+pub fn read(text: &str) -> Result<SymmetryOperation, String> {
     let text = shub(text).map_or(text, |[position, _]| position);
     let numbers: Option<Vec<f64>> = text.split_whitespace().map(|w| w.parse().ok()).collect();
     let Some(numbers) = numbers else {
@@ -163,7 +163,7 @@ pub fn written(operation: SymmetryOperation) -> String {
     rows.collect::<Vec<_>>().join(",")
 }
 
-fn reflections_agree(symbol: &SpaceGroup, own: &SpaceGroup) -> bool {
+pub fn reflections_agree(symbol: &SpaceGroup, own: &SpaceGroup) -> bool {
     let turns = |rotation: &[[i32; 3]; 3]| {
         let opposite = rotation.map(|row| row.map(|e| -e));
         own.rotations().contains(rotation) || own.rotations().contains(&opposite)

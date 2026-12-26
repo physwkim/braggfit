@@ -1,17 +1,15 @@
 //! A phase that is a single layer: `LAYER_A`, `LAYER_B` and `LAYER_C`.
 
-use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
-
 use super::links::{Links, Unit};
-use super::{Log, Setting, is_magnetic};
+use super::{Log, Setting};
 use crate::model::{Param, Phase};
 
 pub struct Layer {
     axis: usize,
     /// Spacings of the layers to the cell.
     count: u32,
-    /// Steps between the points of a rod to the FWHM of each.
-    broadening: u32,
+    /// Steps between the points of a rod to the FWHM of each; none where all points are kept.
+    broadening: Option<u32>,
     line: usize,
 }
 
@@ -27,10 +25,15 @@ fn axis(command: &str) -> Option<usize> {
 }
 
 /// The layer that `phase` is, if the engine can have it so.
-pub fn layer(setting: &Setting, phase: &Phase, group: &SpaceGroup, log: &mut Log) -> Option<Layer> {
-    let mut own = phase.commands.iter().filter(|c| is_layer(&c.item));
+pub fn layer(setting: &Setting, phase: &Phase, log: &mut Log) -> Option<Layer> {
+    let mut own = phase.commands.iter().rev().filter(|c| is_layer(&c.item));
     let command = own.next()?;
-    let mut refuse = |line, given: &str, why: &str| {
+    for other in own {
+        let reason = format!("{:?}: the program takes the last of them", other.item);
+        log.note(other.line, "command", reason);
+    }
+    let (line, given) = (command.line, command.item.as_str());
+    let mut refuse = |why: &str| {
         let reason = format!(
             "{given:?}, {why}; a pattern of the three-dimensional crystal cannot be compared \
              with FullProf's"
@@ -38,49 +41,56 @@ pub fn layer(setting: &Setting, phase: &Phase, group: &SpaceGroup, log: &mut Log
         log.drop(line, "command", reason);
         None
     };
-    if let Some(second) = own.next() {
-        return refuse(second.line, &second.item, "a second axis of layers");
-    }
-    let (line, given) = (command.line, command.item.as_str());
     let axis = axis(given)?;
     let count = given.split_whitespace().nth(1).and_then(|n| n.parse().ok());
     let Some(count) = count.filter(|n| *n > 0) else {
-        return refuse(line, given, "without the number of spacings in the cell");
+        return refuse("without the number of spacings in the cell");
     };
+    if !matches!(phase.control.item.jbt, 0 | 1 | -1 | 10 | -10) || phase.superspace.is_some() {
+        return refuse("with bodies, a superspace or intensities of its own");
+    }
+    let is_on = |k: &Param| k.item.value.get() == 0.0 && k.item.code.get() == 0.0;
+    if !phase.waves.iter().all(|k| is_on(&k[axis])) {
+        return refuse("with a wave from layer to layer, which layers at random do not have");
+    }
+    let is_half = |k: &Param| (2.0 * k.item.value.get()).fract() == 0.0;
+    let mut waves = phase.waves.iter().flatten();
     let pattern = setting.pattern;
-    if pattern.energy.is_some() || pattern.is_list {
-        return refuse(line, given, "over energies or with a list of reflections");
+    if let Some(k) = waves.find(|k| !is_half(k)).filter(|_| !pattern.is_list) {
+        let reason = "the satellites of 0 0 l are points of rods; the program leaves out those \
+                      between the orders of the spacing";
+        log.note(k.line, "propagation vector", reason);
     }
-    if is_magnetic(phase) || phase.control.item.jbt != 0 {
-        return refuse(
-            line,
-            given,
-            "with moments, bodies or intensities of its own",
+    let broadening = if pattern.is_list {
+        let reason = format!(
+            "{given:?}: in a list the program only takes the coordinates in Å and leaves no \
+             reflection out"
         );
-    }
-    let moves = |operation: &SymmetryOperation| {
-        operation.translation()[axis].as_f64().rem_euclid(1.0) != 0.0
+        log.note(line, "command", reason);
+        None
+    } else if pattern.flight.is_some() {
+        Some(1)
+    } else {
+        Some(2)
     };
-    if group.operations().iter().any(moves) {
-        let why = "with symmetry that moves the layer along its normal";
-        return refuse(line, given, why);
-    }
     Some(Layer {
         axis,
         count,
-        broadening: if pattern.flight.is_some() { 1 } else { 2 },
+        broadening,
         line,
     })
 }
 
 impl Layer {
     pub fn toml(&self) -> String {
-        format!(
-            "turbostratic = {{ stacking = \"{}\", layers = {}, broadening = {} }}\n",
-            ["a", "b", "c"][self.axis],
-            self.count,
-            self.broadening
-        )
+        let axis = ["a", "b", "c"][self.axis];
+        let count = self.count;
+        self.broadening.map_or_else(String::new, |broadening| {
+            format!(
+                "turbostratic = {{ stacking = \"{axis}\", layers = {count}, broadening = \
+                 {broadening} }}\n"
+            )
+        })
     }
 
     /// Coordinates across the layer are lengths in Å.
@@ -96,6 +106,9 @@ impl Layer {
             let reason = "the layer grows with the refined edge across it, where the program \
                           keeps its coordinates in Å";
             log.note(self.line, "command", reason);
+        }
+        if self.broadening.is_none() {
+            return;
         }
         let is_square = |i: usize| edges[3 + i].item.value.get() == 90.0;
         if (0..3).any(|i| i != self.axis && !is_square(i)) {

@@ -209,6 +209,7 @@ fn a_list_of_intensities_without_a_phase_is_refused() {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         observations: Arc::new(vec![vec![Component::default()]; 2]),
         flipping: None,
     };

@@ -249,12 +249,30 @@ impl Model<'_> {
     /// observed flipping ratios: of the two roots of the equation of second degree the one nearer
     /// to the model, then to the mean of the equivalents (Nathans et al., J. Phys. Chem. Solids 10 (1959) 138).
     pub(super) fn flipped(&self, p: usize, params: &Params) -> Result<Vec<Flipped>, EngineError> {
-        let flipping = self.terms.list().and_then(|list| list.flipping);
+        let flipping = self.terms.list().and_then(|list| list.flipping.as_ref());
         let refuse = |why: &str| {
             let name = &self.setup.phases[p].name;
             unsupported(format!("no density of {name}: {why}"))
         };
         let flipping = flipping.ok_or_else(|| refuse("the data are no flipping ratios"))?;
+        let domains = self.terms.domains(p);
+        if domains.len() > 1 {
+            return Err(refuse(
+                "the ratios do not tell what each of its magnetic domains has in them",
+            ));
+        }
+        if self
+            .terms
+            .list()
+            .is_some_and(|list| list.kind == crate::ListKind::Powder)
+        {
+            return Err(refuse("the ratios are of a powder"));
+        }
+        if !flipping.twin_fields.is_empty() {
+            return Err(refuse(
+                "the ratios do not tell what each of its twins has in them",
+            ));
+        }
         let (spacings, structures) = self.of_list(params)?;
         let now = self.waves(p, params)?;
         let wave = now.as_ref().and_then(Now::uniform);
@@ -273,7 +291,7 @@ impl Model<'_> {
                 multiplicity: 1,
                 domain: 0,
             };
-            let (_, own) = (now.polarized(&satellite, flipping.field))
+            let (_, own) = (now.polarized(&satellite, &domains, flipping.field))
                 .ok_or_else(|| refuse("the field has no direction in it"))?;
             let [up, turned, down, back] = [0, 1, 2, 3].map(|n| structures[p][n].intensity[r]);
             let square = own.along.norm_sqr();
@@ -366,7 +384,7 @@ impl Model<'_> {
     pub(super) fn known_sigma(&self) -> Option<Vec<f64>> {
         let known =
             self.setup.data.sigma.is_some() || self.setup.weighting != Some(Weighting::Unit);
-        self.setup.sigma().filter(|_| known)
+        self.setup.errors().filter(|_| known)
     }
 }
 

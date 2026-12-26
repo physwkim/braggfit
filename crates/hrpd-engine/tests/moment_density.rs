@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Component, Density, EngineError, Flipping, FourierMoment, IntensityList, Line, ListKind,
-    Magnetic, MagneticAtom, MagneticFormFactor, MapKind, MapOf, Moments, Params, Phase, RadialTerm,
-    Radiation, Sampling, Setup, Synthesis, TermSpec, Weighting, calculate, density,
-    initial_parameters, observed_intensities,
+    Magnetic, MagneticAtom, MagneticDomain, MagneticFormFactor, MapKind, MapOf, Moments, Params,
+    Phase, RadialTerm, Radiation, Sampling, Setup, Synthesis, TermSpec, Weighting, calculate,
+    density, initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
 use hrpd_magnetic::{Complex64, LENGTH_PER_MAGNETON};
@@ -138,6 +138,7 @@ fn crystal(phase: Phase, all: Vec<Component>, flipping: Option<Flipping>) -> (Se
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping,
         observations: Arc::new(all.iter().map(|own| vec![*own]).collect()),
     });
@@ -403,6 +404,8 @@ fn flipping_ratios_give_the_amplitude_of_the_moments() {
         polarization: 0.93,
         flipper: 0.98,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
     };
     let all = sphere(&[], &[0], 1.0);
     let (mut setup, params) = crystal(phase(&[[0.0; 3]], false), all, Some(flipping));
@@ -433,6 +436,8 @@ fn half_the_wavelength_tells_no_amplitude_of_its_own() {
         polarization: 0.93,
         flipper: 0.98,
         listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
     };
     let own = phase(&[[0.0; 3]], false);
     let (mut setup, mut params) = crystal(own, sphere(&[], &[0], 1.0), Some(flipping));
@@ -567,4 +572,35 @@ fn what_has_no_map_of_its_moments_is_refused() {
         ..own
     };
     refused(phase(&zero, false), &[], 0, &nowhere, "not all 0");
+
+    let beam = Flipping {
+        field: AXIS,
+        polarization: 0.9,
+        flipper: 1.0,
+        listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
+    };
+    let (mut setup, _) = crystal(phase(&zero, false), sphere(&[], &[0], 1.5), Some(beam));
+    let opposite = MagneticDomain {
+        rotation: [[-1, 0, 0], [0, -1, 0], [0, 0, -1]],
+        turns_atoms: false,
+        conjugate: false,
+        amplitudes: 0,
+    };
+    let mut of_powder = setup.clone();
+    let mut list = IntensityList::of(&setup).unwrap();
+    list.kind = ListKind::Powder;
+    of_powder.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+    let error = map(&of_powder, &initial_parameters(&setup).unwrap(), &own).unwrap_err();
+    assert!(error.to_string().contains("of a powder"), "{error}");
+
+    let domains = TermSpec::MagneticDomains {
+        phase: 0,
+        domains: vec![opposite],
+    };
+    setup.terms.push(domains.build(&setup.phases).unwrap());
+    let params = initial_parameters(&setup).unwrap();
+    let error = map(&setup, &params, &own).unwrap_err().to_string();
+    assert!(error.contains("each of its magnetic domains"), "{error}");
 }

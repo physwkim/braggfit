@@ -175,6 +175,7 @@ fn a_drawing_has_the_moments_of_the_domain_that_is_asked_for() {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new((0..27).map(one).collect()),
     });

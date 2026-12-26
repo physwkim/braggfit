@@ -1,6 +1,8 @@
 //! Sizes, strains and peak shifts that depend on the direction in the crystal.
 
-use std::collections::BTreeMap;
+pub(crate) mod inverse;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{LN_2, PI};
 
 use phasesmith_crystallography::SpaceGroup;
@@ -8,7 +10,7 @@ use phasesmith_crystallography::SpaceGroup;
 use super::links::{Links, Unit};
 use super::magnetic::is_magnetic;
 use super::rigid::cross;
-use super::{Log, Member, VARIANCE, is_active};
+use super::{Log, Member, SizeShare, VARIANCE, is_active};
 use crate::model::{Block, Coded, Param};
 use crate::text::{At, Number};
 
@@ -419,11 +421,7 @@ fn is_listed(hkl: [i32; 3], rotations: &[Rotation]) -> Option<bool> {
 
 /// The one of the equivalent reflections that the program lists, where that is known.
 pub fn listed_image(hkl: [i32; 3], group: &SpaceGroup, cell: [f64; 6]) -> [i32; 3] {
-    let crystal = Crystal::new(group, cell);
-    let rotations = crystal.rotations();
-    let mut images = rotations.iter().map(|rotation| image(hkl, rotation));
-    let own = images.find(|image| is_listed(*image, rotations) == Some(true));
-    own.unwrap_or(hkl)
+    Crystal::new(group, cell).listed(hkl).unwrap_or(hkl)
 }
 
 /// How many coefficients the program's strain of fourth order has for a Laue class.
@@ -674,6 +672,17 @@ impl Crystal {
         &self.rotations
     }
 
+    /// The equivalent reflections, one of each pair h and -h: those listed without symmetry.
+    pub fn halves(&self, hkl: [i32; 3]) -> BTreeSet<[i32; 3]> {
+        let images = self.rotations.iter().map(|rotation| image(hkl, rotation));
+        images.filter(|[h, k, l]| [*l, *h, *k] >= [0; 3]).collect()
+    }
+
+    pub fn listed(&self, hkl: [i32; 3]) -> Option<[i32; 3]> {
+        let mut images = self.rotations.iter().map(|rotation| image(hkl, rotation));
+        images.find(|image| is_listed(*image, &self.rotations) == Some(true))
+    }
+
     /// `cell` is a, b, c, α, β, γ.
     pub fn new(group: &SpaceGroup, cell: [f64; 6]) -> Self {
         let mut rotations: Vec<Rotation> = Vec::new();
@@ -820,16 +829,32 @@ impl Crystal {
                 ),
             ],
             22 => {
-                let c = self.edge();
-                let [alpha, gamma] = [self.cell[3], self.cell[5]].map(f64::to_radians);
-                let b = [gamma.cos(), gamma.sin(), 0.0];
-                let star = cross(b, c).map(|x| x / alpha.sin());
-                let across = cross(c, star);
+                let [c, star, across] = self.about_c();
                 let axes = std::array::from_fn(|i| [c[i], star[i], across[i]]);
                 vec![((2..=6).collect(), seconds(axes).map(Vec::from).to_vec())]
             }
             _ => Vec::new(),
         }
+    }
+
+    /// c, a* and the axis across both.
+    fn about_c(&self) -> [[f64; 3]; 3] {
+        let c = self.edge();
+        let [alpha, gamma] = [self.cell[3], self.cell[5]].map(f64::to_radians);
+        let b = [gamma.cos(), gamma.sin(), 0.0];
+        let star = cross(b, c).map(|x| x / alpha.sin());
+        [c, star, cross(c, star)]
+    }
+
+    /// As [`Crystal::counted_from_c`] those of the strain models 1 and 2 of `Str` 4, the first with
+    /// c for its axis.
+    pub fn strain_from_c(&self, model: i32) -> Vec<(Vec<usize>, Vec<Vec<f64>>)> {
+        if model != 1 {
+            return self.counted_from_c(15);
+        }
+        let [c, star, across] = self.about_c();
+        let axes = std::array::from_fn(|i| [star[i], across[i], c[i]]);
+        vec![((2..=6).collect(), seconds(axes).map(Vec::from).to_vec())]
     }
 
     /// Parameters of a size model as those named `owner` with the label of a harmonic, in units of
@@ -1256,10 +1281,38 @@ fn idle(params: &[Param], item: &'static str, log: &mut Log) {
 /// What multiplies the sizes, and `size_mixing`. A Gaussian share x of a program is that of the full
 /// width at half maximum, the mixing of the engine that of the integral breadth.
 fn shapes(member: &Member) -> (f64, f64) {
-    let share = member.size_share.unwrap_or(0.0);
+    shapes_of(member.size_share.unwrap_or_default().gaussian)
+}
+
+fn shapes_of(share: f64) -> (f64, f64) {
     let gaussian = share / (PI * LN_2).sqrt();
     let gain = 1.0 - share + gaussian;
     (gain, (1.0 - share) / gain)
+}
+
+/// Refine the share: a size that stays then follows the mixing, its integral breadth with it.
+fn refine_size_share(member: &Member, links: &mut Links) {
+    let Some(SizeShare {
+        gaussian,
+        refined: Some(ends),
+    }) = member.size_share
+    else {
+        return;
+    };
+    let mixing = format!("{}/size_mixing", member.name);
+    let (gain, now) = shapes_of(gaussian);
+    let fixed = links.fixed(&format!("{}/size_", member.name));
+    for (name, size) in fixed {
+        if name.ends_with("/size_mixing") {
+            continue;
+        }
+        let whole = size / gain / (PI * LN_2).sqrt();
+        let less = 1.0 - 1.0 / (PI * LN_2).sqrt();
+        let formula = format!("{whole:?} / (1.0 - {less:?} * {{{mixing}}})");
+        links.compute(&name, &formula, &[&mixing]);
+    }
+    let [low, high] = ends.map(|share| shapes_of(share).1);
+    links.free_within(vec![(mixing, now)], Some([high, low]));
 }
 
 fn size(
@@ -1403,7 +1456,7 @@ fn general_size(
     let first = active(&params)?;
     let owner = &member.name;
     let model = member.contribution.size_model.item;
-    if kind == -1 && (member.size_share.is_none() || member.contribution.flight.is_some()) {
+    if kind == -1 && member.size_share.is_none() {
         let reason = "the program makes no use of the generalised size beside this strain model; \
                       it is left out";
         log.note(first.line, SIZE, reason);
@@ -1561,7 +1614,7 @@ fn strain(
         };
         let params = reader.coded(list.len());
         active(&params)?;
-        if kind == -1 && contribution.flight.is_some() {
+        if kind == -1 && contribution.flight.is_some() && member.size_share.is_none() {
             let reason = "Str -1 over times of flight: the program widens by another law than the \
                           manual gives";
             return refuse(reason, log);
@@ -1654,7 +1707,8 @@ fn after_thompson(
         if value(param) == 0.0 && !links.is_coded(param) {
             continue;
         }
-        if value(param) < 0.0 {
+        // The other two are terms of a polynomial, of which only the sum is a variance.
+        if value(param) < 0.0 && matches!(law, "uniform" | "h2k2_plus_k2l2_over_n2") {
             log.fatal(param.line, STRAINS, "a negative variance of a width");
             return None;
         }
@@ -1665,7 +1719,8 @@ fn after_thompson(
         }
         if law.contains("plus") {
             let reason = "the manual has h²k² + k²l² over the square of h² + k² + l², the program \
-                          k²l² alone; the project follows the program, `h2k2_k2l2` is the other";
+                          k²l² alone; the project follows the program. `h2l2_k2l2` is the law as the \
+                          paper derives it, `h2k2_k2l2` that of the manual";
             log.note(param.line, "Str3", reason);
         }
         parts.push(format!("{{ law = \"{law}\", start = 1e-3 }}"));
@@ -1692,7 +1747,7 @@ pub enum Axis {
 
 /// Widths and shifts of single reflections. Without an axis they do not count.
 fn single(
-    reader: &mut Reader,
+    blocks: &[&Block],
     axis: Option<Axis>,
     group: &SpaceGroup,
     crystal: &Crystal,
@@ -1705,8 +1760,10 @@ fn single(
     let is_own = is_magnetic(phase) && member.contribution.list.is_none();
     let may_stand = is_own || phase.superspace.is_some() || member.contribution.list.is_some();
     let mut chosen: Vec<[i32; 3]> = Vec::new();
-    while let Some(Block::Special(indices, own)) = reader.blocks.clone().next() {
-        reader.blocks.next();
+    for block in blocks {
+        let Block::Special(indices, own) = block else {
+            continue;
+        };
         if active(own).is_none() {
             continue;
         }
@@ -1827,7 +1884,7 @@ fn single(
 }
 
 /// The entries of `[[phase]]` for them.
-pub fn anisotropy(
+pub(super) fn anisotropy(
     member: &Member,
     axis: Option<Axis>,
     group: &SpaceGroup,
@@ -1846,28 +1903,17 @@ pub fn anisotropy(
     lines.extend(shifts(&mut reader, crystal, &member.name, axis, links, log));
     lines.extend(size(&mut reader, crystal, member, links, log));
     lines.extend(general_size(&mut reader, crystal, member, links, log));
+    if lines.iter().any(|line| line.starts_with("size = ")) {
+        refine_size_share(member, links);
+    }
     lines.extend(strain(&mut reader, crystal, member, axis, links, log));
-    lines.extend(single(
-        &mut reader,
-        axis,
-        group,
-        crystal,
-        member,
-        links,
-        log,
-    ));
-    for block in reader.blocks {
+    let left: Vec<&Block> = reader.blocks.collect();
+    lines.extend(single(&left, axis, group, crystal, member, links, log));
+    for block in left {
         let line = match block {
-            Block::Plain(values) => values
-                .item
-                .iter()
-                .any(|v| v.get() != 0.0)
-                .then_some(values.line),
-            Block::Coded(params)
-            | Block::Shifts(params, _)
-            | Block::Pairs(params)
-            | Block::Special(_, params) => active(params).map(|p| p.line),
-            Block::Texture(..) => None,
+            Block::Coded(params) | Block::Shifts(params, _) => active(params).map(|p| p.line),
+            // An axis, a rule or a share whose widths or shifts are all zero.
+            Block::Plain(_) | Block::Pairs(_) | Block::Special(..) | Block::Texture(..) => None,
         };
         if let Some(line) = line {
             log.drop(

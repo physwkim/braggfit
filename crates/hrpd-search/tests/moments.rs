@@ -181,19 +181,21 @@ fn crystal_with(
         intensity: vec![1.0; count],
         sigma: Some(vec![1.0; count]),
     });
+    let has_ratios = flipping.is_some();
     let list = TermSpec::Intensities(IntensityList {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping,
         observations: Arc::new(observations),
     });
     setup.background_terms = 0;
     // In the place of the texture.
     setup.terms[0] = list.build(&setup.phases).unwrap();
-    let mut values = match flipping {
-        Some(_) => parameters(&setup).unwrap(),
-        None => known(&setup),
+    let mut values = match has_ratios {
+        true => parameters(&setup).unwrap(),
+        false => known(&setup),
     };
     for (name, value) in given {
         values.get_mut(*name).unwrap().value = *value;
@@ -311,6 +313,30 @@ fn shares_of_domains_come_back_with_the_moments() {
 }
 
 #[test]
+fn shares_of_domains_come_back_from_flipping_ratios() {
+    let flipping = Flipping {
+        listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
+        field: [0.3, 1.0, 0.2],
+        polarization: 0.93,
+        flipper: 0.97,
+    };
+    let start = with_domains(right_angled(), &[ABOUT_B]);
+    let (setup, values) = crystal_of(start, Some(flipping), &[("A/domain2", 0.3)]);
+    let own = Intensities::List(EXACT);
+    let all = with_shares(&setup, &values);
+    let problem = MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap();
+    let best = run(&problem).best().unwrap().clone();
+    assert!(best.misfit < 1.0e-6, "{}", best.misfit);
+    let share = best.values["A/domain2"];
+    assert!(
+        (share - 0.3).abs().min((share - 0.7).abs()) < 1.0e-3,
+        "{share}"
+    );
+}
+
+#[test]
 fn shares_that_the_data_leave_open_are_named() {
     // Domains of opposite moments have the same intensities whatever the moments.
     let opposite = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
@@ -389,9 +415,32 @@ fn shares_keep_to_their_limits() {
 }
 
 #[test]
+fn flipping_ratios_of_a_powder_are_refused() {
+    let (mut setup, values) = crystal(Some(Flipping {
+        listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
+        field: [0.3, 1.0, 0.2],
+        polarization: 0.93,
+        flipper: 0.97,
+    }));
+    let mut list = IntensityList::of(&setup).unwrap();
+    list.kind = ListKind::Powder;
+    setup.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+    let mut all = moments(&setup, "A", &values).unwrap();
+    free(&mut all, -5.0, 5.0);
+    let own = Intensities::List(EXACT);
+    let refused = MomentProblem::new(&setup, "A", &values, &all, own, None);
+    let refused = reason(refused);
+    assert!(refused.contains("of a powder"), "{refused}");
+}
+
+#[test]
 fn flipping_ratios_give_the_moments_with_their_sign() {
     let flipping = Flipping {
         listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
         field: [0.3, 1.0, 0.2],
         polarization: 0.93,
         flipper: 0.97,

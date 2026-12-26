@@ -7,8 +7,8 @@ use std::sync::Arc;
 use hrpd_engine::{
     Average, Body, CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image,
     IntensityList, Magnetic, MomentForm, Moments, Param, Params, Phase, Quantity, Setup, Site,
-    State, StrainLaw, TermSpec, identity_first, is_scale, parse_operation, read_filled,
-    space_group,
+    StackSpread, State, StrainLaw, TermSpec, identity_first, is_scale, parse_operation,
+    read_filled, space_group,
 };
 use hrpd_magnetic::{Fourth, Operation};
 use serde::{Deserialize, Serialize};
@@ -486,6 +486,9 @@ fn turned(
     }
     for transition in new.faults.iter_mut().flat_map(|own| &mut own.transitions) {
         transition.shift = turn.vector(transition.shift);
+        if let StackSpread::Tensor(own) = &mut transition.spread {
+            *own = turn.tensor(*own);
+        }
     }
     Ok((new, cells))
 }
@@ -568,6 +571,9 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
             *observations = Arc::new(all);
             if let Some(flipping) = flipping {
                 flipping.field = turn.vector(flipping.field);
+                for field in &mut flipping.twin_fields {
+                    *field = turn.vector(*field);
+                }
             }
         }
         TermSpec::Turbostratic {
@@ -617,6 +623,8 @@ enum Part {
     Term(usize),
     /// From layer to layer, by the place of the transition.
     Shift(usize),
+    /// The tensor of such a shift.
+    Spread(usize),
 }
 
 impl Part {
@@ -631,6 +639,7 @@ impl Part {
             Self::Wave(_) => &WAVE,
             Self::Scale(own) => return vec![self.name(phase, own)],
             Self::Shift(_) => &PLACE,
+            Self::Spread(_) => &TENSOR,
             Self::Term(at) => {
                 let own = setup.terms[*at]
                     .parameters()
@@ -657,6 +666,10 @@ impl Part {
             }
             Self::Wave(wave) => format!("{phase}/{last}{}", suffix(*wave)),
             Self::Shift(at) => format!("{phase}/stacking_{}_{last}", at + 1),
+            Self::Spread(at) => {
+                let pair = last.trim_start_matches('u');
+                format!("{phase}/stacking_{}_spread_{pair}", at + 1)
+            }
         }
     }
 
@@ -669,7 +682,12 @@ impl Part {
         }));
         all.extend((0..setup.terms.len()).map(Self::Term));
         let transitions = phase.faults.iter().flat_map(|own| &own.transitions);
-        all.extend(transitions.enumerate().map(|(at, _)| Self::Shift(at)));
+        for (at, own) in transitions.enumerate() {
+            all.push(Self::Shift(at));
+            if matches!(own.spread, StackSpread::Tensor(_)) {
+                all.push(Self::Spread(at));
+            }
+        }
         for site in phase.sites() {
             all.push(Self::Place(site.label.clone()));
             all.push(Self::Tensor(site.label));
@@ -706,7 +724,11 @@ impl Part {
                 Some([own.real, own.imaginary].concat())
             }
             Self::Wave(wave) => Some(phase.magnetic.as_ref()?.waves.get(*wave)?.to_vec()),
-            Self::Spherical(..) | Self::Scale(_) | Self::Term(_) | Self::Shift(_) => None,
+            Self::Spherical(..)
+            | Self::Scale(_)
+            | Self::Term(_)
+            | Self::Shift(_)
+            | Self::Spread(_) => None,
         }
     }
 
@@ -746,7 +768,11 @@ impl Part {
                     angle(2),
                 ]
             }),
-            Self::Spherical(..) | Self::Scale(_) | Self::Term(_) | Self::Shift(_) => None,
+            Self::Spherical(..)
+            | Self::Scale(_)
+            | Self::Term(_)
+            | Self::Shift(_)
+            | Self::Spread(_) => None,
         }
     }
 }
@@ -827,6 +853,17 @@ impl Linear {
         Self {
             forward: rows(matrix),
             back: rows(&inverse(matrix)),
+        }
+    }
+
+    fn of_tensor(turn: &Turn) -> Result<Self, EngineError> {
+        let unit = |i: usize| std::array::from_fn(|j| f64::from(u8::from(i == j)));
+        let columns: [[f64; 6]; 6] = std::array::from_fn(|i| turn.tensor(unit(i)));
+        let row = |i: usize| columns.iter().map(|own| tidy(own[i])).collect();
+        let forward: Vec<Vec<f64>> = (0..6).map(row).collect();
+        match inverted(&forward) {
+            Some(back) => Ok(Self { forward, back }),
+            None => refuse("the new axes leave out a part of the spread of the layers"),
         }
     }
 }
@@ -1243,6 +1280,7 @@ fn blocks(
                     direction::turned(&turns[&at], index, old, new)?
                 }
                 Part::Shift(_) => Some(Linear::of(&turns[&at].direct)),
+                Part::Spread(_) => Some(Linear::of_tensor(&turns[&at])?),
                 _ => None,
             };
             if from.is_empty() && to.is_empty() {
@@ -1333,7 +1371,10 @@ fn measure(
                 ..
             } = own;
             if let Some(name) = block.old.get(k)
-                && !matches!(part, Part::Scale(_) | Part::Term(_) | Part::Shift(_))
+                && !matches!(
+                    part,
+                    Part::Scale(_) | Part::Term(_) | Part::Shift(_) | Part::Spread(_)
+                )
             {
                 let param = moved.params.get_mut(name).expect("a parameter");
                 param.value += part.step(places[k]);
@@ -1549,6 +1590,9 @@ impl ChangeAxes {
                     atoms.iter_mut().try_for_each(image)?;
                 }
                 Quantity::Angle { phase, atoms } if *phase == self.phase => {
+                    atoms.iter_mut().try_for_each(image)?;
+                }
+                Quantity::Torsion { phase, atoms } if *phase == self.phase => {
                     atoms.iter_mut().try_for_each(image)?;
                 }
                 Quantity::Difference { phase, atoms } if *phase == self.phase => {

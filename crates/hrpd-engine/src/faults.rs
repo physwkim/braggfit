@@ -5,6 +5,8 @@
 use std::f64::consts::{PI, TAU};
 use std::ops::{Add, AddAssign, Mul, Sub};
 
+use serde::{Deserialize, Serialize};
+
 #[path = "faults/width.rs"]
 mod width;
 
@@ -53,9 +55,122 @@ pub struct Transition {
     pub probability: Option<f64>,
     /// Of the origin of the next layer, in fractions of the cell.
     pub shift: [f64; 3],
-    /// Mean square deviation (Å²) from `shift`, of every layer on its own: along any direction
-    /// within the layer, and normal to it.
-    pub spread: [f64; 2],
+    /// Of every layer on its own.
+    pub spread: Spread,
+}
+
+/// Mean square deviation (Å²) from a shift.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<f64>", into = "Vec<f64>")]
+pub enum Spread {
+    /// Along any direction within the layer, and normal to it.
+    Plane([f64; 2]),
+    /// As U_ij of [`Thermal::Anisotropic`].
+    Tensor([f64; 6]),
+}
+
+impl Default for Spread {
+    fn default() -> Self {
+        Self::Plane([0.0; 2])
+    }
+}
+
+impl TryFrom<Vec<f64>> for Spread {
+    type Error = String;
+
+    fn try_from(all: Vec<f64>) -> Result<Self, String> {
+        if let Ok(plane) = all[..].try_into() {
+            return Ok(Self::Plane(plane));
+        }
+        let tensor = all[..].try_into().map(Self::Tensor);
+        tensor.map_err(|_| {
+            format!(
+                "a spread has two numbers, in the plane and normal to it, or six, U11, U22, U33, \
+                 U23, U13 and U12, not {}",
+                all.len()
+            )
+        })
+    }
+}
+
+impl From<Spread> for Vec<f64> {
+    fn from(spread: Spread) -> Self {
+        spread.values().to_vec()
+    }
+}
+
+impl Spread {
+    pub fn values(&self) -> &[f64] {
+        match self {
+            Self::Plane(own) => own,
+            Self::Tensor(own) => own,
+        }
+    }
+
+    pub fn values_mut(&mut self) -> &mut [f64] {
+        match self {
+            Self::Plane(own) => own,
+            Self::Tensor(own) => own,
+        }
+    }
+
+    /// Whether a tensor is below 0 along this direction. It then counts as 0 there: a mean phase
+    /// factor above 1 would let the sum over the stack diverge.
+    fn is_held(&self, hkl: [f64; 3], place: &Place) -> bool {
+        matches!(self, Self::Tensor(_)) && self.raw(hkl, place) < 0.0
+    }
+
+    /// Coefficient of a value in the exponent, over −2π².
+    fn product(&self, i: usize, hkl: [f64; 3], place: &Place) -> f64 {
+        match self {
+            _ if self.is_held(hkl, place) => 0.0,
+            Self::Plane(_) => [(place.square - place.normal).max(0.0), place.normal][i],
+            Self::Tensor(_) => products(hkl, place.lengths)[i],
+        }
+    }
+
+    /// Over −2π².
+    fn exponent(&self, hkl: [f64; 3], place: &Place) -> f64 {
+        match self.is_held(hkl, place) {
+            true => 0.0,
+            false => self.raw(hkl, place),
+        }
+    }
+
+    fn raw(&self, hkl: [f64; 3], place: &Place) -> f64 {
+        match self {
+            Self::Plane([within, normal]) => {
+                within * (place.square - place.normal).max(0.0) + normal * place.normal
+            }
+            Self::Tensor(u) => (products(hkl, place.lengths).iter().zip(u))
+                .map(|(h, u)| h * u)
+                .sum(),
+        }
+    }
+
+    /// Slope of [`Self::exponent`] along a rod.
+    fn by_l(&self, hkl: [f64; 3], place: &Place, metric: &Metric) -> f64 {
+        match self {
+            _ if self.is_held(hkl, place) => 0.0,
+            Self::Plane([_, normal]) => normal * 2.0 * dot(metric.value[2], hkl),
+            Self::Tensor([_, _, u33, u23, u13, _]) => {
+                let row = [*u13, *u23, *u33];
+                let along = (0..3).map(|i| row[i] * hkl[i] * place.lengths[i]);
+                2.0 * place.lengths[2] * along.sum::<f64>()
+            }
+        }
+    }
+
+    /// Slope of [`Self::exponent`] by a cell parameter, with what [`Metric::moved`] gives.
+    fn by_cell(&self, hkl: [f64; 3], place: &Place, moved: &Place) -> f64 {
+        match self {
+            _ if self.is_held(hkl, place) => 0.0,
+            Self::Plane([within, normal]) => {
+                within * (moved.square - moved.normal) + normal * moved.normal
+            }
+            Self::Tensor(u) => tensor_by_cell(u, hkl, place, moved),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -390,12 +505,22 @@ fn form(tensor: &Tensor, hkl: [f64; 3]) -> f64 {
     dot(tensor.map(|row| dot(row, hkl)), hkl)
 }
 
+const PAIRS: [[usize; 2]; 6] = [[0, 0], [1, 1], [2, 2], [1, 2], [0, 2], [0, 1]];
+
 /// Coefficients of the U_ij in the exponent of a displacement factor, over −2π².
 fn products(hkl: [f64; 3], lengths: [f64; 3]) -> [f64; 6] {
-    [[0, 0], [1, 1], [2, 2], [1, 2], [0, 2], [0, 1]].map(|[i, j]| {
+    PAIRS.map(|[i, j]| {
         let twice = if i == j { 1.0 } else { 2.0 };
         twice * hkl[i] * hkl[j] * lengths[i] * lengths[j]
     })
+}
+
+/// Slope of the exponent with U_ij by a cell parameter, with what [`Metric::moved`] gives.
+fn tensor_by_cell(u: &[f64; 6], hkl: [f64; 3], place: &Place, moved: &Place) -> f64 {
+    let relative: [f64; 3] = std::array::from_fn(|i| moved.lengths[i] / place.lengths[i]);
+    let all = products(hkl, place.lengths).into_iter().zip(PAIRS);
+    let all = all.map(|(h, [i, j])| h * (relative[i] + relative[j]));
+    all.zip(u).map(|(h, u)| h * u).sum()
 }
 
 /// The part of an atom in the amplitude of its layer.
@@ -755,13 +880,12 @@ impl Rods {
         };
         let hkl = [f64::from(h), f64::from(k), start + 0.5 * width];
         let place = self.metric.place(hkl);
-        let by_normal = 2.0 * dot(self.metric.value[2], hkl);
         let transfers = self.transfers(hkl, &place);
         let size = self.stacking.layers.len();
         let mut slope = Matrix::new(size, |_, _| C::default());
         for (own, value) in self.stacking.transitions.iter().zip(&transfers) {
             let by = C(
-                -2.0 * PI * PI * own.spread[1] * by_normal,
+                -2.0 * PI * PI * own.spread.by_l(hkl, &place, &self.metric),
                 TAU * own.shift[2],
             );
             slope.values[own.from * size + own.to] += *value * by * on;
@@ -1087,7 +1211,7 @@ impl Rods {
             Which::Probability(t) => by_probability(t) - by_probability(self.rest[t]),
             Which::Shift(t, axis) => by_transfer(t, transfers[t] * C(0.0, TAU * hkl[axis])),
             Which::Spread(t, i) => {
-                let by = [place.square - place.normal, place.normal][i];
+                let by = self.stacking.transitions[t].spread.product(i, hkl, &place);
                 by_transfer(t, transfers[t] * (-2.0 * PI * PI * by))
             }
             // It acts on the rod as a whole.
@@ -1103,14 +1227,7 @@ impl Rods {
                     for (atom, wave) in self.stacking.contents[c].iter().zip(waves) {
                         let exponent = match atom.thermal {
                             Thermal::Isotropic(u) => u * moved.square,
-                            Thermal::Anisotropic(u) => {
-                                let relative: [f64; 3] =
-                                    std::array::from_fn(|i| moved.lengths[i] / place.lengths[i]);
-                                let pairs = [[0, 0], [1, 1], [2, 2], [1, 2], [0, 2], [0, 1]];
-                                let all = products(hkl, place.lengths).into_iter().zip(pairs);
-                                let all = all.map(|(h, [i, j])| h * (relative[i] + relative[j]));
-                                all.zip(u).map(|(h, u)| h * u).sum()
-                            }
+                            Thermal::Anisotropic(u) => tensor_by_cell(&u, hkl, &place, &moved),
                         };
                         let change = wave.by_factor * moved.square
                             + wave.value * (-2.0 * PI * PI * exponent);
@@ -1118,8 +1235,7 @@ impl Rods {
                     }
                 }
                 for (t, own) in self.stacking.transitions.iter().enumerate() {
-                    let [within, along] = own.spread;
-                    let exponent = within * (moved.square - moved.normal) + along * moved.normal;
+                    let exponent = own.spread.by_cell(hkl, &place, &moved);
                     sum += by_transfer(t, transfers[t] * (-2.0 * PI * PI * exponent));
                 }
                 sum
@@ -1132,8 +1248,7 @@ impl Rods {
 
 /// Mean phase factor of the next layer.
 fn turned(own: &Transition, hkl: [f64; 3], place: &Place) -> C {
-    let [within, along] = own.spread;
-    let exponent = within * (place.square - place.normal).max(0.0) + along * place.normal;
+    let exponent = own.spread.exponent(hkl, place);
     C::turn(TAU * dot(hkl, own.shift)) * (-2.0 * PI * PI * exponent).exp()
 }
 
@@ -1180,10 +1295,11 @@ fn probabilities(stacking: &Stacking) -> Result<(Vec<f64>, Vec<usize>), String> 
     if types == 0 || all.iter().any(|own| own.from >= types || own.to >= types) {
         return Err("a transition between layers that are not there".into());
     }
-    if all
-        .iter()
-        .any(|own| own.spread.iter().any(|&u| u.is_nan() || u < 0.0))
-    {
+    let below = |own: &&Transition| match own.spread {
+        Spread::Plane(own) => own.iter().any(|&u| u < 0.0),
+        Spread::Tensor(_) => false,
+    };
+    if all.iter().any(|own| below(&own)) {
         return Err("a shift with a mean square spread below 0".into());
     }
     let mut found = vec![0.0; all.len()];
@@ -1275,7 +1391,7 @@ fn check(stacking: &Stacking, which: &Which) -> Result<(), String> {
                 && transition(t).is_some_and(|own| own.probability.is_some())
         }
         Which::Shift(t, axis) => transition(t).is_some() && axis < 3,
-        Which::Spread(t, i) => transition(t).is_some() && i < 2,
+        Which::Spread(t, i) => transition(t).is_some_and(|own| i < own.spread.values().len()),
         Which::Count => matches!(stacking.count, Count::Mean(_)),
         Which::Width(i) => stacking.width.is_some() && i < 2,
     };

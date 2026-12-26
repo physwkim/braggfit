@@ -2439,6 +2439,39 @@ fn restraints_narrow_what_they_hold() {
     }
 }
 
+/// Whole turns make no difference, on whichever side of 180° the target is.
+#[test]
+fn a_torsion_is_held_by_the_shorter_way_round() {
+    let (experiment, params) = at_the_truth(&RESTRAINED);
+    let truth = structural_truth(&experiment, &params);
+    let (mut held, start) = with_start(&RESTRAINED, &truth, None);
+    let labels = ["Pb1", "S1", "O1", "Pb1"];
+    let mut atoms = labels.map(Image::new);
+    atoms[3] = Image::parse("Pb1 x+1/2,1/2-y,-z").unwrap();
+    let phase = "g".to_owned();
+    let quantity = Quantity::Torsion { phase, atoms };
+    let phases = &experiment.patterns[0].setup.phases;
+    let own = quantity.measure(phases, &params).unwrap().value;
+    for target in [own + 3.0, own + 363.0, own - 357.0] {
+        held.restraints = vec![Restraint {
+            quantity: quantity.clone(),
+            target,
+            sigma: 1.0e-3,
+        }];
+        let fit = rietveld(&held, &start, &Control::default()).unwrap();
+        let value = fit.restraints[0].value;
+        assert!((value - target).abs() < 0.05, "{value} {target}");
+        let moved = quantity.measure(phases, &fit.params).unwrap().value;
+        let off = (moved - own - 3.0) / 360.0;
+        assert!((off - off.round()).abs() < 2.0e-4, "{moved} {own}");
+    }
+    held.restraints[0].quantity = Quantity::Torsion {
+        phase: "g".into(),
+        atoms: ["Pb1", "S1", "Pb1 x,y,z+1", "S1 x,y,z+1"].map(|own| Image::parse(own).unwrap()),
+    };
+    assert!(rietveld(&held, &start, &Control::default()).is_ok());
+}
+
 #[test]
 fn a_restraint_reaches_through_ties_and_is_checked() {
     let (mut experiment, mut start) = at_the_truth(&RIETVELD);

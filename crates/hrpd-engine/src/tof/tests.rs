@@ -606,11 +606,14 @@ fn a_parameter_may_take_off_what_the_file_gives_and_no_more() {
 fn a_file_for_another_pulse_is_refused() {
     use PulseShape::{BackToBack, Crossover, IkedaCarpenter};
     let bare = CROSSED.split("ALFBT").next().unwrap();
+    let with_list = format!("{CROSSED}LISTALFBET 2\n1 0.6 0.08\n2 0.3 0.04\n");
     for (pulse, text, res) in [
         (Crossover, FILE, 5),
         (Crossover, bare, 6),
         (BackToBack, CROSSED, 6),
         (IkedaCarpenter, LISTS, 5),
+        (Crossover, LISTS, 6),
+        (Crossover, &with_list, 6),
         (BackToBack, "Law\n0.02 0 0.01 0.01 0.02 0\n", 1),
     ] {
         assert!(filed(pulse, text, res).is_err(), "{pulse:?} {res}");

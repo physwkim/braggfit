@@ -152,8 +152,9 @@ pub fn domains(
         return Some(Vec::new());
     }
     if list::has_ratios(setting) {
-        let reason = "domains of a list of flipping ratios";
-        log.drop(last.line, ITEM, reason);
+        let text = "FullProf's flipping ratios do not depend on the shares of the domains, which are \
+                    left out; `magnetic_domains` of the phase makes them count";
+        log.note(last.line, ITEM, text);
         return Some(Vec::new());
     }
     if phase

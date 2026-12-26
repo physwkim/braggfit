@@ -375,7 +375,7 @@ pub fn moves(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
     Ok(moves)
 }
 
-fn translation(operation: &SymmetryOperation) -> [f64; 3] {
+pub fn translation(operation: &SymmetryOperation) -> [f64; 3] {
     let parts = operation.translation();
     parts.map(|t| t.numerator() as f64 / t.denominator() as f64)
 }
@@ -495,7 +495,7 @@ pub fn waves(phase: &Phase, lattice: &[[f64; 3]]) -> (Vec<Wave>, Vec<Belongs>) {
 }
 
 /// A translation as a fraction, where it is one.
-fn fraction(value: f64) -> String {
+pub fn fraction(value: f64) -> String {
     let denominators = 1..=24;
     let found = denominators
         .map(f64::from)
@@ -972,13 +972,32 @@ fn plans(
     plans
 }
 
-/// Size of a moment over that of its coefficients, taken as components along the axes: the program
-/// restrains the latter. None if it depends on the direction.
+/// Whether a wave has more than its real part; coefficients of basis functions have only this.
+fn has_imaginary(moment: &Moment, links: &Links) -> bool {
+    let (_, values) = moment
+        .values
+        .split_last()
+        .expect("the phase is always there");
+    match (moment.spherical, values) {
+        (true, [_, _, _, size, ..]) => !Value::of(*size).is_idle(links),
+        (false, [_, _, _, imaginary @ ..]) if values.len() == 6 => {
+            imaginary.iter().any(|v| !Value::of(*v).is_idle(links))
+        }
+        _ => false,
+    }
+}
+
+const OUT_OF_PROPORTION: &str = "has coefficients whose size, which the program restrains, is not \
+                                 in proportion to that of the moment";
+
+/// Size of a moment, of a wave the root mean square, over that of its coefficients, taken as
+/// components along the axes: the program restrains the latter. None if it depends on the direction.
 fn size_per_coefficients(
     plans: &[Plan],
     moment: impl Fn(&Plan) -> Vector,
     cell: [f64; 6],
     links: &Links,
+    is_self_opposite: bool,
 ) -> Option<f64> {
     let cosines = [3, 4, 5].map(|i: usize| cell[i].to_radians().cos());
     let product = |a: &Vector, b: &Vector| {
@@ -998,10 +1017,12 @@ fn size_per_coefficients(
         let given = [weights[0], weights[1], weights[2]];
         let moment = moment(plan);
         for (value, unit) in [(plan.c, Complex64::ONE), (plan.s, Complex64::I)] {
-            // Of a wave that is its own opposite only the real part counts.
-            let real = moment.map(|v| Complex64::from((unit * v).re));
+            let moment = moment.map(|v| match is_self_opposite {
+                true => Complex64::from((unit * v).re),
+                false => unit * v / 2.0_f64.sqrt(),
+            });
             if !value.is_idle(links) {
-                parts.push([given.map(|v| unit * v), real]);
+                parts.push([given.map(|v| unit * v), moment]);
             }
         }
     }
@@ -1595,12 +1616,14 @@ pub fn magnetic(
         sizes[index] = match vectors[..] {
             [k] if is_self_opposite(k) => {
                 let given = |plan: &Plan| images.amplitudes(&moves, set, 0, &plan.weights)[0];
-                size_per_coefficients(&plans, given, values, links).ok_or(
-                    "has coefficients whose size, which the program restrains, is not in \
-                     proportion to that of the moment",
-                )
+                size_per_coefficients(&plans, given, values, links, true).ok_or(OUT_OF_PROPORTION)
             }
-            _ => Err("has a moment whose size changes from cell to cell"),
+            [_] if !has_imaginary(moment, links) => {
+                let given = |plan: &Plan| images.amplitudes(&moves, set, 0, &plan.weights)[0];
+                size_per_coefficients(&plans, given, values, links, false).ok_or(OUT_OF_PROPORTION)
+            }
+            [_] => Err("has a wave with an imaginary part, and the program restrains the real one"),
+            _ => Err("has a moment that several propagation vectors may make"),
         };
         if is_doubled || has_amplitudes {
             plans = plans.into_iter().flat_map(Plan::split).collect();

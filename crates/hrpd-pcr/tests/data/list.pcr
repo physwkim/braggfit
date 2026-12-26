@@ -2,7 +2,7 @@ COMM Made-up tetragonal oxide, a crystal of two domains
 ! Not from any program or data set.
 !Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
    1   0   1   0   0   0   0   0   3   0   0   0   0   0   1   0   0   0   0
-WGHT 0.05 0.3 0.0 0.0 0.0 0.33333
+WGHT 0.05 0.3 0.0 0.0 0.0 0.33333 fixed
 !Ipr Ppl Ioc Mat Pcr Ls1 Ls2 Ls3 NLI Prf Ins Rpa Sym Hkl Fou Sho Ana
    0   0   1   0   1   0   4   0   0   0   0   0   0   0   0   0   0
 !NCY  Eps  R_at  R_an  R_pr  R_gl     Thmin       Step       Thmax    PSD    Sent0

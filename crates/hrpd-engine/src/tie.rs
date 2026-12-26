@@ -316,7 +316,7 @@ pub fn check_ties(params: &Params) -> Result<(), EngineError> {
 }
 
 /// Parameters with the values of the tied ones filled in.
-pub(crate) struct Resolved {
+pub struct Resolved {
     pub params: Params,
     pub free: Vec<String>,
     /// Derivatives by `free`, of the tied parameters that depend on a free one.

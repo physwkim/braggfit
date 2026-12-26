@@ -900,6 +900,7 @@ fn two_crystals(input: &Path) -> Project {
     let observations: Vec<_> = hkls.map(|hkl| vec![one(hkl)]).collect();
     let count = observations.len();
     let list = TermSpec::Intensities(IntensityList {
+        weights: Vec::new(),
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,

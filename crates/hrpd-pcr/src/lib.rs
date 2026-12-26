@@ -6,6 +6,7 @@ mod cfl;
 mod convert;
 mod data;
 mod elements;
+mod export;
 mod mcif;
 mod model;
 mod read;
@@ -19,11 +20,12 @@ pub use cfl::{
     rewrite_pawley,
 };
 pub use convert::{
-    BackgroundPeak, Conversion, Folded, Geometry, Input, Options, SampleWidth, SampleWidths,
-    convert, convert_with,
+    BackgroundPeak, Conversion, Folded, Geometry, Input, Options, RefinedWidth, SampleWidth,
+    SampleWidths, SizeShare, convert, convert_with,
 };
 pub use data::Data;
 pub use elements::{atomic_number, covalent_radius, element};
+pub use export::{ExportError, Left, Loss, Source, Written, export};
 pub use mcif::magnetic_cif;
 pub use model::*;
 pub use representations::{Irrep, LittleGroup, little_group};

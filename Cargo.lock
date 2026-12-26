@@ -1963,6 +1963,8 @@ dependencies = [
  "hrpd-io",
  "hrpd-magnetic",
  "libm",
+ "moyo",
+ "nalgebra",
  "num-complex",
  "phasesmith-crystallography",
  "phasesmith-io",

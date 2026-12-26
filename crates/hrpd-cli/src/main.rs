@@ -40,6 +40,7 @@ use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::bragg::fitted;
+use hrpd_project::control_file::ControlFile;
 use hrpd_project::given::Given;
 use hrpd_project::moments::{problems_of, without_form_factors};
 use hrpd_project::notes::sorted;
@@ -188,7 +189,7 @@ enum Action {
         /// The same seed gives the same noise
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        /// Flipping ratios of the main reflections in a field with these components along a, b, c, such as 0,0,1
+        /// Flipping ratios in a field with these components along a, b, c, such as 0,0,1
         #[arg(long, value_parser = direction, allow_hyphen_values = true)]
         field: Option<[f64; 3]>,
         /// Flipping ratios in a field along the vertical, the third axis of the diffractometer: the
@@ -244,6 +245,17 @@ enum Action {
         /// Write a file instead; in .html or .tex a report without the points and reflections
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Write the powder refinement as a control file of FullProf, with its data and the other files
+    /// it reads beside it. What such a file cannot say is listed.
+    Pcr {
+        input: PathBuf,
+        /// The control file; the others get its name with another ending
+        #[arg(long)]
+        out: PathBuf,
+        /// Also where the calculated curve of the written file differs from ours
+        #[arg(long)]
+        anyway: bool,
     },
     /// Write a phase with its moments for a program that draws it: VESTA, FullProf Studio, SCHAKAL,
     /// STRUPLO, or one that reads magnetic CIF.
@@ -826,8 +838,11 @@ fn axis(setup: &Setup) -> &'static str {
 fn write_data(path: &Path, experiment: &Experiment) -> Result<(), Error> {
     for member in &experiment.patterns {
         let setup = &member.setup;
-        let sigma = setup.sigma().ok_or(hrpd_engine::EngineError::NoWeighting)?;
-        let weight: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
+        let none = hrpd_engine::EngineError::NoWeighting;
+        let (Some(sigma), Some(used)) = (setup.errors(), setup.sigma()) else {
+            return Err(none.into());
+        };
+        let weight: Vec<f64> = used.iter().map(|s| 1.0 / (s * s)).collect();
         write(
             &place(path, experiment, &member.name),
             &[axis(setup), "observed", "sigma", "weight"],
@@ -1663,6 +1678,13 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, text)?,
                 None => std::io::stdout().write_all(text.as_bytes())?,
+            }
+        }
+        Action::Pcr { input, out, anyway } => {
+            let made = ControlFile::new(&open(input)?.1.snapshot(), out, *anyway)?;
+            made.write(false)?;
+            for left in &made.left {
+                eprintln!("{left}");
             }
         }
         Action::Draw {

@@ -266,7 +266,7 @@ impl<'a> Weigher<'a> {
                 Some(Self::Counts(Counts::new(&data.intensity, sigma)?))
             }
             (Some(weighting @ Weighting::Shelx { .. }), _) => setup
-                .sigma()
+                .errors()
                 .map(|sigma| -> Result<Self, EngineError> {
                     Ok(Self::Shelx {
                         intensity: &data.intensity,
@@ -362,7 +362,7 @@ pub fn sigma_of(
         model.sines_over_lambda(&params)
     };
     match Weigher::new(setup, place)? {
-        Some(weigher) => weigher.sigma(calculated, free).map(Some),
+        Some(weigher) => Ok(Some(setup.weighed(weigher.sigma(calculated, free)?))),
         None => Ok(setup.sigma()),
     }
 }
@@ -408,7 +408,7 @@ fn weighted(
         .collect();
     let parts = || chosen.iter().zip(&places);
     let start: Vec<f64> = (chosen.iter())
-        .flat_map(|(i, _)| given[*i].sigma().expect("a weighting is chosen"))
+        .flat_map(|(i, _)| given[*i].errors().expect("a weighting is chosen"))
         .collect();
     let mut params = params.clone();
     let mut control = control.clone();

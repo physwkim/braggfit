@@ -207,8 +207,26 @@ too: what has a codeword moves within the limits of the file, the rest stays, wi
 annealing. Random trials become an annealing within the same limits. With `Ipr` −1 or −2 the points of the profile come
 along from the `.spr` file beside it. `hrpd rietveld` refines the same file from its values.
 
+The other way, `hrpd pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR file for FullProf, with the present values,
+what is refined, ties and limits as codewords, and the names of our parameters as comments. Beside it come the measured
+points and, where a phase needs one, its list of reflections. Powder patterns of one wavelength (or two lines) are
+written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le Bail;
+not yet energies and lists of a crystal. Moments are written with matrices or basis functions under the operators they obey, and
+otherwise atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale. The form factors, f′ and
+f″ and the scattering lengths are ours, so the curve is ours too. What the file cannot say is printed. If the curve would differ by it, nothing is written unless `--anyway` is
+given: a thin or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together, displacement waves, sizes and strains without a counterpart there.
+In the window it is "PCR file for FullProf…" in the menu "Export", which tells what the file lacks before it asks for a
+name; for a client the tool `export` with the kind `pcr`.
+What only changes a refinement, as restraints or the atoms of a rigid body, which are written free, is named and written.
+A file that is there already with other contents, as after a refinement, is not written over.
+
 A PCR file that calculates the list of a crystal (`Cry` 4) becomes a project without data. A note has the command of
 `hrpd simulate-crystal` with the range of angles and, for flipping ratios, the orientation and the beam.
+
+Atoms that a PCR file puts under some of the operators only (`In`, `Fin`) get the group of the operators they all share; the
+images that it does not give become atoms of their own (`O_2`, ...), whose coordinates, occupancy and displacements are
+tied to the first. FullProf multiplies one reflection by the number of its images under the whole group; here all of them
+are calculated, so the intensities differ from it where the atoms do not have its symmetry.
 
 A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
 occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
@@ -225,20 +243,24 @@ what was left out.
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
-terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
-depend on the direction (quadratic, platelet, needle, by rules, harmonics), satellites of
-one wave with the operators of a superspace group, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
-Smirnova, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
+terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts, sizes and strains that
+depend on the direction (quadratic, platelet, needle, by rules, harmonics; quartic, along an axis, harmonics), satellites of
+one wave with the symbol of a superspace group (`Pnma(0,0,g)0s0`) or its operators, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
+Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
-cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
+cell, and the first three of cubic ones; elsewhere only the constant. Those of a strain are converted except for classes
+where the program does not widen by them (hexagonal, cubic) or by ones without the symmetry of the crystal; it refines
+them all by one amount, `hrpd lebail` each by itself. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
 background. A shape of the instrument over times of flight is not converted; what is only left out needs
 `--drop-unsupported`.
 
 One of `MolPDF` with a measured G(r) (`PDFGETFILE`) becomes a project for `hrpd rietveld` in the same ways: several patterns of
 X-rays and neutrons, phases with their fractions, `DELTAS`, `SPHSIZE`, `SHARPF` with its model, `VARY`, `FIX`,
 `EQUAL`, `GVARY`, `GFIX`, and the distances and angles of `RESTR_FILE`. That program calculates G(r) a little differently, and
-notes say where, so values refined there are a start and not the end. A supercell is refused.
+notes say where, so values refined there are a start and not the end. A supercell is left
+out: the program makes the cell larger without filling it with atoms. `TFIX` is taken over at 0° and 180°, as the sign of other
+torsions is not settled; a restraint of a `torsion` holds those.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
@@ -801,7 +823,8 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2; for a crystal, white beams and ratios too
 # domain_scales = true               # a scale for each domain, <phase>/scale2, …3, instead of shares
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
-# min_over_sigma = 3                 # leaves out what is below 3 σ
+# min_over_sigma = 3                 # leaves out what is below 3 σ, or a value by phase
+# weights = { NiO = 4 }               # multiplies the weights of the intensities of this phase
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this; for ratios see below
 # transmission = true                # multiplies the calculated values by the absorption column of a "white" file
 ```
@@ -812,11 +835,12 @@ is named with its values in every result.
 
 A pattern takes `shelx` too, without `c` and `e`.
 
-Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ². `"chi2"` multiplies the σ² by the
-reduced χ² of the list itself, fit after fit until it settles (`Rmuc` in FullProf): of several lists and patterns, one that
+Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ². A list with several phases has a number for each in
+`weights = { NiO = 4 }`, by which they are multiplied after any other rule (`Rmua` of FullProf), and in
+`min_over_sigma = { PbSO4 = 3, NiO = 0 }`; a sum of reflections has those of its last one. `weights` moves the balance of phases that share parameters, or that of a list and restraints. `"chi2"` multiplies the σ² by the
+reduced χ² of the list itself, fit after fit until it settles (the rule that FullProf's manual has for `Rmuc`): of several lists and patterns, one that
 the model fits badly counts less. For a list alone this changes the esds only. The result says by how much.
-FullProf takes each list's own χ² as well, but that of the cycle before, already weighted: its weights need not settle, and its
-values can differ from these and with the start. `shelx` also takes `c`, `d`, `e`
+FullProf's own runs with it end where those with 1/σ² do, so a converted PCR leaves it off and says so. `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
 reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
@@ -834,7 +858,19 @@ coordinates, has to keep the cell and turns the moments; with `turns_atoms = tru
 vector never. `conjugate` gives a helix its other sense. Where neither says it, as for a helix of several atoms
 with basis vectors, each basis vector has `domains = […]` beside `amplitudes`, with an entry of the same form for every
 further domain, and `{ amplitudes = 1 }` in `magnetic_domains` takes the first of them; the coefficients are shared.
-What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists without flipping ratios; in one of a powder every line is the sum over the domains, each with its share.
+What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. In a list of a powder every line is the sum over the domains, each with its share.
+A flipping ratio is the quotient of two such sums, one for each direction of the spins, and there the nuclei of a domain with
+`turns_atoms` turn as well. FullProf reads shares beside flipping ratios and leaves them out, so a converted file has none:
+write `magnetic_domains` yourself. Satellites take ratios too, which FullProf has none of: the nuclei give them nothing, and the
+ratio is that of the handed part of the moments alone, so a sine wave has 1 everywhere and a helix tells its sense. A
+satellite that falls on a reflection of the nuclei interferes with them and is refused; give such a wave as k = 0. A map of the moments (`hrpd density`) cannot be made from such ratios.
+Ratios of twins, which FullProf does not have either, are quotients of the sums over the crystals. The field is the same for all of them and so
+along other axes in each: the matrices of `twins` turn it, and where the file itself has the domains, `flipping` also takes
+`twin_fields = [[0, 1, 0]]`, the field in the axes of domain 2, 3, ….
+In a list of a powder the ratio is that of the powder line, once more our own and not of FullProf: the crystals lie at every angle about the
+scattering vector, and in each of them the moments keep their place to the field, as in a saturated soft magnet. `angle = 60` in `flipping` is the
+angle between the field and the scattering vector in degrees, 90 without it. Moments that the anisotropy holds to the axes of the crystal
+do not follow this. The handed part of a helix cancels in a powder, so its satellites have the ratio 1. Extinction weakens the mean over the crystals.
 FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
 and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
 reflections; a `flipping` of your own goes before them. `flipper` is the polarization with the flipper on over that with it
@@ -843,9 +879,10 @@ those of the list (Nreal and Nimag) stand in their place, as in FullProf, and on
 sum over a primitive cell, and in a centrosymmetric group half of it, in 10⁻¹² cm: `partial` is 10, times the lattice
 points in the cell, times 2 with a centre of symmetry.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
-which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
-list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
-refused for electrons and for X-rays with f′ and f″ from the table.
+which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give
+each its own list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the
+`[[phase]]`. Its equivalents are not averaged. For `partial` it has the real and the imaginary part in two more columns
+after the path, which FullProf does not read. It is refused for electrons and for X-rays with f′ and f″ from the table.
 With `half_wavelength`, |F|² of 2h 2k 2l times the share is added to that of h k l, with its own extinction at half of the
 wavelength of the reflection; the absorption column of a `white` file then counts for both. Flipping ratios add it to
 both of their intensities, for neutrons of λ/2 that are as polarized as those of λ.
@@ -1021,7 +1058,7 @@ site lies in every way the site allows, in equal parts.
 ```toml
 symmetry = ["x,y,z"]                    # that of a single layer
 faults = { layers = [{ name = "A", atoms = ["C1"] }], transitions = [
-  { from = "A", to = "A", shift = [0.333, 0.667, 1] },
+  { from = "A", to = "A", shift = [0.333, 0.667, 1], spread = [0.01, 0.004] },
   { from = "A", to = "A", shift = [0.667, 0.333, 1], probability = 0.1 },
 ], count = { mean = 40 } }
 ```
@@ -1032,7 +1069,10 @@ layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B
 the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
 numbers instead. The time of such an order grows as the square of its length: with a cell of one atom and six threads a step of a fit takes
 1 s for 400 layers, 3 s for 800 and 15 s for 1600; one of more than a minute is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
-`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Data may be angles, times of flight or
+`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. `spread` is the mean square deviation (Å²) of the
+shift from its value, of every layer on its own: along any direction in the plane, and normal to it. Six numbers in its place are
+U11, U22, U33, U23, U13 and U12 of a deviation that differs with the direction, as those of an atom in a CIF, with the parameters
+`<phase>/stacking_2_spread_11` to `…_12`; they are the Fats-Waller terms of the FAULTS program, and one below 0 along a direction is reported and counts as 0 there. Data may be angles, times of flight or
 energies; the FAULTS program takes angles alone. Such a phase has a curve and no reflections, so what acts by reflection
 (texture of other planes, extinction, size or strain by direction, extraction) is refused beside it.
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
@@ -1117,6 +1157,10 @@ angle = ["O1", "S", "O3 x,1/2-y,z"]   # at S, degrees; an operation picks the im
 target = 109.5
 sigma = 1.0
 [[restraint]]
+torsion = ["O1", "S", "O2", "Pb x,y,z"]   # about S–O2, degrees, positive clockwise; whole turns make no difference
+target = 60.0
+sigma = 5.0
+[[restraint]]
 difference = [["S", "O1"], ["S", "O2"]]   # the first distance less the second: SADI and SAME of SHELX
 target = 0.0
 sigma = 0.02
@@ -1127,8 +1171,9 @@ sigma = 0.001
 ```
 
 With more than one phase, `phase = "A"` says whose atoms they are. `moment = "Fe1"`, the name of a magnetic
-atom, in place of a distance holds the size of its moment (μ_B). It needs a structure with one propagation
-vector of zeros and halves, as with others the size changes from cell to cell; with basis vectors it is that of the first image. The R
+atom, in place of a distance holds the size of its moment (μ_B). With a propagation
+vector other than zeros and halves the size may change from cell to cell, and the root of its mean square over the cells is held: the
+moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there. With basis vectors it is the size at the first image. The R
 factors leave restraints out; the report prints each with its own χ². They need weights with a scale, so not
 `weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit; over MCP it is `export` of `cif`, in
@@ -1298,7 +1343,7 @@ has between two angles, equivalents and satellites each for itself, as a list fo
 count too, though a powder pattern refuses both. `--wavelength` takes another than
 the pattern's, and `--phase` chooses among several. With `--counts 10000` for the strongest the values have Poisson noise
 and σ, else σ is 0, which needs `weighting = "unit"`.
-`--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios of the main reflections instead, for a field along a, b, c, and
+`--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios instead, of satellites too, for a field along a, b, c, and
 `--orientation` with the nine numbers of UB, by rows and in Å⁻¹ without 2π, takes the field along the vertical third axis;
 with `--counts` the ratios of fewer than 10 expected counts are left out. Setting angles are not written. Over MCP it is
 `export` of `simulated_crystal`, in the window the second part of Tools ▸ Simulated data.
@@ -1606,11 +1651,17 @@ In the window, Tools, Instrument widths fits all peaks in use of the list togeth
 and, if the pattern has it, the axial divergence. The place and the area of each peak are free, so neither a cell nor a structure is
 needed; the pattern should be that of a standard whose grains are large and free of strain. A constant can be held at a value. The picture
 has the width of each peak by itself beside the law; a peak far above it is of something else or is two, and is better taken out of the
-list. Of times of flight with the pulse `back_to_back` the constants are those of the pattern: σ² and γ by powers of d and the rates α
-and β of rise and fall. After the law, "of its own for every peak" fits σ², γ, α or β of each peak by itself (`each` over MCP); the
-file and the pattern then get the list by d-spacing (Res = 5) in place of the law. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
+list. Of times of flight the constants are those of the pattern: σ² and γ by powers of d and what its pulse has, the rates α and β
+for `back_to_back`, the times 1/α and 1/β and κ for `ikeda_carpenter`, the times of both kinds of neutrons for `crossover`, nothing
+more for `symmetric`. The place of a peak is the time of its pulse and not the top of the curve. `crossover` and `crossover_width`
+stay at the pattern's values unless they are asked for, since the calibration has them too. Two constants of `back_to_back` are laws of
+other programs that the pattern has no parameter for, `alpha_over_d2` (α by 1/d²) and `beta_over_d` (β by 1/d); with one of them the
+file and the pattern get a list by d-spacing (Res = 5) in place of the law. After the law, "of its own for every peak" fits σ², γ, α,
+β or κ of each peak by itself (`each` over MCP, `--each` on the command line), and the file and the pattern get such a list too. For
+other pulses than `back_to_back` FullProf's files have lists of σ² and γ only: single values of the pulse are then told but neither
+written nor given to the pattern. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
 least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
-over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
+over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1, over times 5, or 6 for `crossover`) or to the values of an
 instrument (`.json`) for new projects. An AI client has `fit_resolution`. On the command line
 `hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0` does the same with the peaks that it finds or, with `--keep`,
 those of a saved project; `--to-pattern` with `--save` gives the widths to the pattern.
@@ -1626,8 +1677,9 @@ out too small. The points go to a file of WinPLOTR with their h k l, 0 0 0 if no
 
 `hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as such a file, to be read for other
 samples. The sizes, strains and own widths of the phases belong to the sample and are left out. For times of flight it is a
-file for Res = 5 with the calibration and a list of σ², γ, α and β at 100 d-spacings over the range of the data; `difB` has no
-place in it, nor have other pulses than `back_to_back`. In the window it is "Widths of …" under Export, over MCP `export` with
+file for Res = 5 with the calibration and a list of σ² and γ at 100 d-spacings over the range of the data, with α and β in the list
+for `back_to_back` and as constants for `ikeda_carpenter`; `difB` has no place in it. With the pulse `crossover` it is for Res = 6,
+where `difA` has none. In the window it is "Widths of …" under Export, over MCP `export` with
 `widths`.
 
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
@@ -1964,7 +2016,7 @@ the shortest ones after it. The moments of a phase without `modulated` waves are
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
-as one step of the history, and the phase gets the scale that fits. `nearest` and `angle` contacts become restraints, in place of those
+as one step of the history, and the phase gets the scale that fits. `nearest`, `angle` and `torsion` contacts become restraints, in place of those
 of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
 cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
 `hrpd rietveld solved.h5 --stages FILE` takes a TOML file with only `[[stage]]`.
@@ -2023,7 +2075,8 @@ Known limits:
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
 - The wavelengths of a list in a white beam are not refined. Flipping ratios
-  are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam.
+  are of one magnetic phase that is not in superspace, in lists of crystals or powder lines; powder patterns know no polarized beam. The moment
+  search and the map of the moments take no ratios of a powder.
 - The extinction of Becker and Coppens has one path for all reflections: paths of their own in a list are not read.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its

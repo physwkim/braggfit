@@ -262,6 +262,26 @@ const PIECES: &[Entry] = &[
         "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\nMOMENT",
     ),
     (
+        "angle = 60",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\nkind = \"powder\"\n\
+         flipping = { field = [0, 0, 1], @ }\n[instrument]\nradiation = \"neutron\"\n[[phase]]\n\
+         name = \"A\"\ncif = \"A.cif\"\n[phase.magnetic]\nwaves = [[0, 0, 0]]\n\
+         [[phase.magnetic.moments.atoms]]\nname = \"Mn\"\nsite = \"Mn1\"\n\
+         moments = [{ real = [0, 0, 3] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
+    (
+        "twin_fields = [[0, 1, 0]]",
+        &[],
+        "[data]\nfile = \"domains.hkl\"\n[data.intensities]\nformat = \"columns\"\n\
+         flipping = { field = [0, 0, 1], @ }\n[instrument]\nradiation = \"neutron\"\n[[phase]]\n\
+         name = \"A\"\ncif = \"A.cif\"\n[phase.magnetic]\nwaves = [[0, 0, 0]]\n\
+         [[phase.magnetic.moments.atoms]]\nname = \"Mn\"\nsite = \"Mn1\"\n\
+         moments = [{ real = [0, 0, 3] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
+    (
         "turns_atoms = true",
         &[],
         "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
@@ -855,6 +875,18 @@ const PIECES: &[Entry] = &[
     ),
     ("particle_um = 28.0", &[], PHASE),
     (
+        "min_over_sigma = { PbSO4 = 3, NiO = 0 }",
+        &[("PbSO4", "g"), (", NiO = 0", "")],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n@\n\
+         [[phase]]\nname = \"g\"",
+    ),
+    (
+        "weights = { NiO = 4 }",
+        &[("NiO", "g")],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n@\n\
+         [[phase]]\nname = \"g\"",
+    ),
+    (
         "\"g/scale3\" = { tie = \"2 * {g/scale2}\" }",
         &[],
         "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\ndomain_scales = true\n\
@@ -1126,6 +1158,15 @@ pub fn fill(folder: &Path) {
     let columns = list(&|[h, k, l], y| format!("{h:4}{k:4}{l:4}{y:8.2}{:8.2}\n", 1.0));
     write("crystal.hkl", &columns);
     write("columns.hkl", &columns);
+    let domains = |domain: u8| {
+        columns
+            .lines()
+            .map(move |line| format!("{line} {domain}\n"))
+    };
+    write(
+        "domains.hkl",
+        &domains(1).chain(domains(2)).collect::<String>(),
+    );
     write(
         "list.int",
         &format!("made up\n(3i4,2f8.2)\n1.54 0 0\n{columns}"),

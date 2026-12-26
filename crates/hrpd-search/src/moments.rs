@@ -238,10 +238,27 @@ impl Beams {
 
     fn new(setup: &Setup) -> Result<Option<Self>, SearchError> {
         let Some((list, own)) =
-            IntensityList::of(setup).and_then(|list| list.flipping.map(|own| (list, own)))
+            IntensityList::of(setup).and_then(|list| list.flipping.clone().map(|own| (list, own)))
         else {
             return Ok(None);
         };
+        if list.kind == ListKind::Powder {
+            return Err(input(
+                "moments are not searched for with flipping ratios of a powder",
+            ));
+        }
+        let turns_atoms = setup.terms.iter().any(|term| match term.spec() {
+            Some(TermSpec::MagneticDomains { domains, .. }) => {
+                domains.iter().any(|domain| domain.turns_atoms)
+            }
+            _ => false,
+        });
+        if turns_atoms {
+            return Err(input(
+                "moments are not searched for with flipping ratios of magnetic domains that turn \
+                 the atoms",
+            ));
+        }
         let place = (setup.terms.iter())
             .position(|term| matches!(term.spec(), Some(TermSpec::Intensities(_))))
             .expect("the list is a term");

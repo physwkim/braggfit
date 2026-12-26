@@ -45,6 +45,7 @@ use crate::anomalous::Dispersion;
 use crate::background::{BackgroundSpec, Curve, Debye, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::energy::Plain;
+use crate::faults::Spread;
 use crate::fixed::FixedIntensities;
 use crate::form_factors::{ElectronFactors, FormFactors, form_factor};
 use crate::harmonics::Metric;
@@ -3100,6 +3101,24 @@ impl<'a> Model<'a> {
                     ));
                 }
             }
+            let stacked = self.stacked(p, params)?;
+            for (i, own) in stacked
+                .iter()
+                .flat_map(|own| own.transitions.iter().enumerate())
+            {
+                let Spread::Tensor(tensor) = own.spread else {
+                    continue;
+                };
+                let least = displacement::smallest(tensor, &geometry);
+                if least < -1.0e-9 {
+                    warnings.push(format!(
+                        "{}/stacking_{}: the spread of the shift is {least:.5} Å² along a \
+                         direction, which is not physical and counts as 0",
+                        phase.name,
+                        i + 1
+                    ));
+                }
+            }
             let shells = self.phases[p].shells.iter();
             for (shell, values) in shells.zip(self.shell_values(p, params)?) {
                 let lowest = shell.lowest(&values);
@@ -3261,10 +3280,10 @@ impl<'a> Model<'a> {
                 .map(|set| self.faulted(p, (&own, stack), params, asked, set))
                 .collect();
         }
-        if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
+        if let Some(flipping) = self.terms.list().and_then(|list| list.flipping.as_ref())
             && self.phases[p].waves.is_some()
         {
-            return self.polarized(p, d, params, &flipping);
+            return self.polarized(p, d, params, flipping);
         }
         self.check_tables_of_moments(p, d, params)?;
         self.calculated(p, d, params)

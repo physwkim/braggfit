@@ -263,7 +263,7 @@ fn data(snapshot: &Snapshot, member: &Member, curves: Option<&Curves>) -> Group 
     let called = |name: &str| vec![("long_name", name.into())];
     let observed = Data::Numbers(all.intensity.clone());
     group.described("I", observed, called("observed intensity"));
-    if let Some(sigma) = setup.sigma() {
+    if let Some(sigma) = setup.errors() {
         let about = match setup.weighting.is_some_and(|weighting| weighting.follows()) {
             true => "standard uncertainty that the refinement starts from; it goes on with others",
             false => "standard uncertainty used by the refinement",

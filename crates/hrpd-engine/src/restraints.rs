@@ -115,13 +115,16 @@ pub enum Quantity {
     Distance { phase: String, atoms: [Image; 2] },
     /// At the second atom, degrees.
     Angle { phase: String, atoms: [Image; 3] },
+    /// About the line between the middle two, degrees in −180…180, positive where the last atom is
+    /// turned clockwise from the first as seen along that line.
+    Torsion { phase: String, atoms: [Image; 4] },
     /// The first distance less the second, Å.
     Difference {
         phase: String,
         atoms: [[Image; 2]; 2],
     },
     /// Size of the moment of this atom of a magnetic structure, the first image of one with basis
-    /// vectors, μ_B.
+    /// vectors, μ_B; the root of the mean square over the cells where these differ.
     Moment { phase: String, atom: String },
     /// Σ factor × parameter
     Sum(Vec<(f64, String)>),
@@ -134,6 +137,10 @@ impl fmt::Display for Quantity {
             Self::Angle { phase, atoms } => {
                 write!(f, "{phase}: {} – {} – {}", atoms[0], atoms[1], atoms[2])
             }
+            Self::Torsion {
+                phase,
+                atoms: [a, b, c, d],
+            } => write!(f, "{phase}: {a} – {b} – {c} – {d}"),
             Self::Difference {
                 phase,
                 atoms: [[a, b], [c, d]],
@@ -243,6 +250,17 @@ fn times(m: &Matrix, v: Vector) -> Vector {
 
 fn dot(a: Vector, b: Vector) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn cross(a: Vector, b: Vector) -> Vector {
+    [1, 2, 0].map(|i: usize| {
+        let j = (i + 1) % 3;
+        a[i] * b[j] - a[j] * b[i]
+    })
+}
+
+fn determinant(rows: &Matrix) -> f64 {
+    dot(rows[0], cross(rows[1], rows[2]))
 }
 
 fn minus(a: Vector, b: Vector) -> Vector {
@@ -517,6 +535,76 @@ impl<'a> Frame<'a> {
         })
     }
 
+    fn torsion(&self, atoms: &[Image; 4]) -> Result<Estimate, EngineError> {
+        let mut places = [[0.0; 3]; 4];
+        for (place, image) in places.iter_mut().zip(atoms) {
+            *place = image.place(self.atom(image)?.xyz);
+        }
+        let bonds: [Vector; 3] = std::array::from_fn(|i| minus(places[i + 1], places[i]));
+        let mut lengths = [0.0; 3];
+        for (i, length) in lengths.iter_mut().enumerate() {
+            *length = self.length(&atoms[i..i + 2], bonds[i])?;
+        }
+        let [u, v, w] = bonds;
+        let axis = lengths[1];
+        let [gu, gv, gw] = bonds.map(|bond| times(&self.metric, bond));
+        let (uv, vw, uw, vv) = (dot(u, gv), dot(v, gw), dot(u, gw), axis * axis);
+        // Of the normals of the two planes: |u × v| |v × w| times the cosine and the sine.
+        let cos = uv * vw - uw * vv;
+        let volume = determinant(&self.metric).sqrt();
+        let triple = dot(u, cross(v, w));
+        let sin = axis * volume * triple;
+        let square = cos * cos + sin * sin;
+        if square.sqrt() < 1.0e-9 * lengths[0] * vv * lengths[2] {
+            let labels: Vec<_> = atoms.iter().map(|image| image.label.as_str()).collect();
+            return Err(unsupported(format!(
+                "{} {}: three of the atoms are on one line, so there is no torsion",
+                self.phase.name,
+                labels.join(" – ")
+            )));
+        }
+        let (by_sin, by_cos) = ((cos / square).to_degrees(), (-sin / square).to_degrees());
+        let (vxw, wxu, uxv) = (cross(v, w), cross(w, u), cross(u, v));
+        let by_bond: [Vector; 3] = [
+            std::array::from_fn(|i| {
+                by_cos * (gv[i] * vw - gw[i] * vv) + by_sin * axis * volume * vxw[i]
+            }),
+            std::array::from_fn(|i| {
+                by_cos * (gu[i] * vw + uv * gw[i] - 2.0 * uw * gv[i])
+                    + by_sin * volume * (triple * gv[i] / axis + axis * wxu[i])
+            }),
+            std::array::from_fn(|i| {
+                by_cos * (uv * gv[i] - vv * gu[i]) + by_sin * axis * volume * uxv[i]
+            }),
+        ];
+        // ∂ det G / ∂G is the matrix of cofactors: the rows of G crossed.
+        let rows = &self.metric;
+        let cofactors = [
+            cross(rows[1], rows[2]),
+            cross(rows[2], rows[0]),
+            cross(rows[0], rows[1]),
+        ];
+        let by_metric = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let of_cos =
+                    vw * u[i] * v[j] + uv * v[i] * w[j] - vv * u[i] * w[j] - uw * v[i] * v[j];
+                let of_sin = triple
+                    * (0.5 * volume / axis * v[i] * v[j] + 0.5 * axis / volume * cofactors[i][j]);
+                by_cos * of_cos + by_sin * of_sin
+            })
+        });
+        let by_place = [
+            by_bond[0].map(|own| -own),
+            minus(by_bond[0], by_bond[1]),
+            minus(by_bond[1], by_bond[2]),
+            by_bond[2],
+        ];
+        Ok(Estimate {
+            value: sin.atan2(cos).to_degrees(),
+            by: self.chain(atoms, &by_place, &by_metric)?,
+        })
+    }
+
     /// Images of the atoms within `reach` (Å) of the listed atom `centre`, nearest first.
     fn neighbours(&self, centre: usize, reach: f64) -> Result<Vec<(f64, Image)>, EngineError> {
         let structure = &self.phase.structure;
@@ -583,6 +671,7 @@ impl Quantity {
         match self {
             Self::Distance { phase, atoms } => frame(phase)?.distance(atoms),
             Self::Angle { phase, atoms } => frame(phase)?.angle(atoms),
+            Self::Torsion { phase, atoms } => frame(phase)?.torsion(atoms),
             Self::Difference { phase, atoms } => {
                 let frame = frame(phase)?;
                 let mut first = frame.distance(&atoms[0])?;
@@ -758,6 +847,7 @@ impl Quantity {
         let labels: Vec<String> = match self {
             Self::Distance { atoms, .. } => of(atoms),
             Self::Angle { atoms, .. } => of(atoms),
+            Self::Torsion { atoms, .. } => of(atoms),
             Self::Difference { atoms, .. } => of(atoms.as_flattened()),
             Self::Moment { atom, .. } => vec![atom.clone()],
             Self::Sum(_) => Vec::new(),
@@ -845,6 +935,14 @@ impl Restraint {
             return Ok(());
         }
         Err(unsupported(format!("a restraint to {target} ± {sigma}")))
+    }
+
+    /// `value` as it is compared with the target: a torsion by the turn that is nearest to it.
+    pub(crate) fn beside_target(&self, value: f64) -> f64 {
+        match self.quantity {
+            Quantity::Torsion { .. } => value - 360.0 * ((value - self.target) / 360.0).round(),
+            _ => value,
+        }
     }
 }
 
@@ -1068,6 +1166,31 @@ pub(crate) mod tests {
                     .map(|(i, name)| (i as f64 - 1.5, name.clone()))
                     .collect(),
             ));
+            // Along a chain of pairs, and across planes of symmetry for some.
+            let pairs: Vec<[Image; 2]> = (list.iter())
+                .filter_map(|quantity| match quantity {
+                    Quantity::Distance { atoms, .. } => Some(atoms.clone()),
+                    _ => None,
+                })
+                .collect();
+            let chains = pairs.iter().flat_map(|[b, a]| {
+                let further = pairs.iter().filter(move |[own, c]| own == b && c != a);
+                further.map(move |[_, c]| [a.clone(), b.clone(), c.clone()])
+            });
+            let mut torsions = 0;
+            for ([a, b, c], [_, d]) in chains.step_by(11).zip(pairs.iter().cycle().skip(5)) {
+                let quantity = Quantity::Torsion {
+                    phase: phase.name.clone(),
+                    atoms: [a, b, c, d.clone()],
+                };
+                let own = quantity.measure(std::slice::from_ref(&phase), &params);
+                // Not on one line, and not at the jump from 180° to −180°.
+                if own.is_ok_and(|own| own.value.abs() < 179.0) {
+                    list.push(quantity);
+                    torsions += 1;
+                }
+            }
+            assert!(torsions > 0, "{file}");
             for quantity in &list {
                 let own = quantity
                     .measure(std::slice::from_ref(&phase), &params)

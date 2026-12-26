@@ -1,0 +1,474 @@
+//! `hrpd pcr`, and `hrpd-pcr convert` on what it wrote.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+
+use hrpd_engine::{State, calculate_all};
+use hrpd_project::Snapshot;
+
+const HRPD: &str = env!("CARGO_BIN_EXE_hrpd");
+const CONVERT: &str = env!("CARGO_BIN_EXE_hrpd-pcr");
+
+fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("control-{name}"));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn run(program: &str, folder: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(folder).output().unwrap()
+}
+
+fn done(program: &str, folder: &Path, args: &[&str]) -> String {
+    let output = run(program, folder, args);
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{args:?}: {said}");
+    said
+}
+
+fn snapshot(path: &Path) -> Arc<Snapshot> {
+    match hrpd_cli::open(path) {
+        Ok((_, project)) => project.snapshot(),
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+/// Values, what is free, limits and curves are the same.
+fn same(ours: &Snapshot, back: &Snapshot) {
+    for (name, param) in &back.params {
+        let Some(own) = ours.params.get(name) else {
+            assert!(!matches!(param.state, State::Free { .. }), "{name}");
+            continue;
+        };
+        let apart = (param.value - own.value).abs();
+        assert!(
+            apart <= 1e-6 * own.value.abs().max(1e-3),
+            "{name}: {} for {}",
+            param.value,
+            own.value
+        );
+        let is_free = |state: &State| matches!(state, State::Free { .. });
+        assert_eq!(is_free(&param.state), is_free(&own.state), "{name}");
+    }
+    same_curve(ours, back);
+}
+
+fn same_curve(ours: &Snapshot, back: &Snapshot) {
+    let [ours, back] =
+        [ours, back].map(|project| calculate_all(&*project.experiment, &project.params).unwrap());
+    assert_eq!(ours.len(), back.len());
+    for (ours, back) in ours.iter().zip(&back) {
+        assert_eq!(ours.calculated.len(), back.calculated.len());
+        let top = ours.calculated.iter().copied().fold(0.0, f64::max);
+        assert!(top > 100.0, "{top}");
+        for (own, other) in ours.calculated.iter().zip(&back.calculated) {
+            assert!((own - other).abs() < 2e-4 * top, "{other} for {own}");
+        }
+    }
+}
+
+fn from_a_control_file(name: &str, text: &str, geometry: &str) {
+    let folder = folder(name);
+    std::fs::write(folder.join("a.pcr"), text).unwrap();
+    let convert = |from: &str, to: &str| {
+        let args = ["convert", from, "--out", to, "--geometry", geometry];
+        done(CONVERT, &folder, &args);
+        folder.join(to).join("project.toml")
+    };
+    let first = convert("a.pcr", "first");
+    done(
+        HRPD,
+        &folder,
+        &["pcr", "first/project.toml", "--out", "b.pcr"],
+    );
+    same(&snapshot(&first), &snapshot(&convert("b.pcr", "second")));
+}
+
+#[test]
+fn two_phases_come_back() {
+    let text = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");
+    from_a_control_file("phases", text, "plate");
+}
+
+#[test]
+fn two_patterns_come_back() {
+    let text = include_str!("../../hrpd-pcr/tests/data/two-patterns.pcr");
+    from_a_control_file("patterns", text, "capillary");
+}
+
+const CORUNDUM: &str = "data_c\n_cell_length_a 4.76\n_cell_length_b 4.76\n_cell_length_c 12.99\n\
+                        _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 120\n\
+                        _symmetry_space_group_name_H-M 'R -3 c'\nloop_\n_atom_site_label\n\
+                        _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                        _atom_site_fract_z\n_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n\
+                        Al1 Al3+ 0 0 0.352 0.9 0.004\nO1 O2- 0.306 0 0.25 1 0.005\n";
+const HEAD: &str = "[data]\nfile = \"d.xye\"\nsampling = \"point\"\nexcluded = [[60.0, 61.0]]\n\
+                    [instrument]\nwavelength = 1.2\npolarization = 0.9\nradius_mm = 500.0\n\
+                    axial = [0.01, 0.01]\n[model]\nbackground_terms = 4\n";
+const PHASE: &str = "[[phase]]\nname = \"c\"\ncif = \"c.cif\"\nanomalous = \"table\"\n";
+const VALUES: &str = "[parameters]\n\"c/scale\" = { value = 1e-3, refine = true }\n\
+                      \"pattern/background/0\" = { value = 50.0, refine = true }\n\
+                      \"pattern/background/2\" = -4.0\n\"pattern/U\" = 0.002\n\
+                      \"pattern/V\" = -0.001\n\"pattern/W\" = 0.002\n\"pattern/X\" = 0.02\n\
+                      \"c/a\" = { value = 4.759, refine = true }\n";
+
+/// The folder of a project of one phase, with a pattern of zeros.
+fn made(name: &str, model: &str) -> PathBuf {
+    let folder = folder(name);
+    std::fs::write(folder.join("c.cif"), CORUNDUM).unwrap();
+    let points: Vec<String> = (0..4001)
+        .map(|i| format!("{:.2} 100 10\n", 20.0 + 0.02 * f64::from(i)))
+        .collect();
+    std::fs::write(folder.join("d.xye"), points.concat()).unwrap();
+    std::fs::write(folder.join("p.toml"), model).unwrap();
+    folder
+}
+
+fn comes_back(folder: &Path, geometry: &str) -> (Arc<Snapshot>, Arc<Snapshot>) {
+    done(HRPD, folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    // The radius of the goniometer is not in the file.
+    let more = ["--geometry", geometry, "--radius", "500"];
+    let args = [&["convert", "w.pcr", "--out", "back"], &more[..]].concat();
+    done(CONVERT, folder, &args);
+    let back = folder.join("back/project.toml");
+    (snapshot(&folder.join("p.toml")), snapshot(&back))
+}
+
+#[test]
+fn a_project_from_a_cif_comes_back() {
+    let more = "\"c/march\" = { value = 0.8, refine = true }\n\
+                \"c/O1/x\" = { value = 0.307, refine = true, min = 0.29, max = 0.32 }\n\
+                \"c/Al1/occ\" = { tie = \"1.2 - {c/O1/x}\" }\n\
+                \"pattern/displacement\" = { value = 0.04, refine = true }\n";
+    let march = "march = { direction = [0, 0, 1], r = 0.8 }\n";
+    let specimen = "[specimen.plate]\nmu_per_cm = 2000.0\n";
+    let folder = made(
+        "cif",
+        &format!("{HEAD}{specimen}{PHASE}{march}{VALUES}{more}"),
+    );
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+
+    let limits = |project: &Snapshot| project.params["c/O1/x"].state.clone();
+    let State::Free { min, max } = limits(&back) else {
+        panic!("fixed");
+    };
+    assert_eq!((min, max), (Some(0.29), Some(0.32)));
+    let tied = &back.params["c/Al1/occ"].state;
+    assert!(matches!(tied, State::Tied(_)), "{tied:?}");
+}
+
+#[test]
+fn a_capillary_comes_back() {
+    let specimen = "[specimen.capillary]\nmu_r = 0.6\n";
+    let folder = made("capillary", &format!("{HEAD}{specimen}{PHASE}{VALUES}"));
+    let (ours, back) = comes_back(&folder, "capillary");
+    assert_eq!(ours.params["pattern/muR"].value, 0.6);
+    assert!(back.params.contains_key("pattern/muR"));
+    same(&ours, &back);
+}
+
+#[test]
+fn a_list_of_reflections_comes_back() {
+    let listed = "lebail = true\nextraction = { listed = \"known.hkl\" }\n";
+    let folder = made("listed", &format!("{HEAD}{PHASE}{listed}{VALUES}"));
+    std::fs::write(folder.join("known.hkl"), "0 1 2\n1 0 4\n1 1 0\n").unwrap();
+    let (ours, back) = comes_back(&folder, "plate");
+    let extraction = |project: &Snapshot| {
+        let phase = &project.experiment.patterns[0].setup.phases[0];
+        (phase.lebail, phase.extraction.clone())
+    };
+    assert_eq!(extraction(&ours).1.listed.len(), 3);
+    assert_eq!(extraction(&ours), extraction(&back));
+}
+
+#[test]
+fn a_centred_triclinic_cell_comes_back() {
+    let folder = made("triclinic", &format!("{HEAD}{PHASE}{VALUES}"));
+    let cif = CORUNDUM
+        .replace("'R -3 c'", "'C -1'")
+        .replace("gamma 120", "gamma 95")
+        .replace("Al1 Al3+ 0 0 ", "Al1 Al3+ 0.1 0.2 ");
+    std::fs::write(folder.join("c.cif"), cif).unwrap();
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+}
+
+#[test]
+fn what_the_file_cannot_say_is_named() {
+    let specimen = "[specimen.plate]\nmu_per_cm = 30.0\nthickness_mm = 0.1\n";
+    let folder = made("left", &format!("{HEAD}{specimen}{PHASE}{VALUES}"));
+    let args = ["pcr", "p.toml", "--out", "w.pcr"];
+    let refused = run(HRPD, &folder, &args);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("plate"),
+        "{said}"
+    );
+    assert!(!folder.join("w.pcr").exists() && !folder.join("w.dat").exists());
+
+    let said = done(HRPD, &folder, &[&args[..], &["--anyway"]].concat());
+    assert!(said.contains("plate"), "{said}");
+    assert!(folder.join("w.pcr").exists() && folder.join("w.dat").exists());
+}
+
+#[test]
+fn the_depth_of_the_beam_in_a_plate_is_a_shift_where_no_width_shows_it() {
+    let model = |mu: f64| {
+        let specimen = format!("[specimen.plate]\nmu_per_cm = {mu:.1}\n");
+        format!("{HEAD}{specimen}{PHASE}{VALUES}")
+    };
+    let folder = made("depth", &model(2000.0));
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+    let shift = back.params["c/shift_sin_2theta"].value;
+    let mean = -(5.0_f64 / (2000.0 * 500.0)).to_degrees();
+    assert!((shift - mean).abs() < 1e-8, "{shift} for {mean}");
+
+    std::fs::write(folder.join("p.toml"), model(50.0)).unwrap();
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "x.pcr"]);
+    assert!(!refused.status.success());
+}
+
+#[test]
+fn a_file_with_refined_values_is_not_written_over() {
+    let folder = made("there", &format!("{HEAD}{PHASE}{VALUES}"));
+    let args = ["pcr", "p.toml", "--out", "w.pcr"];
+    done(HRPD, &folder, &args);
+    done(HRPD, &folder, &args);
+    std::fs::write(folder.join("w.pcr"), "refined\n").unwrap();
+    let refused = run(HRPD, &folder, &args);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("is there already"),
+        "{said}"
+    );
+    let kept = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
+    assert_eq!(kept, "refined\n");
+}
+
+#[test]
+fn the_divergence_of_a_resolution_file_is_added_once() {
+    let file = "resolution = { file = \"i.irf\", res = 1 }\n[model]";
+    let text = format!("{HEAD}{PHASE}{VALUES}").replace("[model]", file);
+    let folder = made("resolution", &text);
+    let widths = "own\nUVWXYZ 0.1 -0.1 0.1 0 0 0\nASYM 0.02 0.01\n";
+    std::fs::write(folder.join("i.irf"), widths).unwrap();
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+}
+
+#[test]
+fn operators_about_an_odd_origin_come_back() {
+    let odd = "symmetry = [\"x,y,z\", \"-x+1/3,-y+1/3,-z\"]\n";
+    let folder = made("operators", &format!("{HEAD}{PHASE}{odd}{VALUES}"));
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+    // The program reads operators as letters where this number is negative.
+    let written = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
+    assert!(written.contains("SYMM"), "{written}");
+}
+
+#[test]
+fn a_table_of_form_factors_comes_back() {
+    let rows = "[[0.0, 8.0], [0.2, 5.5], [0.4, 3.0], [0.6, 2.0], [0.9, 1.5]]";
+    let table = format!("form_factors = {{ O1 = {{ table = {rows} }} }}\n");
+    let folder = made("table", &format!("{HEAD}{PHASE}{table}{VALUES}"));
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+}
+
+const MOMENTS: &str = "data_c\n_cell_length_a 5.2\n_cell_length_b 7.4\n_cell_length_c 6.1\n\
+                        _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+                        _symmetry_space_group_name_H-M 'P 1 21/c 1'\nloop_\n_atom_site_label\n\
+                        _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                        _atom_site_fract_z\n_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n\
+                        Fe1 Fe3+ 0.21 0.13 0.34 1 0.004\nO1 O2- 0.4 0.3 0.05 1 0.005\n";
+/// Made up.
+const ION: &str = "form_factor = { table = [[0, 1], [0.2, 0.8], [0.5, 0.3], [0.9, 0.05]], \
+                   ion = \"Fe3+\" }\n";
+
+/// A project with neutrons, whose phase has these moments.
+fn with_moments(name: &str, magnetic: &str, more: &str) -> PathBuf {
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let phase = "[[phase]]\nname = \"c\"\ncif = \"c.cif\"\n[phase.magnetic]\n";
+    let values = (VALUES.replace("value = 1e-3", "value = 1.0")).replace("4.759", "5.2");
+    let folder = made(name, &format!("{neutrons}{phase}{magnetic}{values}{more}"));
+    std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+    folder
+}
+
+fn moments_come_back(name: &str, magnetic: &str, free: &[(&str, f64)]) -> (PathBuf, Arc<Snapshot>) {
+    let line = |(name, value): &(&str, f64)| {
+        format!("\"c/{name}\" = {{ value = {value:?}, refine = true }}\n")
+    };
+    let free: String = free.iter().map(line).collect();
+    let folder = with_moments(name, magnetic, &free);
+    let (ours, back) = comes_back(&folder, "capillary");
+    same_curve(&ours, &back);
+    let count = |project: &Snapshot| {
+        let all = project.params.values();
+        all.filter(|param| matches!(param.state, State::Free { .. }))
+            .count()
+    };
+    assert_eq!(count(&ours), count(&back), "{:?}", back.params);
+    (folder, back)
+}
+
+fn atom(name: &str, moments: &str) -> String {
+    format!("[[phase.magnetic.moments.atoms]]\nname = \"{name}\"\nsite = \"Fe1\"\n{ION}{moments}\n")
+}
+
+const OPERATIONS: &str = "operations = [\"x,y,z,1\", \"x,-y+1/2,z+1/2,-1\"]\n";
+/// Turns a wave along c around.
+const OPPOSITE: &str = "operations = [\"x,y,z,1\", \"-x,y+1/2,-z+1/2,-1\"]\n";
+
+#[test]
+fn moments_under_operators_come_back() {
+    let moments = atom("Fe", "moments = [{ real = [2, 1, -0.5] }]");
+    let magnetic = format!("waves = [[0.5, 0, 0]]\n{OPERATIONS}{moments}");
+    let free = [("Fe/mx", 2.0), ("Fe/mz", -0.5)];
+    let (_, back) = moments_come_back("commensurate", &magnetic, &free);
+    let phases = &back.experiment.patterns[0].setup.phases;
+    assert!(phases[0].magnetic.is_none() && phases[1].magnetic.is_some());
+}
+
+#[test]
+fn moments_along_a_wave_come_back() {
+    let moments = atom(
+        "Fe",
+        "moments = [{ real = [2, 1, -0.5], imaginary = [0, 1.5, 0.4] }]",
+    );
+    let magnetic = format!("nuclear = false\nwaves = [[0, 0, 0.23]]\n{OPPOSITE}{moments}");
+    moments_come_back("wave", &magnetic, &[("Fe/mx", 2.0), ("Fe/iy", 1.5)]);
+}
+
+#[test]
+fn moments_by_angles_come_back() {
+    let moments = atom(
+        "Fe",
+        "moments = [{ real = { size = 3.8, theta = 70, phi = 30 } }]",
+    );
+    let magnetic = format!("waves = [[0, 0, 0]]\n{OPERATIONS}{moments}");
+    let free = [("Fe/size", 3.8), ("Fe/theta", 70.0)];
+    moments_come_back("angles", &magnetic, &free);
+}
+
+#[test]
+fn moments_without_operators_come_back() {
+    let one = atom("A", "moments = [{ real = [2, 0, 0] }]");
+    let two = atom(
+        "B",
+        "image = \"-x,-y,-z\"\nmoments = [{ real = [0, 0, 1.5] }]",
+    );
+    let magnetic = format!("waves = [[0, 0, 0]]\n{one}{two}");
+    moments_come_back("alone", &magnetic, &[("A/mx", 2.0), ("B/mz", 1.5)]);
+}
+
+#[test]
+fn moments_by_basis_functions_come_back() {
+    let magnetic = format!(
+        "waves = [[0, 0, 0.23]]\n[[phase.magnetic.moments.modes]]\nname = \"Fe\"\n\
+         site = \"Fe1\"\nimages = [\"x,y,z\", \"x,-y+1/2,z+1/2\"]\n{ION}modes = [\n\
+         {{ wave = 0, amplitudes = [[[1, 0], [0, 0], [0, 0]], [[0, 0.5], [0, 0], [0, 0]]], real = 2 }},\n\
+         {{ wave = 0, amplitudes = [[[0, 0], [1, 0], [0, 0]], [[0, 0], [0.3, -0.7], [0, 0]]], real = 1 }}]\n"
+    );
+    let free = [("Fe/c1", 2.0), ("Fe/c2", 1.0)];
+    let (folder, _) = moments_come_back("functions", &magnetic, &free);
+    let written = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
+    assert!(
+        written.contains("BASR") && written.contains("BASI"),
+        "{written}"
+    );
+}
+
+#[test]
+fn two_banks_come_back() {
+    let text = include_str!("../../hrpd-pcr/tests/data/flight.pcr");
+    from_a_control_file("banks", text, "capillary");
+}
+
+/// A project of one bank in backscattering, with the lines given for the bank and the phase.
+fn of_times(name: &str, bank: &str, phase: &str, values: &str) -> PathBuf {
+    let model = format!(
+        "[data]\nfile = \"t.xye\"\nsampling = \"point\"\n[instrument]\nradiation = \"neutron\"\n{bank}\
+         [model]\nbackground_terms = 3\n{PHASE}{phase}[parameters]\n\
+         \"c/scale\" = {{ value = 200.0, refine = true }}\n\"pattern/background/0\" = 50.0\n\
+         \"pattern/sigma1\" = 30.0\n\"pattern/sigma2\" = {{ value = 8.0, refine = true }}\n\
+         \"pattern/gamma1\" = 3.0\n\"pattern/zero\" = 2.5\n{values}"
+    )
+    .replace("anomalous = \"table\"\n", "");
+    let folder = made(name, &model);
+    let points: Vec<String> = (0..3001)
+        .map(|i| format!("{} 100 10\n", 6000 + 5 * i))
+        .collect();
+    std::fs::write(folder.join("t.xye"), points.concat()).unwrap();
+    folder
+}
+
+const BACK: &str = "two_theta = 150.0\ndif_c = 6000.0\n";
+
+#[test]
+fn extinction_and_single_reflections_over_times_come_back() {
+    let bank = format!(
+        "[instrument.time_of_flight]\n{BACK}pulse = \"back_to_back\"\n\
+         absorption = {{ cylinder = {{ mu_r = 0.0, per_angstrom = 0.1 }} }}\n"
+    );
+    let phase = "extinction = { model = \"sabine\" }\nsingle = [[0, 1, 2], [1, 1, 0]]\n";
+    let values = "\"pattern/alpha1\" = 0.2\n\"pattern/beta0\" = 0.03\n\"c/extinction\" = 5.0\n\
+                  \"c/variance_0_1_2\" = 900.0\n\"c/shift_1_1_0\" = 12.0\n";
+    let folder = of_times("single", &bank, phase, values);
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+    assert!(back.params["c/extinction"].value > 4.9);
+    assert!(
+        back.params
+            .keys()
+            .any(|name| name.starts_with("c/variance_"))
+    );
+
+    let text = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
+    assert!(!text.contains(" 1.0 1.0 0.0 0.0"), "indices are integers");
+}
+
+#[test]
+fn two_spectra_come_back() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"crossover\"\n");
+    let values = "\"pattern/difC_e\" = 5990.0\n\"pattern/zero_e\" = 1.5\n\
+                  \"pattern/crossover\" = 1.2\n\"pattern/crossover_width\" = 2.0\n\
+                  \"pattern/alpha1_e\" = 0.2\n\"pattern/alpha1_t\" = 0.1\n\
+                  \"pattern/beta0_e\" = 0.03\n\"pattern/beta0_t\" = 0.04\n";
+    let folder = of_times("spectra", &bank, "", values);
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+}
+
+#[test]
+fn the_pulse_of_ikeda_and_carpenter_comes_back() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"ikeda_carpenter\"\n");
+    let values = "\"pattern/alpha0\" = 0.1\n\"pattern/alpha1\" = 0.2\n\
+                  \"pattern/beta0\" = 0.03\n\"pattern/kappa\" = 40.0\n";
+    let folder = of_times("ikeda", &bank, "", values);
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+}
+
+#[test]
+fn extinction_of_nuclei_and_moments_together_is_refused() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n");
+    let moments = atom("Fe", "moments = [{ real = [2, 1, -0.5] }]");
+    let phase = format!(
+        "extinction = {{ model = \"sabine\" }}\n[phase.magnetic]\nwaves = [[0, 0, 0]]\n{OPERATIONS}{moments}"
+    );
+    let folder = of_times("both", &bank, &phase, "\"c/extinction\" = 5.0\n");
+    std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("c/extinction"),
+        "{said}"
+    );
+}

@@ -450,7 +450,7 @@ impl Rule {
     }
 
     /// As restraints of the refinement that follows, between the images that are nearest now. A
-    /// refinement has no least distances, torsions, coordination numbers, valences or
+    /// refinement has no least distances, coordination numbers, valences or
     /// repulsion.
     pub fn restraints(
         &self,
@@ -492,6 +492,19 @@ impl Rule {
                         .map(|own| cell.image(&labels[own.atom], own.operation, own.cells)),
                 },
                 target: *angle,
+                sigma: *sigma,
+            }],
+            Self::Torsion {
+                atoms,
+                torsion,
+                sigma,
+            } => vec![Restraint {
+                quantity: Quantity::Torsion {
+                    phase: phase.to_owned(),
+                    atoms: Self::chain(of, *atoms, 1, &[[2, 1], [0, 1], [3, 2]])
+                        .map(|own| cell.image(&labels[own.atom], own.operation, own.cells)),
+                },
+                target: *torsion,
                 sigma: *sigma,
             }],
             _ => Vec::new(),

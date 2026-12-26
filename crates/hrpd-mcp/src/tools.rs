@@ -14,6 +14,7 @@ use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
+use hrpd_project::control_file::{ControlFile, ExportError, Loss};
 use hrpd_project::create::{Beam, Monochromator, New, Polarization, Structure};
 use hrpd_project::emission;
 use hrpd_project::given;
@@ -364,12 +365,19 @@ struct ListName {
     /// The values are flipping ratios of polarized neutrons, spins along the field over spins
     /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
     /// a, b, c of the crystal, both shares 1 without them. A fullprof file of flipping ratios
-    /// brings its own.
+    /// brings its own. `twins` turn the field as well; for domains that the file has, `twin_fields`
+    /// is the list of the fields in the axes of domain 2, 3, …. With `kind` powder the moments keep
+    /// their place to the field in every crystal, and `angle` is that between the field and the
+    /// scattering vector in degrees, 90 without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     flipping: Option<Value>,
-    /// Leaves out what is below this many σ.
+    /// Leaves out what is below this many σ: a number, or one for each phase by its name.
     #[serde(skip_serializing_if = "Option::is_none")]
-    min_over_sigma: Option<f64>,
+    min_over_sigma: Option<LeastOfList>,
+    /// By the name of the phase, what the weights of its intensities are multiplied by, 1 without:
+    /// for phases that share parameters, or a list against restraints.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    weights: BTreeMap<String, f64>,
     /// Adds the partial structure factors that a fullprof file has, times this: 1 for electrons,
     /// 10 for the 10⁻¹² cm of neutron lengths. In flipping ratios they stand for all the nuclei:
     /// 10 times the lattice points of the cell, times 2 with a centre of symmetry.
@@ -382,6 +390,13 @@ struct ListName {
     /// In Å. Without it that of the file, else of the pattern before.
     #[serde(skip_serializing)]
     wavelength: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+enum LeastOfList {
+    All(f64),
+    ByPhase(BTreeMap<String, f64>),
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -629,7 +644,7 @@ struct SetModel {
     /// numbers, turns the moments, with `turns_atoms` true the atoms as well, and `conjugate` true gives
     /// a helix its other sense. `amplitudes` n above 0 takes instead of the `amplitudes` of the basis
     /// vectors the n-th entry of their `domains`, with the same coefficients. What the nuclei scatter
-    /// is the same in all.
+    /// is the same in all, but in flipping ratios the nuclei of a domain with `turns_atoms` turn too.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a
     /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
     /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave
@@ -705,9 +720,11 @@ struct SetModel {
     /// the space group that of a single layer. `layers` name their atoms; each of the
     /// `transitions` has the `probability` that `to` comes after `from` (one of the same `from`
     /// has none: it takes the rest), the `shift` between the origins of the two in cell edges,
-    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it.
+    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it, or six
+    /// numbers U11, U22, U33, U23, U13, U12 as of an atom in a CIF.
     /// `count` is "infinite", {"exactly": n} or {"mean": n} layers in a crystal. The parameters
-    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal of transition 1
+    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal
+    /// (_spread_11 to _spread_12 of six numbers) of transition 1
     /// and <phase>/layers of a mean, and start with the numbers given. `average`, {"cell": [a, b,
     /// c, α, β, γ], "group": "R -3 m"} or {"cycle": [1, 2], "group": …} with transitions that
     /// repeat, is the crystal whose reflections are marked; it does not change the pattern.
@@ -1679,6 +1696,9 @@ struct Export {
     simulation: Option<AskedSimulation>,
     /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
     crystal: Option<AskedCrystal>,
+    /// For pcr: writes also where FullProf would calculate another curve than this project.
+    #[serde(default)]
+    anyway: bool,
     /// For archive: a CIF with what a refinement does not know, such as the authors, the
     /// temperature and the instrument. A block named like a pattern or a phase goes to the block of
     /// that, any other to the first; an item that the refinement gives is refused.
@@ -1776,7 +1796,7 @@ struct AskedCrystal {
     counts: Option<f64>,
     /// The same seed gives the same noise; 1 if left out.
     seed: Option<u64>,
-    /// For neutrons and a magnetic phase: flipping ratios of the main reflections in place of F², with the field in
+    /// For neutrons and a magnetic phase: flipping ratios in place of F², of satellites too, with the field in
     /// components along a, b, c. Either this or `orientation`.
     field: Option<[f64; 3]>,
     /// The same with the field along the vertical, the third axis of the diffractometer: the matrix
@@ -1923,6 +1943,11 @@ enum Kind {
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
     Series,
+    /// The project as a control file of FullProf (.pcr), with the measured points and, where a
+    /// phase needs one, its list of reflections in files beside it. The answer names them, and under
+    /// `left` what the control file cannot say. If the calculated curve would differ by it, nothing
+    /// is written and the error says why, unless `anyway` is true.
+    Pcr,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
@@ -2479,6 +2504,37 @@ impl Server {
         ]))
     }
 
+    fn write_control_file(&self, snapshot: &Snapshot, asked: &Export) -> Answer {
+        if asked.path.extension().is_none_or(|ending| ending != "pcr") {
+            return Err("the name of a control file ends in .pcr".into());
+        }
+        let made = ControlFile::new(snapshot, &asked.path, asked.anyway).map_err(|error| {
+            let can = matches!(&error, ExportError::Left(left)
+                if left.iter().all(|item| item.loss != Loss::File));
+            let more = if can {
+                "\n`anyway` writes it all the same"
+            } else {
+                ""
+            };
+            format!("{error}{more}")
+        })?;
+        let paths: Vec<&Path> = made.files.iter().map(|(path, _)| &**path).collect();
+        let (paths, ()) = self.folders.write_all(&paths, |paths| {
+            for (path, (_, text)) in paths.iter().zip(&made.files) {
+                std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            Ok(())
+        })?;
+        let left = made.left.iter().map(|item| {
+            json!({ "what": item.what, "reason": item.reason,
+                    "curve_differs": item.loss == Loss::Curve })
+        });
+        answer(
+            &json!({ "path": paths[0], "beside": paths[1..], "revision": snapshot.revision,
+                        "left": left.collect::<Vec<_>>() }),
+        )
+    }
+
     fn write_out(&self, asked: &Export) -> Answer {
         let project = self.project()?;
         project.may_change(ANY).map_err(words)?;
@@ -2499,6 +2555,15 @@ impl Server {
                 }
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
+        }
+        if asked.anyway && asked.kind != Kind::Pcr {
+            return Err("`anyway` is for the kind pcr".into());
+        }
+        if asked.kind == Kind::Pcr {
+            if asked.pattern.is_some() || asked.phase.is_some() {
+                return Err("a control file has every pattern and phase: leave them out".into());
+            }
+            return self.write_control_file(&*shown(&project, asked.revision)?, asked);
         }
         if (asked.items.is_some() || asked.picture.is_some()) && asked.kind != Kind::Archive {
             return Err("`items` and `picture` are for the kind archive".into());
@@ -2696,6 +2761,7 @@ impl Server {
             | Kind::Shape
             | Kind::Picture
             | Kind::Archive
+            | Kind::Pcr
             | Kind::Series => unreachable!("handled above"),
             Kind::Cif => {
                 let phase = asked.phase.as_deref();
@@ -4959,7 +5025,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, those of every iteration, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, those of every iteration, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report, a control file of FullProf (.pcr) or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

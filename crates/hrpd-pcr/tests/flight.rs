@@ -209,6 +209,32 @@ fn a_bank_has_the_absorption_of_its_kind() {
 }
 
 #[test]
+fn the_transmission_of_a_cylinder_has_a_least_value() {
+    let of = |least: &str| {
+        let kind = with(BANKS, "40.00     1\n", "40.00     4\n");
+        with(&kind, "0.02000    0.00", least)
+    };
+    let smallest = |p: &Project| {
+        let bank = &p.toml["pattern"].as_array().unwrap()[0];
+        let own = &bank["instrument"]["time_of_flight"]["absorption"]["cylinder"];
+        own.get("smallest").and_then(toml::Value::as_float)
+    };
+    let p = project(&of("0.02000    0.00"));
+    assert_eq!(smallest(&p), Some(0.02));
+    assert!(!p.notes().contains("ABS2"));
+    let refined = project(&of("0.02000   51.00"));
+    assert_eq!(smallest(&refined), Some(0.02));
+    assert!(refined.notes().contains("stays at its value"));
+    for without_effect in ["0.00000    0.00", "-0.0200    0.00"] {
+        assert_eq!(smallest(&project(&of(without_effect))), None);
+    }
+    let above = of("1.50000    0.00");
+    assert!(refusal(&above).contains("above 1"));
+    let alone = with(&above, "0.05000  111.00", "0.00000    0.00");
+    assert!(refusal(&alone).contains("above 1"));
+}
+
+#[test]
 fn a_cosine_background_ends_at_half_a_turn() {
     let text = with(
         BANKS,

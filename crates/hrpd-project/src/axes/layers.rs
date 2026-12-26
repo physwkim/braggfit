@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Average, EngineError, Formula, Phase, Quantity, Site, StackCount, StackLayer, StackTransition,
-    Stacked, State,
+    Average, EngineError, Formula, Phase, Quantity, Site, StackCount, StackLayer, StackSpread,
+    StackTransition, Stacked, State,
 };
 use phasesmith_crystallography::{SpaceGroup, UnitCell};
 use phasesmith_io::space_group_settings_for_cell;
@@ -329,7 +329,7 @@ impl StackLayers {
                     to: names[states[(i + 1) % count]].clone(),
                     probability: None,
                     shift: shifts[i],
-                    spread: [0.0; 2],
+                    spread: StackSpread::default(),
                 })
                 .collect(),
             count: StackCount::Infinite,
@@ -505,6 +505,7 @@ impl StackLayers {
             let is_own = match &own.quantity {
                 Quantity::Distance { phase, .. }
                 | Quantity::Angle { phase, .. }
+                | Quantity::Torsion { phase, .. }
                 | Quantity::Difference { phase, .. }
                 | Quantity::Moment { phase, .. } => *phase == self.phase,
                 Quantity::Sum(terms) => {

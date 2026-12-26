@@ -762,6 +762,19 @@ impl DomainScales {
             Self::Shares(scale, _) => *scale,
         }
     }
+
+    /// How many numbers stand on each line of a scale and the shares of `domains` domains: six,
+    /// and a seventh rather than one on a line of its own.
+    pub(crate) fn lines_of_shares(domains: usize) -> Vec<usize> {
+        let mut left = domains + 1;
+        let mut lines = Vec::new();
+        while left > 0 {
+            let here = if left == 7 { 7 } else { left.min(6) };
+            lines.push(here);
+            left -= here;
+        }
+        lines
+    }
 }
 
 /// What takes the place of the profile when the pattern is a list.

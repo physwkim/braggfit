@@ -196,6 +196,7 @@ fn a_crenel_is_found_from_a_list_across_the_ends_of_its_period() {
         kind: ListKind::Powder,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(hkls.iter().map(|own| vec![one(own)]).collect()),
     });

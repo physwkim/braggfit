@@ -75,7 +75,7 @@ pub struct Args {
     /// The value at which a constant of the law stays: "V=0".
     #[arg(long, value_delimiter = ',', value_parser = held, requires = "widths", allow_hyphen_values = true)]
     hold: Vec<(String, f64)>,
-    /// Of times of flight, what every peak gets a value of its own of: "sigma,gamma,alpha,beta".
+    /// Of times of flight, what every peak gets a value of its own of: "sigma,gamma,alpha,beta,kappa".
     #[arg(long, value_delimiter = ',', requires = "widths")]
     each: Vec<String>,
     /// The error of the measured places for this fit, in steps to the next point.
@@ -145,6 +145,20 @@ fn print_widths(found: &Resolution) {
     println!("           at      fwhm  by itself");
     for (peak, [_, own, _]) in found.fit.peaks().iter().zip(&found.own) {
         println!("{:>13.5} {:>9.5}  {own:>9.5}", peak.at, peak.fwhm);
+    }
+    let shapes = found.fit.shapes();
+    if (shapes.iter()).any(|own| own.esds.iter().any(|esd| *esd != 0.0)) {
+        let names = found.fit.part_names();
+        let heads = names.iter().map(|name| format!(" {name:>16}"));
+        println!("{:>13}{}", "d", heads.collect::<String>());
+        for shape in shapes {
+            let own = shape.parts.iter().zip(shape.esds).take(names.len());
+            let own = own.map(|(value, esd)| {
+                let esd = (esd > 0.0 && esd.is_finite()).then_some(esd);
+                format!(" {:>16}", with_esd(*value, esd))
+            });
+            println!("{:>13.5}{}", shape.spacing, own.collect::<String>());
+        }
     }
     let (rwp, chi2, points) = found.fit.quality();
     println!("Rwp {:.2} %, chi2 {chi2:.3}, {points} points", 100.0 * rwp);
@@ -234,10 +248,10 @@ pub fn run(args: &Args) -> Result<(), Error> {
             ..FitResolution::default()
         };
         let found = asked.asked(&snapshot)?.run(&snapshot)?;
+        print_widths(&found);
         let text = found.file(path)?;
         let failed = |error| format!("{}: {error}", path.display());
         std::fs::write(path, text).map_err(failed)?;
-        print_widths(&found);
         if args.to_pattern {
             for command in found.commands(&snapshot)? {
                 project.execute(command)?;

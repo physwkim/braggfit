@@ -13,7 +13,7 @@ use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
 use crate::{EngineError, Radiation, unsupported};
 
 pub use field::{cell_axes, field_of};
-pub use file::ListFile;
+pub use file::{Least, ListFile};
 pub use merged::{Mean, Merged, Spread, average};
 
 const MOST_DOMAINS: usize = 100;
@@ -81,8 +81,10 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
 /// The beam of polarized neutrons that gives a flipping ratio: the intensity with the spins along
 /// the field over that with the flipper on. Extinction acts on each state of the spin by itself,
 /// before the mean over those of a beam that is not fully polarized. A phase with
-/// moments of k = 0 has the interference of the nuclear amplitude with the magnetic one.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// moments of k = 0 has the interference of the nuclear amplitude with the magnetic one, and a
+/// satellite what the hand of its moments makes of the two directions. Of twins each of the two
+/// intensities is the sum over their shares.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flipping {
     /// Direction of the field at the crystal, in components along a, b, c. A moment along it makes
@@ -98,6 +100,14 @@ pub struct Flipping {
     /// count: the moments alone follow the model.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub listed_nuclei: bool,
+    /// The same direction in the axes of each further twin of the phase with moments, from
+    /// [`Component::domain`] 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub twin_fields: Vec<[f64; 3]>,
+    /// Of a powder, that between the field and the scattering vector in degrees, 90 without it. The
+    /// moments keep their place to the field in every crystal, however its axes lie.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
 }
 
 fn one() -> f64 {
@@ -105,18 +115,55 @@ fn one() -> f64 {
 }
 
 impl Flipping {
+    /// In the axes of each twin, from the first.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+        std::iter::once(self.field).chain(self.twin_fields.iter().copied())
+    }
+
+    /// The square of the sine of the angle between the field and the scattering vector, if the list
+    /// is of a powder.
+    pub(crate) fn of_powder(&self, kind: ListKind) -> Option<f64> {
+        let angle = self.angle.unwrap_or(90.0).to_radians();
+        (kind == ListKind::Powder).then(|| angle.sin().powi(2))
+    }
+
     fn check(&self, list: &IntensityList, setup: &Setup) -> Result<(), EngineError> {
+        let is_powder = list.kind == ListKind::Powder;
         let share = |value: f64| value > 0.0 && value <= 1.0;
         // A quotient of two shares may come back a little above 1.
         let turned = self.polarization * self.flipper;
         let is_beam = share(self.polarization) && share(turned / (1.0 + 1.0e-12));
-        let field = self.field;
+        let is_magnetic = |own: &&Component| {
+            (setup.phases.get(own.phase)).is_some_and(|phase| phase.magnetic.is_some())
+        };
+        let own = list.observations.iter().flatten().filter(is_magnetic);
+        let twins = own.map(|own| own.domain).max().unwrap_or(0);
+        let turns_atoms = setup.terms.iter().any(|term| match term.spec() {
+            Some(TermSpec::MagneticDomains { domains, .. }) => {
+                domains.iter().any(|domain| domain.turns_atoms)
+            }
+            _ => false,
+        });
         let several = setup.phases.iter().filter(|phase| phase.magnetic.is_some());
         let refused = [
-            (list.kind == ListKind::Powder, "are not of a powder"),
+            (
+                !is_powder && self.angle.is_some(),
+                "of a crystal have the angle between the field and the scattering vector from the \
+                 indices",
+            ),
+            (
+                self.angle
+                    .is_some_and(|angle| !(angle > 0.0 && angle < 180.0)),
+                "need an angle above 0° and below 180° between the field and the scattering vector",
+            ),
+            (
+                is_powder && self.listed_nuclei,
+                "of a powder take no amplitudes of the nuclei from the list",
+            ),
             (setup.radiation != Radiation::Neutron, "are of neutrons"),
             (
-                field == [0.0; 3] || field.iter().any(|c| !c.is_finite()),
+                self.fields()
+                    .any(|field| field == [0.0; 3] || field.iter().any(|c| !c.is_finite())),
                 "need the direction of the field",
             ),
             (
@@ -136,11 +183,20 @@ impl Flipping {
                 "take the amplitudes of the nuclei from the list for a phase with moments alone",
             ),
             (
-                list.observations
-                    .iter()
-                    .flatten()
-                    .any(|own| own.satellite != 0 || own.domain != 0),
-                "are of main reflections of one domain, along whose axes the field is",
+                turns_atoms
+                    && (list.observations.iter().flatten()).any(|own| own.partial != [0.0; 2]),
+                "have amplitudes of the nuclei for the indices as listed, and a magnetic domain \
+                 that turns the atoms has them at others",
+            ),
+            (
+                (list.observations.iter().flatten())
+                    .any(|own| own.satellite != 0 && own.partial != [0.0; 2]),
+                "take no amplitude of the nuclei for a satellite, which has none",
+            ),
+            (
+                self.twin_fields.len() != twins,
+                "need twin_fields, the field in the axes of every twin of the phase with moments \
+                 but the first",
             ),
         ];
         match refused.iter().find(|(is, _)| *is) {
@@ -166,6 +222,11 @@ pub struct IntensityList {
     /// share of the scale of the phase, which is then that of the first alone.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub domain_scales: bool,
+    /// By phase, what the weights of its intensities are multiplied by, 1 where none is left. A sum
+    /// has that of its last component. It moves the balance of phases that share parameters, or of
+    /// the list and restraints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<f64>,
     /// For a crystal of which the values are flipping ratios.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flipping: Option<Flipping>,
@@ -211,7 +272,19 @@ impl IntensityList {
         misfit / observed.iter().map(root).sum::<f64>()
     }
 
+    pub(crate) fn weight(&self, number: f64) -> f64 {
+        let own = self.components(number).ok().and_then(<[_]>::last);
+        let own = own.and_then(|own| self.weights.get(own.phase));
+        own.copied().unwrap_or(1.0)
+    }
+
     pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
+        let is_weight = |weight: &f64| weight.is_finite() && *weight > 0.0;
+        if self.weights.len() > setup.phases.len() || !self.weights.iter().all(is_weight) {
+            return Err(unsupported(
+                "the weights of a list are numbers above 0, one for each phase".into(),
+            ));
+        }
         let powder = self.kind == ListKind::Powder;
         let specs: Vec<Option<TermSpec>> = setup.terms.iter().map(|term| term.spec()).collect();
         let lists = (specs.iter()).filter(|s| matches!(s, Some(TermSpec::Intensities(_))));
@@ -221,9 +294,9 @@ impl IntensityList {
                 | TermSpec::OverallDisplacement { .. }
                 | TermSpec::ModeAmplitudes { .. }
                 | TermSpec::Extinction { .. }
-                | TermSpec::BeckerCoppens { .. },
+                | TermSpec::BeckerCoppens { .. }
+                | TermSpec::MagneticDomains { .. },
             ) => true,
-            Some(TermSpec::MagneticDomains { .. }) => self.flipping.is_none(),
             Some(
                 TermSpec::Capillary { .. }
                 | TermSpec::March { .. }
@@ -289,9 +362,6 @@ impl IntensityList {
             (
                 !specs.iter().all(taken),
                 match self.kind {
-                    ListKind::Crystal if self.flipping.is_some() => {
-                        "corrections other than extinction when it is of flipping ratios"
-                    }
                     ListKind::Crystal => "corrections other than extinction and magnetic domains",
                     ListKind::Powder => {
                         "corrections other than extinction, magnetic domains, texture and the \
@@ -377,7 +447,9 @@ impl Integrated {
                         "that is no number"
                     } else if list.kind == ListKind::Powder {
                         "and is of a powder"
-                    } else if has_waves && !list.flipping.is_some_and(|own| own.listed_nuclei) {
+                    } else if has_waves
+                        && !list.flipping.as_ref().is_some_and(|own| own.listed_nuclei)
+                    {
                         "and is of a phase that is magnetic or modulated"
                     } else if list.half_wavelength {
                         "for λ and none for λ/2, of which the list has a share"

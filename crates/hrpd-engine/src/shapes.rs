@@ -955,7 +955,8 @@ fn unit_areas() -> [f64; 2] {
     [0.5 * (PI / LN_2).sqrt(), 0.5 * PI]
 }
 
-fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> [f64; 4] {
+/// Of area 1, with the slopes by `x`, FWHM and η.
+pub(crate) fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> [f64; 4] {
     let u = x / fwhm;
     let [[g, dg], [l, dl]] = unit_pair(u);
     let [area_g, area_l] = unit_areas();

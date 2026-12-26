@@ -105,6 +105,7 @@ fn listed() -> Setup {
         kind: ListKind::Powder,
         half_wavelength: false,
         domain_scales: false,
+        weights: Vec::new(),
         flipping: None,
         observations: Arc::new(hkls.iter().map(|own| vec![one(own)]).collect()),
     });

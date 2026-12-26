@@ -219,6 +219,20 @@ fn half_the_wavelength_is_not_taken_over_to_ratios() {
 }
 
 #[test]
+fn shares_of_domains_are_left_out_of_ratios() {
+    let text = crystal("P 1", "MULT", MULTIPOLES);
+    let shared = text.replace(
+        "\nOxide\n",
+        "\nOxide\nCOMMANDS\nmagdom u,v,w, 0.0 : 0.7 0.0\nmagdom -u,-v,-w, 0.0 : 0.3 0.0\n\
+         END COMMANDS\n",
+    );
+    assert_ne!(shared, text);
+    let (p, notes) = converted(&shared, &ratios(across_c));
+    assert_eq!(p, converted(&text, &ratios(across_c)).0);
+    assert!(notes.contains("magnetic_domains"), "{notes}");
+}
+
+#[test]
 fn one_angle_that_contradicts_the_others_is_told() {
     let text = crystal("P 1", "MULT", MULTIPOLES);
     let odd = |hkl| {

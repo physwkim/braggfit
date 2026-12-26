@@ -61,6 +61,11 @@ impl<'a> Spline<'a> {
         self.bends.iter().enumerate().map(share).collect()
     }
 
+    pub fn height(&self, heights: &[f64], x: f64) -> f64 {
+        let shares = self.shares(self.before(x), x);
+        shares.iter().zip(heights).map(|(s, y)| s[0] * y).sum()
+    }
+
     /// The curve over `range`, level before the first written point.
     pub fn corners(&self, heights: &[f64], range: [f64; 2]) -> Corners {
         let [low, high] = range;

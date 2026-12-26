@@ -622,6 +622,7 @@ mod tests {
 
     use super::super::tests::check_params;
     use super::*;
+    use crate::faults::Spread;
     use crate::{
         Control, Experiment, ExtinctionModel, Line, March, PulseShape, Sampling, StackCount,
         StackLayer, StackOrder, StackTexture, StackTransition, State, Status, TextureAxis,
@@ -656,7 +657,7 @@ mod tests {
             to: to.into(),
             probability,
             shift,
-            spread: [0.0; 2],
+            spread: Spread::default(),
         }
     }
 
@@ -749,7 +750,7 @@ mod tests {
             texture: None,
         };
         for transition in &mut faults.transitions {
-            transition.spread = [0.02, 0.01];
+            transition.spread = Spread::Plane([0.02, 0.01]);
         }
         faults
     }
@@ -1239,10 +1240,10 @@ mod tests {
             axis: TextureAxis::ScatteringVector,
             march: 0.75,
         };
-        own.phases[0].faults = Some(Stacked {
-            texture: Some(texture),
-            ..oblique_faults()
-        });
+        let mut faults = oblique_faults();
+        faults.transitions[2].spread = Spread::Tensor([0.05, 0.02, 0.015, 0.004, -0.006, 0.02]);
+        faults.texture = Some(texture);
+        own.phases[0].faults = Some(faults);
         let truth = start(&own, 0.02);
         own.data = Arc::new(hrpd_io::Pattern {
             intensity: calculate(&own, &truth).unwrap().calculated,
@@ -1256,6 +1257,9 @@ mod tests {
             ("g/stacking_2_probability", 0.7),
             ("g/stacking_3_probability", 1.2),
             ("g/stacking_2_x", 0.95),
+            ("g/stacking_3_spread_11", 0.7),
+            ("g/stacking_3_spread_22", 1.6),
+            ("g/stacking_3_spread_12", 0.5),
             ("g/O1/x", 1.01),
             ("g/layers", 1.3),
             ("g/layer_march", 1.25),
@@ -1277,6 +1281,22 @@ mod tests {
             let (own, truth) = (outcome.params[name].value, truth[name].value);
             assert!((own / truth - 1.0).abs() < 2.0e-3, "{name}: {own} {truth}");
         }
+    }
+
+    #[test]
+    fn a_spread_below_zero_is_told() {
+        let warned = |u12: f64| {
+            let mut own = setup(oblique());
+            let mut faults = oblique_faults();
+            faults.transitions[2].spread = Spread::Tensor([0.05, 0.02, 0.015, 0.004, -0.006, u12]);
+            own.phases[0].faults = Some(faults);
+            let params = start(&own, 0.02);
+            let model = Model::new(&own).unwrap();
+            model.atom_warnings(&params).unwrap().join("; ")
+        };
+        assert_eq!(warned(0.02), "");
+        let warning = warned(0.05);
+        assert!(warning.starts_with("g/stacking_3: the spread"), "{warning}");
     }
 
     #[test]
