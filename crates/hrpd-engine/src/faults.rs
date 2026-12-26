@@ -114,9 +114,16 @@ impl Spread {
         }
     }
 
+    /// Whether a tensor is below 0 along this direction. It then counts as 0 there: a mean phase
+    /// factor above 1 would let the sum over the stack diverge.
+    fn is_held(&self, hkl: [f64; 3], place: &Place) -> bool {
+        matches!(self, Self::Tensor(_)) && self.raw(hkl, place) < 0.0
+    }
+
     /// Coefficient of a value in the exponent, over −2π².
     fn product(&self, i: usize, hkl: [f64; 3], place: &Place) -> f64 {
         match self {
+            _ if self.is_held(hkl, place) => 0.0,
             Self::Plane(_) => [(place.square - place.normal).max(0.0), place.normal][i],
             Self::Tensor(_) => products(hkl, place.lengths)[i],
         }
@@ -124,6 +131,13 @@ impl Spread {
 
     /// Over −2π².
     fn exponent(&self, hkl: [f64; 3], place: &Place) -> f64 {
+        match self.is_held(hkl, place) {
+            true => 0.0,
+            false => self.raw(hkl, place),
+        }
+    }
+
+    fn raw(&self, hkl: [f64; 3], place: &Place) -> f64 {
         match self {
             Self::Plane([within, normal]) => {
                 within * (place.square - place.normal).max(0.0) + normal * place.normal
@@ -137,6 +151,7 @@ impl Spread {
     /// Slope of [`Self::exponent`] along a rod.
     fn by_l(&self, hkl: [f64; 3], place: &Place, metric: &Metric) -> f64 {
         match self {
+            _ if self.is_held(hkl, place) => 0.0,
             Self::Plane([_, normal]) => normal * 2.0 * dot(metric.value[2], hkl),
             Self::Tensor([_, _, u33, u23, u13, _]) => {
                 let row = [*u13, *u23, *u33];
@@ -149,25 +164,11 @@ impl Spread {
     /// Slope of [`Self::exponent`] by a cell parameter, with what [`Metric::moved`] gives.
     fn by_cell(&self, hkl: [f64; 3], place: &Place, moved: &Place) -> f64 {
         match self {
+            _ if self.is_held(hkl, place) => 0.0,
             Self::Plane([within, normal]) => {
                 within * (moved.square - moved.normal) + normal * moved.normal
             }
             Self::Tensor(u) => tensor_by_cell(u, hkl, place, moved),
-        }
-    }
-
-    /// Whether it is below 0 along no direction.
-    fn is_valid(&self) -> bool {
-        match self {
-            Self::Plane(own) => own.iter().all(|&u| u >= 0.0),
-            Self::Tensor([a, b, c, f, e, d]) => {
-                // One that is 0 along a direction passes in spite of rounding.
-                let slack = 1.0e-9 * (a + b + c);
-                let [a, b, c] = [a, b, c].map(|u| u + slack);
-                let whole = a * (b * c - f * f) - d * (d * c - f * e) + e * (d * f - b * e);
-                let none = self.values().iter().all(|&u| u == 0.0);
-                none || a > 0.0 && a * b > d * d && whole > 0.0
-            }
         }
     }
 }
@@ -1294,7 +1295,11 @@ fn probabilities(stacking: &Stacking) -> Result<(Vec<f64>, Vec<usize>), String> 
     if types == 0 || all.iter().any(|own| own.from >= types || own.to >= types) {
         return Err("a transition between layers that are not there".into());
     }
-    if all.iter().any(|own| !own.spread.is_valid()) {
+    let below = |own: &&Transition| match own.spread {
+        Spread::Plane(own) => own.iter().any(|&u| u < 0.0),
+        Spread::Tensor(_) => false,
+    };
+    if all.iter().any(|own| below(&own)) {
         return Err("a shift with a mean square spread below 0".into());
     }
     let mut found = vec![0.0; all.len()];

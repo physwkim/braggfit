@@ -43,6 +43,7 @@ use crate::anomalous::Dispersion;
 use crate::background::{BackgroundSpec, Curve, Debye, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::energy::Plain;
+use crate::faults::Spread;
 use crate::fixed::FixedIntensities;
 use crate::form_factors::{ElectronFactors, FormFactors, form_factor};
 use crate::harmonics::Metric;
@@ -3095,6 +3096,24 @@ impl<'a> Model<'a> {
                     warnings.push(format!(
                         "{}/{}: {what} is {least:.5} Å²{place}, and one below zero is not physical",
                         phase.name, site.site_id
+                    ));
+                }
+            }
+            let stacked = self.stacked(p, params)?;
+            for (i, own) in stacked
+                .iter()
+                .flat_map(|own| own.transitions.iter().enumerate())
+            {
+                let Spread::Tensor(tensor) = own.spread else {
+                    continue;
+                };
+                let least = displacement::smallest(tensor, &geometry);
+                if least < -1.0e-9 {
+                    warnings.push(format!(
+                        "{}/stacking_{}: the spread of the shift is {least:.5} Å² along a \
+                         direction, which is not physical and counts as 0",
+                        phase.name,
+                        i + 1
                     ));
                 }
             }

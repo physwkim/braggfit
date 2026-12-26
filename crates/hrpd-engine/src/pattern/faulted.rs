@@ -1284,6 +1284,22 @@ mod tests {
     }
 
     #[test]
+    fn a_spread_below_zero_is_told() {
+        let warned = |u12: f64| {
+            let mut own = setup(oblique());
+            let mut faults = oblique_faults();
+            faults.transitions[2].spread = Spread::Tensor([0.05, 0.02, 0.015, 0.004, -0.006, u12]);
+            own.phases[0].faults = Some(faults);
+            let params = start(&own, 0.02);
+            let model = Model::new(&own).unwrap();
+            model.atom_warnings(&params).unwrap().join("; ")
+        };
+        assert_eq!(warned(0.02), "");
+        let warning = warned(0.05);
+        assert!(warning.starts_with("g/stacking_3: the spread"), "{warning}");
+    }
+
+    #[test]
     fn what_goes_by_reflection_is_refused() {
         let with = |change: &dyn Fn(&mut Setup)| {
             let mut own = setup(oblique());

@@ -1035,7 +1035,7 @@ numbers instead. The time of such an order grows as the square of its length: wi
 `…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. `spread` is the mean square deviation (Å²) of the
 shift from its value, of every layer on its own: along any direction in the plane, and normal to it. Six numbers in its place are
 U11, U22, U33, U23, U13 and U12 of a deviation that differs with the direction, as those of an atom in a CIF, with the parameters
-`<phase>/stacking_2_spread_11` to `…_12`; they are the Fats-Waller terms of the FAULTS program, and may be below 0 along no direction. Data may be angles, times of flight or
+`<phase>/stacking_2_spread_11` to `…_12`; they are the Fats-Waller terms of the FAULTS program, and one below 0 along a direction is reported and counts as 0 there. Data may be angles, times of flight or
 energies; the FAULTS program takes angles alone. Such a phase has a curve and no reflections, so what acts by reflection
 (texture of other planes, extinction, size or strain by direction, extraction) is refused beside it.
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`

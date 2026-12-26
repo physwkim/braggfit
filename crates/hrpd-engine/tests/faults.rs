@@ -888,6 +888,27 @@ fn six_numbers_that_spread_evenly_are_the_two() {
 }
 
 #[test]
+fn a_tensor_below_zero_along_a_direction_counts_as_zero_there() {
+    let with = |u: [f64; 6]| {
+        let mut own = mixed(Count::Infinite);
+        for transition in &mut own.transitions {
+            transition.spread = Spread::Tensor(u);
+        }
+        own
+    };
+    let wanted = [Which::Spread(1, 0), Which::Spread(1, 5)];
+    let below = general(&with([0.01, 0.01, 0.01, 0.0, 0.0, 0.03]), &wanted);
+    let none = general(&with([0.0; 6]), &[]);
+    let (along, against) = ([1.0, 1.0, 0.37], [1.0, -2.0, 0.37]);
+    let held = below.at(against);
+    assert!((held[0] - none.at(against)[0]).abs() < 1.0e-12 * held[0]);
+    assert_eq!(held[1..], [0.0, 0.0]);
+    let damped = below.at(along);
+    assert!((damped[0] - none.at(along)[0]).abs() > 1.0e-3 * damped[0]);
+    assert!(damped[1..].iter().all(|&slope| slope != 0.0), "{damped:?}");
+}
+
+#[test]
 fn what_is_no_stack_is_refused() {
     let new = |stacking: &Stacking, wanted: &[Which]| {
         Rods::new(stacking, grid(0.5), &neutrons(&[1.0]), wanted).map(|rods| rods.is_empty())
@@ -909,10 +930,6 @@ fn what_is_no_stack_is_refused() {
         |own: &mut Stacking| own.transitions[1].probability = None,
         |own: &mut Stacking| own.transitions[1].probability = Some(1.2),
         |own: &mut Stacking| own.transitions[1].spread = Spread::Plane([-0.1, 0.0]),
-        |own: &mut Stacking| {
-            let u = [0.01, 0.01, 0.01, 0.0, 0.0, 0.02];
-            own.transitions[1].spread = Spread::Tensor(u);
-        },
         |own: &mut Stacking| {
             own.layers = vec![0, 0];
             own.transitions = vec![next(0, 0, None, THIRD), next(1, 1, None, -THIRD)];
