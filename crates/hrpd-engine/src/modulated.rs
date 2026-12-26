@@ -1052,6 +1052,7 @@ impl Waves {
         RayKind {
             magnetic: self.is_magnetic(),
             satellite: (number > 0).then_some(number),
+            main: Some(satellite.hkl),
         }
     }
 

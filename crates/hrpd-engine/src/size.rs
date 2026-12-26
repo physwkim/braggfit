@@ -82,7 +82,7 @@ enum Selector {
     Cosine([i32; 3]),
     /// sin φ.
     Sine([i32; 3]),
-    /// 1 for the reflections that follow it.
+    /// 1 for the reflections that follow it, and for the satellites of these.
     Rule(HklRule),
 }
 
@@ -99,7 +99,8 @@ impl Selector {
         }
     }
 
-    fn value(&self, hkl: [f64; 3], metric: &Metric, rotations: &[Rotation]) -> Sloped {
+    fn value(&self, ray: &Ray, metric: &Metric, rotations: &[Rotation]) -> Sloped {
+        let (own, kind) = (ray.hkl, ray.kind);
         // Neither root has a slope at zero.
         let root = |square: f64, by_cell: [f64; 6]| {
             let root = square.sqrt();
@@ -109,7 +110,7 @@ impl Selector {
         let mut sum: Sloped = (0.0, [0.0; 6]);
         let share = 1.0 / rotations.len() as f64;
         for rotation in rotations {
-            let hkl = image(hkl, rotation);
+            let hkl = image(own, rotation);
             let (value, by_cell) = match self {
                 Self::Cosine(axis) => {
                     let (square, by_cell) = metric.cosine_squared(*axis, hkl);
@@ -120,7 +121,8 @@ impl Selector {
                     root(1.0 - square, by_cell.map(|by| -by))
                 }
                 Self::Rule(rule) => {
-                    let holds = whole(hkl).is_some_and(|hkl| rule.holds(hkl));
+                    let main = kind.main.map(|main| image(main.map(f64::from), rotation));
+                    let holds = whole(main.unwrap_or(hkl)).is_some_and(|hkl| rule.holds(hkl));
                     (f64::from(u8::from(holds)), [0.0; 6])
                 }
             };
@@ -346,7 +348,7 @@ impl Term for Size {
         let metric = Metric::new(ray.cell);
         let mut parts = self.shape.values(ray.hkl, ray.cell);
         let extra = self.extra.iter();
-        parts.extend(extra.map(|part| part.value(ray.hkl, &metric, &self.rotations)));
+        parts.extend(extra.map(|part| part.value(ray, &metric, &self.rotations)));
         let theta = (0.5 * ray.two_theta).to_radians();
         let per_sum = (UNIT * ray.line.wavelength / theta.cos()).to_degrees();
         let angle = Angle {
@@ -575,7 +577,7 @@ impl HklShifts {
         let (q, q_by_cell) = metric.q_squared(ray.hkl);
         let per_d2 = 0.02 / q;
         let by_angle = 0.5 * 1.0_f64.to_radians() / theta.cos().powi(2);
-        let selected = |s: &Selector| s.value(ray.hkl, &metric, &self.rotations);
+        let selected = |s: &Selector| s.value(ray, &metric, &self.rotations);
         // `unit` d² tan θ
         let spaced = |unit: f64| {
             let f = per_d2 * unit;
@@ -680,6 +682,7 @@ mod tests {
             kind: crate::RayKind {
                 magnetic: false,
                 satellite,
+                main: None,
             },
             two_theta: 60.0,
             ..RAY
@@ -732,6 +735,34 @@ mod tests {
         let _ = largest.holds([i32::MAX; 3]);
     }
 
+    #[test]
+    fn a_satellite_follows_the_rule_of_its_main_reflection() {
+        let phase = phase("general.cif");
+        let rule = HklRule::new([0, 0, 1], 2, 1).unwrap();
+        let extra = [ExtraSize::Rule(rule)];
+        let size = Size::new(0, &phase, 500.0, 1.0, SizeShape::Harmonics(0), &extra).unwrap();
+        let shifts = HklShifts::new(0, &phase, &[HklShift::Rule(rule)]).unwrap();
+        for (main, hkl, holds) in [
+            ([1, 0, 1], [1.0, 0.0, 1.31], true),
+            ([1, 0, 2], [1.0, 0.0, 1.69], false),
+            // By k = 0 0 1, where the indices of the satellite are whole too.
+            ([1, 0, 1], [1.0, 0.0, 2.0], true),
+            ([1, 0, 2], [1.0, 0.0, 3.0], false),
+        ] {
+            let mut ray = Ray {
+                hkl,
+                two_theta: 60.0,
+                ..RAY
+            };
+            ray.kind.satellite = Some(1);
+            ray.kind.main = Some(main);
+            let widths = size.widths(&ray, &defaults(&size)).unwrap();
+            assert_eq!(widths.lorentzian.by_parameters[1] > 0.0, holds, "{hkl:?}");
+            let shift = shifts.shift(&ray, &[1.0]).unwrap();
+            assert_eq!(shift.value > 0.0, holds, "{hkl:?}");
+        }
+    }
+
     /// Everything the terms are made of, for every operation of every class.
     #[test]
     fn the_parts_are_the_same_for_equivalent_reflections() {
@@ -752,7 +783,8 @@ mod tests {
                     .flat_map(|s| s.values(hkl, class.cell))
                     .map(|(value, _)| value)
                     .collect();
-                let selected = |s: &Selector| s.value(hkl, &metric, &class.rotations).0;
+                let ray = Ray { hkl, ..RAY };
+                let selected = |s: &Selector| s.value(&ray, &metric, &class.rotations).0;
                 all.extend(selectors.iter().map(selected));
                 all
             };

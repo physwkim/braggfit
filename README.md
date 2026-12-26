@@ -405,7 +405,8 @@ like any Gaussian width, only the total has to be positive at each reflection, a
 or `"quadratic"` for a size that depends on the direction, and `extra`, a list of `{ platelet = [0, 0, 1] }`,
 `{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts are
 `cosine` and `sine` (of the angle to a lattice vector, in degrees 2θ, µs or keV), `rule` like the one of `extra`, or `form = 2` or 4, a
-form of that degree in h k l. A fit with `texture_order` prints the texture index and the lowest density of the
+form of that degree in h k l. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
+manual gives its rules for h k l alone and says nothing of satellites. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
 

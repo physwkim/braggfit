@@ -7285,6 +7285,7 @@ mod tests {
                         kind: RayKind {
                             magnetic: true,
                             satellite: None,
+                            main: None,
                         },
                         cell: model.cell(0, &params).unwrap(),
                         line: setup.lines[0],
