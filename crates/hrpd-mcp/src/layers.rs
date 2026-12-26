@@ -333,7 +333,7 @@ pub fn structure(
             cells,
             ..Look::default()
         };
-        drawn(&made, &look, path, |_| {
+        drawn(&made, &look, None, path, |_| {
             Err("a stack is drawn without bonds".into())
         })?
     };

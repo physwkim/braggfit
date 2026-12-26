@@ -1608,6 +1608,8 @@ struct AskedDrawing {
     /// wave.
     #[serde(default)]
     envelopes: bool,
+    /// Number of the magnetic domain whose moments are drawn, from 1; the first if left out.
+    domain: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1632,6 +1634,7 @@ impl AskedDrawing {
             bonds: self.bonds.map(AskedBonds::read),
             map: self.map,
             envelopes: self.envelopes,
+            domain: self.domain,
         }
     }
 }

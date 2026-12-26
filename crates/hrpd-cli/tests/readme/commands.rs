@@ -380,6 +380,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "--atoms S1,O1,O2,O3,O4",
         "hrpd calculator molecule sulfate.cif @",
     ),
+    ("--domain 2", "hrpd draw domains.toml --out model.vesta @"),
     ("--cells 1 1 4", "hrpd draw model.h5 --out model.vesta @"),
     (
         "--cells 3 3 2",
@@ -697,6 +698,15 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
         "list.toml",
         "[data]\nfile = \"crystal.hkl\"\n[data.intensities]\nformat = \"hklf4\"\n\
          [instrument]\nwavelength = 1.54\npolarization = 0.5\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n",
+    );
+    let domains = "magnetic_domains = [{ rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]] }]";
+    write(
+        "domains.toml",
+        &format!(
+            "[data]\nfile = \"crystal.hkl\"\n[data.intensities]\nformat = \"hklf4\"\n\
+             [instrument]\nwavelength = 1.54\nradiation = \"neutron\"\n{}",
+            MAGNETIC.replace("[phase.magnetic]", &format!("{domains}\n[phase.magnetic]"))
+        ),
     );
     write("settings.toml", SEARCH.split_once("[search]\n").unwrap().1);
     write("one.cfl", CFL);

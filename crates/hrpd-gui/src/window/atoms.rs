@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use egui::{TextEdit, Ui};
-use hrpd_engine::{Anomalous, Body, Coordination, Member, Phase, Radiation, Soft};
+use hrpd_engine::{Anomalous, Body, Coordination, Member, Phase, Radiation, Soft, TermSpec};
 use hrpd_mcp::drawing::Look;
 use hrpd_mcp::view::{self, Form};
 use hrpd_mcp::{landscape, polyhedra, restraints, survey, valence};
@@ -34,6 +34,7 @@ pub struct Atoms {
     step: String,
     drawn_map: String,
     drawn_envelopes: bool,
+    drawn_domain: String,
     /// Bond valence parameters.
     pub table: Option<PathBuf>,
     phase: String,
@@ -61,6 +62,7 @@ impl Default for Atoms {
             step: String::new(),
             drawn_map: String::new(),
             drawn_envelopes: false,
+            drawn_domain: String::new(),
             table: None,
             phase: String::new(),
             charges: String::new(),
@@ -233,6 +235,16 @@ impl Atoms {
                 "for FullProf Studio: the ellipses that moments go round from cell to cell",
             );
         }
+        let mut terms = patterns.iter().flat_map(|own| &own.setup.terms);
+        if terms.any(|own| matches!(own.spec(), Some(TermSpec::MagneticDomains { .. }))) {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, "domain");
+                let field = TextEdit::singleline(&mut self.drawn_domain).hint_text("1");
+                let response = ui.add(field.desired_width(40.0));
+                name(ui.ctx(), response.id, "domain of the drawing");
+                response.on_hover_text("the magnetic domain whose moments are drawn, from 1");
+            });
+        }
         ui.horizontal(|ui| {
             if ui.button("Calculate polyhedra").clicked() {
                 let step = filled(&self.step).map(|text| cells::parse_value(&text));
@@ -250,12 +262,17 @@ impl Atoms {
             let about = "for VESTA, FullProf Studio or as magnetic CIF: atoms, moments, these bonds, \
                          and polyhedra around the centre if it is named";
             if button.on_hover_text(about).clicked() {
-                match coordination(self) {
-                    Ok(bonds) => {
+                let domain = filled(&self.drawn_domain).map(|text| {
+                    text.parse()
+                        .map_err(|_| format!("{text} is no number of a domain"))
+                });
+                match coordination(self).and_then(|own| Ok((own, domain.transpose()?))) {
+                    Ok((bonds, domain)) => {
                         let look = Look {
                             bonds: Some(bonds),
                             map: filled(&self.drawn_map),
                             envelopes: self.drawn_envelopes,
+                            domain,
                             ..Look::default()
                         };
                         let phase = filled(&self.phase);

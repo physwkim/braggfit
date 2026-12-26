@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Coordination, Crenel, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom,
-    MagneticFormFactor, Modulated, ModulatedAtom, Moments, Period, Phase, RadialTerm, Radiation,
-    Sampling, Setup, Weighting,
+    Component, Coordination, Crenel, FourierMoment, Harmonic, IntensityList, Line, ListKind,
+    Magnetic, MagneticAtom, MagneticDomain, MagneticFormFactor, Modulated, ModulatedAtom, Moments,
+    Period, Phase, RadialTerm, Radiation, Sampling, Setup, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
@@ -26,8 +26,12 @@ fn phase(group: &str, cell: [f64; 6], sites: &str) -> Phase {
 }
 
 fn project(phase: Phase) -> Project {
+    Project::new(setup(phase)).unwrap()
+}
+
+fn setup(phase: Phase) -> Setup {
     let two_theta: Vec<f64> = (0..200).map(|i| 15.0 + 0.1 * f64::from(i)).collect();
-    let setup = Setup {
+    Setup {
         data: Arc::new(Pattern {
             intensity: vec![1.0; two_theta.len()],
             two_theta,
@@ -47,8 +51,7 @@ fn project(phase: Phase) -> Project {
         background_least: None,
         max_iterations: 5,
         terms: Vec::new(),
-    };
-    Project::new(setup).unwrap()
+    }
 }
 
 fn drawn(project: &Project, look: &Look, file: &str) -> String {
@@ -77,6 +80,10 @@ fn near(a: &[f64], b: &[f64]) -> bool {
 
 /// A right-handed screw of 2 μ_B along c that turns by 90° from cell to cell.
 fn screw() -> Project {
+    project(helix())
+}
+
+fn helix() -> Phase {
     let sites = "Fe Fe3+ 0 0 0 1 0.004\nO O2- 0.25 0.1 0.2 0.5 0.01\n\
                  loop_\n_atom_site_aniso_label\n_atom_site_aniso_U_11\n_atom_site_aniso_U_22\n\
                  _atom_site_aniso_U_33\n_atom_site_aniso_U_23\n_atom_site_aniso_U_13\n\
@@ -104,7 +111,7 @@ fn screw() -> Project {
             spherical: false,
         }]),
     });
-    project(phase)
+    phase
 }
 
 const TURNS: [[f64; 3]; 4] = [
@@ -139,6 +146,79 @@ fn a_magnetic_cif_has_the_screw_in_four_cells() {
         assert!(near(&place, &[0.0, 0.0, turn as f64 / 4.0]), "{text}");
         assert!(near(&numbers(&own[1..]), &TURNS[turn]), "{text}");
     }
+}
+
+#[test]
+fn a_drawing_has_the_moments_of_the_domain_that_is_asked_for() {
+    let phase = helix();
+    let domains = [
+        MagneticDomain {
+            conjugate: true,
+            ..MagneticDomain::FIRST
+        },
+        MagneticDomain {
+            rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+            ..MagneticDomain::FIRST
+        },
+    ];
+    let mut setup = setup(phase);
+    let one = |n: i32| {
+        vec![Component {
+            hkl: [n % 3, n / 3 % 3, 1 + n / 9],
+            ..Component::default()
+        }]
+    };
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: None,
+        observations: Arc::new((0..27).map(one).collect()),
+    });
+    let domains = TermSpec::MagneticDomains {
+        phase: 0,
+        domains: domains.to_vec(),
+    };
+    setup.data = Arc::new(Pattern {
+        intensity: vec![1.0; 27],
+        two_theta: (1..=27).map(f64::from).collect(),
+        sigma: None,
+    });
+    setup.background_terms = 0;
+    setup.terms = [list, domains]
+        .map(|own| own.build(&setup.phases).unwrap())
+        .to_vec();
+    let project = Project::new(setup).unwrap();
+    // The places in the turn of the first domain, from cell to cell.
+    for (domain, turns) in [(1, [0, 1, 2, 3]), (2, [0, 3, 2, 1]), (3, [1, 2, 3, 0])] {
+        let look = Look {
+            domain: Some(domain),
+            ..Look::default()
+        };
+        let own = vesta(&drawn(&project, &look, "a.vesta"));
+        assert_eq!(own.vectors.len(), 4);
+        for (vector, _, carriers) in &own.vectors {
+            let place = own.sites[carriers[0] - 1].3[2];
+            let turn = turns[(place * 4.0).round() as usize];
+            assert!(near(vector, &TURNS[turn]), "{domain} {place} {vector:?}");
+        }
+        let magnetic = drawn(&project, &look, "a.mcif");
+        assert_eq!(
+            magnetic == drawn(&project, &Look::default(), "a.mcif"),
+            domain == 1
+        );
+    }
+    let refused =
+        |look: &Look, file: &str| drawing(&project, None, None, look, Path::new(file)).unwrap_err();
+    let look = |domain| Look {
+        domain: Some(domain),
+        ..Look::default()
+    };
+    assert!(refused(&look(4), "a.fst").contains("domains 1 to 3"));
+    assert!(refused(&look(0), "a.fst").contains("domains 1 to 3"));
+    assert!(refused(&look(2), "a.sch").contains("moments alone"));
+    let none = drawing(&screw(), None, None, &look(1), Path::new("a.fst")).unwrap_err();
+    assert!(none.contains("no magnetic domains"), "{none}");
 }
 
 #[derive(Default)]

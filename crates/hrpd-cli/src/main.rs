@@ -282,6 +282,9 @@ enum Action {
         /// For .fst: draw the ellipses that moments go round from cell to cell, of atoms with one wave
         #[arg(long)]
         envelopes: bool,
+        /// Draw the moments of this magnetic domain, counted from 1 [default: the first]
+        #[arg(long, value_name = "NUMBER")]
+        domain: Option<usize>,
     },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
@@ -1629,9 +1632,11 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             corners,
             map,
             envelopes,
+            domain,
         } => {
             let look = Look {
                 envelopes: *envelopes,
+                domain: *domain,
                 map: map.clone(),
                 cells: cells.as_deref().and_then(|cells| cells.try_into().ok()),
                 arrows: *arrows,

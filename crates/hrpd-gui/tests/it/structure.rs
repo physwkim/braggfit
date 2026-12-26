@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use egui::Pos2;
 use hrpd_engine::{
-    FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MapKind, Moments, Phase, RadialTerm,
-    Radiation, State, Synthesis,
+    Component, FourierMoment, IntensityList, ListKind, Magnetic, MagneticAtom, MagneticDomain,
+    MagneticFormFactor, MapKind, Moments, Phase, RadialTerm, Radiation, State, Synthesis, TermSpec,
 };
 use hrpd_gui::scene::shells;
 use hrpd_gui::session::{Action, Subject};
 use hrpd_gui::window::Side;
 use hrpd_gui::window::structure::Solid;
+use hrpd_io::Pattern;
 use hrpd_mcp::density::density;
 use hrpd_mcp::landscape::Asked;
 use hrpd_mcp::structure::{Choice, Part, Structure, Volume, best, placed, structure};
@@ -339,24 +340,15 @@ fn the_structure_fills_its_area_and_has_what_the_list_beside_it_says() {
     drawn(&mut screen, "Ba-O again", |own| own.pairs[0].drawn);
 }
 
-#[test]
-fn moments_envelopes_ellipsoids_and_shared_places_are_drawn() {
-    let text = PEROVSKITE.replace("'P m -3 m'", "'P 4/m m m'").replace(
-        "Ba1 Ba 0 0 0 1 0.01\nTi1 Ti 0.5 0.5 0.5 1 0.01\nO1 O 0.5 0.5 0 1 0.01\n",
-        "Ba1 Ba 0 0 0 0.6 0.01\nSr1 Sr 0 0 0 0.3 0.01\nMn1 Mn 0.5 0.5 0.5 1 0.01\n\
-         O1 O 0.5 0.5 0 1 0.01\nO2 O 0.5 0 0.5 1 0.01\n\
-         loop_\n_atom_site_aniso_label\n_atom_site_aniso_U_11\n_atom_site_aniso_U_22\n\
-         _atom_site_aniso_U_33\n_atom_site_aniso_U_23\n_atom_site_aniso_U_13\n\
-         _atom_site_aniso_U_12\nO1 0.03 0.03 0.006 0 0 0\nO2 0.03 0.006 0.02 0 0 0\n",
-    );
-    let mut phase = Phase::from_cif_text("p", Arc::from(text)).unwrap();
-    phase.magnetic = Some(Magnetic {
+/// 3 μ_B in the plane of a and b, an eighth of a turn from cell to cell along c.
+fn helix(site: &str) -> Magnetic {
+    Magnetic {
         nuclear: true,
         waves: vec![[0.0, 0.0, 0.125]],
         operations: Vec::new(),
         moments: Moments::Atoms(vec![MagneticAtom {
             name: "m".into(),
-            site: "Mn1".into(),
+            site: site.into(),
             image: "x,y,z".into(),
             multipoles: Vec::new(),
             form_factor: MagneticFormFactor::from(vec![RadialTerm {
@@ -371,7 +363,21 @@ fn moments_envelopes_ellipsoids_and_shared_places_are_drawn() {
             }],
             spherical: false,
         }]),
-    });
+    }
+}
+
+#[test]
+fn moments_envelopes_ellipsoids_and_shared_places_are_drawn() {
+    let text = PEROVSKITE.replace("'P m -3 m'", "'P 4/m m m'").replace(
+        "Ba1 Ba 0 0 0 1 0.01\nTi1 Ti 0.5 0.5 0.5 1 0.01\nO1 O 0.5 0.5 0 1 0.01\n",
+        "Ba1 Ba 0 0 0 0.6 0.01\nSr1 Sr 0 0 0 0.3 0.01\nMn1 Mn 0.5 0.5 0.5 1 0.01\n\
+         O1 O 0.5 0.5 0 1 0.01\nO2 O 0.5 0 0.5 1 0.01\n\
+         loop_\n_atom_site_aniso_label\n_atom_site_aniso_U_11\n_atom_site_aniso_U_22\n\
+         _atom_site_aniso_U_33\n_atom_site_aniso_U_23\n_atom_site_aniso_U_13\n\
+         _atom_site_aniso_U_12\nO1 0.03 0.03 0.006 0 0 0\nO2 0.03 0.006 0.02 0 0 0\n",
+    );
+    let mut phase = Phase::from_cif_text("p", Arc::from(text)).unwrap();
+    phase.magnetic = Some(helix("Mn1"));
     let mut screen = with("solid-moments", phase);
     turn(&mut screen);
     let own = solid(&screen).structure().unwrap();
@@ -410,6 +416,61 @@ fn moments_envelopes_ellipsoids_and_shared_places_are_drawn() {
     screen.picture("drawing-envelopes");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(" GROUP ENVELOP ENVELOPCOL "), "{text}");
+}
+
+#[test]
+fn a_magnetic_domain_is_drawn() {
+    let mut phase = Phase::from_cif_text("p", Arc::from(PEROVSKITE)).unwrap();
+    phase.magnetic = Some(helix("Ti1"));
+    let mut setup = setup(200, 1.0);
+    setup.radiation = Radiation::Neutron;
+    setup.phases = vec![phase];
+    setup.data = Arc::new(Pattern {
+        intensity: vec![1.0; 27],
+        two_theta: (1..=27).map(f64::from).collect(),
+        sigma: None,
+    });
+    setup.background_terms = 0;
+    let one = |n: i32| {
+        vec![Component {
+            hkl: [n % 3, n / 3 % 3, 1 + n / 9],
+            ..Component::default()
+        }]
+    };
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: None,
+        observations: Arc::new((0..27).map(one).collect()),
+    });
+    let domains = TermSpec::MagneticDomains {
+        phase: 0,
+        domains: vec![MagneticDomain {
+            conjugate: true,
+            ..MagneticDomain::FIRST
+        }],
+    };
+    setup.terms = [list, domains]
+        .map(|own| own.build(&setup.phases).unwrap())
+        .to_vec();
+    let path = folder("solid-domains").join("p.json");
+    save(&Project::new(setup).unwrap(), &path);
+    let mut screen = Screen::opened("solid-domains", &path, SIZES[0]);
+    screen.harness.state_mut().side = Side::Step(Group::Atoms);
+    let mut texts = Vec::new();
+    for domain in ["", "2"] {
+        screen.reach("domain of the drawing");
+        screen.typed("domain of the drawing", domain);
+        let path = folder(&format!("solid-domain{domain}")).join("helix.fst");
+        screen.pick(&path);
+        screen.reach("Export a drawing…");
+        screen.click("Export a drawing…");
+        screen.until("drawing of the domain", |_| path.exists());
+        texts.push(std::fs::read_to_string(&path).unwrap());
+    }
+    screen.picture("drawing-domain");
+    assert_ne!(texts[0], texts[1]);
 }
 
 /// How many pixels of a picture have about this color, however light is on it.
