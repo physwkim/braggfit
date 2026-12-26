@@ -158,6 +158,9 @@ pub struct Run {
     pub temperatures: usize,
     /// Of the free parameters, as a `Set` of each takes them into a project.
     pub values: BTreeMap<String, f64>,
+    /// The shares of domains that the data do not tell where the run ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undetermined: Vec<String>,
 }
 
 /// Runs that found one structure.
@@ -240,6 +243,11 @@ pub(crate) trait Searched: Sync {
     /// Of a parameter that moves by itself.
     fn place_of(&self, name: &str) -> Option<usize>;
     fn ended<'a>(&'a self, now: &Self::Walk<'a>, number: usize, temperatures: usize) -> Run;
+    /// Variables of which it is told whether the data determine them: the place among those of
+    /// [`Walk::shifted`], the name and the way between the limits.
+    fn watched(&self) -> Vec<(usize, String, f64)> {
+        Vec::new()
+    }
     /// How far apart two solutions are, if they are the same one.
     fn difference(
         &self,
@@ -338,8 +346,7 @@ fn tried(
         best.keep(&now);
     }
     now.place(best.point)?;
-    polish(&mut now)?;
-    Ok(Some(problem.ended(&now, number, 0)))
+    ended(problem, &mut now, number, 0).map(Some)
 }
 
 /// Metropolis steps of one variable at a time, their size kept so that about half are taken, and
@@ -409,8 +416,7 @@ fn anneal(
         }
     }
     now.place(best.point)?;
-    polish(&mut now)?;
-    Ok(Some(problem.ended(&now, number, done)))
+    ended(problem, &mut now, number, done).map(Some)
 }
 
 /// Corana, Marchesi, Martini & Ridella, ACM Trans. Math. Softw. 13 (1987) 262, step 3, c = 2.
@@ -425,32 +431,91 @@ fn resized(step: f64, accepted: f64) -> f64 {
     step.min(1.0)
 }
 
+fn ended<'a, S: Searched>(
+    problem: &'a S,
+    now: &mut S::Walk<'a>,
+    number: usize,
+    temperatures: usize,
+) -> Result<Run, SearchError> {
+    polish(now)?;
+    Ok(Run {
+        undetermined: undetermined(now, &problem.watched())?,
+        ..problem.ended(now, number, temperatures)
+    })
+}
+
+/// The derivatives of the residuals by each variable, whose range is 1.
+fn slopes(now: &mut impl Walk) -> Result<Vec<Vec<f64>>, SearchError> {
+    const STEP: f64 = 1.0e-6;
+    let (start, count) = (now.point().clone(), now.freedom());
+    let mut slopes = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut ends = [Vec::new(), Vec::new()];
+        for (end, sign) in ends.iter_mut().zip([-1.0, 1.0]) {
+            let mut by = vec![0.0; count];
+            by[i] = sign * STEP;
+            now.place(now.shifted(&start, &by))?;
+            *end = now.residuals();
+        }
+        let [low, high] = &ends;
+        let pairs = low.iter().zip(high);
+        slopes.push(pairs.map(|(a, b)| (b - a) / (2.0 * STEP)).collect());
+    }
+    now.place(start)?;
+    Ok(slopes)
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// Of `watched` those whose standard deviation, all other variables following, is that of a value
+/// anywhere between 0 and 1.
+fn undetermined(
+    now: &mut impl Walk,
+    watched: &[(usize, String, f64)],
+) -> Result<Vec<String>, SearchError> {
+    /// 1 / √12.
+    const ANYWHERE: f64 = 0.289;
+    /// Below this misfit the rest is rounding.
+    const EXACT: f64 = 1.0e-6;
+    if watched.is_empty() {
+        return Ok(Vec::new());
+    }
+    let slopes = slopes(now)?;
+    let count = now.residuals().len();
+    let Some(over) = count.checked_sub(slopes.len()).filter(|over| *over > 0) else {
+        return Ok(watched.iter().map(|own| own.1.clone()).collect());
+    };
+    let variance = now.cost().max(EXACT) / over as f64;
+    let is_open = |(at, _, range): &&(usize, String, f64)| {
+        let own = &slopes[*at];
+        let others: Vec<&Vec<f64>> = (slopes.iter().enumerate())
+            .filter_map(|(i, slope)| (i != *at).then_some(slope))
+            .collect();
+        let normal: Vec<Vec<f64>> = (others.iter())
+            .map(|a| others.iter().map(|b| dot(a, b)).collect())
+            .collect();
+        let right: Vec<f64> = others.iter().map(|a| dot(a, own)).collect();
+        let by = solve(&normal, &right, 0.0);
+        let mut rest = own.clone();
+        for (by, other) in by.iter().zip(&others) {
+            rest.iter_mut().zip(*other).for_each(|(v, o)| *v -= by * o);
+        }
+        let left = dot(&rest, &rest) / range.powi(2);
+        variance > ANYWHERE.powi(2) * left
+    };
+    let open = watched.iter().filter(is_open);
+    Ok(open.map(|own| own.1.clone()).collect())
+}
+
 /// Least squares from the end of a run: Levenberg–Marquardt with numerical derivatives.
 fn polish(now: &mut impl Walk) -> Result<(), SearchError> {
-    const STEP: f64 = 1.0e-6;
-    let count = now.freedom();
     let mut damping = 1.0e-3;
     for _ in 0..POLISHING {
         let (start, cost) = (now.point().clone(), now.cost());
         let residuals = now.residuals();
-        let mut slopes = Vec::with_capacity(count);
-        for i in 0..count {
-            let mut ends = [Vec::new(), Vec::new()];
-            for (end, sign) in ends.iter_mut().zip([-1.0, 1.0]) {
-                let mut by = vec![0.0; count];
-                by[i] = sign * STEP;
-                now.place(now.shifted(&start, &by))?;
-                *end = now.residuals();
-            }
-            let [low, high] = &ends;
-            let pairs = low.iter().zip(high);
-            slopes.push(
-                pairs
-                    .map(|(a, b)| (b - a) / (2.0 * STEP))
-                    .collect::<Vec<_>>(),
-            );
-        }
-        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let slopes = slopes(now)?;
         let normal: Vec<Vec<f64>> = (slopes.iter())
             .map(|a| slopes.iter().map(|b| dot(a, b)).collect())
             .collect();

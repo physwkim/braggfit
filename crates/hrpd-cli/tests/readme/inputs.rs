@@ -874,6 +874,17 @@ const PIECES: &[Entry] = &[
         "[search]\noptions = { @ }",
     ),
     (
+        "shares = true",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [{ rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]] }]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [1, 0, 3] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n\
+         [search]\n[search.moments]\n@",
+    ),
+    (
         "atoms = true",
         &[],
         "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\

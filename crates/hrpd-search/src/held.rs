@@ -202,6 +202,10 @@ impl<P: Searched> Searched for Held<'_, P> {
         run
     }
 
+    fn watched(&self) -> Vec<(usize, String, f64)> {
+        self.problem.watched()
+    }
+
     fn difference(
         &self,
         a: &BTreeMap<String, f64>,

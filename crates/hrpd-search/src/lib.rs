@@ -14,6 +14,7 @@ mod problem;
 mod random;
 mod same;
 mod scattering;
+mod shares;
 mod target;
 mod walk;
 
@@ -25,7 +26,7 @@ pub use data::{
 };
 pub use held::HeldSum;
 pub use joint::{JointProblem, beside_positions, search_joint};
-pub use moments::{Intensities, MomentProblem, Scale, moments, search_moments};
+pub use moments::{Intensities, MomentProblem, Scale, domain_shares, moments, search_moments};
 pub use problem::{Around, Problem, positions};
 pub use random::Random;
 pub use target::Cost;

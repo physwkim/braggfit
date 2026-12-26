@@ -1810,10 +1810,15 @@ Intensities of moments alone tell their size only with a known scale, so refine 
 purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
 well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
 angles back, but none of these can be tied. A file of `intensities` is for atoms only. A pattern of flipping ratios gives the
-moments too, by the mean absolute deviation unless `cost = "squares"`; the atoms have to stay. The shares of magnetic domains are
-held: refine them with the solution.
+moments too, by the mean absolute deviation unless `cost = "squares"`; the atoms have to stay.
 
-`atoms = true` in it moves the atoms in the same runs, for a structure of which neither the positions nor the moments are known:
+The shares of magnetic domains stay as they are, unless `shares = true` in `[search.moments]`: then `<phase>/domain2`, `…3` move
+with the moments, in 0 to 1 or their `limits`, and never make the first share negative. Shares in `fixed` stay. Data that do
+not tell the domains apart, as those of opposite moments do not, are named in the warnings, and so are solutions that differ only
+in which domain is called the first. This goes beyond FullProf, whose search holds the shares, and was checked on
+synthetic data only.
+
+`atoms = true` in `[search.moments]` moves the atoms in the same runs, for a structure of which neither the positions nor the moments are known:
 
 ```toml
 [search]

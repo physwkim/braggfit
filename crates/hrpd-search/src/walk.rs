@@ -242,12 +242,7 @@ impl Walk for Now<'_> {
     }
 
     fn freedom(&self) -> usize {
-        (self.problem.variables.iter())
-            .map(|own| match own.variable {
-                Variable::Scalar { .. } => 1,
-                Variable::Turn { .. } => 3,
-            })
-            .sum()
+        self.problem.freedom()
     }
 
     fn shifted(&self, point: &Point, by: &[f64]) -> Point {
@@ -294,6 +289,7 @@ impl Searched for Problem {
             contacts: now.contacts(),
             cost: now.cost,
             temperatures,
+            undetermined: Vec::new(),
             values: self.values(&now.point),
         }
     }
@@ -352,6 +348,18 @@ fn exchanged(point: &Point, exchange: &Exchange) -> Point {
         point.scalars.swap(a, b);
     }
     point
+}
+
+impl Problem {
+    /// As [`Walk::freedom`].
+    pub(crate) fn freedom(&self) -> usize {
+        (self.variables.iter())
+            .map(|own| match own.variable {
+                Variable::Scalar { .. } => 1,
+                Variable::Turn { .. } => 3,
+            })
+            .sum()
+    }
 }
 
 /// By small steps of all variables, a turn having three.

@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Component, Extinction, ExtinctionModel, Flipping, Formula, FourierMoment, IntensityList, Line,
-    ListKind, Magnetic, MagneticAtom, MagneticFormFactor, March, Member, Moments, Phase,
-    RadialTerm, Radiation, Sampling, ScatteringLength, Setup, State, TermSpec, TextureAxis,
-    Weighting, calculate, parameters,
+    ListKind, Magnetic, MagneticAtom, MagneticDomain, MagneticDomains, MagneticFormFactor, March,
+    Member, Moments, Phase, RadialTerm, Radiation, Sampling, ScatteringLength, Setup, State,
+    TermSpec, TextureAxis, Weighting, calculate, parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_project::search::{Found, SearchMoments};
@@ -241,12 +241,14 @@ fn moments_by_size_and_angles_come_back_so_and_what_has_no_meaning_is_refused() 
         with(&|search| search.limits = [own.clone()].into())
     };
     assert!(limits("A/Mn1/x").contains("no moment parameter of A"));
-    assert!(limits("A/domain2").contains("refine it with the solution"));
+    assert!(limits("A/domain2").contains("only with `shares`"));
     assert!(limits("A/one/size").contains("no moment parameter of A"));
     let refused = with(&|search| search.bodies = Some(Vec::new()));
     assert!(refused.contains("no use for `bodies`"), "{refused}");
     let refused = with(&|search| search.moments.as_mut().unwrap().largest = 0.0);
     assert!(refused.contains("above zero"), "{refused}");
+    let refused = with(&|search| search.moments.as_mut().unwrap().shares = true);
+    assert!(refused.contains("A has no magnetic domains"), "{refused}");
     let state = State::Tied(Formula::parse("{A/two/mx}").unwrap());
     let name = "A/one/size".into();
     project.execute(Command::SetState { name, state }).unwrap();
@@ -360,6 +362,69 @@ fn atoms_moments_and_extinction_are_found_together_and_taken() {
 }
 
 #[test]
+fn shares_of_domains_are_found_and_taken() {
+    let mut own = setup([0.0; 3], IN_THE_CELL);
+    let phase = &mut own.phases[0];
+    let ([a, b, c, ..], sites) = (phase.cell(), phase.sites());
+    phase.restore([a, b, c, 90.0, 90.0, 90.0], &sites).unwrap();
+    let mut own = over(own, &hkls());
+    let turned = MagneticDomain {
+        amplitudes: 0,
+        rotation: [[-1, 0, 0], [0, 1, 0], [0, 0, -1]],
+        turns_atoms: false,
+        conjugate: false,
+    };
+    let domains = MagneticDomains::new(0, &own.phases[0], &[turned]).unwrap();
+    own.terms.push(Arc::new(domains));
+    let mut truth = parameters(&own).unwrap();
+    truth.get_mut("A/scale").unwrap().value = SCALE;
+    truth.get_mut("A/domain2").unwrap().value = 0.3;
+    let made = calculate(&own, &truth).unwrap().calculated;
+    let data = Arc::make_mut(&mut own.data);
+    data.sigma = Some(made.iter().map(|v| 0.01 * v + 0.01).collect());
+    data.intensity = made;
+    let patterns = ["n", "m"].map(|name| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: own.clone(),
+    });
+    for atoms in [false, true] {
+        let project = unsolved(hrpd_engine::Experiment {
+            patterns: patterns.to_vec(),
+            restraints: Vec::new(),
+            bodies: Vec::new(),
+        });
+        let mut search = joint(6);
+        search.pattern = Some("n".into());
+        let own = search.moments.as_mut().unwrap();
+        (own.atoms, own.shares) = (atoms, true);
+        search.limits = [("n/A/domain2".into(), [0.0, 0.9])].into();
+        let found = found(&project, search);
+        let best = &found.candidates[0];
+        let told = best.moments.last().unwrap();
+        assert_eq!((&*told.name, told.largest), ("domain2", None));
+        assert_eq!(
+            told.values,
+            [("domain2".into(), best.solved.values["n/A/domain2"])]
+        );
+        take(&project, &found);
+        let params = project.snapshot().params.clone();
+        let share = params["n/A/domain2"].value;
+        assert!(
+            (share - 0.3).abs().min((share - 0.7).abs()) < 1.0e-3,
+            "{share}"
+        );
+        assert_eq!(params["m/A/domain2"].value, 0.5);
+        assert!(off(&project) < 0.01, "{}", off(&project));
+        // The other domain as the first explains the data as well.
+        let same = |own: &&String| own.contains("which of the domains is called the first");
+        let both = found.candidates.len() > 1 && found.candidates[1].cost < 1.0e-9;
+        assert_eq!(found.warnings.iter().any(|own| same(&own)), both);
+        println!("{atoms} {both} {:?}", found.warnings);
+    }
+}
+
+#[test]
 fn atoms_and_moments_of_a_powder_move_near_their_values_and_the_rest_is_refused() {
     let project = unsolved(setup([0.0; 3], IN_THE_CELL));
     let truth = project.snapshot().params["A/Mn1/x"].value;
@@ -379,7 +444,7 @@ fn atoms_and_moments_of_a_powder_move_near_their_values_and_the_rest_is_refused(
         reply.map(|_| ()).unwrap_err().to_string()
     };
     search.limits = [("A/scale".into(), [0.0, 1.0])].into();
-    assert!(refused(&search).contains("no position, moment or extinction"));
+    assert!(refused(&search).contains("no position, moment, share or extinction"));
     search.limits.clear();
     search.moments.as_mut().unwrap().atoms = false;
     assert!(refused(&search).contains("unless the `atoms` move"));

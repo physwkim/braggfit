@@ -688,6 +688,10 @@ impl Search {
         }
         if sought.moments() {
             size(ui, colors, form);
+            if form.shares || form.has_domains(snapshot) {
+                ui.checkbox(&mut form.shares, "shares of the magnetic domains")
+                    .on_hover_text("None falls below 0, and together they are 1");
+            }
         }
         let mut names = Vec::new();
         match form.positions(snapshot) {

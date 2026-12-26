@@ -139,6 +139,11 @@ struct Moments {
     /// that stay.
     #[serde(skip_serializing_if = "Option::is_none")]
     atoms: Option<bool>,
+    /// true searches the shares of the magnetic domains too, `phase/domain2`, …: none falls below
+    /// 0, and with that of the first they are 1. `limits` and `fixed` may name them. Where the data
+    /// leave them open the warnings say so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shares: Option<bool>,
     /// Components and amplitudes without limits are searched up to this on either side of 0, in
     /// μB; 10 if left out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -533,6 +538,7 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
         profile: search.profile.then_some(true),
         moments: search.moments.map(|own| Moments {
             atoms: own.atoms.then_some(true),
+            shares: own.shares.then_some(true),
             largest: unusual(own.largest, SearchMoments::default().largest),
             scale: own.scale.map(Scale::from),
             either: own.either,
@@ -625,6 +631,7 @@ impl Search {
         put(&mut search.profile, self.profile);
         search.moments = self.moments.map(|own| SearchMoments {
             atoms: own.atoms.unwrap_or_default(),
+            shares: own.shares.unwrap_or_default(),
             largest: own.largest.unwrap_or(SearchMoments::default().largest),
             scale: own.scale.map(Into::into),
             either: own.either,
@@ -789,6 +796,10 @@ mod tests {
                 },
                 cost: Some(Cost::Absolute),
                 scale: Some(Scale::Kept),
+                moments: Some(SearchMoments {
+                    shares: true,
+                    ..SearchMoments::default()
+                }),
                 ..hrpd_project::Search::default()
             };
             let mut asked = arguments(search.clone());

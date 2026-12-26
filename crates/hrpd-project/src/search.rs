@@ -561,8 +561,8 @@ impl Search {
                 let number = last.strip_prefix("domain").unwrap_or_default();
                 if number.parse::<usize>().is_ok() {
                     return refuse(format!(
-                        "{name} is the share of a domain, which a search holds: refine it with the \
-                         solution"
+                        "{name} is the share of a domain, which a search for moments moves only \
+                         with `shares`"
                     ));
                 }
                 return refuse(format!("{name} is no {what}"));

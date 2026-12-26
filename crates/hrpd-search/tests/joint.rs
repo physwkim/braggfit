@@ -4,16 +4,18 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     BasisVector, Component, Control, Extinction, ExtinctionModel, Flipping, Formula, IntensityList,
-    ListKind, MagneticDomain, MagneticDomains, MagneticSite, Moments, Params, Setup, State,
-    TermSpec, calculate, parameters,
+    ListKind, MagneticSite, Moments, Params, Setup, State, TermSpec, calculate, parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
     Intensities, JointProblem, Options, ProfilePoint, Report, Scale, SearchError, beside_positions,
-    search_joint,
+    domain_shares, search_joint,
 };
 
-use made::{EXACT, OVERLAP, Values, areas, free, in_the_cell, known, over_a_list, truth, turning};
+use made::{
+    ABOUT_B, EXACT, OVERLAP, Values, areas, free, in_the_cell, known, over_a_list, right_angled,
+    truth, turning, with_domains,
+};
 
 fn component(hkl: [i32; 3], satellite: i32) -> Component {
     Component {
@@ -67,15 +69,6 @@ fn crystal(setup: Setup, satellites: &[i32]) -> Setup {
     let all = hkls(2).into_iter();
     let all = all.flat_map(|hkl| satellites.iter().map(move |&n| vec![component(hkl, n)]));
     listed(setup, list(all.collect(), ListKind::Crystal))
-}
-
-/// Where a rotation about b keeps the cell.
-fn right_angled() -> Setup {
-    let mut setup = in_the_cell();
-    let own = &mut setup.phases[0];
-    let ([a, b, c, ..], sites) = (own.cell(), own.sites());
-    own.restore([a, b, c, 90.0, 90.0, 90.0], &sites).unwrap();
-    setup
 }
 
 /// Every atom anywhere in the cell.
@@ -197,6 +190,40 @@ fn positions_moments_and_extinction_are_found_together() {
 }
 
 #[test]
+fn shares_of_domains_are_found_with_the_positions_and_moments() {
+    let mut setup = with_domains(crystal(right_angled(), &[0]), &[ABOUT_B]);
+    let law = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, 0.0);
+    setup.terms.push(Arc::new(law));
+    let mut values = known(&setup);
+    values.get_mut("A/domain2").unwrap().value = 0.3;
+    values.get_mut("A/extinction").unwrap().value = 0.4;
+    let setup = filled(setup, &values);
+    let truth = truth(&hrpd_search::moments(&setup, "A", &values).unwrap());
+    let mut own = beside(&setup, &values);
+    let mut shares = domain_shares(&setup, "A", &values).unwrap();
+    free(&mut shares, 0.0, 1.0);
+    shares.values_mut().for_each(|own| own.value = 0.0);
+    own.extend(shares);
+    let mut law = values["A/extinction"].clone();
+    law.value = 0.0;
+    law.state = State::Free {
+        min: Some(0.0),
+        max: Some(2.0),
+    };
+    own.insert("A/extinction".into(), law);
+    let problem = new(&setup, &values, &own, Intensities::List(EXACT), None).unwrap();
+    let report = run(&problem, 6);
+    let best = report.best().unwrap();
+    println!("{:?} {best:?}", report.solutions);
+    assert!(best.misfit < 1.0e-6, "{}", best.misfit);
+    let share = best.values["A/domain2"];
+    assert!((share - 0.3).abs().min((share - 0.7).abs()) < 1.0e-3);
+    assert!((best.values["A/extinction"] - 0.4).abs() < 1.0e-2);
+    assert!(best.undetermined.is_empty());
+    has_sizes(&problem, &best.values, &truth, 1.0e-2);
+}
+
+#[test]
 fn a_powder_gives_positions_and_moments() {
     let setup = in_the_cell();
     let values = known(&setup);
@@ -290,16 +317,8 @@ fn the_intensities_are_those_of_the_engine() {
     is_that_of_the_engine(listed(in_the_cell(), list(all, ListKind::Crystal)));
 
     // Magnetic domains, weakened by each its own extinction.
-    let mut setup = crystal(right_angled(), &[0]);
-    let domain = MagneticDomain {
-        amplitudes: 0,
-        rotation: [[-1, 0, 0], [0, 1, 0], [0, 0, -1]],
-        turns_atoms: false,
-        conjugate: false,
-    };
-    let domains = MagneticDomains::new(0, &setup.phases[0], &[domain]).unwrap();
+    let mut setup = with_domains(crystal(right_angled(), &[0]), &[ABOUT_B]);
     let law = Extinction::new(0, &setup.phases[0], ExtinctionModel::Anisotropic, 0.3);
-    setup.terms.push(Arc::new(domains));
     setup.terms.push(Arc::new(law));
     is_that_of_the_engine(setup);
 

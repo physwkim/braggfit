@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Component, Extracted, FourierMoment, IntensityList, Line, ListKind, Magnetic, MagneticAtom,
-    MagneticFormFactor, March, Moments, Params, Phase, RadialTerm, Radiation, Sampling,
-    ScatteringLength, Setup, State, TermSpec, TextureAxis, calculate, observed_intensities,
-    parameters,
+    MagneticDomain, MagneticDomains, MagneticFormFactor, March, Moments, Params, Phase, RadialTerm,
+    Radiation, Sampling, ScatteringLength, Setup, State, TermSpec, TextureAxis, calculate,
+    observed_intensities, parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_search::{Overlap, ProfilePoint};
@@ -110,6 +110,31 @@ pub fn turning() -> Setup {
         atom("two", "-x,-y,-z", [0.0, 0.0, 1.7], [0.0; 3]),
     ];
     setup([0.5, 0.0, 0.31], atoms)
+}
+
+pub const ABOUT_B: [[i32; 3]; 3] = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]];
+
+/// The domains after the first, by the turns of the moments of the first.
+pub fn with_domains(mut setup: Setup, turns: &[[[i32; 3]; 3]]) -> Setup {
+    let one = |&rotation| MagneticDomain {
+        amplitudes: 0,
+        rotation,
+        turns_atoms: false,
+        conjugate: false,
+    };
+    let all: Vec<MagneticDomain> = turns.iter().map(one).collect();
+    let term = MagneticDomains::new(0, &setup.phases[0], &all).unwrap();
+    setup.terms.push(Arc::new(term));
+    setup
+}
+
+/// Where a rotation about b keeps the cell.
+pub fn right_angled() -> Setup {
+    let mut setup = in_the_cell();
+    let own = &mut setup.phases[0];
+    let ([a, b, c, ..], sites) = (own.cell(), own.sites());
+    own.restore([a, b, c, 90.0, 90.0, 90.0], &sites).unwrap();
+    setup
 }
 
 pub fn known(setup: &Setup) -> Params {

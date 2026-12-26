@@ -615,3 +615,75 @@ fn how_a_run_anneals_is_typed_and_searched_with() {
     let ended = search(&mut screen).end;
     assert!(matches!(ended, Some(End::Search { .. })), "{ended:?}");
 }
+
+/// The list of a crystal of the example with a right-angled cell, in two domains turned about b,
+/// the second with the share given, and a moment of its own along each axis.
+fn two_domains(share: f64) -> PathBuf {
+    let folder = folder("domains");
+    let cif = std::fs::read_to_string(example("moments").with_file_name("moments.cif")).unwrap();
+    let cif = cif.replace("alpha 82", "alpha 90");
+    let cif = cif.replace("beta 97", "beta 90");
+    std::fs::write(folder.join("a.cif"), cif.replace("gamma 108", "gamma 90")).unwrap();
+    let list = |values: &mut dyn FnMut() -> f64| {
+        let hkls = (-3..4).flat_map(|h| (-3..4).map(move |k| (h, k)));
+        let hkls = hkls.flat_map(|(h, k)| (0..4).map(move |l| (h, k, l)));
+        let lines = hkls.filter(|hkl| *hkl != (0, 0, 0)).map(|(h, k, l)| {
+            let value = values();
+            format!("{h} {k} {l} {value:.4} {:.4}\n", 0.01 * value + 0.01)
+        });
+        std::fs::write(folder.join("a.hkl"), lines.collect::<String>()).unwrap();
+    };
+    let input = folder.join("a.toml");
+    let write = |moment: [f64; 3], share: f64| {
+        let text = format!(
+            "[data]\nfile = \"a.hkl\"\n[data.intensities]\nformat = \"columns\"\n\
+             [instrument]\nradiation = \"neutron\"\nwavelength = 1.0\n\
+             [[phase]]\nname = \"A\"\ncif = \"a.cif\"\nlengths = {{ Mn1 = -3.73, O1 = 5.803 }}\n\
+             magnetic_domains = [{{ rotation = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]] }}]\n\
+             [phase.magnetic]\nnuclear = true\nwaves = [[0, 0, 0]]\n\
+             [[phase.magnetic.moments.atoms]]\nname = \"one\"\nsite = \"Mn1\"\n\
+             moments = [{{ real = {moment:?} }}]\n\
+             form_factor = {{ table = [[0, 1], [0.5, 0.4], [2, 0.02]] }}\n\
+             [parameters]\n\"A/scale\" = {{ value = 1 }}\n\
+             \"A/domain2\" = {{ value = {share} }}\n"
+        );
+        std::fs::write(&input, text).unwrap();
+    };
+    list(&mut || 1.0);
+    write([1.2, -0.7, 2.1], share);
+    let made = hrpd_cli::open(&input).unwrap().1.snapshot();
+    let setup = &made.experiment.patterns[0].setup;
+    let made = hrpd_engine::calculate(setup, &made.params).unwrap();
+    let mut made = made.calculated.into_iter();
+    list(&mut || made.next().unwrap());
+    write([0.0; 3], 0.5);
+    input
+}
+
+#[test]
+fn shares_of_domains_are_searched_in_the_window() {
+    let mut screen = Screen::opened("", &two_domains(0.3), SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.settle();
+    screen.click("magnetic moments");
+    screen.click("More about the search");
+    let shares = "shares of the magnetic domains";
+    screen.until("the rest of the form", |s| s.sees(shares));
+    screen.harness.run_steps(20);
+    assert!(!screen.sees("range of A/domain2"));
+    screen.reach(shares);
+    screen.click(shares);
+    screen.settle();
+    screen.reach("range of A/domain2");
+    pictures(&mut screen, "search-domains");
+    let job = search(&mut screen);
+    let Some(End::Search { found, .. }) = &job.end else {
+        unreachable!();
+    };
+    assert_eq!(found.candidates[0].moments.last().unwrap().name, "domain2");
+    pictures(&mut screen, "search-domains-found");
+    click(&mut screen, "Take over solution 1");
+    let share = screen.session().view().snapshot.params["A/domain2"].value;
+    let off = (share - 0.3).abs().min((share - 0.7).abs());
+    assert!(off < 1.0e-3, "{share}");
+}

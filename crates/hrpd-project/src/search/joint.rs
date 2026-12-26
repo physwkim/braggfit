@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use hrpd_engine::{Control, Member, Params, Phase, Restraint, State};
 use hrpd_search::{
     Cost, Intensities, JointProblem, MomentProblem, Options, Report, Run, Scale, SearchError,
-    beside_positions, search_joint, search_moments,
+    beside_positions, domain_shares, search_joint, search_moments,
 };
 
 use super::{LeBail, Search, SearchMoments, limited, refuse, words};
@@ -113,6 +113,15 @@ pub(super) fn outside(name: &str, start: &Snapshot, member: usize) -> String {
     }
 }
 
+/// The name that the pattern alone has for `name` of the project.
+pub(super) fn inside(name: &str, start: &Snapshot, member: usize) -> String {
+    let prefix = format!("{}/", start.experiment.patterns[member].name);
+    match name.strip_prefix(&prefix) {
+        Some(own) if outside(own, start, member) == *name => own.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
 impl SearchMoments {
     /// The positions, the moments and the extinction of the phase, as they are to be searched.
     pub(super) fn all(
@@ -124,6 +133,7 @@ impl SearchMoments {
     ) -> Result<Params, String> {
         let (mut params, others) = search.places(start, phase)?;
         params.extend(self.components(start, member, phase)?);
+        params.extend(self.domains(start, member, phase)?);
         let Member { setup, .. } = &start.experiment.patterns[member];
         let values = super::moments::local(&start.params, start, member);
         let beside = beside_positions(setup, &phase.name, &values).map_err(words)?;
@@ -143,7 +153,10 @@ impl SearchMoments {
             }
             params.insert(name, own);
         }
-        let what = format!("position, moment or extinction parameter of {}", phase.name);
+        let what = format!(
+            "position, moment, share or extinction parameter of {}",
+            phase.name
+        );
         search.limit(&mut params, &what)?;
         search.bound(start, phase, &mut params, &others)?;
         search.periods(&params)?;
@@ -166,10 +179,16 @@ impl SearchMoments {
         }
         let values = super::moments::local(values, start, member);
         if !self.atoms {
-            let own = MomentProblem::new(&setup, name, &values, params, intensities, self.scale);
+            let own = params.iter();
+            let own = own.map(|(name, param)| (inside(name, start, member), param.clone()));
+            let own = own.collect();
+            let own = MomentProblem::new(&setup, name, &values, &own, intensities, self.scale);
             return own.map(Either::Moments).map_err(words);
         }
-        let beside = beside_positions(&setup, name, &values).map_err(words)?;
+        let mut beside = beside_positions(&setup, name, &values).map_err(words)?;
+        if self.shares {
+            beside.extend(domain_shares(&setup, name, &values).map_err(words)?);
+        }
         let mut places = params.clone();
         let mut own = Params::new();
         for (inside, param) in beside {

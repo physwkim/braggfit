@@ -504,6 +504,8 @@ pub struct Form {
     /// μB, for a moment parameter without limits.
     pub largest: String,
     pub scale: Option<Scale>,
+    /// Whether the shares of the magnetic domains move too.
+    pub shares: bool,
     /// Pairs of moment parameters of which one at a time is not 0.
     pub either: Vec<[String; 2]>,
 }
@@ -587,6 +589,7 @@ impl Default for Form {
             sought: Sought::Atoms,
             largest: SearchMoments::default().largest.to_string(),
             scale: None,
+            shares: false,
             either: Vec::new(),
         }
     }
@@ -653,6 +656,7 @@ impl Form {
             sought,
             largest: moments.largest.to_string(),
             scale: moments.scale.or(search.scale),
+            shares: moments.shares,
             either: moments.either,
         };
         form.follow(experiment);
@@ -725,6 +729,15 @@ impl Form {
         !self.profile && !(self.points.is_some() && self.has_list(experiment))
     }
 
+    /// Whether the phase has magnetic domains in the pattern.
+    #[must_use]
+    pub fn has_domains(&self, snapshot: &Snapshot) -> bool {
+        let [alone, among] = ["", &format!("{}/", self.pattern)]
+            .map(|pattern| format!("{pattern}{}/domain2", self.phase));
+        let params = &snapshot.params;
+        params.contains_key(&alone) || params.contains_key(&among)
+    }
+
     fn bodies(&self, experiment: &Experiment) -> Vec<Body> {
         if let Some(bodies) = &self.bodies {
             return bodies.clone();
@@ -763,6 +776,7 @@ impl Form {
         };
         Ok(Some(SearchMoments {
             atoms: self.sought.atoms(),
+            shares: self.shares,
             largest,
             scale: self.scale,
             either,
@@ -1387,6 +1401,7 @@ mod tests {
             profile: true,
             moments: Some(SearchMoments {
                 atoms: false,
+                shares: false,
                 largest: 4.0,
                 scale: Some(Scale::Kept),
                 either: vec![["A/one/my".into(), "A/one/iy".into()]],

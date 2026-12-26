@@ -11,10 +11,13 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use hrpd_search::{
     Intensities, MomentProblem, Options, Overlap, ProfilePoint, Report, Scale, SearchError, Start,
-    moments, search_moments,
+    domain_shares, moments, search_moments,
 };
 
-use made::{EXACT, OVERLAP, Values, areas, free, in_the_cell, known, over_a_list, truth, turning};
+use made::{
+    ABOUT_B, EXACT, OVERLAP, Values, areas, free, in_the_cell, known, over_a_list, right_angled,
+    truth, turning, with_domains,
+};
 
 /// Forgets the moments, so that nothing can come from them.
 fn bare(all: &mut Params) {
@@ -148,7 +151,15 @@ fn a_moment_by_its_size_and_angles_is_searched_by_components() {
 
 /// The list of a crystal with 1 % of σ, and its parameters.
 fn crystal(flipping: Option<Flipping>) -> (Setup, Params) {
-    let mut setup = in_the_cell();
+    crystal_of(in_the_cell(), flipping, &[])
+}
+
+/// With `given` in the place of the values of `setup`.
+fn crystal_of(
+    mut setup: Setup,
+    flipping: Option<Flipping>,
+    given: &[(&str, f64)],
+) -> (Setup, Params) {
     let hkls = (-3..=3).flat_map(|h| (-3..=3).flat_map(move |k| (0..=3).map(move |l| [h, k, l])));
     let observations: Vec<Vec<Component>> = (hkls.filter(|hkl| *hkl != [0; 3]))
         .map(|hkl| {
@@ -172,11 +183,15 @@ fn crystal(flipping: Option<Flipping>) -> (Setup, Params) {
         observations: Arc::new(observations),
     });
     setup.background_terms = 0;
-    setup.terms = vec![list.build(&setup.phases).unwrap()];
-    let values = match flipping {
+    // In the place of the texture.
+    setup.terms[0] = list.build(&setup.phases).unwrap();
+    let mut values = match flipping {
         Some(_) => parameters(&setup).unwrap(),
         None => known(&setup),
     };
+    for (name, value) in given {
+        values.get_mut(*name).unwrap().value = *value;
+    }
     let intensity = calculate(&setup, &values).unwrap().calculated;
     setup.data = Arc::new(Pattern {
         two_theta: setup.data.two_theta.clone(),
@@ -211,6 +226,160 @@ fn a_list_of_intensities_gives_the_moments() {
         ..EXACT
     };
     assert_eq!(new(first).observed(), 20);
+}
+
+/// The moments within 5 μB and the shares from 0 to 1, all forgotten.
+fn with_shares(setup: &Setup, values: &Params) -> Params {
+    let mut all = moments(setup, "A", values).unwrap();
+    free(&mut all, -5.0, 5.0);
+    let mut shares = domain_shares(setup, "A", values).unwrap();
+    free(&mut shares, 0.0, 1.0);
+    all.extend(shares);
+    bare(&mut all);
+    all
+}
+
+/// The moments of `values` seen from the domain that has turned by `turn`.
+fn from_domain(values: &Values, turn: [[i32; 3]; 3]) -> Values {
+    let sign = |name: &str| match name.rsplit_once("/m") {
+        Some((_, "x")) => f64::from(turn[0][0]),
+        Some((_, "y")) => f64::from(turn[1][1]),
+        _ => f64::from(turn[2][2]),
+    };
+    let own = values
+        .iter()
+        .map(|(name, v)| (name.clone(), sign(name) * v));
+    own.collect()
+}
+
+#[test]
+fn shares_of_domains_come_back_with_the_moments() {
+    const ABOUT_A: [[i32; 3]; 3] = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
+    const NONE: [[i32; 3]; 3] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let given = [("A/domain2", 0.3), ("A/domain3", 0.15)];
+    for turns in [&[ABOUT_B][..], &[ABOUT_B, ABOUT_A]] {
+        let start = with_domains(right_angled(), turns);
+        let (setup, values) = crystal_of(start, None, &given[..turns.len()]);
+        let truth = truth(&moments(&setup, "A", &values).unwrap());
+        let all = with_shares(&setup, &values);
+        assert_eq!(all.len(), 6 + turns.len());
+        let own = Intensities::List(EXACT);
+        let problem = MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap();
+        assert!(problem.warnings().is_empty(), "{:?}", problem.warnings());
+        let report = run(&problem);
+        let mut found = 0;
+        for run in &report.runs {
+            let shares: Vec<f64> = (2..turns.len() + 2)
+                .map(|n| run.values[&format!("A/domain{n}")])
+                .collect();
+            println!("{} {shares:?} {:?}", run.misfit, run.undetermined);
+            assert!(shares.iter().all(|v| (0.0..=1.0).contains(v)));
+            assert!(shares.iter().sum::<f64>() < 1.0 + 1.0e-9);
+            if run.misfit > 1.0e-6 {
+                continue;
+            }
+            found += 1;
+            assert!(run.undetermined.is_empty());
+            // Which of the domains is the first is free.
+            let mut sizes = shares.clone();
+            sizes.push(1.0 - shares.iter().sum::<f64>());
+            sizes.sort_by(f64::total_cmp);
+            let wanted: &[f64] = match turns.len() {
+                1 => &[0.3, 0.7],
+                _ => &[0.15, 0.3, 0.55],
+            };
+            for (own, wanted) in sizes.iter().zip(wanted) {
+                assert!((own - wanted).abs() < 1.0e-3, "{sizes:?}");
+            }
+            let mut views = vec![NONE];
+            views.extend(turns);
+            let far = views.iter().map(|&turn| {
+                let mut own = run.values.clone();
+                own.retain(|name, _| !name.contains("domain"));
+                off_or_inverted(&from_domain(&own, turn), &truth)
+            });
+            assert!(far.fold(f64::INFINITY, f64::min) < 1.0e-2);
+        }
+        assert!(found >= 3, "{found}");
+    }
+}
+
+#[test]
+fn shares_that_the_data_leave_open_are_named() {
+    // Domains of opposite moments have the same intensities whatever the moments.
+    let opposite = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
+    let start = with_domains(right_angled(), &[opposite, ABOUT_B]);
+    let (setup, values) = crystal_of(start, None, &[("A/domain2", 0.2), ("A/domain3", 0.3)]);
+    let all = with_shares(&setup, &values);
+    let own = Intensities::List(EXACT);
+    let problem = MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap();
+    assert!(
+        problem.warnings()[0].contains("domains 1 and 2 the same intensities"),
+        "{:?}",
+        problem.warnings()
+    );
+    let best = run(&problem).best().unwrap().clone();
+    assert!(best.misfit < 1.0e-6);
+    assert_eq!(best.values["A/domain2"], 0.0);
+    let third = best.values["A/domain3"];
+    assert!((third - 0.3).abs().min((third - 0.7).abs()) < 1.0e-3);
+
+    // Moments along the axis are the same in both domains, others are not.
+    let mut start = with_domains(right_angled(), &[ABOUT_B]);
+    let Some(Moments::Atoms(atoms)) =
+        (start.phases[0].magnetic.as_mut()).map(|own| &mut own.moments)
+    else {
+        unreachable!()
+    };
+    atoms[0].moments[0].real = [0.0, 2.4, 0.0];
+    atoms[1].moments[0].real = [0.0, -1.1, 0.0];
+    let (setup, values) = crystal_of(start, None, &[("A/domain2", 0.3)]);
+    let all = with_shares(&setup, &values);
+    let problem = MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap();
+    assert!(problem.warnings().is_empty());
+    let best = run(&problem).best().unwrap().clone();
+    assert!(best.misfit < 1.0e-5, "{}", best.misfit);
+    assert_eq!(best.undetermined, ["A/domain2"]);
+}
+
+#[test]
+fn shares_keep_to_their_limits() {
+    let start = with_domains(right_angled(), &[ABOUT_B]);
+    let (setup, values) = crystal_of(start, None, &[("A/domain2", 0.3)]);
+    let mut all = with_shares(&setup, &values);
+    let limited = |all: &mut Params, state: State| all.get_mut("A/domain2").unwrap().state = state;
+    let own = Intensities::List(EXACT);
+    limited(
+        &mut all,
+        State::Free {
+            min: Some(0.0),
+            max: Some(0.5),
+        },
+    );
+    let problem = MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap();
+    let report = run(&problem);
+    let best = report.best().unwrap();
+    assert!(
+        (best.values["A/domain2"] - 0.3).abs() < 1.0e-3,
+        "{:?}",
+        best.values
+    );
+    limited(
+        &mut all,
+        State::Free {
+            min: Some(-0.2),
+            max: Some(0.5),
+        },
+    );
+    let refused = MomentProblem::new(&setup, "A", &values, &all, own, None);
+    assert!(reason(refused).contains("between 0 and 1"));
+    limited(
+        &mut all,
+        State::Tied(Formula::parse("0.1 * {A/one/mx}").unwrap()),
+    );
+    let refused = MomentProblem::new(&setup, "A", &values, &all, own, None);
+    let refused = reason(refused);
+    assert!(refused.contains("takes a share by itself"), "{refused}");
 }
 
 #[test]
