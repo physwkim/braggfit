@@ -10,17 +10,18 @@ use super::desk::{Desk, caption, colored, heading, name};
 use super::magnetic::pick;
 use crate::cells;
 
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 7] = [
     "distance",
     "angle",
     "torsion angle",
     "difference of two distances",
     "size of a moment",
+    "real part of a wave of a moment",
     "sum of parameters",
 ];
 
 /// What each atom of a kind is.
-const ATOMS: [&[&str]; 6] = [
+const ATOMS: [&[&str]; 7] = [
     &["from atom", "to atom"],
     &[
         "atom at one end",
@@ -29,6 +30,7 @@ const ATOMS: [&[&str]; 6] = [
     ],
     &["first atom", "second atom", "third atom", "fourth atom"],
     &["from atom", "to atom", "minus from atom", "minus to atom"],
+    &["atom"],
     &["atom"],
     &[],
 ];
@@ -42,6 +44,8 @@ pub struct Form {
     atoms: [usize; 4],
     /// An operation for each atom, or nothing for the atom of the list.
     images: [String; 4],
+    /// Which wave of the moment, from 1, the first one if nothing is typed.
+    wave: String,
     terms: String,
     target: String,
     sigma: String,
@@ -84,7 +88,7 @@ impl Form {
         let unit = match self.kind {
             0 | 3 => " (Å)",
             1 | 2 => " (°)",
-            4 => " (μB)",
+            4 | 5 => " (μB)",
             _ => "",
         };
         let field = |ui: &mut Ui, label: &str, hint: &str, text: &mut String| {
@@ -111,11 +115,14 @@ impl Form {
             for (place, label) in ATOMS[self.kind].iter().enumerate() {
                 let atom = &mut self.atoms[place];
                 pick(ui, desk, label, of, &phases[self.phase].1, atom);
-                if self.kind != 4 {
+                if !matches!(self.kind, 4 | 5) {
                     let label = format!("{label}, symmetry");
                     let hint = "x,y,z as in the list, or 1-x,y,z+1";
                     field(ui, &label, hint, &mut self.images[place]);
                 }
+            }
+            if self.kind == 5 {
+                field(ui, "wave", "1", &mut self.wave);
             }
         }
         field(ui, &format!("value{unit}"), "", &mut self.target);
@@ -180,9 +187,17 @@ impl Form {
                 phase,
                 atoms: [[atom(0)?, atom(1)?], [atom(2)?, atom(3)?]],
             },
-            _ => Quantity::Moment {
+            4 => Quantity::Moment {
                 phase,
                 atom: label(0).clone(),
+            },
+            _ => Quantity::RealPart {
+                phase,
+                atom: label(0).clone(),
+                wave: match self.wave.trim() {
+                    "" => 1,
+                    text => cells::parse_whole(text).map_err(|error| format!("wave: {error}"))?,
+                },
             },
         };
         Ok(Restraint {
@@ -278,8 +293,16 @@ mod tests {
         assert!(moment.read(&phases).is_err());
         moment.sigma = "0.1".into();
         assert_eq!(moment.read(&phases), parse("A: moment Al = 4 ± 0.1"));
+        moment.kind = 5;
+        for (wave, line) in [
+            ("", "A: real part of wave 1 of Al = 4 ± 0.1"),
+            ("2", "A: real part of wave 2 of Al = 4 ± 0.1"),
+        ] {
+            moment.wave = wave.into();
+            assert_eq!(moment.read(&phases), parse(line));
+        }
         let sum = Form {
-            kind: 5,
+            kind: 6,
             terms: "1 A/Si/occ + 1 A/Al/occ".into(),
             target: "1".into(),
             sigma: "0.01".into(),
