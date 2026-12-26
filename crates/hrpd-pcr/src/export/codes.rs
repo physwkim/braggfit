@@ -133,6 +133,17 @@ impl<'a> Codes<'a> {
         self.linear(value + by, terms)
     }
 
+    /// Whether no more than one refined parameter moves this sum.
+    pub fn has_one_master(&self, terms: &[(String, f64)]) -> bool {
+        let mut rates: BTreeMap<usize, f64> = BTreeMap::new();
+        for (name, gain) in terms.iter().filter(|(name, _)| self.has(name)) {
+            for (i, slope) in self.now.slopes(name).into_iter().enumerate() {
+                *rates.entry(i).or_default() += gain * slope;
+            }
+        }
+        rates.values().filter(|rate| rate.abs() > 1.0e-12).count() < 2
+    }
+
     /// A value that changes with parameters by their gains.
     pub fn linear(&mut self, value: f64, terms: &[(String, f64)]) -> Param {
         let mut rates: BTreeMap<usize, f64> = BTreeMap::new();

@@ -1,9 +1,9 @@
 use std::f64::consts::PI;
 
 use hrpd_engine::{
-    FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite, MomentForm, Moments,
-    Multipole, Phase as Known, SphericalAxes, TermSpec, cell_axes, centring, centring_vectors,
-    identity_first,
+    FourierMoment, Magnetic, MagneticAtom, MagneticDomain, MagneticFormFactor, MagneticSite,
+    MomentForm, Moments, Multipole, Phase as Known, SphericalAxes, TermSpec, cell_axes, centring,
+    centring_vectors, identity_first,
 };
 use hrpd_magnetic::Operation;
 use nalgebra::DMatrix;
@@ -50,6 +50,8 @@ struct Function {
     name: String,
     value: f64,
     by_place: Vec<Vector>,
+    /// The same in each further domain.
+    by_domain: Vec<Vec<Vector>>,
 }
 
 /// The moments of one atom on one wave.
@@ -83,6 +85,167 @@ struct Layout {
     atoms: Vec<Written>,
     /// Those of the lines, with the translations of the letter.
     operators: Vec<Operator>,
+    /// The further domains, or `None` where no lines can say them.
+    domains: Option<Vec<Image>>,
+}
+
+const SAME: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+/// What a domain does to the components as written.
+#[derive(Clone, Copy, PartialEq)]
+struct Image {
+    rotation: Rotation,
+    conjugate: bool,
+    turns_atoms: bool,
+}
+
+impl Image {
+    fn of(&self, v: Vector) -> Vector {
+        let v = if self.conjugate {
+            v.map(|x| x.conj())
+        } else {
+            v
+        };
+        if self.turns_atoms {
+            v
+        } else {
+            turned(&self.rotation, v)
+        }
+    }
+}
+
+/// Components as written, what a line makes of them, and what is there in each further domain.
+struct Step<'a> {
+    from: &'a [Vector],
+    by: Turned,
+    to: &'a [Vec<Vector>],
+    /// Of those with an imaginary coefficient, whose i a conjugate domain keeps; none if empty.
+    is_imaginary: Vec<bool>,
+}
+
+/// The further domains of a phase, with the matrices that may make them.
+struct Further<'a> {
+    given: &'a [MagneticDomain],
+    matrices: Vec<Rotation>,
+}
+
+impl<'a> Further<'a> {
+    fn new(given: &'a [MagneticDomain], cell: [f64; 6]) -> Self {
+        let mut matrices = vec![SAME];
+        matrices.extend(given.iter().map(|own| own.rotation));
+        if given.iter().any(|own| own.amplitudes > 0) {
+            for code in 0..3_i32.pow(9) {
+                let digit = |i: usize, j: usize| code / 3_i32.pow((3 * i + j) as u32) % 3 - 1;
+                let own = [0, 1, 2].map(|i| [0, 1, 2].map(|j| digit(i, j)));
+                let domain = MagneticDomain {
+                    rotation: own,
+                    ..MagneticDomain::FIRST
+                };
+                let fits = || hrpd_magnetic::Domain::from(&domain).fits(cell);
+                if determinant(&own).abs() == 1 && fits().unwrap_or(false) {
+                    matrices.push(own);
+                }
+            }
+        }
+        Self { given, matrices }
+    }
+
+    /// The one line of every domain that gives all of its moments.
+    fn images(&self, steps: &[Step]) -> Option<Vec<Image>> {
+        let each = self.given.iter().enumerate().map(|(n, own)| {
+            let matrices = match own.turns_atoms {
+                true => std::slice::from_ref(&own.rotation),
+                false => &self.matrices[..],
+            };
+            let mut all = [false, true].into_iter().flat_map(|conjugate| {
+                matrices.iter().map(move |rotation| Image {
+                    rotation: *rotation,
+                    conjugate,
+                    turns_atoms: own.turns_atoms,
+                })
+            });
+            all.find(|image| {
+                steps.iter().all(|step| {
+                    let (matrix, turn) = &step.by;
+                    let mut both = step.from.iter().zip(&step.to[n]).enumerate();
+                    both.all(|(i, (from, to))| {
+                        let keeps = step.is_imaginary.get(i) == Some(&true);
+                        let turn = if keeps && image.conjugate {
+                            -turn
+                        } else {
+                            *turn
+                        };
+                        is_near(scaled(turn, turned(matrix, image.of(*from))), *to)
+                    })
+                })
+            })
+        });
+        let mut found: Vec<Image> = each.collect::<Option<_>>()?;
+        // `twin` stands for all lines, and the program reads no second share beside it.
+        if found.iter().any(|own| own.turns_atoms) {
+            for own in &mut found {
+                if own.conjugate || !own.turns_atoms && own.rotation != SAME {
+                    return None;
+                }
+                own.turns_atoms = true;
+            }
+        }
+        Some(found)
+    }
+}
+
+/// `MAGDOM`, the first domain last, whose share follows from the others: where its opposite stands
+/// beside it, the program lets that one follow.
+fn domain_lines(images: &[Image], names: &[String], codes: &mut Codes) -> Vec<At<String>> {
+    let total: f64 = names.iter().map(|name| codes.value(name)).sum();
+    let line = |rotation: &Rotation, shares: &[Param], twin: bool| {
+        let phase = if shares.len() == 2 { 0.1 } else { 0.0 };
+        let values = shares.iter().map(|own| own.item.value);
+        let numbers = values.chain(shares.iter().map(|own| own.item.code));
+        let numbers: Vec<String> = numbers.map(|own| format!("{:?}", own.get())).collect();
+        let twin = if twin { " twin" } else { "" };
+        let of = letters(rotation);
+        at(format!(
+            "MAGDOM {of}, {phase:?} : {}{twin}",
+            numbers.join(" ")
+        ))
+    };
+    let twin = images.iter().any(|own| own.turns_atoms);
+    let terms: Vec<(String, f64)> = names.iter().map(|name| (name.clone(), -1.0)).collect();
+    let opposite = images
+        .iter()
+        .position(|own| own.rotation == SAME && own.conjugate);
+    let opposite = opposite.filter(|_| codes.has_one_master(&terms));
+    let mut lines = Vec::new();
+    let mut is_done: Vec<bool> = (0..images.len()).map(|i| opposite == Some(i)).collect();
+    for (i, own) in images.iter().enumerate() {
+        if std::mem::replace(&mut is_done[i], true) {
+            continue;
+        }
+        let share = codes.scaled(&names[i], 1.0);
+        let other = (i + 1..images.len()).find(|j| {
+            let other = &images[*j];
+            !is_done[*j] && other.rotation == own.rotation && other.conjugate != own.conjugate
+        });
+        let other = other.map(|j| {
+            is_done[j] = true;
+            codes.scaled(&names[j], 1.0)
+        });
+        let shares = match (own.conjugate, other) {
+            (false, None) => vec![share],
+            (false, Some(other)) => vec![share, other],
+            (true, other) => vec![other.unwrap_or_default(), share],
+        };
+        lines.push(line(&own.rotation, &shares, twin));
+    }
+    lines.push(match opposite {
+        Some(i) => {
+            let first = codes.linear(1.0 - total, &terms);
+            line(&SAME, &[first, constant(codes.value(&names[i]))], twin)
+        }
+        None => line(&SAME, &[constant(1.0 - total)], twin),
+    });
+    lines
 }
 
 fn moved(own: &Operator, xyz: [f64; 3]) -> [f64; 3] {
@@ -127,6 +290,13 @@ fn determinant(r: &Rotation) -> i32 {
         + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
 }
 
+impl Function {
+    fn has(&self, place: usize) -> bool {
+        let mut all = std::iter::once(&self.by_place).chain(&self.by_domain);
+        all.any(|own| own[place].iter().any(|x| x.norm() > CLOSE))
+    }
+}
+
 impl Carrier {
     /// The moments at a place, by function.
     fn at(&self, xyz: [f64; 3], k: [f64; 3], place: [f64; 3]) -> Option<(usize, Vec<Vector>)> {
@@ -138,9 +308,18 @@ impl Carrier {
         Some((j, all.map(|f| scaled(turn, f.by_place[j])).collect()))
     }
 
+    /// By further domain and function, all turned by `turn`.
+    fn beyond(&self, place: usize, turn: Complex64) -> Vec<Vec<Vector>> {
+        let count = self.functions.first().map_or(0, |f| f.by_domain.len());
+        let own = |n: usize| {
+            let all = self.functions.iter();
+            all.map(|f| scaled(turn, f.by_domain[n][place])).collect()
+        };
+        (0..count).map(own).collect()
+    }
+
     fn has(&self, place: usize) -> bool {
-        let mut all = self.functions.iter().flat_map(|f| f.by_place[place]);
-        all.any(|x| x.norm() > CLOSE)
+        self.functions.iter().any(|f| f.has(place))
     }
 
     fn by_angles(&self, names: &[String; 6], codes: &mut Codes) -> Vec<Param> {
@@ -336,6 +515,18 @@ struct Reader<'a> {
     phase: &'a Known,
     magnetic: &'a Magnetic,
     labels: Vec<String>,
+    domains: &'a [MagneticDomain],
+}
+
+/// What a domain has where the first has `v`, before the operations.
+fn in_domain(domain: &MagneticDomain, lengths: [f64; 3], v: Vector) -> Vector {
+    let image = Image {
+        rotation: domain.rotation,
+        conjugate: domain.conjugate,
+        turns_atoms: domain.turns_atoms,
+    };
+    let there = image.of([0, 1, 2].map(|i| v[i] / lengths[i]));
+    [0, 1, 2].map(|i| there[i] * lengths[i])
 }
 
 impl Reader<'_> {
@@ -352,7 +543,7 @@ impl Reader<'_> {
     /// Without the functions that give nothing and stay so.
     fn kept(&self, functions: Vec<Function>, codes: &mut Codes) -> Vec<Function> {
         let is_there = |f: &Function, codes: &Codes| {
-            let gives = f.by_place.iter().flatten().any(|x| x.norm() > CLOSE);
+            let gives = (0..f.by_place.len()).any(|place| f.has(place));
             gives && (f.value != 0.0 || !codes.is_fixed(&f.name))
         };
         let mut kept = Vec::new();
@@ -397,16 +588,28 @@ impl Reader<'_> {
                     } else {
                         given
                     };
-                    let by_place = mode.amplitudes.iter().map(|vector| {
+                    let of = |vector: &[[f64; 2]; 3]| {
                         vector.map(|[re, im]| {
                             let whole = unit * Complex64::new(re, im);
                             if is_alone { whole.re.into() } else { whole }
                         })
+                    };
+                    let lengths = [0, 1, 2].map(|i| self.phase.cell()[i]);
+                    let by_domain = self.domains.iter().map(|domain| {
+                        let amplitudes = match domain.amplitudes {
+                            0 => &mode.amplitudes,
+                            n => &mode.domains[n - 1],
+                        };
+                        let all = amplitudes
+                            .iter()
+                            .map(|own| in_domain(domain, lengths, of(own)));
+                        all.collect()
                     });
                     functions.push(Function {
                         name,
                         value,
-                        by_place: by_place.collect(),
+                        by_place: mode.amplitudes.iter().map(of).collect(),
+                        by_domain: by_domain.collect(),
                     });
                 }
             }
@@ -522,19 +725,27 @@ impl Reader<'_> {
                 }
                 MomentForm::Helix => (self.fixed(own, wave, codes)?, None),
             };
-            let functions = free.into_iter().map(|(name, value, moment)| Function {
-                name,
-                value,
-                by_place: (leaders.iter())
-                    .map(|member| {
-                        let image = member.image(wave, *k, lengths, moment);
-                        if is_opposite_to_itself(*k) {
-                            image.map(|x| x.re.into())
-                        } else {
-                            image
-                        }
-                    })
-                    .collect(),
+            let by_place = |moment: Vector| -> Vec<Vector> {
+                let all = leaders.iter().map(|member| {
+                    let image = member.image(wave, *k, lengths, moment);
+                    if is_opposite_to_itself(*k) {
+                        image.map(|x| x.re.into())
+                    } else {
+                        image
+                    }
+                });
+                all.collect()
+            };
+            let functions = free.into_iter().map(|(name, value, moment)| {
+                let domains = self.domains.iter();
+                Function {
+                    name,
+                    value,
+                    by_place: by_place(moment),
+                    by_domain: domains
+                        .map(|domain| by_place(in_domain(domain, lengths, moment)))
+                        .collect(),
+                }
             });
             let functions = self.kept(functions.collect(), codes);
             if functions.is_empty() {
@@ -660,6 +871,9 @@ struct Course {
     start: usize,
     fold: f64,
     moments: Vec<Vec<Vector>>,
+    /// By operator, once more for each shift: those of the further domains, less the turn of the
+    /// shift.
+    domains: Vec<(usize, Vec<Vec<Vector>>)>,
 }
 
 struct Frame<'a> {
@@ -699,9 +913,17 @@ impl Frame<'_> {
             let k = self.waves[own.wave];
             let mut hits = vec![0usize; own.places.len()];
             let mut moments = Vec::new();
-            for by in &used {
+            let mut domains = Vec::new();
+            let xyz = self.sites[own.site];
+            let from = moved(&own.places[*start], xyz);
+            let beyond_first = |place: usize, by: &Operator| {
+                let away = cells(moved(&own.places[place], xyz), moved(by, from))?;
+                Some(own.beyond(place, cis(-dot(k, away))))
+            };
+            for (s, by) in used.iter().enumerate() {
                 let (place, first) = reach(own, *start, by)?;
                 hits[place] += 1;
+                domains.push((s, beyond_first(place, by)?));
                 for shift in shifts {
                     let beyond = Operator {
                         rotation: by.rotation,
@@ -714,6 +936,11 @@ impl Frame<'_> {
                     if !both.all(|(a, b)| is_near(scaled(turn, *a), *b)) {
                         return None;
                     }
+                    let mut there = beyond_first(place, &beyond)?;
+                    for v in there.iter_mut().flatten() {
+                        *v = scaled(turn.conj(), *v);
+                    }
+                    domains.push((s, there));
                 }
                 moments.push(first);
             }
@@ -732,6 +959,7 @@ impl Frame<'_> {
                 start: *start,
                 fold: fold as f64,
                 moments,
+                domains,
             });
         }
         Some((used, courses))
@@ -808,10 +1036,15 @@ fn fits(set: &[Turned], course: &Course) -> bool {
     })
 }
 
+/// `u,v,w`
+fn letters(matrix: &Rotation) -> String {
+    let text = triplet(matrix, [0.0; 3]).replace('x', "u");
+    text.replace('y', "v").replace('z', "w")
+}
+
 /// `MSYM u,v,w, phase`
 fn moment_line((matrix, turn): &Turned) -> At<String> {
-    let text = triplet(matrix, [0.0; 3]).replace('x', "u");
-    let text = text.replace('y', "v").replace('z', "w");
+    let text = letters(matrix);
     let phase = (-turn.arg() / (2.0 * PI)).rem_euclid(1.0);
     let phase = if phase < CLOSE || phase > 1.0 - CLOSE {
         0.0
@@ -835,6 +1068,7 @@ fn with_matrices(
     carriers: &[Carrier],
     operators: &[Operator],
     courses: &[Course],
+    further: &Further,
     symbol: &str,
     codes: &mut Codes,
 ) -> Option<Layout> {
@@ -854,6 +1088,17 @@ fn with_matrices(
     if sets.len() > MATRICES {
         return None;
     }
+    let steps = courses.iter().zip(&chosen).flat_map(|(course, set)| {
+        let set = &sets[*set as usize - 1];
+        course.domains.iter().map(|(s, to)| Step {
+            from: &course.moments[0],
+            by: set[*s],
+            to,
+            is_imaginary: Vec::new(),
+        })
+    });
+    let steps: Vec<Step> = steps.collect();
+    let domains = Some(further.images(&steps)?);
     let lines = (0..operators.len())
         .map(|s| sets.iter().map(|set| moment_line(&set[s])).collect())
         .collect();
@@ -875,6 +1120,7 @@ fn with_matrices(
     Some(Layout {
         symbol: symbol.into(),
         isy: -1,
+        domains,
         operators: Vec::new(),
         atoms: atoms.collect(),
         symmetry: Some(Symmetry {
@@ -892,6 +1138,7 @@ fn with_functions(
     carriers: &[Carrier],
     operators: &[Operator],
     courses: &[Course],
+    further: &Further,
     symbol: &str,
     codes: &mut Codes,
 ) -> Option<Layout> {
@@ -917,6 +1164,30 @@ fn with_functions(
     let count = functions.len();
     if count > FUNCTIONS {
         return None;
+    }
+    let (imaginary, domains) = (0..1 << count).find_map(|set: usize| {
+        let imaginary: Vec<bool> = (0..count).map(|i| set >> i & 1 == 1).collect();
+        let steps = courses.iter().zip(&places).flat_map(|(course, places)| {
+            let own: Vec<bool> = places.iter().map(|place| imaginary[*place]).collect();
+            course.domains.iter().map(move |(s, to)| Step {
+                from: &course.moments[*s],
+                by: (SAME, Complex64::ONE),
+                to,
+                is_imaginary: own.clone(),
+            })
+        });
+        let steps: Vec<Step> = steps.collect();
+        let domains = further.images(&steps)?;
+        Some((imaginary, domains))
+    })?;
+    for (function, _) in functions
+        .iter_mut()
+        .zip(&imaginary)
+        .filter(|(_, own)| **own)
+    {
+        for v in function {
+            *v = scaled(-Complex64::I, *v);
+        }
     }
     let is_real = (functions.iter().flatten().flatten()).all(|x| x.im.abs() < CLOSE);
     let line = |s: usize, word: &str, part: fn(&Complex64) -> f64| {
@@ -952,6 +1223,7 @@ fn with_functions(
     Some(Layout {
         symbol: symbol.into(),
         isy: -2,
+        domains: Some(domains),
         operators: Vec::new(),
         atoms,
         symmetry: Some(Symmetry {
@@ -959,7 +1231,7 @@ fn with_functions(
             operators: operator_lines(operators),
             moments: Some(MomentSymmetry::Basis {
                 ireps: if is_real { 1 } else { -1 },
-                imaginary: at(vec![0; count]),
+                imaginary: at(imaginary.into_iter().map(i32::from).collect()),
                 lines,
             }),
         }),
@@ -967,7 +1239,7 @@ fn with_functions(
 }
 
 /// Every place an atom of its own.
-fn one_by_one(carriers: &[Carrier], codes: &mut Codes) -> Layout {
+fn one_by_one(carriers: &[Carrier], further: &Further, codes: &mut Codes) -> Layout {
     let by_angles =
         (carriers.iter()).all(|own| own.angles.is_some() && own.has(0) && own.places.len() == 1);
     let mut atoms = Vec::new();
@@ -992,12 +1264,29 @@ fn one_by_one(carriers: &[Carrier], codes: &mut Codes) -> Layout {
             });
         }
     }
-    let line = moment_line(&([[1, 0, 0], [0, 1, 0], [0, 0, 1]], Complex64::ONE));
+    let by = (SAME, Complex64::ONE);
+    let line = moment_line(&by);
+    let ways: Vec<(Vec<Vector>, Vec<Vec<Vector>>)> = (atoms.iter())
+        .map(|atom| {
+            let own = &carriers[atom.carrier];
+            let from = own.functions.iter().map(|f| f.by_place[atom.place]);
+            (from.collect(), own.beyond(atom.place, Complex64::ONE))
+        })
+        .collect();
+    let steps: Vec<Step> = (ways.iter())
+        .map(|(from, to)| Step {
+            from,
+            by,
+            to,
+            is_imaginary: Vec::new(),
+        })
+        .collect();
     Layout {
+        domains: further.images(&steps),
         symbol: "P -1".into(),
         isy: -1,
         operators: vec![Operator {
-            rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            rotation: SAME,
             translation: [0.0; 3],
         }],
         atoms,
@@ -1016,6 +1305,7 @@ fn layout(
     phase: &Known,
     carriers: &[Carrier],
     frame: &Frame,
+    further: &Further,
     has_nuclei: bool,
     codes: &mut Codes,
 ) -> Layout {
@@ -1038,7 +1328,7 @@ fn layout(
         reached.extend(found.map(made));
     }
     for (symbol, own, courses, every) in &reached {
-        if let Some(made) = with_matrices(carriers, own, courses, symbol, codes) {
+        if let Some(made) = with_matrices(carriers, own, courses, further, symbol, codes) {
             return Layout {
                 operators: every.clone(),
                 ..made
@@ -1047,14 +1337,14 @@ fn layout(
     }
     let has_functions = !has_tensors && !has_nuclei;
     for (symbol, own, courses, every) in reached.iter().filter(|_| has_functions) {
-        if let Some(made) = with_functions(carriers, own, courses, symbol, codes) {
+        if let Some(made) = with_functions(carriers, own, courses, further, symbol, codes) {
             return Layout {
                 operators: every.clone(),
                 ..made
             };
         }
     }
-    one_by_one(carriers, codes)
+    one_by_one(carriers, further, codes)
 }
 
 /// The nuclei that no atom with a moment has, by the operators of the lines. `None` if these do not
@@ -1355,6 +1645,7 @@ pub fn along(
         phase,
         magnetic,
         labels: sites.iter().map(|site| site.label.clone()).collect(),
+        domains: &[],
     };
     let carriers = reader.carriers(codes);
     let carriers = carriers.ok_or("their symmetry cannot be written")?;
@@ -1442,6 +1733,43 @@ pub fn along(
 
 /// The moments of a phase as one of the program, with the nuclei or without, or nothing where it
 /// has none.
+/// The further domains in the lists that have the phase, and the names of their shares.
+fn given_domains<'a>(
+    plans: &'a [Plan],
+    places: &[Option<usize>],
+    name: &str,
+    codes: &mut Codes,
+) -> Option<(&'a [MagneticDomain], Vec<String>)> {
+    let mut all = Vec::new();
+    for (plan, place) in plans.iter().zip(places) {
+        let (Some(place), Some(_)) = (place, &plan.list) else {
+            continue;
+        };
+        let own = plan.terms.iter().find_map(|term| match term {
+            TermSpec::MagneticDomains { phase, domains } if phase == place => Some(&domains[..]),
+            _ => None,
+        });
+        let own = own.unwrap_or_default();
+        let shares = (2..own.len() + 2).map(|n| format!("{name}/domain{n}"));
+        let shares: Vec<String> = shares.map(|own| plan.scope.name(codes, &own)).collect();
+        all.push((own, shares));
+    }
+    let first = all.first()?.clone();
+    if all.iter().any(|own| *own != first) {
+        for own in all.iter().flat_map(|(_, shares)| shares) {
+            codes.claim(own);
+        }
+        let reason = "the program has one set of them for all patterns";
+        codes.leave(
+            format!("the magnetic domains of {name}"),
+            reason,
+            Loss::Curve,
+        );
+        return None;
+    }
+    Some(first)
+}
+
 pub fn phase(
     name: &str,
     has_nuclei: bool,
@@ -1468,11 +1796,14 @@ pub fn phase(
     if !magnetic.has_moments() {
         return Ok(None);
     }
+    let given = given_domains(plans, &places, name, codes);
+    let (given, shares) = given.unwrap_or_default();
     let reader = Reader {
         scope: plan.scope,
         phase: known,
         magnetic,
         labels: known.sites().into_iter().map(|site| site.label).collect(),
+        domains: given,
     };
     let Some(mut carriers) = reader.carriers(codes) else {
         codes.leave(&what, "their symmetry cannot be written", Loss::Curve);
@@ -1531,11 +1862,12 @@ pub fn phase(
         sites: &sites,
         waves: &magnetic.waves,
     };
-    let mut layout = layout(known, &carriers, &frame, has_nuclei, codes);
+    let further = Further::new(given, known.cell());
+    let mut layout = layout(known, &carriers, &frame, &further, has_nuclei, codes);
     if has_nuclei {
         let alone = match nuclei(known, &carriers, &layout) {
             Ok(None) => {
-                layout = one_by_one(&carriers, codes);
+                layout = one_by_one(&carriers, &further, codes);
                 nuclei(known, &carriers, &layout)
             }
             alone => alone,
@@ -1591,7 +1923,22 @@ pub fn phase(
         )?);
     }
 
-    let mut commands = Vec::new();
+    let mut commands = match &layout.domains {
+        Some(images) if !images.is_empty() => domain_lines(images, &shares, codes),
+        Some(_) => Vec::new(),
+        None => {
+            for name in &shares {
+                codes.claim(name);
+            }
+            let reason = "no lines of the program make their moments from those of the first";
+            codes.leave(
+                format!("the magnetic domains of {name}"),
+                reason,
+                Loss::Curve,
+            );
+            Vec::new()
+        }
+    };
     let mut contributions = Vec::new();
     let mut has_more = false;
     let (strain, by_class) = of_crystallites(plans, &places);

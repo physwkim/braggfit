@@ -65,6 +65,17 @@ pub struct Plan<'a> {
 
 /// A term left with its parameters.
 pub fn leave_term(codes: &mut Codes, scope: Scope, setup: &Setup, spec: &TermSpec, what: &str) {
+    let reason = "not written by this version";
+    leave_term_for(codes, scope, setup, spec, (what, reason));
+}
+
+pub fn leave_term_for(
+    codes: &mut Codes,
+    scope: Scope,
+    setup: &Setup,
+    spec: &TermSpec,
+    (what, reason): (&str, &str),
+) {
     for term in &setup.terms {
         if term.spec().as_ref() != Some(spec) {
             continue;
@@ -76,7 +87,7 @@ pub fn leave_term(codes: &mut Codes, scope: Scope, setup: &Setup, spec: &TermSpe
     }
     codes.leave(
         format!("{} of {}", what, scope.pattern),
-        "not written by this version",
+        reason,
         Loss::Curve,
     );
 }
@@ -338,9 +349,14 @@ pub fn pattern<'a>(
                 leave_term(codes, scope, setup, &spec, "displacement modes");
             }
             TermSpec::SatelliteSize { phase } if has_widths(setup, *phase) => terms.push(spec),
-            TermSpec::MagneticDomains { .. }
-            | TermSpec::MagneticLines { .. }
-            | TermSpec::SatelliteSize { .. } => {
+            TermSpec::MagneticDomains { .. } => {
+                let why = (
+                    "the magnetic domains",
+                    "the program leaves them out of the pattern of a powder",
+                );
+                leave_term_for(codes, scope, setup, &spec, why);
+            }
+            TermSpec::MagneticLines { .. } | TermSpec::SatelliteSize { .. } => {
                 leave_term(codes, scope, setup, &spec, "a magnetic part");
             }
             TermSpec::Oriented { .. }

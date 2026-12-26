@@ -1303,6 +1303,7 @@ fn a_list_with_satellites_comes_back() {
     assert!(is_free(&back, "c/kz"));
 }
 
+/// Made up: a moment on a wave of a crystal with magnetic domains.
 const DOMAINS: &str = "COMM Made up
 ! Not from any program or data set.
 !Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
@@ -1342,7 +1343,6 @@ Fe MFE3 1 0 0.11 0.23 0.37 0.3 1.0 3.0 1.0 -0.5
  0.0 0.0 0.3
  0 0 0
 ";
-
 const BY_MATRICES: &str = "!Nsym Cen Laue MagMat
    2   1   1   1
 SYMM x,y,z
@@ -1350,7 +1350,17 @@ MSYM u,v,w, 0.0
 SYMM x,-y,z
 MSYM u,-v,w, 0.17
 ";
-
+const BY_FUNCTIONS: &str = "!Nsym Cen Laue Ireps N_Bas
+   2   1   1   -1   3
+! Real(0)-Imaginary(1) indicator for Ci
+ 0 1 0
+SYMM x,y,z
+BASR 1 0 0  0 1 0  0 0 1
+BASI 0 0.5 0  0 0 0  0.25 0 0
+SYMM x,-y,z
+BASR 1 0 0  0 -1 0  0 0 1
+BASI 0 0 0  0.5 0 0  0 0.25 0
+";
 const WAVED: &str = "Made up
 (4i4,2f12.3,i4)
  1.5000 0 0
@@ -1361,6 +1371,76 @@ const WAVED: &str = "Made up
    0   1   1   1     120.000       4.000   1
    1   1   0   2      50.000       3.000   1
 ";
+
+fn domains_come_back(name: &str, has_functions: bool, lines: &[&str], more: usize) {
+    let (isy, symmetry, imaginary) = match has_functions {
+        true => ("-2", BY_FUNCTIONS, "0 0 0"),
+        false => ("-1", BY_MATRICES, "0.6 -1.1 0.8"),
+    };
+    let text = DOMAINS
+        .replace("{COMMANDS}", &lines.join("\n"))
+        .replace("{ISY}", isy)
+        .replace("{SYMMETRY}", symmetry)
+        .replace("{IM}", imaginary)
+        .replace("       3    !", &format!("       {}    !", 2 + more));
+    let (first, second) = from_files(name, &[("a.pcr", &text), ("a.int", WAVED)], "capillary");
+    same(&first, &second);
+    // The program takes the vectors by their number: those of the phase, then their opposites.
+    let list = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("control-{name}/b.int"));
+    let list = std::fs::read_to_string(list).unwrap();
+    let vectors: Vec<&str> = list.lines().skip(4).take(2).collect();
+    assert_eq!(vectors, ["1 0.0 0.0 0.3", "2 0.0 0.0 -0.3"]);
+    let count = |project: &Snapshot| {
+        project
+            .params
+            .keys()
+            .filter(|n| n.contains("/domain"))
+            .count()
+    };
+    assert_eq!(
+        count(&first),
+        lines
+            .iter()
+            .map(|line| 1 + line.matches(", 0.1").count())
+            .sum::<usize>()
+            - 1
+    );
+    assert_eq!(count(&first), count(&second));
+}
+
+#[test]
+fn magnetic_domains_come_back() {
+    let turned = [
+        "MAGDOM u,v,w, 0.0 : 0.3 0.0",
+        "MAGDOM -v,u,w, 0.0 : 0.7 0.0",
+    ];
+    let refined = [
+        "MAGDOM -v,u,w, 0.0 : 0.6 31.0",
+        "MAGDOM u,v,w, 0.0 : 0.4 0.0",
+    ];
+    let opposite = ["MAGDOM u,v,w, 0.1 : 0.3 0.7 31.0 0.0"];
+    let both = [
+        "MAGDOM -v,u,w, 0.1 : 0.3 0.2 31.0 0.0",
+        "MAGDOM u,v,w, 0.1 : 0.1 0.4 0.0 0.0",
+    ];
+    let twins = [
+        "MAGDOM -v,u,w, 0.0 : 0.6 31.0 twin",
+        "MAGDOM u,v,w, 0.0 : 0.4 0.0 twin",
+    ];
+    for (n, (lines, more)) in [
+        (&turned[..], 0),
+        (&refined, 1),
+        (&opposite, 1),
+        (&both, 1),
+        (&twins, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        domains_come_back(&format!("domains-{n}"), false, lines, more);
+        domains_come_back(&format!("domains-of-functions-{n}"), true, lines, more);
+    }
+}
 
 #[test]
 fn a_domain_of_moved_atoms_is_the_phase_with_the_atom_moved() {
@@ -1407,4 +1487,27 @@ fn a_domain_of_moved_atoms_is_the_phase_with_the_atom_moved() {
         );
         same_curve(&moved, &explicit);
     }
+}
+
+#[test]
+fn turned_crystals_with_an_opposite_component_are_not_written() {
+    let lines = [
+        "MAGDOM -v,u,w, 0.0 : 0.6 0.0 twin",
+        "MAGDOM u,v,w, 0.0 : 0.4 0.0 twin",
+    ];
+    domains_come_back("opposite-twins", false, &lines, 0);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("control-opposite-twins");
+    let path = folder.join("first/project.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let turns = "turns_atoms = true";
+    let text = changed(&text, &[(turns, &format!("{turns}, conjugate = true"))]);
+    std::fs::write(&path, text).unwrap();
+    let output = run(
+        HRPD,
+        &folder,
+        &["pcr", "first/project.toml", "--out", "c.pcr"],
+    );
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success() && !folder.join("c.pcr").exists());
+    assert!(said.contains("the magnetic domains of"), "{said}");
 }

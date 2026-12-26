@@ -7,7 +7,7 @@ use hrpd_engine::{
 
 use super::codes::Codes;
 use super::magnetic::is_opposite_to_itself;
-use super::pattern::{Plan, Scope, leave_term};
+use super::pattern::{Plan, Scope, leave_term, leave_term_for};
 use super::{Files, Loss, Source, at, constant, number};
 use crate::convert::repeats;
 use crate::model::{
@@ -133,6 +133,14 @@ pub fn pattern<'a>(
                 model: ExtinctionModel::Empirical | ExtinctionModel::Anisotropic,
                 ..
             } if !is_powder => terms.push(spec),
+            TermSpec::MagneticDomains { .. } if list.flipping.is_none() => terms.push(spec),
+            TermSpec::MagneticDomains { .. } => {
+                let why = (
+                    "the magnetic domains",
+                    "the program leaves them out of flipping ratios",
+                );
+                leave_term_for(codes, scope, setup, &spec, why);
+            }
             TermSpec::SmallestSpacing { .. }
             | TermSpec::SmallestMagneticSpacing { .. }
             | TermSpec::SmallestSatelliteSpacing { .. } => {}
