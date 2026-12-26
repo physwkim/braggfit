@@ -2844,8 +2844,8 @@ fn structure(
             toml.push('\n');
         }
     } else if !contribution.anisotropic.is_empty() {
-        let reason = "special reflections of integrated intensities";
-        log.drop(contribution.control.line, "Nsp_Ref", reason);
+        let reason = "special reflections of integrated intensities: without effect in the program";
+        log.note(contribution.control.line, "Nsp_Ref", reason);
     }
 
     let mut cif = format!("data_{name}\n");

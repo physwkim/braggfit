@@ -70,6 +70,22 @@ fn a_list_is_read_and_written() {
 }
 
 #[test]
+fn special_reflections_of_a_list_are_noted() {
+    let text = with(
+        CRYSTAL,
+        "    1      0      0      0\n",
+        "    1      1      0      0\n",
+    );
+    let special = " 1 0 0 0 0.1 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0\n!  2Th1/TOF1";
+    let text = with(&text, "!  2Th1/TOF1", special);
+    let conversion = convert(&text, Some(TWINNED), false).unwrap();
+    let mut notes = conversion.notes.iter().map(|note| note.to_string());
+    assert!(notes.any(|note| note.contains("Nsp_Ref")));
+    let plain = convert(CRYSTAL, Some(TWINNED), false).unwrap();
+    assert_eq!(conversion.files, plain.files);
+}
+
+#[test]
 fn a_twinned_crystal_has_a_scale_for_each_domain() {
     let p = project(CRYSTAL, TWINNED);
     near(value(&p, "Oxide/scale"), 0.03);
