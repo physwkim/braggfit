@@ -140,10 +140,10 @@ pub fn domain_shares(setup: &Setup, phase: &str, values: &Params) -> Result<Para
 
 /// Puts the values and ties of `chosen` into `all`, and gives the names and limits of those that
 /// are free.
-pub(crate) fn searched(
+pub(crate) fn searched<'a>(
     all: &mut Params,
     phase: &str,
-    chosen: &Params,
+    chosen: impl IntoIterator<Item = (&'a String, &'a Param)>,
 ) -> Result<(Vec<String>, Vec<[f64; 2]>), SearchError> {
     let (mut names, mut limits) = (Vec::new(), Vec::new());
     for (name, own) in chosen {
@@ -804,7 +804,7 @@ pub(crate) fn named(
     }
     let mut setup = setup.clone();
     *find(&mut setup, phase)? = phase_at(&setup, phase, all, forms)?;
-    let given = |name: &String| (!is_moment(phase, name)).then(|| values.get(name))?;
+    let others = values.iter().filter(|(name, _)| !is_moment(phase, name));
     let angular = |name: &str| {
         let last = name.rsplit('/').next().unwrap_or(name);
         let kind = last.split('_').next().unwrap_or(last);
@@ -814,10 +814,8 @@ pub(crate) fn named(
     let own = |name: &str| angular(name) || values.contains_key(name);
     Ok((parameters(&setup)?.into_iter())
         .filter(|(name, _)| own(name))
-        .map(|(name, param)| {
-            let value = given(&name).copied().unwrap_or(param.value);
-            (name, value)
-        })
+        .map(|(name, param)| (name, param.value))
+        .chain(others.map(|(name, value)| (name.clone(), *value)))
         .collect())
 }
 

@@ -600,6 +600,90 @@ fn what_a_pattern_has_of_its_own_comes_before_what_is_shared() {
     }
 }
 
+/// Neutrons and X-rays on one crystal each, of another size, so that each has its extinction, and
+/// light of half the wavelength in both.
+fn two_crystals() -> hrpd_engine::Experiment {
+    let of = |name: &str, extinction: f64, neutrons: bool| {
+        let mut own = setup([0.0; 3], IN_THE_CELL);
+        if !neutrons {
+            own.radiation = Radiation::XRay { polarization: 0.5 };
+            own.phases[0].magnetic = None;
+            own.phases[0].lengths.clear();
+        }
+        let mut own = over(own, &hkls());
+        let mut list = IntensityList::of(&own).unwrap().clone();
+        list.half_wavelength = true;
+        own.terms = vec![TermSpec::Intensities(list).build(&own.phases).unwrap()];
+        let law = Extinction::new(0, &own.phases[0], ExtinctionModel::Empirical, 0.0);
+        own.terms.push(Arc::new(law));
+        let mut truth = parameters(&own).unwrap();
+        truth.get_mut("A/scale").unwrap().value = SCALE;
+        truth.get_mut("A/extinction").unwrap().value = extinction;
+        truth.get_mut("pattern/half_wavelength").unwrap().value = 0.1;
+        let made = calculate(&own, &truth).unwrap().calculated;
+        let data = Arc::make_mut(&mut own.data);
+        data.sigma = Some(made.iter().map(|v| 0.01 * v + 0.01).collect());
+        data.intensity = made;
+        Member {
+            name: name.into(),
+            weight: 1.0,
+            setup: own,
+        }
+    };
+    hrpd_engine::Experiment {
+        patterns: vec![of("x", 0.05, false), of("n", 0.4, true)],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    }
+}
+
+#[test]
+fn each_crystal_has_its_own_extinction_in_one_search() {
+    let project = unsolved(two_crystals());
+    for name in ["A/Mn1/x", "A/Mn1/y", "A/O1/x", "A/O1/z"] {
+        set(&project, name, 0.02);
+    }
+    for name in ["x", "n"] {
+        set(&project, &format!("{name}/half_wavelength"), 0.1);
+        free(&project, &format!("{name}/A/extinction"), [0.0, 2.0]);
+    }
+    let mut search = joint(6);
+    search.pattern = Some("x".into());
+    search.beside = vec![Beside::new("n")];
+    search.periodic = vec!["n/A/extinction".into()];
+    let all = found(&project, search.clone());
+    let best = &all.candidates[0];
+    assert!(best.cost < 1.0e-5, "{:?}", all.candidates);
+    let names: Vec<&str> = best.moments.iter().map(|own| &*own.name).collect();
+    assert_eq!(names, ["one", "two", "n/extinction", "x/extinction"]);
+    take(&project, &all);
+    let params = project.snapshot().params.clone();
+    for (name, truth) in [("x/A/extinction", 0.05), ("n/A/extinction", 0.4)] {
+        let own = params[name].value;
+        assert!((own - truth).abs() < 0.02, "{name} {own}");
+    }
+    assert!(off(&project) < 0.02, "{}", off(&project));
+
+    // One that has no limits stays at its value, and this is said.
+    let name = "x/A/extinction".to_owned();
+    let state = State::Free {
+        min: None,
+        max: None,
+    };
+    let command = Command::SetState { name, state };
+    project.execute(command).unwrap();
+    search.options.runs = 1;
+    let one = found(&project, search);
+    let best = &one.candidates[0];
+    let names: Vec<&str> = best.moments.iter().map(|own| &*own.name).collect();
+    assert_eq!(names, ["one", "two", "n/extinction"]);
+    let warnings = one.warnings.join("\n");
+    assert!(
+        warnings.contains("the search holds x/A/extinction"),
+        "{warnings}"
+    );
+}
+
 /// Two planes of one crystal with two domains, and X-rays of it that see no moments.
 fn planes_and_x_rays() -> hrpd_engine::Experiment {
     let mut made = setup([0.0; 3], IN_THE_CELL);

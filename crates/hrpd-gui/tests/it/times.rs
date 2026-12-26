@@ -102,7 +102,10 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
     save(&project(1500), &path);
     let times = (0..900).map(|i| 10_000.0 * 1.001f64.powi(i));
     let lines: String = times.map(|time| format!("{time:.3} 7\n")).collect();
-    std::fs::write(folder.join("times.xy"), lines).unwrap();
+    std::fs::write(folder.join("times.xy"), &lines).unwrap();
+    let bank = |number: usize| lines.replace(" 7\n", &format!(" 0.00{number} 0.001\n"));
+    let banks = format!("made up\nBANK 1\n{}BANK 2\n{}", bank(1), bank(7));
+    std::fs::write(folder.join("times.gss"), banks).unwrap();
     let flight =
         "Made up\nZD2TOF 1.5 5001 0\nTWOTH 91\nSIGMA 0 4 0\nGAMMA 0 0 0\nALFBE 0 0.05 1 0\n";
     std::fs::write(folder.join("flight.irf"), flight).unwrap();
@@ -128,7 +131,14 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         screen.reach("Choose the times…");
         screen.settle();
         screen.picture("times-load");
-        screen.pick(&folder.join("times.xy"));
+        screen.pick(&folder.join("times.gss"));
+        screen.click("Choose the times…");
+        screen.until("refusal", |s| s.sees("fullprof:14,2"));
+        screen.enter("layout of new data", "fullprof:14,2");
+        screen.reach("Choose the times…");
+        screen.settle();
+        screen.picture("bank-load");
+        screen.pick(&folder.join("times.gss"));
         screen.click("Choose the times…");
         screen.until("times", |s| {
             let experiment = &s.session().view().snapshot.experiment;
@@ -141,6 +151,7 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         assert_eq!(TimeOfFlight::of(setup), Some(wanted));
         let data = &setup.data.two_theta;
         assert!(data[0] >= 11_000.0 && data[data.len() - 1] <= 20_000.0);
+        assert!(setup.data.intensity.iter().all(|y| (y - 7.0).abs() < 1e-9));
         of_times(&screen);
         assert!(!screen.sees("Load times of flight…"));
         let list = "absorption pattern: correction 1/time_of_flight/absorption kind";

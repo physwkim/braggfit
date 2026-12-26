@@ -459,6 +459,7 @@ fn everything() -> Project {
         Command::LoadData {
             pattern: "two".into(),
             path: "../hrpd-cli/tests/data/tiny.xye".into(),
+            layout: None,
             frame: Some(1),
             min: Some(20.0),
             max: None,
@@ -491,6 +492,7 @@ fn everything() -> Project {
         .execute(Command::LoadData {
             pattern: "two".into(),
             path: "tests/data/times.xy".into(),
+            layout: None,
             frame: None,
             min: None,
             max: None,
@@ -519,6 +521,7 @@ fn everything() -> Project {
         .execute(Command::LoadEnergies {
             pattern: "two".into(),
             path: "tests/data/energies.xy".into(),
+            layout: None,
             min: None,
             max: Some(22.5),
             detector,

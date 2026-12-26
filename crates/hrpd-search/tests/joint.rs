@@ -10,7 +10,7 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use hrpd_search::{
     Intensities, JointProblem, Options, ProfilePoint, Report, Scale, SearchError, beside_positions,
-    domain_shares, search_joint, search_several_joint,
+    domain_shares, extinctions, search_joint, search_several_joint,
 };
 
 use made::{
@@ -116,6 +116,7 @@ fn new(
         intensities,
         &[],
         scale,
+        None,
     )
 }
 
@@ -270,7 +271,7 @@ fn the_points_of_a_profile_are_compared() {
     let new = |points: &[ProfilePoint]| {
         let given = Intensities::Points(points);
         let params = [&near, &own];
-        JointProblem::new(&setup, "A", &[], &values, params, given, &[], None)
+        JointProblem::new(&setup, "A", &[], &values, params, given, &[], None, None)
     };
     let problem = new(&points).unwrap();
     let truth = truth(&hrpd_search::moments(&setup, "A", &values).unwrap());
@@ -285,7 +286,10 @@ fn the_points_of_a_profile_are_compared() {
 
 /// `new` compares every intensity with the engine and warns or refuses where one is off.
 fn is_that_of_the_engine(setup: Setup) -> JointProblem {
-    let values = known(&setup);
+    let mut values = known(&setup);
+    if let Some(half) = values.get_mut(HALF) {
+        half.value = 0.2;
+    }
     let setup = filled(setup, &values);
     let own = beside(&setup, &values);
     let problem = new(
@@ -355,6 +359,119 @@ fn the_intensities_are_those_of_the_engine() {
     is_that_of_the_engine(setup);
 }
 
+const HALF: &str = "pattern/half_wavelength";
+
+/// A crystal measured with light that has some of half the wavelength.
+fn with_half(setup: Setup, satellites: &[i32]) -> Setup {
+    let all = hkls(2).into_iter();
+    let all = all.flat_map(|hkl| satellites.iter().map(move |&n| vec![component(hkl, n)]));
+    let mut own = list(all.collect(), ListKind::Crystal);
+    own.half_wavelength = true;
+    listed(setup, own)
+}
+
+#[test]
+fn the_part_of_half_the_wavelength_is_that_of_the_engine() {
+    is_that_of_the_engine(with_half(in_the_cell(), &[0]));
+    is_that_of_the_engine(with_half(turning(), &[0, 1, -1]));
+
+    // Twice the wave is a reflection of the nuclei.
+    let mut doubled = in_the_cell();
+    doubled.phases[0].magnetic.as_mut().unwrap().waves[0] = [0.5, 0.0, 0.0];
+    is_that_of_the_engine(with_half(doubled, &[0, 1]));
+
+    let mut setup = with_domains(with_half(right_angled(), &[0]), &[ABOUT_B]);
+    let law = Extinction::new(0, &setup.phases[0], ExtinctionModel::Anisotropic, 0.3);
+    setup.terms.push(Arc::new(law));
+    is_that_of_the_engine(setup);
+}
+
+#[test]
+fn positions_and_moments_are_found_beside_half_the_wavelength() {
+    let setup = with_half(in_the_cell(), &[0]);
+    let mut values = known(&setup);
+    values.get_mut(HALF).unwrap().value = 0.2;
+    let setup = filled(setup, &values);
+    let truth = truth(&hrpd_search::moments(&setup, "A", &values).unwrap());
+    let own = beside(&setup, &values);
+    let problem = new(&setup, &values, &own, Intensities::List(EXACT), None).unwrap();
+    let report = run(&problem, 6);
+    let best = report.best().unwrap();
+    assert!(best.misfit < 1.0e-6, "{}", best.misfit);
+    has_sizes(&problem, &best.values, &truth, 0.02);
+}
+
+#[test]
+fn each_of_several_patterns_has_its_own_extinction() {
+    let of = |name: &'static str, extinction: f64, neutrons: bool| {
+        let mut setup = in_the_cell();
+        if !neutrons {
+            setup.radiation = Radiation::XRay { polarization: 0.5 };
+            setup.phases[0].magnetic = None;
+            setup.phases[0].lengths.clear();
+            for (label, electrons) in [("Mn1", 23.0), ("O1", 9.0)] {
+                let terms = vec![[electrons, 6.0]];
+                let factor = FormFactor::Gaussians {
+                    terms,
+                    constant: 1.0,
+                };
+                setup.phases[0].form_factors.insert(label.into(), factor);
+            }
+        }
+        let mut setup = crystal(setup, &[0]);
+        let law = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, 0.0);
+        setup.terms.push(Arc::new(law));
+        let mut values = known(&setup);
+        values.get_mut("A/extinction").unwrap().value = extinction;
+        (name, filled(setup, &values), values)
+    };
+    let all = [of("n", 0.4, true), of("x", 0.05, false)];
+    let (_, neutrons, values) = &all[0];
+    let truth = truth(&hrpd_search::moments(neutrons, "A", values).unwrap());
+    let mut own = beside(neutrons, values);
+    for (name, setup, values) in &all {
+        let mut weaken = extinctions(setup, "A", values).unwrap();
+        assert_eq!(weaken.keys().collect::<Vec<_>>(), ["A/extinction"]);
+        free(&mut weaken, 0.0, 2.0);
+        let mut law = weaken.remove("A/extinction").unwrap();
+        law.value = 0.0;
+        own.insert(format!("{name}/A/extinction"), law);
+    }
+    let places = places(neutrons, values);
+    let mut problems: Vec<JointProblem> = (all.iter())
+        .map(|(name, setup, values)| {
+            let (given, params) = (Intensities::List(EXACT), [&places, &own]);
+            JointProblem::new(
+                setup,
+                "A",
+                &[],
+                values,
+                params,
+                given,
+                &[],
+                None,
+                Some(name),
+            )
+            .unwrap()
+        })
+        .collect();
+    let options = Options {
+        runs: 6,
+        cycles: 100,
+        ..Options::default()
+    };
+    JointProblem::agree(&mut problems).unwrap();
+    let both: Vec<_> = problems.iter().map(|own| (1.0, own)).collect();
+    let report = search_several_joint(&both, &options, &Control::default(), &|_| {}).unwrap();
+    let best = report.best().unwrap();
+    println!("{:?} {best:?}", report.solutions);
+    assert!(best.misfit < 1.0e-6, "{}", best.misfit);
+    assert!(best.undetermined.is_empty(), "{:?}", best.undetermined);
+    assert!((best.values["n/A/extinction"] - 0.4).abs() < 0.01);
+    assert!((best.values["x/A/extinction"] - 0.05).abs() < 0.01);
+    has_sizes(&problems[0], &best.values, &truth, 0.02);
+}
+
 #[test]
 fn moments_that_are_not_free_stay_while_the_atoms_move() {
     let setup = crystal(in_the_cell(), &[0]);
@@ -382,9 +499,6 @@ fn what_the_joint_search_cannot_do_is_said() {
         let own = beside(&setup, &values);
         new(&setup, &values, &own, Intensities::List(EXACT), None)
     };
-    let mut half = list(all.clone(), ListKind::Crystal);
-    half.half_wavelength = true;
-    assert!(reason(tried(half)).contains("λ/2"));
     let mut ratios = list(all.clone(), ListKind::Crystal);
     ratios.flipping = Some(Flipping {
         field: [0.0, 0.0, 1.0],

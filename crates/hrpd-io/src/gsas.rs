@@ -19,7 +19,7 @@ pub(crate) fn rows(text: &str) -> Option<Result<Vec<Row>, PatternError>> {
     Some(match banks.next() {
         Some((second, _)) => Err(fail(
             second + 1,
-            "a second BANK: a file is read of one pattern only",
+            "a second BANK: say which to read as gsas-times:2 or fullprof:14,2",
         )),
         None => read(text, index, &words),
     })

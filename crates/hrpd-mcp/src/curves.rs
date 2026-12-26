@@ -107,9 +107,10 @@ pub fn reflections(setup: &Setup) -> Vec<String> {
     names.collect()
 }
 
-/// Of every pattern of the experiment that was refined.
+/// Of every pattern of the experiment that was refined, without those that the fit left out.
 pub fn of_outcome(experiment: &Experiment, outcome: &Outcome) -> Vec<Curves> {
-    let pairs = experiment.patterns.iter().zip(&outcome.patterns);
+    let pairs = hrpd_project::bragg::fitted(experiment, outcome);
+    let pairs = pairs.filter_map(|(member, fitted)| Some((member, fitted?)));
     pairs
         .map(|(member, fitted)| {
             Curves::new(

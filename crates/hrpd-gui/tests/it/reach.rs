@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::common::{folder, save, two_patterns};
-use crate::screen::{SIZES, Screen};
+use crate::screen::{SIZES, Screen, press};
 use crate::search::{few, quick, search};
 use crate::setup::assert_every_field_was_changed;
 
@@ -98,8 +98,9 @@ pub fn loads(screen: &mut Screen, button: &str, file: &Path) {
 fn from_menu(screen: &mut Screen, parameter: &str, item: &str) {
     changes(screen, item, |s| {
         s.enter("filter", parameter);
-        s.node(parameter).click_secondary();
-        s.harness.run_steps(3);
+        let at = s.node(parameter).rect();
+        press(&mut s.harness, at, egui::PointerButton::Secondary);
+        s.harness.run_steps(2);
         s.click(item);
     });
 }
@@ -384,7 +385,8 @@ fn every_command_has_a_widget() {
     assert_eq!(job.files[0].others[0].path, further);
     reached.insert("cancel".into());
     let first = screen.harness.query_all_by_label("series.xye").next();
-    first.unwrap().click();
+    let at = first.unwrap().rect();
+    screen.press(at);
     screen.until("file", |s| s.sees("File 1 of the series"));
     reached.insert("open_file".into());
     let steps = folder.join("steps.txt");

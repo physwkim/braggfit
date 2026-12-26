@@ -41,6 +41,7 @@ fn load(path: &Path, max: Option<f64>) -> Command {
     Command::LoadPairs {
         pattern: PATTERN.into(),
         path: path.to_owned(),
+        layout: None,
         min: Some(1.0),
         max,
         pairs: pairs(),
@@ -135,6 +136,7 @@ fn a_pattern_becomes_g_of_r_and_is_refined_and_saved() {
     let next = Command::LoadData {
         pattern: PATTERN.into(),
         path,
+        layout: None,
         frame: None,
         min: None,
         max: Some(10.0),

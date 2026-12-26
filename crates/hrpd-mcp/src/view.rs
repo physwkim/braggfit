@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Site};
-use hrpd_project::bragg::{extracted, partition};
+use hrpd_project::bragg::{extracted, left_out, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
     Author, Command, End, FileEnd, Job, JobStatus, Kind, Method, Origin, Project, ProjectError,
@@ -551,7 +551,12 @@ pub fn carriers(
     method: Method,
     outcome: &hrpd_engine::Outcome,
 ) -> Vec<String> {
-    let observed = partition(experiment, &outcome.params, method, &extracted(outcome));
+    let observed = partition(
+        experiment,
+        &outcome.params,
+        method,
+        &extracted(experiment, outcome),
+    );
     let found = offenders(
         &of_outcome(experiment, outcome),
         &observed.unwrap_or_default(),
@@ -581,9 +586,34 @@ pub fn of_fit(
     judged.method = Some(method);
     judged.look_at(
         &curves,
-        partition(experiment, &outcome.params, method, &extracted(outcome)),
+        partition(
+            experiment,
+            &outcome.params,
+            method,
+            &extracted(experiment, outcome),
+        ),
     );
-    (judged, curves)
+    (judged, all_of(experiment, method, outcome))
+}
+
+/// Those of the patterns that a fit left out too, if the structure gives them.
+fn all_of(
+    experiment: &hrpd_engine::Experiment,
+    method: Method,
+    outcome: &hrpd_engine::Outcome,
+) -> Vec<Curves> {
+    let mut curves = of_outcome(experiment, outcome);
+    for (member, own) in left_out(experiment, method, outcome).unwrap_or_default() {
+        let (calculated, background) = (&own.calculated, &own.background);
+        let own = Curves::new(&member.name, &member.setup, calculated, background, 0);
+        curves.push(own);
+    }
+    let place = |own: &Curves| {
+        let mut members = experiment.patterns.iter();
+        members.position(|member| member.name == own.pattern)
+    };
+    curves.sort_by_key(place);
+    curves
 }
 
 /// Of the pattern `file`, from 1, of a sequence.
@@ -663,7 +693,7 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
     if let Some(job) = project.refinement_of(snapshot.revision) {
         let status = job.status();
         if let Some(End::Refined { outcome, .. }) = &status.end {
-            return Ok(of_outcome(&status.snapshot.experiment, outcome));
+            return Ok(all_of(&status.snapshot.experiment, status.method, outcome));
         }
     }
     if let Some((Method::LeBail, _)) = snapshot.refined()

@@ -24,12 +24,8 @@ const ACCEPTED: f64 = 1.0e-4;
 /// Least damping, and the largest factor by which one step lowers it.
 const LEAST_DAMPING: f64 = 1.0e-12;
 const EASING: f64 = 10.0;
-/// Factor by which it goes up until a step is short enough.
-const RAISE: f64 = 2.0;
 /// Most of the damping of a fit that the next one starts with.
 const CARRIED: f64 = 1.0;
-/// Least share of a refused step to go on with.
-const SHORTEST: f64 = 0.1;
 /// Steps whose bend is remembered.
 const REMEMBERED: usize = 40;
 /// In esd. A longer step that is refused has met a wall and says nothing of the curvature before it.
@@ -299,6 +295,7 @@ impl Curvature {
             earlier: self.bends.len(),
             damping: Damping {
                 value: self.damping.value.min(CARRIED),
+                ..Damping::default()
             },
         }
     }
@@ -693,9 +690,8 @@ impl Problem<'_> {
         None
     }
 
-    /// Levenberg-Marquardt. After a step that was taken the damping follows the ratio of the actual
-    /// to the predicted decrease of χ²: Nielsen, report IMM-REP-1999-05, Technical University of
-    /// Denmark (1999). After one that was refused it rises until the next is short enough.
+    /// Levenberg-Marquardt with the damping controlled by the ratio of the actual to the predicted
+    /// decrease of χ²: Nielsen, report IMM-REP-1999-05, Technical University of Denmark (1999).
     /// Every step is the minimum of the damped quadratic form within the limits and constraints.
     /// The start must be within the limits. `loose` are those that a fit before this one held, and
     /// `known` is what it measured of the same unknowns.
@@ -714,8 +710,8 @@ impl Problem<'_> {
         let mut iterations = 0;
         let mut stiff = Stiff::none(unknowns.len());
         let mut shorter = false;
-        // Length of the longest step to try after one that was refused.
-        let mut reach = f64::INFINITY;
+        // What the earlier steps measured told less of the last one than JᵀJ.
+        let mut outdated = false;
         let mut passed: VecDeque<Passed> = VecDeque::new();
         let mut began: Option<Passed> = None;
         // χ² where the stationary unknowns were last tried beside their values.
@@ -855,16 +851,19 @@ impl Problem<'_> {
                     }
                 })
                 .collect();
-            let mut bent = quadratic.bent(&measured);
+            let whole = quadratic.bent(&measured);
             // Steps taken came from elsewhere: they may put the minimum farther away, not closer.
             let here = quadratic.bent(&measured[..curvature.refused.len()]);
-            let distance = [&here, &bent]
+            let distance = [&here, &whole]
                 .map(|model| {
                     let minimum = newton.and_then(|m| model.minimum(0.0, m.places.clone()).ok());
                     minimum.map_or(f64::INFINITY, |m| dot(&m.step, &quadratic.times(&m.step)))
                 })
                 .into_iter()
                 .fold(0.0, f64::max);
+            // The model that foretold the last step better makes the next: Dennis, Gay & Welsch, ACM
+            // Trans. Math. Softw. 7 (1981) 348, section 5.
+            let mut bent = if outdated { &here } else { &whole }.clone();
             let held = order.iter().enumerate();
             for (a, &i) in held.filter(|(_, i)| stiff.beyond[**i] > 0.0) {
                 // The steps remembered may tell of the same curvature.
@@ -910,9 +909,7 @@ impl Problem<'_> {
                         if (shorter || together.is_some()) && predicted <= least {
                             break;
                         }
-                        if dot(&step, &quadratic.times(&step)) <= reach * reach {
-                            break 'next Ok((minimum, step, predicted));
-                        }
+                        break 'next Ok((minimum, step, predicted));
                     }
                     curvature.damping.raise();
                 }
@@ -970,7 +967,6 @@ impl Problem<'_> {
                     loose.extend(alone.into_iter().map(|(_, own)| own));
                     curvature = Curvature::default();
                     shorter = false;
-                    reach = f64::INFINITY;
                     passed.clear();
                     iterations += 1;
                     normal = self.normal(&point);
@@ -1054,7 +1050,6 @@ impl Problem<'_> {
                     (values, point) = start;
                     curvature = Curvature::default();
                     shorter = false;
-                    reach = f64::INFINITY;
                     passed.clear();
                     iterations += 1;
                     normal = self.normal(&point);
@@ -1078,7 +1073,6 @@ impl Problem<'_> {
                 loose.clear();
                 curvature = Curvature::default();
                 shorter = false;
-                reach = f64::INFINITY;
                 passed.clear();
                 iterations += 1;
                 normal = self.normal(&point);
@@ -1122,7 +1116,6 @@ impl Problem<'_> {
                 point = lower.point;
                 curvature = Curvature::default();
                 shorter = false;
-                reach = f64::INFINITY;
                 passed.clear();
                 iterations += 1;
                 normal = self.normal(&point);
@@ -1155,7 +1148,6 @@ impl Problem<'_> {
                         });
                         curvature = Curvature::default();
                         shorter = false;
-                        reach = f64::INFINITY;
                         passed.clear();
                         continue;
                     }
@@ -1181,7 +1173,7 @@ impl Problem<'_> {
             let next = evaluate(&trial).ok();
             let next = next.map(|next| (normal.chi2 - self.chi2(&next.y), next));
             let Some((decrease, next)) = next.filter(|(decrease, _)| decrease.is_finite()) else {
-                reach = 0.5 * dot(&step, &quadratic.times(&step)).sqrt();
+                curvature.damping.raise();
                 shorter = true;
                 continue;
             };
@@ -1197,6 +1189,8 @@ impl Problem<'_> {
                 change: scaled.map(|(&i, s)| bend.change[i] / s).collect(),
             };
             let bend = (normal.chi2 - decrease, bend);
+            let missed = |model: &Quadratic| (decrease - model.gain(&step)).abs();
+            outdated = missed(&here) < missed(&whole);
             let length = dot(&step, &quadratic.times(&step));
             let is_wall = dot(&bend.1.step, &bend.1.change) > WALL * length;
             if shorter {
@@ -1205,14 +1199,9 @@ impl Problem<'_> {
                 } else if stiff.hold(&order, &normalized) {
                     continue;
                 }
-                // The minimum of the parabola through both values with the slope here: Dennis &
-                // Schnabel, Numerical Methods for Unconstrained Optimization (1983), section 6.3.2.
-                let along = dot(&step, &quadratic.gradient);
-                let share = along / (2.0 * along - decrease);
-                reach = share.clamp(SHORTEST, 0.5) * length.sqrt();
+                curvature.damping.raise();
                 continue;
             }
-            reach = f64::INFINITY;
             curvature.refused.clear();
             stiff.follow(&order, &normalized);
             if !is_wall {
@@ -1299,12 +1288,15 @@ impl Stiff {
 #[derive(Clone, Copy, Debug)]
 struct Damping {
     value: f64,
+    /// Factor of the next raise.
+    growth: f64,
 }
 
 impl Default for Damping {
     fn default() -> Self {
         Self {
             value: FIRST_DAMPING,
+            growth: 2.0,
         }
     }
 }
@@ -1315,10 +1307,13 @@ impl Damping {
     fn follow(&mut self, ratio: f64) {
         let factor = (1.0 - (2.0 * ratio - 1.0).powi(3)).max(1.0 / EASING);
         self.value = (self.value * factor).max(LEAST_DAMPING);
+        self.growth = 2.0;
     }
 
+    /// After a step that was not.
     fn raise(&mut self) {
-        self.value *= RAISE;
+        self.value *= self.growth;
+        self.growth *= 2.0;
     }
 }
 
@@ -2378,7 +2373,7 @@ mod tests {
     fn along_a_bent_valley(
         start: [f64; 2],
         known: Option<&Curvature>,
-        mut told: impl FnMut(&[f64]) -> bool,
+        mut told: impl FnMut(),
     ) -> Fit<()> {
         let problem = Problem {
             observed: &[0.0, 1.0, -2.0],
@@ -2394,9 +2389,7 @@ mod tests {
             degenerate: false,
         });
         let fit = problem.minimize(&unknowns, Vec::new(), known, |x| {
-            if !told(x) {
-                return Err(EngineError::Unsupported("too far".into()));
-            }
+            told();
             let [q, r] = [x[0], x[1]];
             let column = |values: [f64; 3]| Column {
                 start: 0,
@@ -2415,15 +2408,12 @@ mod tests {
 
     #[test]
     fn a_fit_from_where_one_ended_starts_with_what_that_measured() {
-        let first = along_a_bent_valley([-1.2, 1.0], None, |_| true);
+        let first = along_a_bent_valley([-1.2, 1.0], None, || ());
         assert_eq!(first.end, End::Converged);
         let beside = [first.values[0] + 0.02, first.values[1]];
         let trials = |known: Option<&Curvature>| {
             let mut count = 0;
-            let fit = along_a_bent_valley(beside, known, |_| {
-                count += 1;
-                true
-            });
+            let fit = along_a_bent_valley(beside, known, || count += 1);
             assert_eq!(fit.end, End::Converged);
             assert!((fit.values[0] - first.values[0]).abs() < 1.0e-3);
             count
@@ -2431,22 +2421,6 @@ mod tests {
         let [without, with] = [None, Some(&first.curvature)].map(trials);
         assert!(with < without, "{with} {without}");
         assert!(with > 2, "it must measure for itself: {with}");
-    }
-
-    #[test]
-    fn after_a_step_that_leads_nowhere_the_next_is_no_more_than_half_as_long() {
-        let start = [1.5, 2.25];
-        let mut trials: Vec<f64> = Vec::new();
-        let fit = along_a_bent_valley(start, None, |x| {
-            let away = (x[0] - start[0]).abs();
-            trials.push(away);
-            away < 0.05 || trials.len() > 6
-        });
-        assert_eq!(fit.end, End::Converged);
-        assert!(trials[1] > 0.05, "{trials:?}");
-        for pair in trials[1..].windows(2).take_while(|pair| pair[0] >= 0.05) {
-            assert!(pair[1] <= 0.6 * pair[0], "{trials:?}");
-        }
     }
 
     /// Steps that may go no farther than a small part of what is left.
@@ -2909,9 +2883,15 @@ mod tests {
             (1.0, 0.1),
             (3.0, 0.1),
         ] {
-            let mut damping = Damping { value: 1.0 };
+            let mut damping = Damping {
+                value: 1.0,
+                growth: 16.0,
+            };
             damping.follow(ratio);
             assert!((damping.value - expected).abs() < 1.0e-3, "{ratio}");
+            damping.raise();
+            damping.raise();
+            assert!((damping.value - 8.0 * expected).abs() < 1.0e-2, "{ratio}");
         }
     }
 

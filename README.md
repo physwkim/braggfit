@@ -1300,8 +1300,9 @@ your own are not passed on. SIR97 itself has not read the file.
 `--out lab6.cdr` and `--out lab6.pow` write the crystal and the intensities of a pattern by angle for XLENS, direct methods for
 powders, by its manual. Reflections that overlap, as in the .int file, are one group: the first has NGRUP 1 and the others 0, and all
 have the square root of the group's Σ m|F|², on a scale of its own. The strongest scatterer comes first, with −1 for deuterium and −5 for
-boron 11 in neutron data. FullProf (Jvi = 12) writes another .pow: the sum without the root, groups numbered through
-and no width; here the manual is followed. XLENS itself has not read the files.
+boron 11 in neutron data. FullProf (Jvi = 12) writes another .pow: the sum without the root, groups numbered 1, 2, 2, 3 …
+and no width. `--fullprof-pow` writes that one, for those who have fed XLENS with it, on a scale of its own too. XLENS itself has read
+neither.
 `hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
@@ -1388,7 +1389,8 @@ They share the structure and cell of every `[[phase]]`; instrument, zero, backgr
 each pattern, as `n/zero` and `n/PbSO4/scale`. An entry `"n/PbSO4/a"` in `[parameters]` gives the pattern its own
 value, which can be free, fixed or tied to the shared one: `{ tie = "0.999 * {PbSO4/a}" }`. `patterns = ["n"]` under a
 `[[phase]]` leaves it out of the others, as for a phase that only one temperature or one sample has. The esds of unequally
-weighted patterns stay those of the data. Neutron scattering lengths come from
+weighted patterns stay those of the data. `hrpd lebail` leaves out the lists of intensities and G(r), which have no
+lines to take intensities from: a note says so, and what only they have keeps its value. Neutron scattering lengths come from
 [periodictable](THIRD-PARTY-NOTICES.md); `lengths = { Li1 = -2.22 }` under `[[phase]]` sets them by atom (fm), and
 `Gd1 = [6.5, -13.82]` gives an absorber its imaginary part too, with either sign, for one wavelength. Nuclei with
 a resonance near thermal energies (Sm, Eu, Gd, Cd and some isotopes) are refused without one, except in a Le Bail
@@ -1414,6 +1416,17 @@ spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { 
 curve = { range = [16000, 94000], terms = 3 } # a refinable factor of it, or all of it without one
 absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
 ```
+
+A file of several banks, or one that does not say how it is laid out, is given its layout in the words of `--as` of the changes of patterns below; the banks
+of time, intensity and σ of ISIS are format 14 of FullProf, whose intensities are taken times 1000 unless a line `# fac_y` says otherwise:
+
+```toml
+[data]
+file = "banks.gss"
+as = "fullprof:14,2"               # the second bank; or "gsas-times:2", "columns:1,3"
+```
+
+In a project it is `as` of `load_data` and "read as" beside "Load data…". The same goes for energies and for G(r).
 
 `absorption` is also `{ exponential = { coefficient } }` for exp(−Aλ²), `{ exponential_linear = { coefficient } }` for
 exp(−Aλ), A being `pattern/absorption`, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
@@ -1656,7 +1669,9 @@ What is known of the cell shortens the search: the longest edges and the angle (
 (`--least-volume`), and the weight of a formula unit with the density (`--weight 203.8 --density 4.71`), of which the cell then holds a whole
 number within a tenth of the density (`--density-error`). The edges and β are those of the setting that is told.
 `--try "4.16 4.16 4.16 90 90 90"` looks for nothing: this cell, and others given the same way, is refined on the peaks and judged, with the
-indices of every line.
+indices of every line. `--try-file found.sum` takes the cells of a summary of CRYSFIRE instead, which other programs filled; the same
+cell found by several stands there once. This was tried on the lines that the CCP14 tutorials show, not on a file of the program itself.
+Over MCP it is `cells_file` of `index`, in the window "From .sum…" under What is known of the cell.
 A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
 The cells are ranked by the ln of the odds against so good an agreement by chance, for as many cells and choices of left-over lines
 as were possible, and told with de Wolff's M(N), F of Smith and Snyder and the indices of every line. With many lines left over cells of
@@ -1881,7 +1896,8 @@ background, the peak shapes and the other phases stay as the Le Bail fit left th
 left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
 A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
-the `transmission` of a white beam but without extinction. One of a powder is not taken; it needs `intensities`.
+the `transmission` of a white beam but without extinction, which only a search for moments with `atoms = true` follows.
+The share of λ/2 stays at its value in every search: refine it afterwards. One of a powder is not taken; it needs `intensities`.
 
 One structure can be searched for that explains several patterns, of powders and crystals, X-rays and neutrons:
 
@@ -1898,9 +1914,9 @@ The cost is the mean of those of the patterns by these weights. Each of them is 
 whatever the number of points or reflections, so at equal weights a pattern with many points does not outvote one with few. The contacts
 count once. The result tells the cost of each pattern too: one that stays high while the others are low speaks against
 the structure or that pattern. Search for moments with several patterns in the same way; one of X-rays needs
-`atoms = true` there, and extinction stays at its value. The patterns with lines are fitted by Le Bail together, those that
-are lists are left out of this. `[[stage]]` cannot do so: where one of the patterns is a list, fit the others in an input of
-their own and enter the values. All this goes beyond FullProf, which searches with one pattern, and was checked on synthetic data only.
+`atoms = true` there. The extinction of each crystal is then searched where it has limits, as `n/A/extinction` for
+that of the pattern `n`, and one without them stays at its value. The patterns with lines are fitted by Le Bail together, by
+`[[stage]]` too, and those that are lists are left out of this. All this goes beyond FullProf, which searches with one pattern, and was checked on synthetic data only.
 
 Some lists give reflections that were not observed as a value about 0 with a tiny σ. While the model is rough such lines
 outweigh all others and lead the search astray; `equal = true` in `overlap` then lets every intensity count alike.

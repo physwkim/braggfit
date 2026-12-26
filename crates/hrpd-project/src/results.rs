@@ -80,7 +80,10 @@ pub(crate) fn groups(snapshot: &Snapshot) -> Vec<Group> {
         entry.add(instrument(snapshot, member));
         let curves = curves.as_ref().map(|curves| &curves[index]);
         entry.add(data(snapshot, member, curves));
-        let own = report.and_then(|report| report.patterns.get(index));
+        let own = report.and_then(|report| {
+            let mut patterns = report.patterns.iter();
+            patterns.find(|own| own.name == member.name)
+        });
         if let Some(own) = own {
             entry.add(agreement(&own.factors));
         }

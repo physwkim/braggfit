@@ -21,7 +21,7 @@ use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::planes;
 use hrpd_mcp::plot::{Format, Plot, converted, picture};
-use hrpd_mcp::reflections::{file_text, reflections};
+use hrpd_mcp::reflections::{Pow, file_text, reflections};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
 use hrpd_mcp::view::{self, Judged};
@@ -217,6 +217,11 @@ pub enum Export {
     Reflections {
         pattern: String,
         phase: Option<String>,
+    },
+    /// For XLENS, but as FullProf writes them.
+    FullProfPow {
+        pattern: String,
+        phase: String,
     },
     /// Those of a Le Bail fit, summed where they overlap.
     Overlapping {
@@ -1263,8 +1268,9 @@ impl Worker {
                 pattern,
                 path,
                 frame,
+                layout,
                 ..
-            } => Some((pattern.clone(), path.clone(), *frame)),
+            } => Some((pattern.clone(), path.clone(), (*frame, *layout))),
             _ => None,
         });
         let loaded: Vec<_> = loaded.collect();
@@ -1277,10 +1283,11 @@ impl Worker {
             done.notes = changed.lost_ties(&before);
         }
         done.notes.extend_from_slice(changed.notes());
-        for (pattern, path, frame) in loaded {
+        for (pattern, path, (frame, layout)) in loaded {
             let mut patterns = changed.experiment.patterns.iter();
             if let Some(own) = patterns.find(|own| own.name == pattern) {
-                done.notes.extend(azint::notes(&path, frame, &own.setup));
+                done.notes
+                    .extend(azint::notes(&path, frame, layout, &own.setup));
             }
         }
         Ok(done)
@@ -1673,12 +1680,16 @@ impl Worker {
             Export::Overlapping { pattern, phase } => snapshot.overlap_list(pattern, phase),
             Export::Merged { pattern, phase } => {
                 reflections(&self.project, None, Some(pattern), Some(phase))
-                    .and_then(|found| file_text(&self.project, None, &found, path))
+                    .and_then(|found| file_text(&self.project, None, &found, path, Pow::Manual))
             }
             Export::Reflections { pattern, phase } => {
                 let project = &self.project;
                 reflections(project, None, Some(pattern), phase.as_deref())
-                    .and_then(|found| file_text(project, None, &found, path))
+                    .and_then(|found| file_text(project, None, &found, path, Pow::Manual))
+            }
+            Export::FullProfPow { pattern, phase } => {
+                reflections(&self.project, None, Some(pattern), Some(phase))
+                    .and_then(|found| file_text(&self.project, None, &found, path, Pow::FullProf))
             }
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern), path)
