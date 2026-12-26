@@ -300,6 +300,8 @@ struct Rule {
     modulus: i32,
     remainder: i32,
     size: Param,
+    /// Those that h, k and l have to have as well.
+    signs: Option<[i32; 3]>,
     /// All satellites, whatever the numbers.
     is_of_satellites: bool,
 }
@@ -331,11 +333,12 @@ impl Rules {
         let end = (lines.iter()).rposition(|(line, (_, rule))| is_active(Rule::size(*line, rule)));
         let Some(end) = end else { return Ok(None) };
         lines.truncate(end + 1);
-        let is_free = |signs: &[Number]| signs.iter().all(|n| n.get() == 0.0);
-        if !lines.iter().all(|(_, (signs, _))| is_free(signs)) {
-            return Err("a rule for some signs of the indices");
-        }
-        let own = lines.iter().map(|(line, (_, rule))| Rule::new(*line, rule));
+        let own = lines.iter().map(|(line, (signs, rule))| {
+            Ok(Rule {
+                signs: Rule::signs(signs),
+                ..Rule::new(*line, rule)?
+            })
+        });
         let mut own = own.collect::<Result<Vec<_>, _>>()?;
         let of_satellites = satellites.and_then(|i| own.get_mut(i));
         let has_satellites = of_satellites.is_some();
@@ -350,7 +353,12 @@ impl Rules {
         let ends_early = |rule: &Rule| rule.without_a_sum(&crystal.rotations).is_err();
         let needs_order = are_shifts && (own.len() > 1 || own.iter().any(ends_early));
         let is_known = crystal.listed([1, 2, 4]).is_some();
-        let are_listed = is_known && (needs_order || has_satellites || checked.is_err());
+        let has_signs = own.iter().any(|rule| rule.signs.is_some());
+        if has_signs && !is_known {
+            return Err("a rule for some signs of the indices on these axes");
+        }
+        let are_listed =
+            is_known && (needs_order || has_signs || has_satellites || checked.is_err());
         if has_satellites && own.len() > 1 && !is_known {
             return Err("a rule for the satellites beside others on these axes");
         }
@@ -381,6 +389,13 @@ impl Rule {
         }
     }
 
+    /// Three zeros ask for none.
+    fn signs(given: &[Number]) -> Option<[i32; 3]> {
+        let signs = <[Number; 3]>::try_from(given).ok()?;
+        let signs = signs.map(|n| f64::total_cmp(&n.get(), &0.0) as i32);
+        (signs != [0; 3]).then_some(signs)
+    }
+
     fn size(line: usize, rule: &[Number]) -> Param {
         let [.., value, code] = *rule else {
             unreachable!("seven items")
@@ -404,6 +419,7 @@ impl Rule {
             modulus: whole(n4)?.abs(),
             remainder: whole(n5)?,
             size: Self::size(line, rule),
+            signs: None,
             is_of_satellites: false,
         })
     }
@@ -444,9 +460,13 @@ impl Rule {
     }
 
     fn toml(&self) -> String {
+        let signs = self.signs.map(|signs| format!(", signs = {signs:?}"));
         format!(
-            "{{ coefficients = {:?}, modulus = {}, remainder = {} }}",
-            self.coefficients, self.modulus, self.remainder
+            "{{ coefficients = {:?}, modulus = {}, remainder = {}{} }}",
+            self.coefficients,
+            self.modulus,
+            self.remainder,
+            signs.unwrap_or_default()
         )
     }
 }
@@ -766,6 +786,7 @@ impl Crystal {
             modulus,
             remainder,
             size,
+            signs: None,
             is_of_satellites: false,
         };
         check_rules(&[rule], &self.rotations).is_err()

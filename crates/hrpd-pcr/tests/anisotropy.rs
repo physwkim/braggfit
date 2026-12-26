@@ -205,8 +205,14 @@ fn rules_that_overlap_or_split_equivalent_reflections_are_asked_in_order() {
     assert_eq!(dropped, "");
     assert_eq!(phase["size"]["extra"].as_array().unwrap().len(), 1);
     check(&p, "size_rule1", 60.0);
-    let (_, _, dropped) = rules("0 0 3 0 0 1 2 1 40 0\n0 0 0 0 0 1 4 2 60 0\n");
-    assert!(dropped.contains("signs of the indices"), "{dropped}");
+    let (phase, p, dropped) = rules("0 0 3 0 0 1 2 1 40 0\n0 0 0 0 0 1 4 2 60 0\n");
+    assert_eq!(dropped, "");
+    let extra = phase["size"]["extra"].as_array().unwrap();
+    let signs = |i: usize| Some(extra[i]["listed"].get("signs")?.to_string());
+    assert_eq!(signs(0).as_deref(), Some("[0, 0, 1]"));
+    assert_eq!(signs(1), None);
+    check(&p, "size_rule1", 40.0);
+    check(&p, "size_rule2", 60.0);
 }
 
 #[test]
