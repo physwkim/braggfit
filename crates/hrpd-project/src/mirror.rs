@@ -63,11 +63,16 @@ fn of_symmetric<'a>(
         Symmetric::PearsonVii { m } => slots(owner, ["m", "m_1", "m_2"].into_iter().zip(m)),
         _ => Vec::new(),
     };
-    if let Some(asymmetry) = asymmetry {
-        let names = ["asymmetry_1", "asymmetry_2", "asymmetry_3", "asymmetry_4"];
-        all.extend(slots(owner, names.into_iter().zip(&mut asymmetry.p)));
-    }
+    all.extend(of_asymmetry(owner, asymmetry));
     all
+}
+
+fn of_asymmetry<'a>(owner: &str, asymmetry: &'a mut Option<Asymmetry>) -> Vec<Slot<'a>> {
+    let Some(asymmetry) = asymmetry else {
+        return Vec::new();
+    };
+    let names = ["asymmetry_1", "asymmetry_2", "asymmetry_3", "asymmetry_4"];
+    slots(owner, names.into_iter().zip(&mut asymmetry.p))
 }
 
 fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
@@ -94,7 +99,7 @@ fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
             let eta = split.eta.iter_mut().chain(&mut split.eta_right);
             slots(owner, names.into_iter().zip(eta.chain(&mut split.wider)))
         }
-        PeakShape::Triple(triple) => {
+        PeakShape::Triple(triple, asymmetry) => {
             let names = [
                 "eta",
                 "eta_slope",
@@ -103,12 +108,15 @@ fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
                 "satellite_offset",
             ];
             let numbers = triple.eta.iter_mut().chain(&mut triple.satellites);
-            slots(
+            let mut all = slots(
                 owner,
                 names.into_iter().zip(numbers.chain([&mut triple.offset])),
-            )
+            );
+            all.extend(of_asymmetry(owner, asymmetry));
+            all
         }
-        PeakShape::Folded(_) | PeakShape::Numerical(_) => Vec::new(),
+        PeakShape::Numerical(_, asymmetry) => of_asymmetry(owner, asymmetry),
+        PeakShape::Folded(_) => Vec::new(),
     }
 }
 

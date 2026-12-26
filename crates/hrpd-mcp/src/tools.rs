@@ -555,7 +555,7 @@ struct SetModel {
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
-    /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
+    /// go with every shape but the split one. `axial` true lays the
     /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
     /// which has none otherwise; `axial` [S/L, H/L] gives the phase a divergence of its own, <phase>/S_L
     /// and <phase>/H_L. `instrument` folds the sample with fixed widths: U, V, W, X and Y
@@ -613,7 +613,9 @@ struct SetModel {
     /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees,
     /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ; over times (µs) or energies (keV)
     /// `phase_zero` moves them by `<phase>/zero` alone. The `cosine` and `sine` of `hkl_shifts` are
-    /// in the unit of the axis too. `mode_amplitudes` changes nothing by itself: it adds the unknowns
+    /// in the unit of the axis too; its `listed` rules and `listed_form` (coefficients of h², k², l²,
+    /// kl, hl, hk) ask only the one of the equivalent reflections that FullProf lists. So do the
+    /// `listed` rules in `extra` of `size`, of which the first that holds counts alone. `mode_amplitudes` changes nothing by itself: it adds the unknowns
     /// `<phase>/amplitude_<name>`, one for all patterns, to which the ties of positions, occupancies,
     /// displacements or moments can refer, as for the modes of a distorted structure.
     /// `magnetic_domains`, for a list of intensities alone, has the magnetic domains after the first with

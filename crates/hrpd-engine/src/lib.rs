@@ -44,6 +44,7 @@ mod plate;
 mod quantity;
 mod refine;
 mod reflections;
+pub mod representative;
 mod restraints;
 mod rigid;
 mod sampling;

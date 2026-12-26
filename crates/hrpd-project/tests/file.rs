@@ -156,11 +156,17 @@ fn everything() -> Project {
             extra: vec![
                 ExtraSize::Platelet([0, 0, 1]),
                 ExtraSize::Rule(HklRule::new([1, 1, 0], 2, 1).unwrap()),
+                ExtraSize::Listed(HklRule::new([1, 0, 0], 2, 1).unwrap()),
             ],
         },
         TermSpec::HklShifts {
             phase: 0,
-            shifts: vec![HklShift::Cosine([0, 0, 1]), HklShift::Form(2)],
+            shifts: vec![
+                HklShift::Cosine([0, 0, 1]),
+                HklShift::Form(2),
+                HklShift::Listed(HklRule::new([1, 0, 0], 2, 1).unwrap()),
+                HklShift::ListedForm([1, 0, 0, 0, 0, -1]),
+            ],
         },
         TermSpec::Single {
             phase: 0,

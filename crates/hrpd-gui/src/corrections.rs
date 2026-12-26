@@ -174,7 +174,7 @@ const GROUPS: [Group; 8] = [
                 "size",
                 "Size of the crystallites",
                 "Widths from the size by direction, with a part for platelets, needles or \
-                 reflections of a rule",
+                 reflections of a rule, also of the one equivalent FullProf lists",
             ),
             (
                 "turbostratic",
@@ -205,7 +205,7 @@ const GROUPS: [Group; 8] = [
                 "hkl_shifts",
                 "Shifts by direction or rule",
                 "For stacking faults and stress: by the angle to a direction, by a rule of the \
-                 indices or by a form of them",
+                 indices or by a form of them, also of the one equivalent FullProf lists",
             ),
             (
                 "single",

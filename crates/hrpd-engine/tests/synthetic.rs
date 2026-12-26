@@ -1578,11 +1578,14 @@ const AXIAL_RULED: Case = Case {
 /// The satellites are where the main peak has fallen to a third, at 0.17° for 2θ = 60°.
 const TRIPLE: Case = Case {
     prepare: |setup| {
-        setup.shape = Some(PeakShape::Triple(Triple {
-            eta: [0.5, 0.0],
-            satellites: [0.3, 0.3],
-            offset: 0.0025,
-        }));
+        setup.shape = Some(PeakShape::Triple(
+            Triple {
+                eta: [0.5, 0.0],
+                satellites: [0.3, 0.3],
+                offset: 0.0025,
+            },
+            None,
+        ));
     },
     truth: &[
         ("g/scale", 1.0e-3),
@@ -1610,7 +1613,7 @@ const NUMERICAL: Case = Case {
             vec![u, gaussian, 1.0 / (2.634 * side * u).cosh()]
         });
         let numerical = Numerical::new(vec![20.0, 90.0], table.collect()).unwrap();
-        setup.shape = Some(PeakShape::Numerical(Arc::new(numerical)));
+        setup.shape = Some(PeakShape::Numerical(Arc::new(numerical), None));
     },
     truth: &[
         ("g/scale", 1.0e-3),
@@ -2199,6 +2202,42 @@ fn transmission_pulls_are_standard_normal() {
 #[test]
 fn an_absorption_by_line_recovers_the_truth() {
     recovers_the_truth(&TWO_ABSORPTIONS);
+}
+
+#[test]
+fn a_second_line_is_absorbed_where_the_first_is_not() {
+    fn of(lines: &[usize], terms: Vec<Arc<dyn Term>>) -> Vec<f64> {
+        let mut setup = blank_setup(RIETVELD.cif);
+        (TWO_ABSORPTIONS.prepare)(&mut setup);
+        let all = std::mem::take(&mut setup.lines);
+        setup.lines = lines.iter().map(|&i| all[i]).collect();
+        for (line, weight) in setup.lines.iter_mut().zip([1.0, 0.6]) {
+            line.weight = weight;
+        }
+        setup.terms = terms;
+        let experiment = Experiment::from(setup);
+        let mut params = initial_parameters(&experiment).unwrap();
+        for name in ["pattern/background/0", "pattern/background/1"] {
+            if let Some(own) = params.get_mut(name) {
+                own.value = 0.0;
+            }
+        }
+        (RIETVELD.pattern)(&experiment, &params)
+    }
+    let both = of(
+        &[0, 1],
+        vec![
+            Arc::new(Capillary::new(0.0)),
+            Arc::new(LineAbsorption::new(1, 2.0)),
+        ],
+    );
+    let first = of(&[0], Vec::new());
+    let second = of(&[1], vec![Arc::new(Capillary::new(2.0))]);
+    let largest = both.iter().copied().fold(0.0, f64::max);
+    assert!(largest > 0.0);
+    for ((both, first), second) in both.iter().zip(first).zip(second) {
+        assert!((both - first - 0.6 * second).abs() < 1e-9 * largest);
+    }
 }
 
 #[test]

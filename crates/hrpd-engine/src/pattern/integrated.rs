@@ -1,6 +1,7 @@
 //! A list of integrated intensities in the place of a pattern.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc as Shared;
 
 use super::polarized::shares;
 use super::{Arm, Model, Peaks, Structure, Weakened, listed, spacing, value};
@@ -422,7 +423,7 @@ impl Model<'_> {
         &self,
         params: &Params,
         d: &[Vec<f64>],
-        structures: &[Vec<Structure>],
+        structures: &[Shared<Vec<Structure>>],
     ) -> Result<Peaks, EngineError> {
         let mut peaks = Peaks::default();
         let at = self.values(params)?;
@@ -1371,7 +1372,10 @@ pub(super) mod tests {
         let mut bare = own.phases[0].clone();
         bare.magnetic = None;
         assert!(new(&bare, &DOMAINS).contains("no magnetic structure"));
-        assert!(Model::new(&with_domains(setup, &DOMAINS)).is_err());
+        let other = with_domains(setup, &DOMAINS);
+        let said = initial_parameters(&other).and_then(|params| calculate(&other, &params));
+        let said = said.unwrap_err().to_string();
+        assert!(said.contains("need a list of intensities"), "{said}");
         let mut params = initial_parameters(&with_domains(own.clone(), &DOMAINS)).unwrap();
         for (name, _) in SHARES {
             params.get_mut(name).unwrap().value = 0.3;

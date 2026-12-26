@@ -508,7 +508,22 @@ const PIECES: &[Entry] = &[
         &[],
         SIZE,
     ),
+    (
+        "{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }",
+        &[],
+        SIZE,
+    ),
     ("form = 2", &[], "[[phase]]\nshifts = [{ @ }]"),
+    (
+        "{ listed = { coefficients = [0, 1, 0], modulus = 3, remainder = 1 } }",
+        &[],
+        "[[phase]]\nshifts = [@]",
+    ),
+    (
+        "{ listed_form = [1, 1, 1, 0, 0, 0] }",
+        &[],
+        "[[phase]]\nshifts = [@]",
+    ),
     ("{ stretch = [1, 1, 0] }", &[], DIRECTED),
     ("{ cosine = [0, 0, 1] }", &[], DIRECTED),
     ("single = [[1, 0, 1], [2, 0, -1]]", &[], PHASE),

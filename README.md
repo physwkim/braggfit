@@ -273,7 +273,8 @@ and a FWHM of 0.11°, by 19 % at 20 cm⁻¹, and by less than 0.1 % only above s
 beam at the lowest angle. `roughness = [0.4, 0.1]` adds `pattern/roughness_p` and `pattern/roughness_q`, the loss at
 low angles by Suortti (1972); `roughness = { c = 0.8, tau = 0.02 }` adds `pattern/roughness_c` and `pattern/roughness_tau`,
 the loss c (τ/sin θ)(1 − τ/sin θ) by Pitschke, Hermann and Mattern (1993), whose constant P₀ goes into the scale
-(times 1 − P₀) and c (divided by it). Without either the surface is smooth.
+(times 1 − P₀) and c (divided by it). Without either the surface is smooth. `mu_r = 0.4` there multiplies the intensities of the
+plate by the absorption of a capillary, `pattern/muR`, as FullProf does with `muR`: no property of a plate, but a file from there can have it.
 
 A flat specimen can also be one of these, each the whole absorption of its pattern:
 
@@ -346,7 +347,7 @@ the `angles`: `angles = [30, 90], table = [[-3, 0, 0], …, [0, 1, 0.98], …, [
 area, and interpolated linearly between two angles. FullProf has the same in its `.shp` files, with a slope after each
 height, which is left out here.
 
-All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
+All but the split one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
 `asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `thompson_cox_hastings` and `pseudo_voigt` (FullProf's
 peak shapes 7 and 12), with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own and on those whose own `thompson_cox_hastings` or `pseudo_voigt`
@@ -426,7 +427,13 @@ like any Gaussian width, only the total has to be positive at each reflection, a
 or `"quadratic"` for a size that depends on the direction, and `extra`, a list of `{ platelet = [0, 0, 1] }`,
 `{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts are
 `cosine` and `sine` (of the angle to a lattice vector, in degrees 2θ, µs or keV), `rule` like the one of `extra`, or `form = 2` or 4, a
-form of that degree in h k l. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
+form of that degree in h k l. FullProf asks its rules of one of the equivalent reflections alone, the one it lists;
+`{ listed = { coefficients = [0, 1, 0], modulus = 3, remainder = 1 } }` and `{ listed_form = [1, 1, 1, 0, 0, 0] }`, one value
+times these multiples of h², k², l², kl, hl and hk (`<phase>/shift_form1`), do the same. Of several `listed` ones the first
+that holds is the only one that counts, and one whose sum is 0 ends the search. `extra` takes rules of that kind too,
+`{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }`: the first that holds counts alone, even if its
+`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. They are refused where the choice of
+FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
 manual gives its rules for h k l alone and says nothing of satellites. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
@@ -1280,7 +1287,8 @@ gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` 
 files alone, to simulate from given steps.
 `hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase
 has between two angles, equivalents and satellites each for itself, as a list for `[data.intensities]` with
-`format = "columns"`; the values are F² of the cell, at a scale of 1, with extinction. `--wavelength` takes another than
+`format = "columns"`; the values are F² of the cell, at a scale of 1, with extinction; an anisotropic one and magnetic domains
+count too, though a powder pattern refuses both. `--wavelength` takes another than
 the pattern's, and `--phase` chooses among several. With `--counts 10000` for the strongest the values have Poisson noise
 and σ, else σ is 0, which needs `weighting = "unit"`.
 `--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios of the main reflections instead, for a field along a, b, c, and

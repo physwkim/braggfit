@@ -1049,6 +1049,8 @@ enum Specimen {
         /// Adds `pattern/thickness`; opaque without it.
         thickness_mm: Option<f64>,
         roughness: Option<RoughnessEntry>,
+        /// The factor of a capillary as well, `pattern/muR`.
+        mu_r: Option<f64>,
     },
     /// An opaque plate under a beam that is fixed at `incidence` (degrees) to its surface.
     FixedIncidence {
@@ -1154,7 +1156,11 @@ impl Specimen {
                 mu_per_cm,
                 thickness_mm,
                 roughness,
+                mu_r,
             } => {
+                if let Some(mu_r) = mu_r {
+                    terms.push(Arc::new(Capillary::new(mu_r)));
+                }
                 match (mu_per_cm, thickness_mm) {
                     (Some(mu), _) => {
                         terms.push(Arc::new(Plate::by_line(
@@ -4006,6 +4012,14 @@ mod tests {
             names("roughness = { c = 0.8, tau = 0.02 }").unwrap(),
             ["pattern/roughness_c", "pattern/roughness_tau"]
         );
+        assert_eq!(
+            names("mu_r = 0.4\nroughness = { c = 0.8, tau = 0.02 }").unwrap(),
+            [
+                "pattern/muR",
+                "pattern/roughness_c",
+                "pattern/roughness_tau"
+            ]
+        );
         assert!(names("roughness = { c = 0.8, tau = 0.02, p = 1 }").is_err());
         assert!(names("mu_per_cm = 50.0").is_err());
         assert!(names("thickness_mm = 0.2").is_err());
@@ -4545,6 +4559,7 @@ mod tests {
                          form_factor = { table = [[0, 1], [0.5, 0.4], [2, 0.02]] }\n\
                          moments = [{ real = [1, 0, 0] }]";
             let snapshot = two(&format!("{phase}\n{rest}"))?.snapshot();
+            hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
             let names = snapshot.params.keys();
             let names = names.filter(|name| name.contains("/domain"));
             Ok::<Vec<String>, Error>(names.cloned().collect())
@@ -4866,6 +4881,10 @@ mod tests {
             (
                 r#"{ name = "gaussian", m = [1, 0, 0] }"#,
                 "m does not belong",
+            ),
+            (
+                r#"{ name = "split_pseudo_voigt", asymmetry = [-0.1, 0, 0, 0] }"#,
+                "asymmetry does not belong",
             ),
             (
                 r#"{ name = "gaussian", asymmetry_below = 9 }"#,

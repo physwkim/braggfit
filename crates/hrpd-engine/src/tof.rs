@@ -2,7 +2,7 @@
 //! every reflection has its own wavelength λ = 2 d sin θ.
 
 use std::collections::HashMap;
-use std::f64::consts::PI;
+use std::f64::consts::{LN_2, PI};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_io::{Form, Resolution};
@@ -13,8 +13,8 @@ use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{Momenta, curvature, spline};
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
-use crate::shapes::{Along, Drawn, Voigt, accumulate, thompson_cox_hastings};
-use crate::tails::{Pulse, erfc, pulse};
+use crate::shapes::{Along, Drawn, Samples, Voigt, accumulate, thompson_cox_hastings};
+use crate::tails::{BLOCK, Far, Pulse, Width, erfc, pulse};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
     Tails, Term, TermSpec, Widths,
@@ -1679,6 +1679,24 @@ impl Shape for Pulsed {
         PseudoVoigt::plain(self.floor).voigt(position, widths, values)
     }
 
+    /// Without a Lorentzian part nothing is left a few widths beyond the pulse.
+    fn excess(
+        &self,
+        distance: f64,
+        _: f64,
+        widths: &Widths,
+        _: &[f64],
+    ) -> Result<f64, EngineError> {
+        if distance == 0.0 {
+            return Ok(1.0);
+        }
+        let [[fwhm, ..], [eta, ..]] =
+            thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
+        let square = (distance / fwhm).powi(2);
+        let gaussian = (PI * LN_2).sqrt() * (-4.0 * LN_2 * square).exp() * (1.0 + 4.0 * square);
+        Ok(eta + (1.0 - eta) * gaussian)
+    }
+
     fn warning(&self, _: f64, _: f64) -> Option<String> {
         None
     }
@@ -1705,9 +1723,6 @@ impl Shape for Pulsed {
                 }
                 _ => 0..x.len(),
             };
-            let points: Vec<[f64; 7]> = (x[support.clone()].iter())
-                .map(|x| pulse(self.pulse, x - position, [fwhm[0], eta[0]], rates))
-                .collect();
             let chains = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
                 let [by_variance, by_lorentzian, rise, fall, share] = slopes[peak];
                 let [by_fwhm, by_eta] =
@@ -1721,7 +1736,39 @@ impl Shape for Pulsed {
                 chains: chains.collect(),
             };
             samples.begin(&drawn);
-            samples.extend(&points);
+            let own = Width {
+                fwhm: fwhm[0],
+                eta: eta[0],
+                by_eta: samples.wanted()[2],
+            };
+            let one_by_one = |samples: &mut Samples<6>, x: &[f64]| {
+                let points: Vec<[f64; 7]> = (x.iter())
+                    .map(|x| pulse(self.pulse, x - position, own, rates))
+                    .collect();
+                samples.extend(&points);
+            };
+            let far = |samples: &mut Samples<6>, x: &[f64]| {
+                let ([Some(first), Some(last)], true) = ([x.first(), x.last()], Far::pays(x.len()))
+                else {
+                    return one_by_one(samples, x);
+                };
+                let ends = [first - position, last - position];
+                let series = Far::new(self.pulse, ends, own, rates);
+                let mut columns = [[0.0; BLOCK]; 7];
+                let mut away = [1.0; BLOCK];
+                for x in x.chunks(BLOCK) {
+                    (away.iter_mut().zip(x)).for_each(|(away, x)| *away = x - position);
+                    series.at(&away, samples.wanted(), &mut columns);
+                    samples.extend_columns(x.len(), &columns);
+                }
+            };
+            let x = &x[support];
+            let clear = Far::begins(self.pulse, fwhm[0], rates);
+            let before = x.partition_point(|&x| x < position - clear);
+            let after = x.partition_point(|&x| x <= position + clear).max(before);
+            far(samples, &x[..before]);
+            one_by_one(samples, &x[before..after]);
+            far(samples, &x[after..]);
             Ok(drawn)
         })?;
         Ok(Profile {

@@ -124,16 +124,19 @@ fn a_zero_moves_a_pattern_and_changes_nothing_else() {
         (
             "triple",
             None,
-            Some(PeakShape::Triple(Triple {
-                eta: [0.3, 0.004],
-                satellites: [0.2, 0.35],
-                offset: 0.003,
-            })),
+            Some(PeakShape::Triple(
+                Triple {
+                    eta: [0.3, 0.004],
+                    satellites: [0.2, 0.35],
+                    offset: 0.003,
+                },
+                skewed,
+            )),
         ),
         (
             "numerical",
             None,
-            Some(PeakShape::Numerical(Arc::new(numerical))),
+            Some(PeakShape::Numerical(Arc::new(numerical), skewed)),
         ),
     ];
     let mut failed = Vec::new();

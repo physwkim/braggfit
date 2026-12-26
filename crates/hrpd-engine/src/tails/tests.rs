@@ -87,6 +87,36 @@ fn cases() -> Vec<([f64; 2], [f64; 3])> {
     cases
 }
 
+fn width([fwhm, eta]: [f64; 2]) -> Width {
+    Width {
+        fwhm,
+        eta,
+        by_eta: true,
+    }
+}
+
+fn pulse(kind: Pulse, x: f64, widths: [f64; 2], rates: [f64; 3]) -> [f64; 1 + SLOPES] {
+    super::pulse(kind, x, width(widths), rates)
+}
+
+#[test]
+fn a_gaussian_alone_leaves_out_the_slope_by_the_share_of_the_other() {
+    for kind in KINDS {
+        for (widths, rates) in cases() {
+            let [fwhm, _] = widths;
+            for x in places(rates) {
+                let mut whole = pulse(kind, x, [fwhm, 0.0], rates);
+                whole[3] = 0.0;
+                let only = Width {
+                    by_eta: false,
+                    ..width([fwhm, 0.0])
+                };
+                assert_eq!(super::pulse(kind, x, only, rates), whole);
+            }
+        }
+    }
+}
+
 fn places(rates: [f64; 3]) -> Vec<f64> {
     let slow = 1.0 / rates[0].min(rates[1]);
     let wide = [-6.0, -1.5, -0.3, 0.0, 0.7, 3.0].map(|u| u * slow);
@@ -208,4 +238,42 @@ fn the_exponential_integral_from_the_grid_is_the_summed_one() {
             assert!(off.square() < 1.0e-26 * summed.square(), "{z:?}");
         }
     }
+}
+
+#[test]
+fn a_pulse_far_away_is_its_series() {
+    let mut worst = [0.0_f64; 7];
+    for kind in KINDS {
+        for (widths, rates) in cases() {
+            let clear = Far::begins(kind, widths[0], rates);
+            let near = (-50..=50).map(|i| pulse(kind, clear * f64::from(i) / 50.0, widths, rates));
+            let peak = near.fold([0.0_f64; 7], |high, own| {
+                std::array::from_fn(|c| high[c].max(own[c].abs()))
+            });
+            for (side, reach) in [(1.0, 1.001_f64), (1.0, 3.0), (-1.0, 30.0), (1.0, 1000.0)] {
+                let place = |i: usize| side * clear * reach.powf(i as f64 / (BLOCK - 1) as f64);
+                let x: [f64; BLOCK] = std::array::from_fn(place);
+                let far = Far::new(kind, [x[0], x[BLOCK - 1]], width(widths), rates);
+                let mut columns = [[0.0; BLOCK]; 7];
+                far.at(&x, [true; 6], &mut columns);
+                for (i, &x) in x.iter().enumerate() {
+                    let own = pulse(kind, x, widths, rates);
+                    for c in 0..7 {
+                        let off = (columns[c][i] - own[c]).abs();
+                        // Of the largest on this side, each times its x².
+                        let highest = (0..BLOCK).fold(0.0_f64, |high, j| {
+                            high.max((columns[c][j] * (place(j) / x).powi(2)).abs())
+                        });
+                        // Where two rates are nearly the same, `pulse` itself is rounded there.
+                        let off = (off - 3.0e-12 * peak[c]).max(0.0);
+                        if off > 0.0 {
+                            worst[c] = worst[c].max(off / highest);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{worst:?}");
+    assert!(worst.iter().all(|off| *off < 1.0e-11), "{worst:?}");
 }
