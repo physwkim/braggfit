@@ -696,7 +696,7 @@ fn the_strain_of_lanthanum_nickel() {
 
     let more = "0 0 0 0 0\n0 0 0 0 0\n0 0\n";
     let (_, _, notes) = strained_phase(ORTHORHOMBIC, 5.0, "0 0 0.3 9", "0 0 0", more);
-    assert!(notes.contains("h2k2_k2l2"), "{notes}");
+    assert!(notes.contains("`h2l2_k2l2`"), "{notes}");
 }
 
 #[test]

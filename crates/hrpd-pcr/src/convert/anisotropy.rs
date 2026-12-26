@@ -1710,7 +1710,8 @@ fn after_thompson(
         }
         if law.contains("plus") {
             let reason = "the manual has h²k² + k²l² over the square of h² + k² + l², the program \
-                          k²l² alone; the project follows the program, `h2k2_k2l2` is the other";
+                          k²l² alone; the project follows the program. `h2l2_k2l2` is the law as the \
+                          paper derives it, `h2k2_k2l2` that of the manual";
             log.note(param.line, "Str3", reason);
         }
         parts.push(format!("{{ law = \"{law}\", start = 1e-3 }}"));
