@@ -72,6 +72,23 @@ fn one_reflection_against_a_group_is_named() {
 }
 
 #[test]
+fn a_weak_reflection_counts_above_the_given_sigmas() {
+    let mut list = list(pbnm);
+    let own = list.iter_mut().find(|own| own.hkl == [0, 1, 1]).unwrap();
+    own.intensity = 4.0;
+    let by = |sigmas| {
+        let judge = Judge {
+            sigmas,
+            ..Judge::default()
+        };
+        absences(System::Orthorhombic, &list, &judge).unwrap()
+    };
+    assert_ne!(best(&by(3.0)), ["P b n m", "P b n 21"]);
+    assert_eq!(best(&by(5.0)), ["P b n m", "P b n 21"]);
+    assert_eq!(by(3.0).seen, by(5.0).seen + 1);
+}
+
+#[test]
 fn a_reflection_that_overlaps_with_an_allowed_one_refutes_nothing() {
     let mut list = list(pbnm);
     let own = list.iter_mut().find(|own| own.hkl == [0, 1, 1]).unwrap();
@@ -134,6 +151,11 @@ fn what_is_not_a_judgement_is_refused() {
         ..Judge::default()
     });
     assert!(all.contains("100 %"), "{all}");
+    let below = refused(Judge {
+        sigmas: -1.0,
+        ..Judge::default()
+    });
+    assert!(below.contains('σ'), "{below}");
 }
 
 #[test]

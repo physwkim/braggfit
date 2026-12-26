@@ -235,6 +235,7 @@ fn the_reflections_of_a_fit_lead_to_the_group() {
     });
     screen.settle();
     screen.typed("to of the reflections", "28");
+    screen.typed("and above of the reflections", "4");
     screen.click("Look for groups");
     screen.until("groups", |s| s.session().place().absences.is_some());
     screen.settle();
@@ -246,7 +247,10 @@ fn the_reflections_of_a_fit_lead_to_the_group() {
 
     screen.session().send(Action::Serve(0), 0, Subject::Window);
     let client = Client::new(&until("server", || screen.session().place().server.clone()));
-    let told = client.call("groups_from_reflections", json!({ "to": 28.0, "most": 3 }));
+    let told = client.call(
+        "groups_from_reflections",
+        json!({ "to": 28.0, "sigmas": 4.0, "most": 3 }),
+    );
     let told = told.unwrap();
     assert_eq!(told["candidates"][0]["groups"][0]["symbol"], "P b n m");
     assert_eq!(told["candidates"][0]["allowed"], json!(best.allowed));

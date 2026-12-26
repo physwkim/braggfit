@@ -1624,7 +1624,7 @@ could also be a BNS symbol needs the word before it, as `Hall P 4 2`.
 `hrpd absences fit.hrpd --to 40` tells which space groups go with the intensities of a Le Bail or Pawley fit: those that forbid no
 reflection that is seen, the ones with the fewest reflections first, then those with a single place against them, which is named.
 Fit with a group without glide planes and screw axes first. Reflections nearer than `--apart` widths count as one, and what is seen
-is above `--seen` percent of the strongest and above 3σ. It takes an .hkl file of FullProf from profile matching too, with
+is above `--seen` percent of the strongest and above `--sigmas`, 3 if left out. It takes an .hkl file of FullProf from profile matching too, with
 `--system`. An AI client has `groups_from_reflections`, and the window Tools, Space groups, From reflections.
 
 `hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of a phase:

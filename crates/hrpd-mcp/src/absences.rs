@@ -39,8 +39,10 @@ pub struct GroupsFromReflections {
     pub to: Option<f64>,
     /// Reflections nearer to each other than so many widths count as one, 1 if left out.
     pub apart: Option<f64>,
-    /// What is seen, in percent of the strongest, 1 if left out. It also has to be above 3σ.
+    /// What is seen, in percent of the strongest, 1 if left out.
     pub seen: Option<f64>,
+    /// And above so many σ, 3 if left out.
+    pub sigmas: Option<f64>,
     /// How many sets of groups are told, 20 if left out.
     pub most: Option<usize>,
 }
@@ -75,6 +77,7 @@ pub fn from_reflections(
     let judge = Judge {
         apart: asked.apart.unwrap_or(usual.apart),
         seen: asked.seen.unwrap_or(usual.seen),
+        sigmas: asked.sigmas.unwrap_or(usual.sigmas),
         range: [asked.from.unwrap_or(from), asked.to.unwrap_or(to)],
         centred: !asked.primitive,
     };
