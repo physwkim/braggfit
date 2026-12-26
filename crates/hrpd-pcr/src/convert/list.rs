@@ -900,10 +900,10 @@ pub fn scale(
         4 if setting.is_neutron() || setting.is_electron() => ("anisotropic", &TENSOR, intensity),
         4 => ("anisotropic", &TENSOR, 1.0e-3 * intensity),
         2 | 3 => {
-            let reason = "the extinction of Becker and Coppens needs the mean path through the \
-                          crystal, which the file does not have: give becker_coppens = { part = \
-                          \"type_1\", mosaic, path } to the phase";
-            log.drop(own.model.line, "Ext-Model", reason);
+            let reason = "the program corrects nothing for it; the extinction of Becker and \
+                          Coppens needs the mean path through the crystal: give becker_coppens = \
+                          { part = \"type_1\", mosaic, path } to the phase";
+            log.note(own.model.line, "Ext-Model", reason);
             return None;
         }
         other => {

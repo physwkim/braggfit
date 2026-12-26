@@ -292,6 +292,22 @@ fn a_partial_structure_factor() {
     assert_eq!(list["partial"].as_float(), Some(10.0));
 }
 
+/// The program corrects nothing for these two models.
+#[test]
+fn a_model_of_becker_and_coppens_is_left_off() {
+    let text = with(CRYSTAL, "       1\n      51.00", "       2\n      51.00");
+    let done = convert(&text, Some(TWINNED), false).unwrap();
+    let mut notes = done.notes.iter().filter(|n| n.item == "Ext-Model");
+    assert!(notes.any(|n| n.reason.contains("becker_coppens")));
+    let own = project(&text, TWINNED);
+    assert!(
+        !own["phase"][0]
+            .as_table()
+            .unwrap()
+            .contains_key("extinction")
+    );
+}
+
 #[test]
 fn what_a_list_cannot_say_is_refused_by_name() {
     let missing = convert(CRYSTAL, None, false).err().unwrap();
@@ -300,11 +316,6 @@ fn what_a_list_cannot_say_is_refused_by_name() {
     assert!(broken.contains("the list of intensities"), "{broken}");
     for (old, new, item) in [
         ("1.0   0   4   0", "1.0   0   0   0", "Irf"),
-        (
-            "       1\n      51.00",
-            "       2\n      51.00",
-            "Ext-Model",
-        ),
         ("  3.0000  0.0000    1 ", "  3.0000  0.0000    2 ", "Jtyp"),
     ] {
         let text = with(CRYSTAL, old, new);
