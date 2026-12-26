@@ -875,7 +875,8 @@ fn pattern_tables(
         };
         if list.is_none() && !lebail {
             let scale = contribution.sample.scale;
-            let unit = Unit::scale(intensity * converted.intensity * converted.textured);
+            let height = energy::height(setting, contribution);
+            let unit = Unit::scale(intensity * height * converted.intensity * converted.textured);
             let name = format!("{name}/scale");
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);

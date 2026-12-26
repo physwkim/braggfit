@@ -13,12 +13,12 @@ use crate::model::{Coded, Contribution, Param};
 /// `Npr` of the Thompson-Cox-Hastings function, the only one with Lorentzian widths of its own.
 pub const TCH: i32 = 7;
 pub const PSEUDO_VOIGT: i32 = 5;
-const PEARSON_VII: i32 = 6;
-const SPLIT: i32 = 11;
-const TRIPLE: i32 = 4;
+pub const PEARSON_VII: i32 = 6;
+pub const SPLIT: i32 = 11;
+pub const TRIPLE: i32 = 4;
 pub const NUMERICAL: i32 = 8;
 /// A pseudo-Voigt function with the axial divergence laid over it.
-const CONVOLUTED: i32 = 12;
+pub const CONVOLUTED: i32 = 12;
 /// The program takes an S_L or D_L below this as none.
 const ZERO: f64 = 2.0e-4;
 

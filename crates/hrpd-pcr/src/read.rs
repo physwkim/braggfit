@@ -61,8 +61,8 @@ const BACK_TO_BACK: i32 = 9;
 pub(crate) const TWO_SPECTRA: i32 = 10;
 pub(crate) const IKEDA_CARPENTER: i32 = 13;
 const FLIGHT_FUNCTIONS: [i32; 3] = [BACK_TO_BACK, TWO_SPECTRA, IKEDA_CARPENTER];
-/// Those the program has over energies; it takes 4, 11 and 12 for 0 there and draws nothing for 6.
-const ENERGY_FUNCTIONS: [i32; 7] = [0, 1, 2, 3, 5, 7, 8];
+/// Those that give peaks over energies.
+const ENERGY_FUNCTIONS: [i32; 10] = [0, 1, 2, 3, 4, 5, 7, 8, 11, 12];
 /// The pseudo-Voigt function alone, by angle and over times.
 pub(crate) const THOMPSON_COX_HASTINGS: i32 = 7;
 
@@ -303,7 +303,7 @@ fn head(row: &Row, alone: bool) -> Result<Head> {
         }
         if !ENERGY_FUNCTIONS.contains(&control.npr) {
             let reason = format!(
-                "{}: the functions over energies are 0 to 3, 5, 7 and 8",
+                "{}: the functions over energies are 0 to 5, 7, 8, 11 and 12",
                 control.npr
             );
             return Err(row.issue("Npr", reason));
