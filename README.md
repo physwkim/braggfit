@@ -1172,6 +1172,9 @@ form = "z_matrix"               # or "spherical", "cartesian"
 tls = { t = [0.01, 0.01, 0.01, 0, 0, 0] }   # with l and s; needs no form
 ```
 
+`tls` also takes `uiso = { O1 = 0.005 }`, an isotropic U (Å²) that single atoms have beside the motion of the body; it is added
+to their U and is the parameter `<phase>/<body>/<atom>/uiso`. With one for every atom, the diagonal of T is not free beside them.
+
 In place of `along` and `beside`, `cartesian`, `spherical` or `z_matrix = [{}, { distance = 1.5 }, { distance = 1.5,
 angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 1, 2] }]` and `angles = [θ, φ, χ]` place the
 atoms; an empty label is a point without one. The parameters are `<phase>/<body>/x|y|z|theta|phi|chi`,

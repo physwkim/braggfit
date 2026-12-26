@@ -71,7 +71,7 @@ impl Gathered {
         if let Some(internal) = internal {
             body.internal = internal;
         }
-        body.tls = self.tls;
+        body.tls = self.tls.clone();
         Ok(body)
     }
 }
@@ -129,7 +129,10 @@ pub fn examples() -> Vec<Value> {
         along: "O1".into(),
         beside: "O2".into(),
         form: Form::Spherical,
-        tls: Some(Tls::default()),
+        tls: Some(Tls {
+            uiso: [("O1".into(), 0.005)].into(),
+            ..Tls::default()
+        }),
     };
     let body = Body {
         name: "oh".into(),

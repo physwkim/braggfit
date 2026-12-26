@@ -122,6 +122,9 @@ struct TlsEntry {
     l: [f64; 6],
     #[serde(default)]
     s: [f64; 9],
+    /// By label, beside the motion of the body.
+    #[serde(default)]
+    uiso: BTreeMap<String, f64>,
 }
 
 impl BodyEntry {
@@ -176,10 +179,11 @@ impl BodyEntry {
                 );
             }
         };
-        body.tls = (self.tls.as_ref()).map(|TlsEntry { t, l, s }| Tls {
+        body.tls = (self.tls.as_ref()).map(|TlsEntry { t, l, s, uiso }| Tls {
             t: *t,
             l: *l,
             s: *s,
+            uiso: uiso.clone(),
         });
         Ok(body)
     }
