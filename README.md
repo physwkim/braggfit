@@ -224,7 +224,7 @@ what was left out.
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
-terms, a refined polynomial or points, with broad peaks, isotropic size and strain and the quartic one, sizes that
+terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts and the quartic one, sizes that
 depend on the direction (quadratic, platelet, needle, by rules, harmonics), satellites of
 one wave with the operators of a superspace group, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
 Smirnova, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint

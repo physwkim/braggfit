@@ -268,6 +268,87 @@ fn a_gaussian_size_is_two_variances_that_move_together() {
 }
 
 #[test]
+fn a_size_or_strain_of_both_shapes_is_refined_as_two_widths() {
+    let own = "  ISO_SIZE 500 GAUSS_FRACT 0.4\n  ISO_STRAIN 10 LORENTZ_FRACT 0.3\nEND_PHASE_Salt";
+    let text = with(FILE, "END_PHASE_Salt", own);
+    let degree = 180.0 / std::f64::consts::PI;
+    let square = |fwhm: f64| fwhm * fwhm / (8.0 * 2.0_f64.ln());
+    let size = degree * 1.5 / 500.0;
+    let strain = degree * 1.0e-3 * (8.0 * 2.0_f64.ln()).sqrt();
+    let starts = [
+        ("X", 0.6 * size),
+        ("Y", 0.3 * strain),
+        ("W", square(0.4 * size)),
+        ("U", square(0.4 * size) + square(0.7 * strain)),
+    ];
+    // What is free, with its limits, for the commands; the others move with it.
+    let cases = [
+        ("VARY ISO_SIZE", &["X"][..], &["W", "U"][..], None),
+        ("VARY GAUSS_FRACT", &["X"], &["W", "U"], Some([0.0, size])),
+        (
+            "VARY GAUSS_FRACT\nLIMITS GAUSS_FRACT 0.1 0.5",
+            &["X"],
+            &["W", "U"],
+            Some([0.5 * size, 0.9 * size]),
+        ),
+        ("VARY ISO_SIZE GAUSS_FRACT", &["X", "W"], &["U"], None),
+        ("VARY ISO_STRAIN", &["Y"], &["U"], None),
+        ("VARY LORENTZ_FRACT", &["Y"], &["U"], Some([0.0, strain])),
+        ("VARY ISO_STRAIN LORENTZ_FRACT", &["Y", "U"], &[], None),
+        (
+            "VARY ISO_SIZE ISO_STRAIN LORENTZ_FRACT",
+            &["X", "Y", "U"],
+            &["W"],
+            None,
+        ),
+        (
+            "VARY GAUSS_FRACT ISO_STRAIN",
+            &["X", "Y"],
+            &["W", "U"],
+            None,
+        ),
+    ];
+    for (commands, free, tied, ends) in cases {
+        let project = Project::of(&ordered(&text, "", commands));
+        for (name, value) in starts {
+            let name = format!("Salt/{name}");
+            project.is(&name, value);
+            let is_free = free.iter().any(|own| name.ends_with(own));
+            assert_eq!(project.is_free(&name), is_free, "{commands}: {name}");
+            let is_tied = tied.iter().any(|own| name.ends_with(own));
+            let entry = project.entry(&name);
+            assert_eq!(entry.get("tie").is_some(), is_tied, "{commands}: {name}");
+        }
+        for name in free {
+            let entry = project.entry(&format!("Salt/{name}"));
+            assert!(
+                entry["min"].as_float().unwrap() >= 0.0,
+                "{commands}: {name}"
+            );
+        }
+        if let Some(ends) = ends {
+            let entry = project.entry(&format!("Salt/{}", free[0]));
+            for (key, end) in ["min", "max"].into_iter().zip(ends) {
+                let own = entry[key].as_float().unwrap();
+                assert!((own - end).abs() < 1.0e-9, "{commands}: {own} for {end}");
+            }
+        }
+    }
+
+    for (commands, reason) in [
+        (
+            "VARY ISO_SIZE GAUSS_FRACT\nLIMITS GAUSS_FRACT 0.1 0.5",
+            "limits",
+        ),
+        ("TIE GAUSS_FRACT LORENTZ_FRACT", "tie"),
+    ] {
+        let made = rewritten(&ordered(&text, "", commands)).unwrap();
+        let first = made.unsupported.first().expect(commands).to_string();
+        assert!(first.contains(reason), "{first}");
+    }
+}
+
+#[test]
 fn a_size_of_one_phase_is_refined_beside_the_width_of_all() {
     let start = FILE.find("PHASE_Salt").unwrap();
     let end = FILE.find("END_PHASE_Salt").unwrap() + "END_PHASE_Salt".len();

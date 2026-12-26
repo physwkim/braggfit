@@ -167,6 +167,8 @@ pub struct Links {
     /// Coordinates and angles that symmetry leaves free and no codeword moves.
     at_rest: BTreeSet<String>,
     owned: BTreeMap<Owner, Vec<Link>>,
+    /// The states of values that a formula gives.
+    computed: BTreeMap<String, String>,
     count: usize,
     /// Backgrounds whose terms are not the program's.
     curves: Vec<Curve>,
@@ -196,6 +198,7 @@ impl Links {
             values: BTreeMap::new(),
             at_rest: BTreeSet::new(),
             owned: BTreeMap::new(),
+            computed: BTreeMap::new(),
             count: 0,
             curves: Vec::new(),
             scope: None,
@@ -347,10 +350,10 @@ impl Links {
         }
     }
 
-    /// Add to a value, which stays as free as it is.
-    pub fn add(&mut self, name: impl Into<String>, more: f64) {
+    /// Add to a value, which stays as free as it is; what it was before.
+    pub fn add(&mut self, name: impl Into<String>, more: f64) -> f64 {
         let Some(name) = self.placed(name.into()) else {
-            return;
+            return 0.0;
         };
         for link in self.owned.values_mut().flatten() {
             if link.name == name {
@@ -358,7 +361,24 @@ impl Links {
                 link.shift += more;
             }
         }
-        *self.values.entry(name).or_default() += more;
+        let value = self.values.entry(name).or_default();
+        let before = *value;
+        *value += more;
+        before
+    }
+
+    /// Let `name` follow from `sources`, which stand in the formula in braces.
+    pub fn compute(&mut self, name: &str, formula: &str, sources: &[&str]) {
+        let Some(name) = self.placed(name.into()).filter(|_| self.is_active()) else {
+            return;
+        };
+        let mut text = formula.to_owned();
+        for source in sources {
+            if let Some(placed) = self.placed((*source).into()) {
+                text = text.replace(&format!("{{{source}}}"), &format!("{{{placed}}}"));
+            }
+        }
+        self.computed.insert(name, format!("tie = \"{text}\""));
     }
 
     /// Free `name`, unless its codeword refines nothing.
@@ -966,7 +986,7 @@ impl Links {
             );
             log.note(count, "codewords", reason);
         }
-        let mut states = BTreeMap::new();
+        let mut states = std::mem::take(&mut self.computed);
         let params = self.curves.iter().flat_map(|curve| &curve.params);
         let smooth: BTreeSet<u32> = params.map(|param| param.item.parameter()).collect();
         self.draw(&mut states);
@@ -1079,7 +1099,11 @@ fn bounds(link: &Link, limit: &Limit) -> String {
 /// without a `min`.
 fn unlimited(link: &Link) -> String {
     if let Some([low, high]) = link.ends {
-        return format!(", min = {low:?}, max = {high:?}");
+        let end = |name: &str, end: f64| match end.is_finite() {
+            true => format!(", {name} = {end:?}"),
+            false => String::new(),
+        };
+        return end("min", low) + &end("max", high);
     }
     let below = if link.name.ends_with("/uiso") {
         0.1

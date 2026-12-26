@@ -12,8 +12,9 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, MagneticOperations, SampleWidth, SampleWidths, asked_for,
-    average, constants, in_space, listed_image, members, quartic_terms, space_group, standard,
+    BackgroundPeak, Crystal, Folded, MagneticOperations, RefinedWidth, SampleWidth, SampleWidths,
+    asked_for, average, constants, in_space, listed_image, members, quartic_terms, space_group,
+    standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -104,6 +105,9 @@ const EDGES: [&str; 6] = ["A", "B", "C", "ALPHA", "BETA", "GAMMA"];
 /// What stands for one number of the file with a unit of its own in the control file.
 const SIZE: &str = "ISO_SIZE";
 const STRAIN: &str = "ISO_STRAIN";
+/// The part of each with the other shape than the usual one.
+const SIZE_SHARE: &str = "GAUSS_FRACT";
+const STRAIN_SHARE: &str = "LORENTZ_FRACT";
 const DEGREE: f64 = 180.0 / std::f64::consts::PI;
 /// FWHM of a Gaussian by its standard deviation.
 const FWHM: f64 = 2.354_820_045_030_949;
@@ -264,15 +268,6 @@ impl Size {
     }
 }
 
-/// What a line of one phase in one pattern says of its crystallites.
-#[derive(Clone, Copy)]
-struct Isotropic {
-    line: usize,
-    value: f64,
-    /// Of the other kind than the usual one.
-    fraction: f64,
-}
-
 struct Special {
     line: usize,
     hkl: [i32; 3],
@@ -302,8 +297,8 @@ struct Phase<'a> {
     slopes: Vec<[f64; 6]>,
     strains: BTreeMap<usize, Strain>,
     sizes: BTreeMap<usize, Size>,
-    size: BTreeMap<usize, Isotropic>,
-    strain: BTreeMap<usize, Isotropic>,
+    size: BTreeMap<usize, usize>,
+    strain: BTreeMap<usize, usize>,
     special: BTreeMap<usize, Vec<Special>>,
 }
 
@@ -834,7 +829,7 @@ impl<'a> Maker<'a> {
             let own = of_pattern.iter().rev().find(|line| line.keyword == keyword);
             own.copied().or_else(|| phase.block.line(keyword))
         };
-        for (keyword, share) in [(SIZE, "GAUSS_FRACT"), (STRAIN, "LORENTZ_FRACT")] {
+        for (keyword, share) in [(SIZE, SIZE_SHARE), (STRAIN, STRAIN_SHARE)] {
             let Some(line) = of_sample(keyword) else {
                 continue;
             };
@@ -856,20 +851,15 @@ impl<'a> Maker<'a> {
             if own < 0.0 || !(0.0..=1.0).contains(&fraction) {
                 return Err(line.refuse("below 0, or its fraction not between 0 and 1"));
             }
-            let own = Isotropic {
-                line: line.line,
-                value: own,
-                fraction,
-            };
             let all = if keyword == SIZE {
                 &mut phase.size
             } else {
                 &mut phase.strain
             };
-            all.insert(p, own);
-            self.model
-                .values
-                .insert((place, keyword.to_owned()), own.value);
+            all.insert(p, line.line);
+            for (name, value) in [(keyword, own), (share, fraction)] {
+                self.model.values.insert((place, name.to_owned()), value);
+            }
         }
         if let Some(line) = of_sample("ANISO_SIZE") {
             if !matches!(
@@ -1712,7 +1702,7 @@ impl<'a> Maker<'a> {
     fn command(&mut self, line: &Statement, scope: Scope) -> Result<(), Issue> {
         let words: Vec<String> = line.words.iter().map(|word| word.to_uppercase()).collect();
         let is_left = |name: &str| {
-            let foreign = ["GAUSS_", "LORENTZ_", "SGAUR", "SLORR"];
+            let foreign = ["GAUSS_ANIS", "LORENTZ_ANIS", "SGAUR", "SLORR"];
             foreign.iter().any(|stem| name.starts_with(stem))
         };
         match line.keyword.as_str() {
@@ -2108,24 +2098,27 @@ impl Maker<'_> {
                 SIZE => of_size / value,
                 _ => of_strain * value,
             };
-            for keyword in [SIZE, STRAIN] {
+            for (keyword, share) in [(SIZE, SIZE_SHARE), (STRAIN, STRAIN_SHARE)] {
                 let own = |index: usize| match keyword {
                     SIZE => self.phases[index].size.get(&p).copied(),
                     _ => self.phases[index].strain.get(&p).copied(),
                 };
-                let is_refined =
-                    |index: usize| self.model.code(Place::Both(index, p), keyword).is_some();
+                let is_refined = |index: usize| {
+                    let code = |name: &str| self.model.code(Place::Both(index, p), name);
+                    code(keyword).is_some() || code(share).is_some()
+                };
                 let is_everywhere = phases.iter().all(|&index| is_refined(index));
                 for &index in &phases {
-                    let Some(Isotropic { line, fraction, .. }) = own(index) else {
+                    let Some(line) = own(index) else {
                         continue;
                     };
                     let place = Place::Both(index, p);
                     let value = self.model.value(place, keyword);
-                    let gaussian = match keyword {
-                        SIZE => fraction,
-                        _ => 1.0 - fraction,
+                    let gaussian_of = |share: f64| match keyword {
+                        SIZE => share,
+                        _ => 1.0 - share,
                     };
+                    let gaussian = gaussian_of(self.model.value(place, share).clamp(0.0, 1.0));
                     let mut width = SampleWidth {
                         fwhm: match keyword {
                             SIZE if value <= 0.0 => 0.0,
@@ -2134,62 +2127,101 @@ impl Maker<'_> {
                         gaussian,
                         ..SampleWidth::default()
                     };
-                    let names: &[&str] = match (is_timed, keyword, gaussian == 0.0) {
-                        (true, SIZE, true) => &["GAM2"],
-                        (true, SIZE, false) => &["SIG2"],
-                        (true, _, true) => &["GAM1"],
-                        (true, _, false) => &["SIG1"],
-                        (false, SIZE, true) => &["Y"],
-                        (false, SIZE, false) => &["U", "W"],
-                        (false, _, true) => &["X"],
-                        (false, _, false) => &["U"],
+                    let (lorentzian, squares): (&[&str], &[&str]) = match (is_timed, keyword) {
+                        (true, SIZE) => (&["GAM2"], &["SIG2"]),
+                        (true, _) => (&["GAM1"], &["SIG1"]),
+                        (false, SIZE) => (&["Y"], &["U", "W"]),
+                        (false, _) => (&["X"], &["U"]),
+                    };
+                    let has_share = self.model.code(place, share).is_some();
+                    let has_value = self.model.code(place, keyword).is_some();
+                    let names = match gaussian {
+                        1.0 if !has_share => squares.to_vec(),
+                        0.0 if !has_share => lorentzian.to_vec(),
+                        _ => [lorentzian, squares].concat(),
+                    };
+                    let limits_of = |name: &str| {
+                        let key = (place, name.to_owned());
+                        let mut limits = self.model.limits.iter().filter(|own| own.1 == key);
+                        limits.next_back().map(|limit| limit.2)
+                    };
+                    let is_tied = |name: &str| {
+                        let code = self.model.code(place, name);
+                        code.is_some_and(|code| self.users(place, name) != 1 || code.1 != 1.0)
                     };
                     let mut reason = None;
-                    if let Some((_, factor)) = self.model.code(place, keyword) {
+                    if has_share && !has_value && width.fwhm == 0.0 {
+                        reason = Some("no width whose share could be refined");
+                    } else if has_value || has_share {
                         let codes = |index: usize| -> Vec<Option<Code>> {
                             let place = Place::Both(index, p);
                             let codes = names.iter().map(|name| self.model.code(place, name));
                             codes.collect()
                         };
                         let is_shared = phases.iter().all(|&other| codes(other) == codes(index));
-                        let is_coded = codes(index).iter().all(Option::is_some);
-                        reason = if self.users(place, keyword) != 1 || factor != 1.0 {
+                        let is_coded = |names: &[&str]| {
+                            let mut codes = names.iter().map(|name| self.model.code(place, name));
+                            codes.all(|code| code.is_some())
+                        };
+                        let is_double = match has_value && has_share {
+                            true => is_coded(lorentzian) || is_coded(squares),
+                            false => is_coded(&names),
+                        };
+                        reason = if is_tied(keyword) || is_tied(share) {
                             Some("refined with a tie: it has no counterpart")
-                        } else if gaussian != 0.0 && gaussian != 1.0 {
-                            Some("refined with a part of the other shape: it has no counterpart")
-                        } else if !is_shared || is_coded && is_everywhere {
+                        } else if !is_shared || is_double && is_everywhere {
                             Some(
                                 "refined beside a width that does the same: only their sum is known",
                             )
-                        } else {
-                            width.is_refined = true;
+                        } else if !has_share {
+                            let ordered = |[a, b]: [f64; 2]| [a.min(b), a.max(b)];
+                            // A size of zero makes a width without end, one of 1 Å is no crystal.
+                            let ends = limits_of(keyword).map(|ends| {
+                                ordered(ends.map(|end| match keyword {
+                                    SIZE => made(keyword, end.max(1.0)),
+                                    _ => made(keyword, end),
+                                }))
+                            });
+                            width.refined = RefinedWidth::Width(ends);
                             None
+                        } else if !has_value {
+                            let [low, high] = limits_of(share).unwrap_or([0.0, 1.0]);
+                            let [low, high] = [low.max(0.0), high.min(1.0)].map(gaussian_of);
+                            width.refined = RefinedWidth::Share([low.min(high), low.max(high)]);
+                            (low == high).then_some("its limits leave no share between 0 and 1")
+                        } else {
+                            width.refined = RefinedWidth::Both;
+                            let is_limited =
+                                [keyword, share].iter().any(|n| limits_of(n).is_some());
+                            is_limited.then_some(
+                                "its limits have no counterpart where width and share are refined",
+                            )
                         };
-                    }
-                    let key = (place, keyword.to_owned());
-                    let mut limits = self.model.limits.iter().filter(|own| own.1 == key);
-                    if let Some(limit) = limits.next_back().filter(|_| width.is_refined) {
-                        // A size of zero makes a width without end, one of 1 Å is no crystal.
-                        let ends = limit.2.map(|end| match keyword {
-                            SIZE => made(keyword, end.max(1.0)),
-                            _ => made(keyword, end),
-                        });
-                        width.limits = Some([ends[0].min(ends[1]), ends[0].max(ends[1])]);
                     }
                     found.push((index, p, line, keyword, width, reason));
                 }
             }
         }
         for (index, p, line, keyword, width, mut reason) in found {
-            self.model
-                .codes
-                .remove(&(Place::Both(index, p), keyword.to_owned()));
+            let share = if keyword == SIZE {
+                SIZE_SHARE
+            } else {
+                STRAIN_SHARE
+            };
+            for name in [keyword, share] {
+                let key = (Place::Both(index, p), name.to_owned());
+                self.model.codes.remove(&key);
+            }
             let own = self.made.sample_widths.entry((index + 1, p)).or_default();
             // The width in tan²θ is then their sum, and moves with the size.
             let is_timed = self.patterns[p].profile.is_timed();
-            let is_sum = !is_timed && own.size.is_refined;
-            if is_sum && own.size.gaussian == 1.0 && width.gaussian == 1.0 && width.limits.is_some()
-            {
+            let is_lorentzian = match own.size.refined {
+                RefinedWidth::Nothing => true,
+                RefinedWidth::Width(_) => own.size.gaussian == 0.0,
+                RefinedWidth::Share(_) | RefinedWidth::Both => false,
+            };
+            let has_limits = matches!(width.refined, RefinedWidth::Width(Some(_)));
+            if !is_timed && !is_lorentzian && width.gaussian == 1.0 && has_limits {
                 reason = Some("its limits have no counterpart beside a refined Gaussian size");
             }
             match keyword {
@@ -2200,7 +2232,7 @@ impl Maker<'_> {
                 self.made
                     .unsupported
                     .push(Issue::new(line, keyword, reason));
-            } else if width.is_refined {
+            } else if width.refined != RefinedWidth::Nothing {
                 let reason = "refined as the width that it makes";
                 self.made.notes.push(Issue::new(line, keyword, reason));
             }
@@ -2266,7 +2298,12 @@ impl Maker<'_> {
         }
         let of_sample = self.made.sample_widths.values();
         let of_sample = of_sample.flat_map(|own| [own.size, own.strain]);
-        let of_sample = of_sample.filter(|width| width.is_refined).count();
+        let of_sample: usize = (of_sample.map(|width| match width.refined {
+            RefinedWidth::Nothing => 0,
+            RefinedWidth::Width(_) | RefinedWidth::Share(_) => 1,
+            RefinedWidth::Both => 2,
+        }))
+        .sum();
         let refined =
             self.model.variables + heads.iter().map(|head| head.free).sum::<usize>() + of_sample;
         self.push(1, format!("{refined}"));
@@ -2330,7 +2367,7 @@ impl Maker<'_> {
     fn limits(&mut self) -> Vec<Limited> {
         let mut found: BTreeMap<usize, Limited> = BTreeMap::new();
         for (line, (place, name), ends) in std::mem::take(&mut self.model.limits) {
-            if [SIZE, STRAIN].contains(&name.as_str()) {
+            if [SIZE, STRAIN, SIZE_SHARE, STRAIN_SHARE].contains(&name.as_str()) {
                 continue;
             }
             let Some((number, factor)) = self.model.code(place, &name) else {

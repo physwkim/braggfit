@@ -5,8 +5,8 @@ use std::fmt::Write;
 
 use super::links::{Links, Unit};
 use super::{
-    Folded, Log, Member, SampleWidth, SampleWidths, Setting, VARIANCE, flight, is_active,
-    is_shared, nonnegative,
+    Folded, Log, Member, RefinedWidth, SampleWidth, SampleWidths, Setting, VARIANCE, flight,
+    is_active, is_shared, nonnegative,
 };
 use crate::model::{Coded, Contribution, Param};
 
@@ -654,6 +654,48 @@ pub fn widths(
     links.refine_together(parts, size, log);
 }
 
+/// The variance that a width gives, as part of a value of the project.
+enum Square {
+    Fixed(f64),
+    Free(Option<[f64; 2]>),
+    /// By a formula.
+    Made(String),
+}
+
+fn square(fwhm: f64) -> f64 {
+    VARIANCE * fwhm * fwhm
+}
+
+/// How the Lorentzian part `linear` moves, if it does and within which limits, and the Gaussian one.
+fn parts(of: &SampleWidth, linear: &str) -> (Option<Option<[f64; 2]>>, Square) {
+    let SampleWidth { fwhm, gaussian, .. } = *of;
+    match of.refined {
+        RefinedWidth::Nothing => (None, Square::Fixed(square(gaussian * fwhm))),
+        RefinedWidth::Width(ends) if gaussian == 1.0 => {
+            (None, Square::Free(ends.map(|ends| ends.map(square))))
+        }
+        RefinedWidth::Width(ends) if gaussian == 0.0 => (Some(ends), Square::Fixed(0.0)),
+        RefinedWidth::Width(ends) => {
+            // The square cannot tell a width below 0 from one above.
+            let ends = ends.unwrap_or([0.0, f64::INFINITY]);
+            let ends = ends.map(|end| (1.0 - gaussian) * end);
+            let factor = square(gaussian / (1.0 - gaussian));
+            let made = format!("{factor:?} * {linear} * {linear}");
+            (Some(Some(ends)), Square::Made(made))
+        }
+        RefinedWidth::Share([low, high]) => {
+            let ends = [high, low].map(|share| (1.0 - share) * fwhm);
+            let rest = format!("({fwhm:?} - {linear})");
+            let made = format!("{VARIANCE:?} * {rest} * {rest}");
+            (Some(Some(ends)), Square::Made(made))
+        }
+        RefinedWidth::Both => {
+            let ends = Some([0.0, f64::INFINITY]);
+            (Some(ends), Square::Free(ends))
+        }
+    }
+}
+
 /// What the crystallites add to the widths of a phase.
 pub fn sample_widths(setting: &Setting, phase: &str, own: &SampleWidths, links: &mut Links) {
     let is_timed = setting.pattern.flight.is_some();
@@ -661,37 +703,68 @@ pub fn sample_widths(setting: &Setting, phase: &str, own: &SampleWidths, links: 
         true => ["gamma2", "gamma1", "sigma2", "sigma1"],
         false => ["X", "Y", "W", "U"],
     };
-    let [size_l, strain_l, size_g, strain_g] = labels.map(|label| format!("{phase}/{label}"));
-    let SampleWidths { size, strain } = *own;
-    let linear = |of: SampleWidth| (1.0 - of.gaussian) * of.fwhm;
-    let square = |fwhm: f64| VARIANCE * fwhm * fwhm;
+    let names = labels.map(|label| format!("{phase}/{label}"));
+    let [size_l, strain_l, size_g, strain_g] = names.each_ref().map(String::as_str);
+    let SampleWidths { size, strain } = own;
+    let linear = |of: &SampleWidth| (1.0 - of.gaussian) * of.fwhm;
     let of_size = square(size.gaussian * size.fwhm);
     // By angle a variance S/cos²θ is S + S·tan²θ.
     let both = if is_timed { 0.0 } else { of_size };
     let of_strain = both + square(strain.gaussian * strain.fwhm);
-    links.add(&size_l, linear(size));
-    links.add(&strain_l, linear(strain));
-    links.add(&size_g, of_size);
-    links.add(&strain_g, of_strain);
+    let added = [linear(size), linear(strain), of_size, of_strain];
+    let mut before = [0.0; 4];
+    for ((before, name), more) in before.iter_mut().zip(&names).zip(added) {
+        *before = links.add(name, more);
+    }
+    let without = |i: usize| format!("({{{}}} - {:?})", names[i], before[i]);
+    let within = |ends: Option<[f64; 2]>, base: f64| ends.map(|ends| ends.map(|end| base + end));
 
-    let is_free = |of: SampleWidth, share: f64| of.is_refined && of.gaussian == share;
-    if is_free(size, 0.0) {
-        links.free_within(vec![(size_l, size.fwhm)], size.limits);
-    }
-    if is_free(strain, 0.0) {
-        links.free_within(vec![(strain_l, strain.fwhm)], strain.limits);
-    }
-    if is_free(size, 1.0) {
-        let mut names = vec![(size_g, of_size)];
-        if !is_timed && !is_free(strain, 1.0) {
-            names.push((strain_g.clone(), of_strain));
+    let (size_moves, size_square) = parts(size, &without(0));
+    let (strain_moves, strain_square) = parts(strain, &without(1));
+    for (i, moves) in [size_moves, strain_moves].into_iter().enumerate() {
+        if let Some(ends) = moves {
+            let value = before[i] + added[i];
+            links.free_within(vec![(names[i].clone(), value)], within(ends, before[i]));
         }
-        links.free_within(names, size.limits.map(|ends| ends.map(square)));
     }
-    if is_free(strain, 1.0) {
-        let ends = strain.limits.map(|ends| ends.map(|end| both + square(end)));
-        links.free_within(vec![(strain_g, of_strain)], ends);
+    let sources = [size_l, strain_l, size_g];
+    match &size_square {
+        Square::Fixed(_) => {}
+        Square::Free(ends) => {
+            let mut moved = vec![(size_g.to_owned(), before[2] + of_size)];
+            if !is_timed && matches!(strain_square, Square::Fixed(_)) {
+                moved.push((strain_g.to_owned(), before[3] + of_strain));
+            }
+            links.free_within(moved, within(*ends, before[2]));
+        }
+        Square::Made(formula) => {
+            links.compute(size_g, &format!("{:?} + {formula}", before[2]), &sources);
+        }
     }
+    let size_there = match &size_square {
+        _ if is_timed => Square::Fixed(0.0),
+        Square::Fixed(value) => Square::Fixed(*value),
+        Square::Free(_) => Square::Made(without(2)),
+        Square::Made(formula) => Square::Made(formula.clone()),
+    };
+    let constant = match size_there {
+        Square::Fixed(value) => before[3] + value,
+        _ => before[3],
+    };
+    let made = match (size_there, strain_square) {
+        (_, Square::Free(ends)) => {
+            let value = before[3] + of_strain;
+            links.free_within(vec![(strain_g.to_owned(), value)], within(ends, constant));
+            return;
+        }
+        (Square::Made(size), Square::Made(strain)) => format!("{constant:?} + {size} + {strain}"),
+        (_, Square::Made(strain)) => format!("{constant:?} + {strain}"),
+        (Square::Made(size), Square::Fixed(strain)) if !matches!(size_square, Square::Free(_)) => {
+            format!("{:?} + {size}", constant + strain)
+        }
+        _ => return,
+    };
+    links.compute(strain_g, &made, &sources);
 }
 
 fn pairs(contribution: &Contribution) -> impl Iterator<Item = [Param; 2]> {

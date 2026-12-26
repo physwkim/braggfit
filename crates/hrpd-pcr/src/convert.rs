@@ -186,10 +186,18 @@ pub struct SampleWidth {
     pub fwhm: f64,
     /// Gaussian share of `fwhm`.
     pub gaussian: f64,
-    /// Only a width of one shape can be refined.
-    pub is_refined: bool,
-    /// Of a refined `fwhm`.
-    pub limits: Option<[f64; 2]>,
+    pub refined: RefinedWidth,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RefinedWidth {
+    #[default]
+    Nothing,
+    /// The width at a fixed share, within limits of the width.
+    Width(Option<[f64; 2]>),
+    /// The share at a fixed width, within limits of the share.
+    Share([f64; 2]),
+    Both,
 }
 
 /// What the instrument alone gives a peak, by the shape of the sample with which it is folded, as
