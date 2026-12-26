@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::extracted::mix;
+use super::extracted::{mix, place};
 use super::polarized::CHANNELS;
 use super::*;
 use crate::bragg::{Kind, KindFit, Misfit, Reflection};
@@ -67,13 +67,10 @@ impl Model<'_> {
         for (r, q) in indices.iter().enumerate() {
             let is_main = r < phase.hkl.len();
             let rotations = if is_main && !flips { nuclear } else { magnetic };
-            let turned = rotations.iter().flat_map(|rotation| {
-                let q: [f64; 3] =
-                    std::array::from_fn(|j| (0..3).map(|i| q[i] * f64::from(rotation[i][j])).sum());
-                [q, q.map(|c| -c)]
-            });
-            let first = turned.map(|q| q.map(|c| (c * 1.0e5).round() as i64)).max();
-            groups.entry((is_main, first)).or_default().push(r);
+            groups
+                .entry((is_main, place(rotations, *q)))
+                .or_default()
+                .push(r);
         }
         groups.into_values().collect()
     }
@@ -178,7 +175,7 @@ impl Model<'_> {
                     measured: 1.0,
                 });
             }
-            mix(&mut found[start..]);
+            mix(&mut found[start..], phase.lattice.space_group().rotations());
         }
         Ok(Some(found))
     }

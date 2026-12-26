@@ -30,9 +30,21 @@ pub(super) fn key(hkl: [f64; 3]) -> [i64; 3] {
     hkl.map(|v| (v * 1.0e6).round() as i64)
 }
 
-/// Tells the reflections of one phase that have a nuclear and a magnetic one at their place, each
-/// with an intensity.
-pub(super) fn mix(all: &mut [Reflection]) {
+/// The same for all that these rotations and the opposite make equal.
+pub(super) fn place(rotations: &[[[i32; 3]; 3]], q: [f64; 3]) -> [i64; 3] {
+    let turned = rotations.iter().flat_map(|rotation| {
+        let q: [f64; 3] =
+            std::array::from_fn(|j| (0..3).map(|i| q[i] * f64::from(rotation[i][j])).sum());
+        [q, q.map(|c| -c)]
+    });
+    let all = turned.map(|q| q.map(|c| (c * 1.0e5).round() as i64));
+    all.max().unwrap_or_default()
+}
+
+/// Tells the reflections of one phase that have a nuclear and a magnetic one at their place, or at
+/// one that `rotations` make equal, each with an intensity.
+pub(super) fn mix(all: &mut [Reflection], rotations: &[[[i32; 3]; 3]]) {
+    let key = |hkl: [f64; 3]| place(rotations, hkl);
     let least = NOTHING * all.iter().map(|own| own.calculated).fold(0.0, f64::max);
     let of = |magnetic: bool| -> HashSet<[i64; 3]> {
         (all.iter().filter(|own| own.magnetic == magnetic))
@@ -492,7 +504,7 @@ impl Model<'_> {
             }
             everything += total;
             let own = &mut found.reflections[start..];
-            mix(own);
+            mix(own, phase.lattice.space_group().rotations());
             let of = |wanted: fn(&Reflection) -> bool| {
                 let mut misfit = Misfit::default();
                 for own in own
