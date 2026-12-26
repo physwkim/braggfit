@@ -1184,7 +1184,8 @@ fn named_operators(line: &Statement) -> Result<Vec<Element>, Issue> {
     let standard = bns::elements(symbol).ok_or_else(|| {
         line.refuse(format!(
             "{symbol} is not a symbol of Belov, Neronova and Smirnova in the standard setting; \
-             write the operators of the group in lines Genr"
+             write the operators of the group in lines Genr; `hrpd magnetic-group` prints those of \
+             a BNS or OG number"
         ))
     })?;
     let Some(setting) = setting else {
