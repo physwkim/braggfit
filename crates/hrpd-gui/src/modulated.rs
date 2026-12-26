@@ -106,11 +106,12 @@ fn with_one(
     let components = own.u_aniso.map_or(1, |six| six.len());
     let centres = match of {
         Of::Crenel | Of::PositionInCrenel | Of::DisplacementInCrenel => modulated
-            .crenel_centres(phase, site)
+            .crenel_centres(phase, site, &[])
             .map_err(|error| error.to_string())?,
         _ => None,
     };
     let start = || Crenel {
+        along: Vec::new(),
         centre: centres.map_or(0.5, |all| all.first().copied().unwrap_or(0.5)),
         width: 0.5,
         position: Vec::new(),

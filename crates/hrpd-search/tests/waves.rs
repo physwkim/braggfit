@@ -175,6 +175,7 @@ fn a_crenel_is_found_from_a_list_across_the_ends_of_its_period() {
     phase.magnetic = None;
     let oxygen = ModulatedAtom {
         crenel: Some(Crenel {
+            along: Vec::new(),
             centre: 0.07,
             width: 0.55,
             position: Vec::new(),

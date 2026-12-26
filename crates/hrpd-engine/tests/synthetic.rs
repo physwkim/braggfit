@@ -3477,6 +3477,7 @@ const CRENEL: Case = Case {
             sine: vec![-0.003],
         }];
         atom.crenel = Some(Crenel {
+            along: Vec::new(),
             centre: 0.3,
             width: 0.7,
             position: vec![[0.0, 0.02, 0.0]],

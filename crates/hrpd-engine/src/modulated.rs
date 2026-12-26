@@ -118,6 +118,9 @@ pub struct DisplacementWave {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Crenel {
+    /// What stands in place of x₄: with several waves a number for each, one of them 1 or −1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub along: Vec<i32>,
     pub centre: f64,
     /// In periods, up to 1.
     pub width: f64,
@@ -237,13 +240,16 @@ impl Modulated {
         model.built(phase.cell(), &phase.nuclear()?.sites, &own)
     }
 
-    /// Where in 0 to 1 a crenel of an atom has its centre when the symmetry of the site leaves it in
-    /// its place; `None`: anywhere.
+    /// Where in 0 to 1 a crenel of an atom, with this [`Crenel::along`], has its centre when the
+    /// symmetry of the site leaves it in its place; `None`: anywhere.
     pub fn crenel_centres(
         &self,
         phase: &Phase,
         site: &str,
+        along: &[i32],
     ) -> Result<Option<Vec<f64>>, EngineError> {
+        let waves: Vec<[f64; 3]> = self.waves().collect();
+        let along = combination(site, along, waves.len())?;
         let nuclear = phase.nuclear()?;
         let bare = Self {
             atoms: Vec::new(),
@@ -255,9 +261,9 @@ impl Modulated {
         let position = nuclear.sites[place].position;
         let generators = self.operations.iter().map(|text| Operation::parse(text));
         let generators = generators.collect::<Result<Vec<_>, _>>().map_err(refusal)?;
-        let members = close(&generators, &[self.wave]).map_err(refusal)?;
+        let members = close(&generators, &waves).map_err(refusal)?;
         let keepers: Vec<&Member> = members.iter().filter(|m| keeps(m, position)).collect();
-        Ok(centres(&keepers, position))
+        Ok(centres(&keepers, position, along))
     }
 
     /// Every coefficient with the place of its atom in the list and what it is.
@@ -427,19 +433,48 @@ fn orbits(
     Ok(all)
 }
 
+/// Of x₄, x₅ and x₆ in a [`Crenel`].
+fn combination(site: &str, along: &[i32], waves: usize) -> Result<[i32; 3], EngineError> {
+    match along {
+        [] => Ok([1, 0, 0]),
+        own if own.len() == waves && own.iter().any(|n| n.abs() == 1) => Ok(three(own)),
+        own => Err(unsupported(format!(
+            "modulated atom {site}: a crenel along {own:?}; it needs one number for each of the \
+             {waves} waves, one of them 1 or -1"
+        ))),
+    }
+}
+
+/// 1 if an operation takes the combination of a crenel to itself, −1 if to its opposite.
+fn sense(member: &Member, along: [i32; 3]) -> Option<i32> {
+    let image = member.image(along);
+    let is = |sign: &i32| image == along.map(|n| sign * n);
+    [1, -1].into_iter().find(is)
+}
+
 /// Whether an operation that keeps the site leaves a crenel in its place.
-fn is_still(member: &Member, position: [f64; 3], centre: f64) -> bool {
-    let moved = member.delay(position)[0] + f64::from(member.waves[0][0]) * centre;
-    from_integer(moved - centre) < 1.0e-3
+fn is_still(member: &Member, position: [f64; 3], along: [i32; 3], centre: f64) -> bool {
+    sense(member, along).is_some_and(|sense| {
+        let moved = delay(member, position, along) + f64::from(sense) * centre;
+        from_integer(moved - centre) < 1.0e-3
+    })
+}
+
+fn delay(member: &Member, position: [f64; 3], along: [i32; 3]) -> f64 {
+    self::along(along, member.delay(position))
 }
 
 /// Where in 0 to 1 every operation that keeps a site leaves a crenel in its place; `None`: anywhere.
-fn centres(keepers: &[&Member], position: [f64; 3]) -> Option<Vec<f64>> {
-    let still = |centre: &f64| keepers.iter().all(|m| is_still(m, position, *centre));
-    match keepers.iter().find(|m| m.waves[0][0] < 0) {
+fn centres(keepers: &[&Member], position: [f64; 3], along: [i32; 3]) -> Option<Vec<f64>> {
+    let still = |centre: &f64| {
+        keepers
+            .iter()
+            .all(|m| is_still(m, position, along, *centre))
+    };
+    match keepers.iter().find(|m| sense(m, along) == Some(-1)) {
         Some(turned) => {
-            let both =
-                [0.0, 0.5].map(|half| (0.5 * turned.delay(position)[0] + half).rem_euclid(1.0));
+            let both = [0.0, 0.5]
+                .map(|half| (0.5 * delay(turned, position, along) + half).rem_euclid(1.0));
             Some(both.into_iter().filter(still).collect())
         }
         None if still(&0.0) => None,
@@ -586,12 +621,15 @@ impl ModulatedModel {
             made.fillings = vec![[0.0; 2]; atom.occupancy.len()];
             made.shifts = vec![magnetic::Harmonic::default(); atom.position.len()];
             made.vibrations = vec![magnetic::Vibration::default(); atom.displacement.len()];
-            made.window = atom.crenel.as_ref().map(|crenel| magnetic::Window {
-                centre: crenel.centre,
-                width: crenel.width,
-                shifts: vec![[0.0; 3]; crenel.position.len()],
-                vibrations: vec![[0.0; 6]; crenel.displacement.len()],
-            });
+            if let Some(crenel) = &atom.crenel {
+                made.window = Some(magnetic::Window {
+                    along: combination(&atom.site, &crenel.along, given.len())?,
+                    centre: crenel.centre,
+                    width: crenel.width,
+                    shifts: vec![[0.0; 3]; crenel.position.len()],
+                    vibrations: vec![[0.0; 6]; crenel.displacement.len()],
+                });
+            }
             if let (true, Some(moment)) = (moments, &atom.moment) {
                 made.magnetism = Some(magnetic::Magnetism {
                     form_factor: moment.form_factor.plain()?,
@@ -622,11 +660,9 @@ impl ModulatedModel {
     }
 
     fn turning(&self, site: usize, keepers: &[&Member]) -> Vec<[i32; 3]> {
-        let mut own = self.template.combinations(&self.template.atoms[site]);
-        if own.is_empty() {
-            // A crenel goes by the wave itself.
-            own.push([1, 0, 0]);
-        }
+        let atom = &self.template.atoms[site];
+        let mut own = self.template.combinations(atom);
+        own.extend(atom.window.as_ref().map(|window| window.along));
         let turned = own.iter().flat_map(|&harmonic| {
             keepers.iter().map(move |member| {
                 let image = member.image(harmonic);
@@ -660,10 +696,12 @@ impl ModulatedModel {
         let prefix = atom.site.replace('/', "_");
         let polar = |m: &Member, i: usize, j: usize| f64::from(m.rotation[i][j]);
         let axial = |m: &Member, i: usize, j: usize| m.moment_sign() * polar(m, i, j);
+        let window = self.template.atoms[site].window.as_ref();
+        let along = window.map_or([1, 0, 0], |window| window.along);
         if let Some(crenel) = &atom.crenel {
-            let is_fixed = keepers
-                .iter()
-                .any(|m| m.waves[0][0] < 0 && is_still(m, position, crenel.centre));
+            let is_fixed = keepers.iter().any(|m| {
+                sense(m, along) == Some(-1) && is_still(m, position, along, crenel.centre)
+            });
             self.add_window(crenel, site, is_fixed, &prefix)?;
         }
         let mut add = |parts: Vec<(ModulatedPart, String)>,
@@ -768,10 +806,11 @@ impl ModulatedModel {
             // What moves the crenel makes the inside of another one from this.
             let still = keepers.iter().copied();
             let still: Vec<_> = still
-                .filter(|m| is_still(m, position, crenel.centre))
+                .filter(|m| is_still(m, position, along, crenel.centre))
                 .collect();
             // Order n of the polynomials goes with (−1)ⁿ where x₄ is turned round.
-            let sign = |m: &Member, order: usize| match m.waves[0][0] < 0 && order.is_multiple_of(2)
+            let sign = |m: &Member, order: usize| match sense(m, along) == Some(-1)
+                && order.is_multiple_of(2)
             {
                 true => -1.0,
                 false => 1.0,

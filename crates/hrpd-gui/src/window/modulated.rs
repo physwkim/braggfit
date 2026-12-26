@@ -430,7 +430,7 @@ fn atom(
         }
     }
     if let Some(crenel) = &own.crenel {
-        let words = "crenel: x4 where the atom is, with the occupancy it has there";
+        let words = "crenel: where along x4 the atom is, with the occupancy it has there";
         title(ui, desk, words, Of::Crenel, true);
         window(ui, desk, phase, now, index, crenel);
         for (at, values) in crenel.position.iter().enumerate() {
@@ -506,6 +506,22 @@ fn window(
 ) {
     let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
     let site = &now.atoms[index].site;
+    if now.waves().count() > 1 || !crenel.along.is_empty() {
+        let key = format!("{phase}/{site}: crenel along");
+        let was = listed(std::slice::from_ref(&crenel.along));
+        desk.line(ui, &key, "times x4, x5, x6 in its place", &was, |text| {
+            let along = match &mut *orders(text)? {
+                [] => Vec::new(),
+                [own] => std::mem::take(own),
+                _ => return Err("one number for each wave vector".into()),
+            };
+            let mut changed = now.clone();
+            if let Some(own) = &mut changed.atoms[index].crenel {
+                own.along = along;
+            }
+            Ok(vec![set(phase, Some(changed))])
+        });
+    }
     for (label, was) in [("centre", crenel.centre), ("width", crenel.width)] {
         let key = format!("{phase}/{site}: crenel {label}");
         desk.line(ui, &key, label, &cells::number(was), |text| {

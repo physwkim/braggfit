@@ -2180,6 +2180,24 @@ fn a_phase_gets_two_wave_vectors_and_their_sum() {
     takes(&mut screen, |s| s.enter(field, "0 0 0.31; 0 0.24 0"));
     let params = &screen.session().view().snapshot.params;
     assert_eq!(params["g/ky_2"].value, 0.24);
+    let list = "wave of g modulated";
+    screen.reach(list);
+    screen.click(list);
+    screen.click("position in the crenel");
+    screen.reach("Add wave g");
+    takes(&mut screen, |s| s.click("Add wave g"));
+    let combination = "times x4, x5, x6 in its place g/Pb1: crenel along";
+    for (text, along) in [("1 1", &[1, 1][..]), ("", &[])] {
+        screen.reach(combination);
+        takes(&mut screen, |s| s.enter(combination, text));
+        assert_eq!(
+            waves(&screen).atoms[0].crenel.as_ref().unwrap().along,
+            along
+        );
+    }
+    let last = "Remove crenel wave g/Pb1";
+    screen.reach(last);
+    takes(&mut screen, |s| s.click(last));
     let now = &screen.session().view().snapshot;
     let rows = hrpd_mcp::view::mark_rows(now, &now.params, "pattern", [5.0, 40.0]).unwrap();
     assert_eq!(rows.len(), 2);

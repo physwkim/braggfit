@@ -792,12 +792,13 @@ struct SetModel {
     /// there only for x₄ from centre - width/2 to centre + width/2 (in periods), its occupancy
     /// being that inside, and item n of its `position` and `displacement` is multiplied by the
     /// Legendre polynomial Pₙ of what goes from -1 to 1 across it (g/Mn1/crenel_centre,
-    /// crenel_width, x_l1, uiso_l1). `operations` generate the superspace
+    /// crenel_width, x_l1, uiso_l1); its `along`, [1, 1] with two wave vectors, puts x₄ + x₅ in
+    /// the place of x₄. `operations` generate the superspace
     /// group ("-x1,x2+1/2,-x3,-x4,1", the last item 1 or -1 for time reversal); without x4 they
     /// have to be the space group of the phase. `period` is {"incommensurate": {"order": 1}},
     /// with satellites up to that order, or {"commensurate": {"phase": 0}}, with x₄ = k·r + phase
     /// and k fixed. With `further_waves`, one or two more vectors k₂ and k₃ of an incommensurate
-    /// structure without crenels, x₅ = k₂·r and x₆ = k₃·r, the operations have 5 or 6 coordinates
+    /// structure, x₅ = k₂·r and x₆ = k₃·r, the operations have 5 or 6 coordinates
     /// before that of time reversal, harmonic n goes with sums such as x₄ + x₅ that item n of
     /// `harmonics` counts ([[1, 0], [0, 1], [1, 1]]; by itself [1, 0] and [0, 1]), `order` is the
     /// largest sum of the |n| of a satellite, and k₂ is g/kx_2 to kz_2. `satellites` ([[1, 0],
