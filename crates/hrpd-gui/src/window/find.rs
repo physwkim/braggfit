@@ -197,7 +197,16 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "extinction symbol",
                 "reflection conditions",
             ],
-            Side::Reflections => &["hkl", "f2 obs", "structure factors", "merged"],
+            Side::Reflections => &[
+                "hkl",
+                "f2 obs",
+                "structure factors",
+                "merged",
+                "pairs",
+                "distances",
+                "neighbours",
+                "g(r)",
+            ],
             Side::Planes => &[
                 "reciprocal lattice",
                 "layer",

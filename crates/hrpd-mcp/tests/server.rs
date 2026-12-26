@@ -4638,6 +4638,10 @@ fn a_pattern_becomes_g_of_r() {
     client.call("export", asked).unwrap();
     let text = std::fs::read_to_string(place.root.join("project/pairs.txt")).unwrap();
     assert!(text.starts_with("# pattern, up to 9 Å\n"), "{text:.200}");
+    let asked = json!({ "kind": "pairs", "path": "far.txt", "reach": 25.0 });
+    client.call("export", asked).unwrap();
+    let text = std::fs::read_to_string(place.root.join("project/far.txt")).unwrap();
+    assert!(text.starts_with("# pattern, up to 25 Å\n"), "{text:.200}");
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["r_angstrom"], json!([1.0, 9.0]));
     plain().unwrap();

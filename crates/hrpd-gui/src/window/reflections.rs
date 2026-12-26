@@ -1,15 +1,16 @@
-//! The reflections of the pattern in view, one by one.
+//! The reflections of the pattern in view, or the pairs of atoms of a G(r), one by one.
 
 use std::sync::Arc;
 
-use egui::{Align, ComboBox, Label, Layout, Ui};
+use egui::{Align, ComboBox, Label, Layout, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
-use hrpd_engine::{IntensityList, Merged};
+use hrpd_engine::{IntensityList, Merged, PairPeak};
 use hrpd_mcp::reflections::{place, reflections_of};
 use hrpd_project::Snapshot;
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 use hrpd_project::numbers::{number, with_esd};
+use hrpd_project::pairs::{self, Pairs};
 use hrpd_project::reflections::{Listed, Reflections};
 
 use super::crystal::Answer;
@@ -17,13 +18,20 @@ use super::desk::{Desk, colored, name};
 use super::{Purpose, Request};
 use crate::session::Export;
 
+enum Found {
+    Reflections(Reflections),
+    Pairs(Pairs),
+}
+
 #[derive(Default)]
 pub struct Table {
-    answer: Answer<Reflections>,
-    of: Option<(Arc<Snapshot>, String)>,
+    answer: Answer<Found>,
+    of: Option<(Arc<Snapshot>, String, Option<f64>)>,
     /// All of them if there is none of this name.
     phase: Option<String>,
     in_view: bool,
+    /// Of the pairs, as it is typed.
+    reach: String,
 }
 
 const ABOUT: [&str; 6] = [
@@ -47,13 +55,41 @@ impl Table {
     ) -> Option<Target> {
         let (colors, snapshot) = (desk.colors, &desk.view.snapshot);
         let member = snapshot.experiment.patterns.get(pattern)?;
-        let now = (self.of.as_ref())
-            .is_some_and(|(of, name)| Arc::ptr_eq(of, snapshot) && *name == member.name);
+        let of_pairs = Axis::of(&member.setup) == Axis::Distance;
+        let mut typing = false;
+        if of_pairs {
+            ui.horizontal(|ui| {
+                ui.label("Pairs of atoms up to");
+                let field = TextEdit::singleline(&mut self.reach).desired_width(60.0);
+                let field = ui.add(field.hint_text("the end"));
+                name(ui.ctx(), field.id, "reach of the pairs");
+                typing = field.has_focus();
+                ui.label("Å");
+                field
+                    .on_hover_text("If empty the end of the data, but not beyond 20 Å; at most 50");
+            });
+        }
+        let reach = match self.reach.trim() {
+            "" => None,
+            _ if !of_pairs => None,
+            text => match text.parse() {
+                Ok(reach) => Some(reach),
+                Err(_) => {
+                    let text = format!("“{text}” is no distance in Å");
+                    ui.label(colored(text, colors.critical));
+                    return None;
+                }
+            },
+        };
+        let now = (self.of.as_ref()).is_some_and(|(of, name, far)| {
+            Arc::ptr_eq(of, snapshot) && *name == member.name && (*far == reach || typing)
+        });
         if !now && !self.answer.waits() {
-            self.of = Some((snapshot.clone(), member.name.clone()));
+            self.of = Some((snapshot.clone(), member.name.clone(), reach));
             let (snapshot, name) = (snapshot.clone(), member.name.clone());
-            (self.answer).ask(ui.ctx(), move || {
-                reflections_of(&snapshot, Some(&name), None)
+            (self.answer).ask(ui.ctx(), move || match of_pairs {
+                true => pairs::listed(&snapshot, &name, None, reach).map(Found::Pairs),
+                false => reflections_of(&snapshot, Some(&name), None).map(Found::Reflections),
             });
         }
         let phases: Vec<&str> = (member.setup.phases.iter())
@@ -72,25 +108,39 @@ impl Table {
                 });
                 name(ui.ctx(), combo.response.id, "Phase of the reflections");
             }
-            if IntensityList::of(&member.setup).is_none() {
+            if !of_pairs && IntensityList::of(&member.setup).is_none() {
                 ui.checkbox(&mut self.in_view, "Only those in view")
                     .on_hover_text("In the part of the pattern that the curves show");
             }
-            if ui.button("Write the reflections…").clicked() {
-                let export = Export::Reflections {
-                    pattern: member.name.clone(),
-                    phase: self.phase.clone(),
-                };
+            let (pattern, phase) = (member.name.clone(), self.phase.clone());
+            let (text, export) = match of_pairs {
+                true => (
+                    "Write the pairs…",
+                    Export::Pairs {
+                        pattern,
+                        phase,
+                        reach,
+                    },
+                ),
+                false => (
+                    "Write the reflections…",
+                    Export::Reflections { pattern, phase },
+                ),
+            };
+            if ui.button(text).clicked() {
                 requests.push(Request::Files(Purpose::Export(export)));
             }
         });
-        let found = self.answer.ready(ui, colors)?;
         let phase = self.phase.as_deref();
+        let of_all = phase.is_none() && phases.len() > 1;
+        let found = match self.answer.ready(ui, colors)? {
+            Found::Reflections(found) => found,
+            Found::Pairs(found) => return neighbours(ui, desk, found, phase, of_all),
+        };
         if let Some(Ok(merged)) = &found.merged {
             means(ui, desk, merged, phase);
             return None;
         }
-        let of_all = phase.is_none() && phases.len() > 1;
         let list: Vec<&Listed> = (found.list.iter())
             .filter(|own| phase.is_none_or(|phase| own.phase == phase))
             .filter(|own| !self.in_view || (range.0..=range.1).contains(&own.position))
@@ -141,6 +191,58 @@ fn line(axis: Axis, own: &Listed, of_all: bool) -> Vec<String> {
         square(own.squared_calculated.map(brief), None),
         own.width.map_or("–".into(), at),
     ]
+}
+
+fn neighbours(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    found: &Pairs,
+    phase: Option<&str>,
+    of_all: bool,
+) -> Option<Target> {
+    let of_phase = |own: &&PairPeak| phase.is_none_or(|phase| own.phase == phase);
+    let list: Vec<&PairPeak> = found.list.iter().filter(of_phase).collect();
+    let text = format!("{} pairs up to {} Å", list.len(), number(found.reach));
+    ui.label(colored(text, desk.colors.muted));
+    let heads = ["atoms", "r Å", "number", "area", "factor", "width"];
+    let about = [
+        "",
+        "Click a line to look at it",
+        "Such pairs in the cell",
+        "Of the peak in the radial distribution function, whose peaks have the mean number of \
+         neighbours when all atoms scatter alike",
+        "What the width of a near pair is times",
+        "Full width at half maximum, without the cut-off at Qmax",
+    ];
+    let clicked = table(
+        ui,
+        desk,
+        &heads.map(String::from),
+        &about,
+        list.len(),
+        |index| {
+            let own = list[index];
+            let mut atoms = own.atoms.join(" – ");
+            if of_all {
+                atoms = format!("{atoms}  {}", own.phase);
+            }
+            let short = |value: f64| format!("{value:.4}");
+            vec![
+                atoms,
+                short(own.distance),
+                number(own.count),
+                short(own.area),
+                short(own.factor),
+                short(own.fwhm),
+            ]
+        },
+    );
+    let own = list[clicked?];
+    let beside = 6.0 * own.fwhm;
+    Some(Target::Range {
+        pattern: found.pattern.clone(),
+        range: [own.distance - beside, own.distance + beside],
+    })
 }
 
 /// Of a list of intensities, which has no places.

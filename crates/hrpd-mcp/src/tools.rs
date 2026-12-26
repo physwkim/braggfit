@@ -1553,10 +1553,12 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
+    /// For pairs: the longest distance in Å, as for the tool pairs.
+    reach: Option<f64>,
     /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
     /// same phases at a wavelength away from the absorption edge.
     reference: Option<String>,
-    /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections and pairs, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
@@ -2627,7 +2629,7 @@ impl Server {
                     &snapshot,
                     &pattern,
                     asked.phase.as_deref(),
-                    None,
+                    asked.reach,
                 )?)
             }
             Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,

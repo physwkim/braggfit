@@ -1375,7 +1375,7 @@ impl App {
                                 self.ask(&ctx, Purpose::Export(merged));
                             }
                         }
-                        if !is_list {
+                        if !is_list && Axis::of(&member.setup) != Axis::Distance {
                             let text = format!("Reflections of {pattern}…");
                             let about = "Positions, widths, F² observed and calculated, size and strain, \
                                          as a table or as CIF, or the magnetic structure factors";
@@ -1455,11 +1455,10 @@ impl App {
                         }
                         if Axis::of(&member.setup) == Axis::Distance {
                             let button = ui.button(format!("Pairs of {pattern}…"));
-                            let about = "The pairs of atoms up to 20 Å whose peaks make the G(r): \
-                                         distance, atoms, number, area and width";
+                            let about = "The pairs of atoms whose peaks make the G(r): distance, \
+                                         atoms, number, area and width, up to the distance you give";
                             if button.on_hover_text(about).clicked() {
-                                let pattern = pattern.clone();
-                                self.ask(&ctx, Purpose::Export(Export::Pairs { pattern }));
+                                self.look_into(Side::Reflections);
                             }
                         }
                         for phase in &member.setup.phases {
@@ -2809,7 +2808,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Peaks { pattern }) => {
             ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
         }
-        Purpose::Export(Export::Pairs { pattern }) => {
+        Purpose::Export(Export::Pairs { pattern, .. }) => {
             ask("Export the pairs", new(&format!("-{pattern}-pairs.txt")))
         }
         Purpose::Export(Export::Widths { pattern }) => Question {

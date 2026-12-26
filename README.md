@@ -1341,7 +1341,7 @@ the ratio. With `exponential = true` they have 1 - exp(-s r) times the usual wid
 
 `hrpd pairs nacl.json --reach 5 --out pairs.txt` tells which pairs a peak is made of: their distance, the two atoms, how many
 the cell has, the area of the peak in the radial distribution function and its width, with the factor on it for near pairs.
-In the window it is "Pairs of …" under Export, over MCP `pairs` or `export`.
+In the window it is Reflections under Tools, with the distance as a field, over MCP `pairs` or `export`.
 
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
