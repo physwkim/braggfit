@@ -1278,7 +1278,7 @@ absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, ex
 exp(−Aλ), A being `pattern/absorption`, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
 radius is `inner` times the outer one R of μR. `pattern/inner` can be refined where the drawing of the holder is not to be
 trusted; the absorption and the displacement parameters imitate it, so fix those first. `cylinder` takes a
-fixed `smallest`, the transmission wherever it would be less. `annulus` takes the walls of its
+fixed `smallest = 0.01`, the transmission wherever it would be less. `annulus` takes the walls of its
 holder as `wall = { thickness, mu_r, per_angstrom }`, all three by the same R: one wall around the specimen and one within
 the hollow, or only the outer one with an `inner` of 0, a solid specimen in a can. They are fixed, and only their absorption is
 calculated: what the holder scatters belongs into a phase or an excluded region.

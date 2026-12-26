@@ -822,8 +822,11 @@ const PIECES: &[Entry] = &[
         FLIGHT,
     ),
     (
-        "smallest",
-        &[("smallest", "{ cylinder = { mu_r = 0.1, smallest = 0.01 } }")],
+        "smallest = 0.01",
+        &[(
+            "smallest = 0.01",
+            "{ cylinder = { mu_r = 0.1, smallest = 0.01 } }",
+        )],
         FLIGHT,
     ),
     (
