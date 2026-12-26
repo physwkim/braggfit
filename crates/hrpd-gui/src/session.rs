@@ -1702,7 +1702,7 @@ impl Worker {
             Export::AnomalousDifference { pattern, reference } => {
                 contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }
-            Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
+            Export::Peaks { pattern } => hrpd_mcp::peaks::file(&snapshot, Some(pattern), path),
             Export::Pairs {
                 pattern,
                 phase,

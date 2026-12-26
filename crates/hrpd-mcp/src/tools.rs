@@ -1783,7 +1783,8 @@ enum Kind {
     /// Lorentz-polarization, with esds.
     AnomalousDifference,
     /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
-    /// the cell has to explain the peak.
+    /// the cell has to explain the peak. A path that ends in .dic, .tre, .ito, .mcm or .cdt gets the
+    /// peaks in use as the input of DICVOL, TREOR, ITO, McMaille or CRYSFIRE.
     Peaks,
     /// The widths that the pattern has now as a resolution file of FullProf (.irf), without those
     /// of the phases: the law of Res = 1, or for times of flight the calibration and a list by
@@ -2641,7 +2642,7 @@ impl Server {
                 let reference = asked.reference.as_deref().unwrap_or_default();
                 contrast(&project, asked.revision, pattern, reference)?.text()
             }
-            Kind::Peaks => peaks::text(&snapshot, pattern)?,
+            Kind::Peaks => peaks::file(&snapshot, pattern, asked.path.as_ref())?,
             Kind::Pairs => {
                 let pattern = pattern_name(&snapshot, pattern)?;
                 pairs::text(&pairs::listed(

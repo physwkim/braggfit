@@ -1492,6 +1492,13 @@ shows where the planes under the pointer, or of the chosen peak, reflect Kα2, K
 Ni, Cu, Ga, Mo, Rh and Ag, and any wavelength typed there; `other_lines` gives the same places over MCP. A weak peak there is not of the
 sample. A new search replaces the list, and none of this changes the model or its refinement.
 
+To let another program look for the cell, `hrpd peaks data.toml --table found.dic` writes the peaks that are used as an input file of DICVOL. The
+ending says for which program: `.dic` DICVOL, `.tre` TREOR, `.ito` ITO, `.mcm` McMaille (which wants the file renamed to `.dat`) and
+`.cdt` CRYSFIRE. The shifts of the pattern are taken off, and the settings are the usual ones of the program, to be changed in the file. Times of
+flight and energies go as d, for CRYSFIRE as the angles they have at 1.5406 Å. ITO wants 20 lines at least and McMaille 12. The
+window's Export… in the same tool and `export` with the kind `peaks` over MCP write the same files. The first three were tried in
+their programs, McMaille and CRYSFIRE only against the published description and examples.
+
 An unknown sample needs no `[[phase]]` for either command; this is a complete `data.toml`:
 
 ```toml

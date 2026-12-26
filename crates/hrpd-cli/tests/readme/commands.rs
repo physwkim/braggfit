@@ -225,6 +225,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5",
         &[],
     ),
+    ("hrpd peaks data.toml --table found.dic", &[]),
     ("hrpd peaks data.toml --williamson-hall sample.whp", &[]),
     (
         "hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0",

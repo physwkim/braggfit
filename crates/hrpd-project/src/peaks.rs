@@ -320,7 +320,7 @@ pub(crate) fn follow(next: &mut Snapshot, before: &Snapshot) {
 }
 
 /// Where the reflections of a pattern stand with the parameters of now.
-pub(crate) fn places(snapshot: &Snapshot, pattern: &str) -> Result<Places, String> {
+pub fn places(snapshot: &Snapshot, pattern: &str) -> Result<Places, String> {
     let mut members = snapshot.experiment.patterns.iter();
     let member = members.find(|own| own.name == pattern);
     let member = member.ok_or_else(|| format!("there is no pattern {pattern}"))?;
