@@ -6,6 +6,7 @@ use hrpd_index::smooth::{Smoothing, runs};
 use hrpd_io::{Loaded, Pattern};
 
 use super::{Changed, Source};
+use crate::Axis;
 use crate::background::{Find, find};
 
 /// What is asked for is done in the order of the fields.
@@ -157,6 +158,9 @@ pub(super) fn adjust(source: &Source, asked: &Adjust) -> Result<Changed, String>
     }
     if asked.step.is_some_and(|step| step <= 0.0) {
         return Err("a step must be above 0".into());
+    }
+    if asked.shift[1..] != [0.0; 2] && source.axis.is_some_and(|axis| axis != Axis::Angle) {
+        return Err("only angles are moved by cos θ and sin θ: give the first number alone".into());
     }
     let mut notes = source.notes.clone();
     let mut done = Vec::new();
