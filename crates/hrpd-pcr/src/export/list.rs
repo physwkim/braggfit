@@ -320,11 +320,23 @@ fn file(
     if let Some(beam) = &list.flipping {
         let has_domains =
             !beam.twin_fields.is_empty() || lines.iter().any(|line| line.of.domain > 0);
-        if is_mixed || is_powder || has_sums || has_domains {
+        if is_powder {
             return Err(
-                "flipping ratios of a powder, of several phases, of domains or of sums of \
-                 reflections",
+                "flipping ratios of a powder, which the program calculates as those of a crystal",
             );
+        }
+        if has_domains {
+            return Err(
+                "flipping ratios of twins, which the program multiplies by the share of a domain",
+            );
+        }
+        if has_sums {
+            return Err(
+                "flipping ratios of sums of reflections, of which the program takes the last alone",
+            );
+        }
+        if is_mixed {
+            return Err("flipping ratios of several phases in one list");
         }
         let is_beam = |share: f64| share > 0.0 && share <= 1.0;
         if !is_beam(beam.polarization) || !is_beam(beam.polarization * beam.flipper) {

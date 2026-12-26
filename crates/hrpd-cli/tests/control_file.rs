@@ -1065,6 +1065,47 @@ fn a_ratio_the_program_has_no_words_for_is_not_written() {
     assert!(said.contains("polarization"), "{said}");
 }
 
+#[test]
+fn a_ratio_the_program_calculates_otherwise_is_not_written() {
+    let table = "2.0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n";
+    let (folder, _) = flipped("powder-ratio", "MPOL", table);
+    let path = folder.join("first/project.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let columns = changed(
+        &text,
+        &[
+            ("list.int", "list.txt"),
+            ("\"fullprof\"", "\"columns\""),
+            ("partial = 20.0\n", ""),
+        ],
+    );
+    let refused = |name: &str, list: &str, old: &str, new: &str| {
+        std::fs::write(folder.join("first/list.txt"), list).unwrap();
+        std::fs::write(&path, changed(&columns, &[(old, new)])).unwrap();
+        let file = format!("{name}.pcr");
+        let args = ["pcr", "first/project.toml", "--out", &*file, "--anyway"];
+        let output = run(HRPD, &folder, &args);
+        assert!(!output.status.success() && !folder.join(&file).exists());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let format = "format = \"columns\"\n";
+    let powder = format!("{format}kind = \"powder\"\n");
+    let said = refused(
+        "powder",
+        "1 0 0 1.2 0.01\n0 2 0 0.9 0.01\n",
+        format,
+        &powder,
+    );
+    assert!(said.contains("as those of a crystal"), "{said}");
+    let said = refused(
+        "twins",
+        "1 0 0 1.2 0.01 1\n0 2 0 0.9 0.01 2\n",
+        "flipper = ",
+        "twin_fields = [[0.0, 1.0, 0.0]], flipper = ",
+    );
+    assert!(said.contains("by the share of a domain"), "{said}");
+}
+
 const MODULATED: &str = "[phase.modulated]\nwave = [0, 0, 0.31]\n\
                          period = { incommensurate = { order = 2 } }\n\
                          operations = [\"-x1,1/2+x2,1/2-x3,-x4,1\", \"-x1,-x2,-x3,-x4,1\"]\n";
