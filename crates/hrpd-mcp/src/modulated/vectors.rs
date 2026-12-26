@@ -169,9 +169,6 @@ pub fn with_vector(mut modulated: Modulated, k: [f64; 3]) -> Result<Modulated, S
     if matches!(modulated.period, Period::Commensurate { .. }) {
         return Err("a commensurate structure has one wave vector".into());
     }
-    if modulated.atoms.iter().any(|atom| atom.crenel.is_some()) {
-        return Err("a structure with a crenel has one wave vector".into());
-    }
     let mut harmonics = harmonics(&modulated);
     for own in harmonics.iter_mut().chain(&mut modulated.satellites) {
         own.push(0);
@@ -182,6 +179,11 @@ pub fn with_vector(mut modulated: Modulated, k: [f64; 3]) -> Result<Modulated, S
     }
     harmonics.push(own);
     modulated.harmonics = listed(harmonics, count + 1);
+    for crenel in modulated.atoms.iter_mut().filter_map(|a| a.crenel.as_mut()) {
+        if !crenel.along.is_empty() {
+            crenel.along.push(0);
+        }
+    }
     modulated.further_waves.push(k);
     let waves: Vec<[f64; 3]> = modulated.waves().collect();
     for text in &mut modulated.operations {
@@ -202,8 +204,8 @@ pub fn with_vector(mut modulated: Modulated, k: [f64; 3]) -> Result<Modulated, S
     Ok(modulated)
 }
 
-/// Without a wave vector, the harmonics and satellites that have it, and the waves of the atoms
-/// that go by those harmonics.
+/// Without a wave vector, the harmonics and satellites that have it, and the waves and crenels of
+/// the atoms that go by it.
 pub fn without_vector(mut modulated: Modulated, wave: usize) -> Result<Modulated, String> {
     let mut waves: Vec<[f64; 3]> = modulated.waves().collect();
     if waves.len() < 2 || wave >= waves.len() {
@@ -242,6 +244,18 @@ pub fn without_vector(mut modulated: Modulated, wave: usize) -> Result<Modulated
             Some(is_kept.then(|| *next - 1))
         })
         .collect();
+    for atom in &mut modulated.atoms {
+        atom.crenel = atom.crenel.take().and_then(|mut crenel| {
+            if crenel.along.is_empty() {
+                crenel.along = units(waves.len()).remove(0);
+            }
+            let is_kept = crenel.along.remove(wave) == 0;
+            if crenel.along == units(waves.len() - 1)[0] {
+                crenel.along.clear();
+            }
+            is_kept.then_some(crenel)
+        });
+    }
     move_waves(&mut modulated.atoms, &to);
     if modulated.atoms.is_empty() {
         return Err(format!(
@@ -431,6 +445,40 @@ mod tests {
         let exchanged = [[0.2, 0.3, 0.0], [-0.2, 0.3, 0.0]];
         let exchanged = modulated(&exchanged, &[1.0, 1.0], &["-x1,x2,-x3,x5,x4"]);
         assert!(without_vector(exchanged, 0).unwrap_err().contains("k1"));
+    }
+
+    #[test]
+    fn a_crenel_keeps_its_wave_vectors() {
+        let with = |waves: &[[f64; 3]], along: &[i32]| {
+            let mut own = modulated(waves, &[1.0, 1.0], &[]);
+            own.atoms[0].crenel = Some(Crenel {
+                along: along.to_vec(),
+                centre: 0.3,
+                width: 0.6,
+                position: Vec::new(),
+                displacement: Vec::new(),
+            });
+            own
+        };
+        let along = |own: Result<Modulated, String>| {
+            let crenel = own.unwrap().atoms.remove(0).crenel;
+            crenel.map(|crenel| crenel.along)
+        };
+        let k = [0.2, 0.0, 0.0];
+        assert_eq!(along(with_vector(with(&ALONG[..1], &[]), k)), Some(vec![]));
+        let three = with_vector(with(&ALONG, &[1, 1]), k);
+        assert_eq!(along(three.clone()), Some(vec![1, 1, 0]));
+        assert_eq!(along(without_vector(three.unwrap(), 0)), None);
+        assert_eq!(along(without_vector(with(&ALONG, &[]), 1)), Some(vec![]));
+        assert_eq!(along(without_vector(with(&ALONG, &[]), 0)), None);
+        assert_eq!(
+            along(without_vector(with(&ALONG, &[0, 1]), 0)),
+            Some(vec![])
+        );
+        assert_eq!(
+            along(without_vector(with(&ALONG, &[0, -1]), 0)),
+            Some(vec![-1])
+        );
     }
 
     #[test]

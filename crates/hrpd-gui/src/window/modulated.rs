@@ -159,8 +159,7 @@ impl State {
             });
             desk.reason(ui, &key);
         }
-        let has_crenel = now.atoms.iter().any(|atom| atom.crenel.is_some());
-        let is_free = matches!(now.period, Period::Incommensurate { .. }) && !has_crenel;
+        let is_free = matches!(now.period, Period::Incommensurate { .. });
         if all.len() >= 3 || !is_free {
             return;
         }
