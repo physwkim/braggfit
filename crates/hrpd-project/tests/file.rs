@@ -774,6 +774,7 @@ fn rigid() -> Command {
     let mut first = body("so", bond, Internal::ZMatrix(links), [0.4, 0.1, 0.7]);
     first.tls = Some(Tls {
         t: [0.01, 0.01, 0.02, 0.0, 0.0, 0.0],
+        uiso: [("O1".into(), 0.1 + 0.2)].into(),
         ..Tls::default()
     });
     let places = vec![[0.0; 3], [1.0, 1.0, 0.0]];

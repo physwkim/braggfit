@@ -95,12 +95,15 @@ impl Atoms {
                 }
             });
             fact(ui, desk.colors, "atoms", &model::atoms_of(body));
-            let tls = if body.tls.is_some() {
-                "T, L and S"
-            } else {
-                "of each atom"
+            let tls = match &body.tls {
+                Some(tls) if tls.uiso.is_empty() => "T, L and S".to_owned(),
+                Some(tls) => {
+                    let labels: Vec<_> = tls.uiso.keys().map(String::as_str).collect();
+                    format!("T, L and S, with a U of their own: {}", labels.join(", "))
+                }
+                None => "of each atom".to_owned(),
             };
-            fact(ui, desk.colors, "displacements", tls);
+            fact(ui, desk.colors, "displacements", &tls);
             if ui.button(format!("Parameters of {shown}")).clicked() {
                 requests.push(Request::Parameters(format!("{shown}/*")));
             }

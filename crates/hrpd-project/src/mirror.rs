@@ -412,6 +412,10 @@ fn of_body(body: &mut Body) -> Vec<Slot<'_>> {
             .zip(&mut tls.t)
             .chain(l.into_iter().zip(&mut tls.l));
         all.extend(slots(&own, tensors.chain(s.into_iter().zip(&mut tls.s))));
+        for (label, value) in &mut tls.uiso {
+            let atom = format!("{own}/{}", label.replace('/', "_"));
+            all.extend(slots(&atom, [("uiso", value)]));
+        }
     }
     all
 }

@@ -508,7 +508,8 @@ fn a_bank_and_bodies_show_their_parameters() {
     body.tls = Some(hrpd_engine::Tls {
         t: [0.01, 0.01, 0.01, 0.0, 0.0, 0.0],
         l: [1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
-        s: [0.0; 9],
+        uiso: [("O1".into(), 0.004)].into(),
+        ..Default::default()
     });
     run(&project, Command::SetBodies(vec![body]));
     owned(&project, &["g/so/"]);
@@ -537,7 +538,7 @@ fn a_refined_body_on_a_special_position_is_given_back_as_it_was_read() {
         tls: Some(hrpd_engine::Tls {
             t: [0.01, 0.01, 0.02, 0.0, 0.0, 0.0],
             l: [20.0, 20.0, 50.0, 0.0, 0.0, 0.0],
-            s: [0.0; 9],
+            ..Default::default()
         }),
     };
     let mut experiment = Experiment {
@@ -576,7 +577,7 @@ fn a_refined_body_on_a_special_position_is_given_back_as_it_was_read() {
     let body = &now.experiment.bodies[0];
     let t11 = now.params["p/co3/t11"].value;
     assert!((t11 - 0.015).abs() < 1e-4, "{t11}");
-    let t = body.tls.unwrap().t;
+    let t = body.tls.as_ref().unwrap().t;
     assert_eq!([t[0], t[2]], [t11, 0.02]);
     assert!((t[1] - t11).abs() < 1e-12, "{t:?}");
     match &body.internal {
