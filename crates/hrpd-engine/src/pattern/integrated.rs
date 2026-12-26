@@ -1,6 +1,7 @@
 //! A list of integrated intensities in the place of a pattern.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc as Shared;
 
 use super::polarized::shares;
 use super::{Arm, Model, Peaks, Structure, Weakened, listed, spacing, value};
@@ -419,7 +420,7 @@ impl Model<'_> {
         &self,
         params: &Params,
         d: &[Vec<f64>],
-        structures: &[Vec<Structure>],
+        structures: &[Shared<Vec<Structure>>],
     ) -> Result<Peaks, EngineError> {
         let mut peaks = Peaks::default();
         let at = self.values(params)?;

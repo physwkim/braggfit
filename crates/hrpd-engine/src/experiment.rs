@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
-use crate::pattern::{Column, Evaluation, Floor, Intensities, Model};
+use crate::pattern::{Column, Evaluation, Floor, Intensities, Memory, Model};
 use crate::restraints::Restraint;
 use crate::rigid::Body;
 use crate::terms::Condition;
@@ -154,6 +154,7 @@ pub(crate) struct Part<'a> {
     pub weight: f64,
     pub setup: &'a Setup,
     pub model: Model<'a>,
+    memory: Memory,
     /// Place of its first point among those of all patterns.
     pub offset: usize,
     alone: bool,
@@ -273,6 +274,7 @@ impl<'a> Stack<'a> {
                 weight: if alone { 1.0 } else { weight },
                 setup,
                 model: Model::new(setup).map_err(explain)?,
+                memory: Memory::default(),
                 offset: parts.last().map_or(0, |part| part.range().end),
                 alone,
                 names: Vec::new(),
@@ -618,7 +620,8 @@ impl<'a> Stack<'a> {
                 .map(|(local, name)| (local.clone(), name))
                 .unzip();
             let local = part.local(&now.params)?;
-            let own = (part.model.evaluate(&local, &intensities, &wanted))
+            let own = (part.model)
+                .evaluate_with(&part.memory, &local, &intensities, &wanted)
                 .map_err(|error| part.explain(error))?;
             let own = part.model.filtered(own, &local, &wanted)?;
             for (name, column) in names.into_iter().zip(&own.columns) {

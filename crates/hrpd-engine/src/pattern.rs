@@ -26,7 +26,7 @@ pub use vectors::MagneticFactor;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc as Shared, OnceLock};
+use std::sync::{Arc as Shared, Mutex, OnceLock, PoisonError};
 
 use hrpd_magnetic::Complex64;
 use phasesmith_crystallography::{
@@ -147,6 +147,31 @@ enum Slot {
     Shell(usize, usize),
     /// Phase and index in [`crate::Stacked::parameters`].
     Fault(usize, usize),
+}
+
+impl Slot {
+    /// Whether |F|² of phase `p` may follow it, but by its faults.
+    fn is_structural_of(self, p: usize) -> bool {
+        match self {
+            Self::Lattice(own, _)
+            | Self::Coordinate(own, ..)
+            | Self::Occupancy(own, _)
+            | Self::UIso(own, _)
+            | Self::UAniso(own, ..)
+            | Self::Wave(own, _)
+            | Self::Moment(own, _)
+            | Self::Radius(own, _)
+            | Self::Shell(own, _) => own == p,
+            Self::Term(_)
+            | Self::Amplitude(_)
+            | Self::Shape(_)
+            | Self::Background(_)
+            | Self::BackgroundPart(..)
+            | Self::Wavelength(_)
+            | Self::Scale(_)
+            | Self::Fault(..) => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -777,6 +802,16 @@ impl Arc {
     fn high(&self) -> f64 {
         self.span[1] + self.depth.max(0.0)
     }
+}
+
+/// |F|² of every phase at the last values asked for, for those who ask again and again.
+#[derive(Default)]
+pub(crate) struct Memory(Mutex<HashMap<usize, Remembered>>);
+
+struct Remembered {
+    /// The bits of all they were calculated from.
+    of: [Vec<u64>; 2],
+    structures: Shared<Vec<Structure>>,
 }
 
 #[derive(Default)]
@@ -3136,6 +3171,58 @@ impl<'a> Model<'a> {
         Ok(phases)
     }
 
+    /// The same as [`Self::structures`], from `memory` where nothing they follow has changed.
+    fn remembered(
+        &self,
+        p: usize,
+        d: &[f64],
+        params: &Params,
+        (asked, memory): (&[Slot], &Memory),
+    ) -> Result<Shared<Vec<Structure>>, EngineError> {
+        let phase = &self.phases[p];
+        let list = self.terms.list().is_some();
+        if phase.fixed.is_some() || phase.stack.is_some() || phase.sites.is_empty() || list {
+            return self.structures(p, d, params, asked).map(Shared::new);
+        }
+        // Without the others, one that they followed all the same would be an error there.
+        let own = (self.entries.iter()).filter(|(_, entry)| entry.slot.is_structural_of(p));
+        let own = own.filter_map(|(name, _)| params.get_key_value(name));
+        let own: Params = own
+            .map(|(name, param)| (name.clone(), param.clone()))
+            .collect();
+        let of = [
+            own.values().map(|param| param.value.to_bits()).collect(),
+            d.iter().map(|d| d.to_bits()).collect(),
+        ];
+        // Only whole results are ever in it, whatever another thread did.
+        let known = || memory.0.lock().unwrap_or_else(PoisonError::into_inner);
+        self.check_tables_of_moments(p, d, params)?;
+        if let Some(last) = known().get(&p)
+            && last.of == of
+        {
+            return Ok(last.structures.clone());
+        }
+        let structures = Shared::new(self.calculated(p, d, &own)?);
+        let last = Remembered {
+            of,
+            structures: structures.clone(),
+        };
+        known().insert(p, last);
+        Ok(structures)
+    }
+
+    fn check_tables_of_moments(
+        &self,
+        p: usize,
+        d: &[f64],
+        params: &Params,
+    ) -> Result<(), EngineError> {
+        match self.phases[p].waves.is_some() && self.setup.radiation == Radiation::Neutron {
+            true => self.check_magnetic_tables(p, d, params),
+            false => Ok(()),
+        }
+    }
+
     /// One per set of f′ and f″. The rest of |F|² belongs to the reflection, not to the emission
     /// line: f₀ and the displacement factor are taken at 1/(2d).
     fn structures(
@@ -3173,6 +3260,17 @@ impl<'a> Model<'a> {
         {
             return self.polarized(p, d, params, flipping.field);
         }
+        self.check_tables_of_moments(p, d, params)?;
+        self.calculated(p, d, params)
+    }
+
+    /// From the atoms and the moments, by the structural parameters of the phase alone.
+    fn calculated(
+        &self,
+        p: usize,
+        d: &[f64],
+        params: &Params,
+    ) -> Result<Vec<Structure>, EngineError> {
         let nuclear = &d[..self.phases[p].hkl.len()];
         let sets = self.phases[p].anomalous.iter();
         let sets = sets.map(|set| self.structure(p, nuclear, params, set));
@@ -3181,9 +3279,6 @@ impl<'a> Model<'a> {
             let phase = &self.phases[p];
             let satellites = &phase.satellites;
             let s: Vec<f64> = d[phase.hkl.len()..].iter().map(|d| 0.5 / d).collect();
-            if self.setup.radiation == Radiation::Neutron {
-                self.check_magnetic_tables(p, d, params)?;
-            }
             let shells = self.shell_values(p, params)?;
             let counts = phase.shell_counts();
             let cell = self.cell(p, params)?;
@@ -3505,7 +3600,7 @@ impl<'a> Model<'a> {
         &self,
         params: &Params,
         d: &[Vec<f64>],
-        structures: &[Vec<Structure>],
+        structures: &[Shared<Vec<Structure>>],
         given: &[Option<Cow<[f64]>>],
     ) -> Result<Peaks, EngineError> {
         if self.terms.list().is_some() {
@@ -4440,6 +4535,17 @@ impl<'a> Model<'a> {
         intensities: &Intensities,
         wanted: &[String],
     ) -> Result<Evaluation, EngineError> {
+        self.evaluate_with(&Memory::default(), params, intensities, wanted)
+    }
+
+    /// `memory` is of this model alone.
+    pub fn evaluate_with(
+        &self,
+        memory: &Memory,
+        params: &Params,
+        intensities: &Intensities,
+        wanted: &[String],
+    ) -> Result<Evaluation, EngineError> {
         let is_ratio = self
             .terms
             .list()
@@ -4465,8 +4571,8 @@ impl<'a> Model<'a> {
             let lattice = self.lattice_values(p, params)?;
             let (d, derivatives) = spacing(phase, &lattice, &self.indices(p, params)?)?;
             structures.push(match given[p] {
-                None => self.structures(p, &d, params, &entries)?,
-                Some(_) => Vec::new(),
+                None => self.remembered(p, &d, params, (&entries, memory))?,
+                Some(_) => Shared::default(),
             });
             spacings.push(d);
             d_spacings.push(derivatives);
@@ -5077,10 +5183,19 @@ mod tests {
             Intensities::Extracted(_) => Intensities::Extracted(&ones[..model.extracted_count()]),
             Intensities::All(_) => Intensities::All(&ones),
         };
+        let memory = Memory::default();
         // Of the largest slope by the parameter, and whether that is too much.
         let error = |name: &String| -> (f64, bool) {
             let wanted = [name.clone()];
+            let again = model
+                .evaluate_with(&memory, &params, &intensities, &wanted)
+                .unwrap();
             let analytic = model.evaluate(&params, &intensities, &wanted).unwrap();
+            assert_eq!(again.y, analytic.y, "{name}");
+            assert_eq!(
+                again.columns[0].values, analytic.columns[0].values,
+                "{name}"
+            );
             let analytic = model.filtered(analytic, &params, &wanted).unwrap();
             // The pattern is linear in the background, and small steps are lost in rounding.
             let linear = name.strip_prefix("pattern/background/");
@@ -5092,8 +5207,8 @@ mod tests {
             let at = |sign: f64| {
                 let mut moved = params.clone();
                 moved.get_mut(name).unwrap().value += sign * step;
-                let own = model.evaluate(&moved, &intensities, &[]).unwrap();
-                model.filtered(own, &moved, &[]).unwrap().y
+                let own = model.evaluate_with(&memory, &moved, &intensities, &[]);
+                model.filtered(own.unwrap(), &moved, &[]).unwrap().y
             };
             let difference = |sign: f64| -> Vec<f64> {
                 let (up, down) = (at(sign), at(-sign));
