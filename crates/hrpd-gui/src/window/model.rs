@@ -6,8 +6,8 @@ use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, Formula, IntensityFormat, Least,
     Line, ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape,
-    Radiation, Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition, Stacked,
-    State, Tie, TimeOfFlight, Weighting,
+    Radiation, Sampling, Sheet, Sphere, StackCount, StackLayer, StackSpread, StackTransition,
+    Stacked, State, Tie, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::change::Layout;
@@ -238,6 +238,7 @@ struct PairsForm {
     molecules: String,
     exponential: bool,
     diameters: String,
+    thicknesses: String,
 }
 
 impl PairsForm {
@@ -281,12 +282,25 @@ impl PairsForm {
         };
         let spheres = self.diameters.split(',').map(str::trim);
         let spheres = spheres.filter(|own| !own.is_empty()).map(sphere);
+        let sheet = |own: &str| {
+            let (name, thickness) = own
+                .rsplit_once(':')
+                .ok_or_else(|| format!("thicknesses: “{own}” is not as clay: 20"))?;
+            Ok::<_, String>(Sheet {
+                phase: named("thicknesses", name)?,
+                thickness: cells::parse_value(thickness.trim())
+                    .map_err(|error| format!("thicknesses: {error}"))?,
+            })
+        };
+        let sheets = self.thicknesses.split(',').map(str::trim);
+        let sheets = sheets.filter(|own| !own.is_empty()).map(sheet);
         Ok(PairDistribution {
             qmax: number(&self.qmax, "Qmax")?,
             within: number(&self.within, "near pairs")?.unwrap_or(0.0),
             molecules: molecules.collect::<Result<_, _>>()?,
             exponential: self.exponential,
             spheres: spheres.collect::<Result<_, _>>()?,
+            sheets: sheets.collect::<Result<_, _>>()?,
         })
     }
 
@@ -312,6 +326,11 @@ impl PairsForm {
                 "diameters",
                 &mut self.diameters,
                 "Å, of spheres, as NaCl: 50 or NaCl: 50 of degree 4",
+            ),
+            (
+                "thicknesses",
+                &mut self.thicknesses,
+                "Å, of sheets, as clay: 20",
             ),
         ];
         for (caption, text, hint) in fields {
@@ -915,7 +934,7 @@ impl Model {
             }
             Some(Loads::Pairs) => {
                 let pairs = self.pairs.show(ui, desk, &phases);
-                pairs.map(|pairs| pairs.map(Other::Pairs))
+                pairs.map(|pairs| pairs.map(|own| Other::Pairs(Box::new(own))))
             }
             Some(Loads::List) => self.list.show(ui, desk, &phases),
             None => None,

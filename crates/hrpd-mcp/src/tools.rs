@@ -329,7 +329,8 @@ struct LoadData {
     /// pairs have it at any distance (without `atoms` all atoms listed in the phase are one, each where
     /// it is listed), `exponential` to make that width 1 - exp(-sharpening r) times the usual one in
     /// place of a ratio, and `spheres`, whose
-    /// `diameter` is the mean one of a distribution d^n exp(-d (n + 1)/mean) with the `degree` n.
+    /// `diameter` is the mean one of a distribution d^n exp(-d (n + 1)/mean) with the `degree` n,
+    /// or `sheets`, [{"phase": 0, "thickness": 20.0}], for particles thin beside their other lengths.
     /// In this one step the pattern becomes one of G(r) with the same radiation: no wavelength,
     /// background, peak shape or corrections, and its scales start anew, refined. Without `qmax`
     /// that of the settings in the file is taken, and so are its qdamp and qbroad. Without it a G(r)

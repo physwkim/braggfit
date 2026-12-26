@@ -5,7 +5,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_engine::{PairDistribution, Params, Radiation, Sampling, Sphere, State, TermSpec};
+use hrpd_engine::{PairDistribution, Params, Radiation, Sampling, Sheet, Sphere, State, TermSpec};
 use hrpd_project::{Command, End, Method, Project, Reply};
 
 use common::{project, refine, sqrt};
@@ -23,6 +23,7 @@ fn pairs() -> PairDistribution {
             diameter: 60.0,
             degree: Some(4),
         }],
+        sheets: Vec::new(),
     }
 }
 
@@ -38,13 +39,17 @@ fn write(name: &str, r: &[f64], g: &[f64]) -> PathBuf {
 }
 
 fn load(path: &Path, max: Option<f64>) -> Command {
+    load_as(path, max, pairs())
+}
+
+fn load_as(path: &Path, max: Option<f64>, pairs: PairDistribution) -> Command {
     Command::LoadPairs {
         pattern: PATTERN.into(),
         path: path.to_owned(),
         layout: None,
         min: Some(1.0),
         max,
-        pairs: pairs(),
+        pairs,
     }
 }
 
@@ -55,16 +60,59 @@ fn set(project: &Project, name: &str, value: f64) {
 
 /// G(r) of the structure of the project at other values than it starts with.
 fn made(project: &Project, truth: &[(&str, f64)]) -> PathBuf {
+    made_as(project, "made", pairs(), truth)
+}
+
+fn made_as(
+    project: &Project,
+    name: &str,
+    pairs: PairDistribution,
+    truth: &[(&str, f64)],
+) -> PathBuf {
     let r: Vec<f64> = (0..700).map(|i| 1.0 + 0.02 * f64::from(i)).collect();
-    let flat = write("flat", &r, &vec![0.0; r.len()]);
-    project.execute(load(&flat, None)).unwrap();
+    let flat = write(&format!("{name}-flat"), &r, &vec![0.0; r.len()]);
+    project.execute(load_as(&flat, None, pairs)).unwrap();
     let now = project.snapshot();
     let mut params = Params::clone(&now.params);
     for (name, value) in truth {
         params.get_mut(*name).unwrap().value = *value;
     }
     let all = hrpd_engine::calculate_all(&*now.experiment, &params).unwrap();
-    write("made", &r, &all[0].calculated)
+    write(name, &r, &all[0].calculated)
+}
+
+#[test]
+fn the_thickness_of_sheets_is_refined() {
+    let truth = [("g/scale", 1.3), ("g/a", 6.02), ("g/thickness", 14.0)];
+    let project = project(50);
+    let pairs = PairDistribution {
+        spheres: Vec::new(),
+        sheets: vec![Sheet {
+            phase: 0,
+            thickness: 20.0,
+        }],
+        ..pairs()
+    };
+    let path = made_as(&project, "sheets", pairs.clone(), &truth);
+    project.execute(load_as(&path, None, pairs)).unwrap();
+    for (name, _) in truth {
+        let (name, state) = (
+            name.into(),
+            State::Free {
+                min: None,
+                max: None,
+            },
+        );
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    refine(&project, Method::Rietveld);
+    let now = project.snapshot();
+    for (name, value) in truth {
+        let found = now.params[name].value;
+        assert!((found / value - 1.0).abs() < 1.0e-3, "{name} {found}");
+    }
+    let shown = PairDistribution::of(&now.experiment.patterns[0].setup).unwrap();
+    assert_eq!(shown.sheets[0].thickness, now.params["g/thickness"].value);
 }
 
 #[test]

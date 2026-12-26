@@ -1581,6 +1581,8 @@ diameters = { NaCl = 50 }          # Å: phases that are spheres, `<phase>/diame
 
 `diameters = { NaCl = { mean = 50, degree = 4 } }` is for spheres of many sizes: the diameters d are distributed over the
 atoms as dⁿ exp(-d (n + 1)/mean), n the degree from 3 to 100, with the variance mean²/(n + 1).
+`thicknesses = { clay = 20 }` is for phases that are sheets of this thickness in Å, many times as long and wide,
+`<phase>/thickness`. FullProf's description of G(r) has their formula, its MolPDF no keyword for them.
 
 Narrow peaks can go with the molecule in place of the distance: `molecules = { urea = "all" }` takes all atoms where the
 phase lists them as one molecule, and `{ urea = [["C1", "O1", "N1 -x,-y,z"]] }` names the atoms of each; two atoms will do for a

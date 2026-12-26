@@ -529,6 +529,11 @@ const PIECES: &[Entry] = &[
         "[[phase]]\nname = \"NaCl\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\n@",
     ),
     (
+        "thicknesses = { clay = 20 }",
+        &[],
+        "[[phase]]\nname = \"clay\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\n@",
+    ),
+    (
         "molecules = { urea = \"all\" }",
         &[],
         "[[phase]]\nname = \"urea\"\ncif = \"NaCl.cif\"\n[data.pair_distribution]\n@",

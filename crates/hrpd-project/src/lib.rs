@@ -2638,6 +2638,8 @@ fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
         ) => {
             let has = |phase| own.spheres.iter().any(|sphere| sphere.phase == phase);
             common.spheres.retain(|sphere| has(sphere.phase));
+            let has = |phase| own.sheets.iter().any(|sheet| sheet.phase == phase);
+            common.sheets.retain(|sheet| has(sheet.phase));
             let is_narrowed = |of: &PairDistribution, phase| {
                 of.within > 0.0 || of.molecules.iter().any(|own| own.phase == phase)
             };

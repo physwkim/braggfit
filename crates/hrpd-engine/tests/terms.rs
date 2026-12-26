@@ -173,6 +173,7 @@ fn a_term_gives_back_what_it_was_made_from() {
                 diameter: 50.0,
                 degree: Some(4),
             }],
+            sheets: Vec::new(),
         }),
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },
         TermSpec::Wavelength,

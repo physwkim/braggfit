@@ -162,6 +162,7 @@ impl Model<'_> {
             qmax: own.spec().qmax,
             diameter: correlation.diameter,
             degree: correlation.degree,
+            thickness: correlation.thickness,
         }
     }
 
@@ -266,6 +267,7 @@ impl Model<'_> {
                 Part::Ratio(own) => (own == p).then_some(Which::Ratio),
                 Part::Sharpening(own) => (own == p).then_some(Which::Sharpening),
                 Part::Diameter(own) => (own == p).then_some(Which::Diameter),
+                Part::Thickness(own) => (own == p).then_some(Which::Thickness),
             },
             Slot::Lattice(own, j) if own == p => {
                 let values = self.lattice_values(p, params)?;
@@ -364,8 +366,8 @@ mod tests {
     use super::super::tests::check_params;
     use super::*;
     use crate::{
-        Control, Experiment, Line, Member, Molecule, PairDistribution, Sampling, Sphere, State,
-        Status, Weighting, calculate, calculate_all, initial_parameters, rietveld,
+        Control, Experiment, Line, Member, Molecule, PairDistribution, Sampling, Sheet, Sphere,
+        State, Status, Weighting, calculate, calculate_all, initial_parameters, rietveld,
     };
 
     fn phase(name: &str, cell: [f64; 6], group: &str, sites: &str, tensors: &str) -> Phase {
@@ -449,6 +451,10 @@ mod tests {
                 diameter: 31.0,
                 degree: Some(5),
             }],
+            sheets: vec![Sheet {
+                phase: 0,
+                thickness: 14.0,
+            }],
         };
         let setup = setup(vec![corundum(), mixed()], radiation, own);
         let mut params = initial_parameters(&setup).unwrap();
@@ -529,6 +535,30 @@ mod tests {
                 calculated
             });
             assert!((near.iter().zip(bound)).all(|(a, b)| (a - b).abs() < 1.0e-9));
+        }
+    }
+
+    #[test]
+    fn a_phase_has_particles_of_one_form() {
+        let sheet = |phase, thickness| Sheet { phase, thickness };
+        for (sheets, wanted) in [
+            (vec![sheet(0, 20.0)], "not both"),
+            (vec![sheet(1, 0.0)], "above 0"),
+            (vec![sheet(1, 20.0), sheet(1, 30.0)], "two thicknesses"),
+            (vec![sheet(3, 20.0)], "phase 3"),
+        ] {
+            let own = PairDistribution {
+                spheres: vec![Sphere {
+                    phase: 0,
+                    diameter: 40.0,
+                    degree: None,
+                }],
+                sheets,
+                ..PairDistribution::default()
+            };
+            let refused = TermSpec::PairDistribution(own).build(&[corundum(), mixed()]);
+            let refused = refused.err().unwrap().to_string();
+            assert!(refused.contains(wanted), "{refused}");
         }
     }
 

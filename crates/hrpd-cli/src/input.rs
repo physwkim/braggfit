@@ -18,7 +18,7 @@ use hrpd_engine::{
     OverallDisplacement, Overflow, Overlap, PairDistribution, Part, PeakShape, Phase,
     PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
     PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
-    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
+    Sampling, SatelliteSize, ScatteringLength, Setup, Sheet, Single, Size, SizeShape,
     SmallestMagneticSpacing, SmallestSatelliteSpacing, SmallestSpacing, SpecimenShape,
     SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term,
     TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
@@ -576,6 +576,9 @@ struct PairsEntry {
     /// Of spherical particles (Å), by phase.
     #[serde(default)]
     diameters: BTreeMap<String, DiameterEntry>,
+    /// Of sheets (Å), by phase.
+    #[serde(default)]
+    thicknesses: BTreeMap<String, f64>,
 }
 
 #[derive(Deserialize)]
@@ -644,6 +647,12 @@ impl PairsEntry {
                 degree,
             })
         };
+        let sheet = |(name, thickness): (&String, &f64)| {
+            Ok::<_, Error>(Sheet {
+                phase: named("thicknesses", name)?,
+                thickness: *thickness,
+            })
+        };
         Ok(PairDistribution {
             qmax: self.qmax,
             within: self.within,
@@ -653,6 +662,9 @@ impl PairsEntry {
                 .diameters
                 .iter()
                 .map(sphere)
+                .collect::<Result<_, _>>()?,
+            sheets: (self.thicknesses.iter())
+                .map(sheet)
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -3794,6 +3806,7 @@ mod tests {
                 diameter: 50.0,
                 degree: None,
             }],
+            sheets: Vec::new(),
         };
         assert_eq!(PairDistribution::of(setup), Some(wanted.clone()));
         assert_eq!(setup.background_terms, 0);
@@ -3802,6 +3815,13 @@ mod tests {
         wanted.spheres[0].degree = Some(4);
         let setup = &made.snapshot().experiment.patterns[0].setup;
         assert_eq!(PairDistribution::of(setup), Some(wanted));
+        let made = project("", &format!("thicknesses = {{ {name} = 20 }}")).unwrap();
+        let setup = &made.snapshot().experiment.patterns[0].setup;
+        let sheet = Sheet {
+            phase: 0,
+            thickness: 20.0,
+        };
+        assert_eq!(PairDistribution::of(setup).unwrap().sheets, [sheet]);
         let listed = ["S1", "S1 -x,-y,1+z"].map(String::from).to_vec();
         for (own, atoms) in [
             ("\"all\"", Vec::new()),

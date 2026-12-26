@@ -317,7 +317,11 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             let named = diameters.flat_map(|sphere| {
                 slots(owner(sphere.phase), [("diameter", &mut sphere.diameter)])
             });
-            named.collect()
+            let sheets = own
+                .sheets
+                .iter_mut()
+                .flat_map(|sheet| slots(owner(sheet.phase), [("thickness", &mut sheet.thickness)]));
+            named.chain(sheets).collect()
         }
         TermSpec::EnergyDispersive(detector) => {
             let size = detector.absorption.as_mut().map(|absorption| {

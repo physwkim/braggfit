@@ -435,6 +435,57 @@ fn distributed_diameters_give_the_mean_of_their_spheres() {
 }
 
 #[test]
+fn sheets_have_the_pairs_of_a_slab_at_every_slant() {
+    let crystal = Crystal {
+        bound: Vec::new(),
+        cell: [3.0, 3.0, 3.0, 90.0, 90.0, 90.0],
+        atoms: vec![atom([0.0; 3], 1.0, 1.0, 0.004)],
+    };
+    let points = [3.0, 9.0, 12.0, 15.0, 30.0];
+    let of = |terms: &Terms| calculate(&crystal, terms, &points, &[]).unwrap().value;
+    let thickness = 12.0;
+    let sheets = of(&Terms {
+        thickness: Some(thickness),
+        ..Terms::default()
+    });
+    for ((r, sheet), whole) in points.iter().zip(sheets).zip(of(&Terms::default())) {
+        // The part of the slab whose neighbour at r, at the slant u to its normal, is in it too.
+        let steps = 2000;
+        let slants = (0..steps).map(|i| (f64::from(i) + 0.5) / f64::from(steps));
+        let shared: f64 = slants.map(|u| (1.0 - r * u / thickness).max(0.0)).sum();
+        let shared = shared / f64::from(steps);
+        assert!(
+            (sheet / whole - shared).abs() < 1.0e-6,
+            "{r}: {sheet} {whole}"
+        );
+    }
+}
+
+#[test]
+fn slopes_hold_for_sheets() {
+    let r = distances(1.1, 0.05, 500);
+    for qmax in [None, Some(18.0)] {
+        let terms = Terms {
+            qmax,
+            qdamp: 0.03,
+            thickness: Some(11.0),
+            ..Terms::default()
+        };
+        let wanted = [Which::Thickness, Which::Qdamp];
+        let own = calculate(&mixed(), &terms, &r, &wanted).unwrap();
+        for (which, slope) in wanted.iter().zip(&own.slopes) {
+            let [up, down] = [1.0e-5, -1.0e-5].map(|by| {
+                let (crystal, terms) = moved(&mixed(), &terms, which, by);
+                calculate(&crystal, &terms, &r, &[]).unwrap().value
+            });
+            let differences = up.iter().zip(&down).map(|(a, b)| (a - b) / 2.0e-5);
+            let off = apart(&differences.collect::<Vec<_>>(), slope);
+            assert!(off < 1.0e-4, "{qmax:?} {which:?}: {off}");
+        }
+    }
+}
+
+#[test]
 fn one_atom_stands_for_its_orbit() {
     let mut own = nickel(0.005);
     for (atom, equivalents) in own.atoms.iter_mut().zip([4, 0, 0, 0]) {
@@ -482,6 +533,7 @@ fn moved(crystal: &Crystal, terms: &Terms, which: &Which, by: f64) -> (Crystal, 
         Which::Qbroad => terms.qbroad += by,
         Which::Qdamp => terms.qdamp += by,
         Which::Diameter => *terms.diameter.as_mut().unwrap() += by,
+        Which::Thickness => *terms.thickness.as_mut().unwrap() += by,
     }
     (crystal, terms)
 }
@@ -566,6 +618,7 @@ fn slopes_are_those_of_differences() {
             qmax,
             diameter: Some(diameter),
             degree,
+            thickness: None,
         };
         let own = calculate(&crystal, &terms, &r, &wanted).unwrap();
         for (which, slope) in wanted.iter().zip(&own.slopes) {
@@ -971,6 +1024,10 @@ fn what_has_no_curve_is_refused() {
     assert!(of(&|_, terms| terms.qmax = Some(0.0)));
     assert!(of(&|_, terms| terms.diameter = Some(-1.0)));
     assert!(of(&|_, terms| terms.degree = Some(4)));
+    assert!(of(&|_, terms| terms.thickness = Some(0.0)));
+    assert!(of(&|_, terms| {
+        (terms.diameter, terms.thickness) = (Some(40.0), Some(20.0));
+    }));
     assert!(of(&|_, terms| {
         (terms.diameter, terms.degree) = (Some(40.0), Some(2));
     }));

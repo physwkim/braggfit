@@ -87,7 +87,7 @@ pub use model::Part;
 pub enum Other {
     Times(Box<TimeOfFlight>),
     Energies(EnergyDispersive),
-    Pairs(PairDistribution),
+    Pairs(Box<PairDistribution>),
     List {
         list: Box<ListFile>,
         wavelength: Option<f64>,
@@ -1014,7 +1014,7 @@ impl App {
                     layout,
                     min,
                     max,
-                    pairs,
+                    pairs: *pairs,
                 },
                 Some(Other::Times(bank)) => Command::LoadData {
                     pattern,
