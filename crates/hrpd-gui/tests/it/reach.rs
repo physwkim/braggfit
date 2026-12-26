@@ -555,7 +555,7 @@ fn every_command_has_a_widget() {
         s.reach("Layers with faults of g");
         s.click("Layers with faults of g");
     });
-    let shown = "transitions 1 probability g: faults 1/stack_of_layers/transitions/1/probability";
+    let shown = "transitions 2 probability g: faults 1/stack_of_layers/transitions/1/probability";
     enters(&mut screen, shown, "0.1");
     let now = std::sync::Arc::clone(&screen.session().view().snapshot);
     assert_eq!(now.params["g/stacking_2_probability"].value, 0.1);
