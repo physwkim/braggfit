@@ -14,6 +14,8 @@ use width::Smear;
 const ENDLESS: f64 = 1.0e6;
 /// Of [`Grid::factors`] where they have no edges.
 pub const FACTOR_STEP: f64 = 0.0025;
+/// How much of a scattering factor its bend may change it over a piece of a rod.
+const BEND: f64 = 1.0e-3;
 const NODES: usize = 8;
 const GAUSS_8: [[f64; 2]; 4] = [
     [0.183_434_642_495_649_8, 0.362_683_783_378_362],
@@ -440,9 +442,34 @@ pub struct Rods {
     /// Response of the shares to a change of the probabilities.
     response: Matrix,
     factors: Factors,
+    /// By step of the factors, the largest change of a slope there (Å) over the atom's factor.
+    bends: Vec<f64>,
     /// Friedel mates differ.
     complex: bool,
     indices: Vec<[i32; 2]>,
+}
+
+fn bends(factors: &Factors) -> Vec<f64> {
+    let atoms = factors.first().map_or(0, Vec::len);
+    let largest: Vec<f64> = (0..atoms)
+        .map(|atom| {
+            let sizes = factors.iter().map(|own| own[atom].value);
+            sizes.map(|[a, b]| a.hypot(b)).fold(0.0, f64::max)
+        })
+        .collect();
+    let pairs = factors.windows(2);
+    pairs
+        .map(|pair| {
+            let atoms = pair[0].iter().zip(&pair[1]).zip(&largest);
+            let bends = atoms.filter(|(_, largest)| **largest > 0.0);
+            bends
+                .map(|((one, two), largest)| {
+                    let [a, b] = [0, 1].map(|part| two.slope[part] - one.slope[part]);
+                    a.hypot(b) / largest
+                })
+                .fold(0.0, f64::max)
+        })
+        .collect()
 }
 
 impl Rods {
@@ -507,6 +534,7 @@ impl Rods {
             return Err("scattering factors of other atoms than those of the layers".into());
         }
         let complex = factors.iter().flatten().any(|own| own.value[1] != 0.0);
+        let bends = bends(&factors);
         let mut own = Self {
             stacking: stacking.clone(),
             metric,
@@ -518,6 +546,7 @@ impl Rods {
             shares,
             response,
             factors,
+            bends,
             complex,
             indices: Vec::new(),
         };
@@ -614,7 +643,7 @@ impl Rods {
             .map(|i| [from + width * i as f64, width])
             .collect();
         while let Some([start, width]) = open.pop() {
-            if !self.is_even(hk, start, width) {
+            if !(self.is_even(hk, start, width) && self.is_smooth(hk, start, width)) {
                 let half = 0.5 * width;
                 open.extend([[start, half], [start + half, half]]);
                 continue;
@@ -741,6 +770,21 @@ impl Rods {
             return width < 1.0e-9;
         };
         inverse.times(&slope).norm() * width <= 1.0 || width < 1.0e-12
+    }
+
+    /// A polynomial through the nodes of a piece must not be drawn over an absorption edge.
+    fn is_smooth(&self, [h, k]: [i32; 2], start: f64, width: f64) -> bool {
+        let at = [0.0, 0.5, 1.0].map(|part| {
+            let hkl = [f64::from(h), f64::from(k), start + part * width];
+            0.5 * self.metric.place(hkl).square.sqrt()
+        });
+        let low = at.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = at.iter().copied().fold(0.0, f64::max);
+        let step = self.grid.factors;
+        let last = self.bends.len() - 1;
+        let [from, to] = [low, high].map(|s| ((s / step) as usize).min(last));
+        let largest = self.bends[from..=to].iter().copied().fold(0.0, f64::max);
+        high - low <= step || largest * (high - low) <= BEND
     }
 
     /// With what probability any layer has a next one; `None` for a fixed number of layers.
