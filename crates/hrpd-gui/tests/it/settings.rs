@@ -297,3 +297,34 @@ fn an_asymmetry_leaves_the_numbers_of_a_shape() {
         assert_eq!(after, before);
     }
 }
+
+#[test]
+fn a_plate_with_a_rough_surface_has_a_mu_r() {
+    let mut screen = opened("settings-rough");
+    chooses(&mut screen, "Add correction", "Rough surface, Suortti");
+    changes(&mut screen, "μR", |s| {
+        s.reach("Add μR");
+        s.click("Add μR");
+    });
+    enters(&mut screen, "μR first: correction 2/capillary/mu_r", "0.4");
+    let specs: Vec<_> = setup(&screen)
+        .terms
+        .iter()
+        .filter_map(|t| t.spec())
+        .collect();
+    assert!(matches!(
+        specs[..],
+        [
+            TermSpec::Roughness { .. },
+            TermSpec::Capillary { mu_r: 0.4 }
+        ]
+    ));
+    assert!(!screen.sees("Add μR"));
+    assert!(screen.sees("μR of the plate"));
+    assert!(!screen.sees("Absorption in a capillary"));
+    pictured(
+        &mut screen,
+        "μR first: correction 2/capillary/mu_r",
+        "settings-rough",
+    );
+}

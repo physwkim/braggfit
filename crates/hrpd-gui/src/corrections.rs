@@ -24,7 +24,8 @@ const GROUPS: [Group; 8] = [
             (
                 "capillary",
                 "Absorption in a capillary",
-                "By μR, the absorption coefficient times the radius",
+                "By μR, the absorption coefficient times the radius. FullProf applies it to a plate \
+                 with a rough surface too",
             ),
             (
                 "line_absorption",
@@ -298,6 +299,12 @@ const GROUPS: [Group; 8] = [
         ],
     ),
 ];
+
+/// What the absorption in a capillary is called beside the roughness of a plate.
+pub const MU_R_OF_A_PLATE: Named = Named {
+    title: "μR of the plate",
+    hint: "Multiplies the intensities by the absorption of a capillary, as FullProf does with muR",
+};
 
 /// None for what comes with its data, such as times of flight, and for parts of a background.
 pub fn named(spec: &Value) -> Option<Named> {
