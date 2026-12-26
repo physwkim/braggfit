@@ -108,7 +108,7 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     }
     let every = ["list", "table", "tie", "constraint", "codeword"];
     add(true, "All parameters", "", Go::Side(Side::All), &every);
-    for (tool, text, _) in super::tools() {
+    for (tool, text, _) in super::tools().into_iter().flatten() {
         let others: &[&'static str] = match tool {
             Side::Search => &["annealing", "solve"],
             Side::Peaks => &["peak search", "positions", "K-beta", "tungsten line"],
@@ -196,6 +196,16 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 "systematic absences",
                 "extinction symbol",
                 "reflection conditions",
+            ],
+            Side::Reflections => &[
+                "hkl",
+                "f2 obs",
+                "structure factors",
+                "merged",
+                "pairs",
+                "distances",
+                "neighbours",
+                "g(r)",
             ],
             Side::Planes => &[
                 "reciprocal lattice",

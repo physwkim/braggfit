@@ -146,7 +146,15 @@ impl Resolving {
         };
         let listed = snapshot.peaks(&member.name);
         let used = listed.iter().filter(|own| own.used).count();
-        ui.label(format!("{used} peaks in use"));
+        ui.horizontal(|ui| {
+            ui.label(format!("{used} peaks in use"));
+            if ui.button("Show the peaks").clicked() {
+                requests.push(Request::Peaks);
+            }
+            if used == 0 {
+                ui.label(colored("Find the peaks first.", desk.colors.muted));
+            }
+        });
         Self::constants(ui, desk, asked);
         ui.horizontal(|ui| {
             let field = DragValue::new(&mut asked.place_error).speed(0.01);

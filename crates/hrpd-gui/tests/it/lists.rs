@@ -92,7 +92,7 @@ fn a_list_is_plotted_against_what_is_calculated() {
         screen.until("the rest of the form", |s| {
             s.sees("the list that the pattern is")
         });
-        for (field, text) in [("runs", "1"), ("moves", "1"), ("temperatures", "2")] {
+        for (field, text) in [("runs", "1"), ("cycles", "1"), ("temperatures", "2")] {
             let field = format!("{field} of the search");
             screen.reach(&field);
             screen.typed(&field, text);

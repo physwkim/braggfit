@@ -4,9 +4,11 @@ use std::path::PathBuf;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
+use hrpd_mcp::resolution::FitResolution;
 use hrpd_project::Command as Request;
 use hrpd_project::numbers::with_esd;
 use hrpd_project::peaks::{Filter, PeakEdit, Search, Smoothing, spacings};
+use hrpd_project::resolution::Resolution;
 use hrpd_project::williamson_hall::{Kind, WilliamsonHall};
 
 #[derive(clap::Args)]
@@ -60,6 +62,27 @@ pub struct Args {
     /// the instrument.
     #[arg(long, requires = "williamson_hall")]
     without_instrument: bool,
+    /// The widths of the instrument from the peaks that are used, those of a standard, fitted
+    /// together with one law, in this file: a resolution file of FullProf (.irf) or, of angles, values of an
+    /// instrument (.json).
+    #[arg(long, value_name = "FILE")]
+    widths: Option<PathBuf>,
+    /// The constants of the law that are fitted, "U,V,W": of U, V, W, X, Y and axial, or of times
+    /// of flight the names of the pattern's parameters. The others stay as the pattern has them.
+    #[arg(long, value_delimiter = ',', requires = "widths")]
+    refine: Vec<String>,
+    /// The value at which a constant of the law stays: "V=0".
+    #[arg(long, value_delimiter = ',', value_parser = held, requires = "widths", allow_hyphen_values = true)]
+    hold: Vec<(String, f64)>,
+    /// Of times of flight, what every peak gets a value of its own of: "sigma,gamma,alpha,beta".
+    #[arg(long, value_delimiter = ',', requires = "widths")]
+    each: Vec<String>,
+    /// The error of the measured places for this fit, in steps to the next point.
+    #[arg(long, default_value_t = 0.0, requires = "widths")]
+    place_error: f64,
+    /// Give the widths to the pattern too, in place of its own.
+    #[arg(long, requires_all = ["widths", "save"])]
+    to_pattern: bool,
     /// Save the project with the list (.h5 or .json).
     #[arg(long)]
     save: Option<PathBuf>,
@@ -69,6 +92,12 @@ fn within(text: &str) -> Result<(usize, f64), String> {
     let both = text.split_once('=');
     let both = both.and_then(|(n, own)| Some((n.trim().parse().ok()?, own.trim().parse().ok()?)));
     both.ok_or_else(|| format!("{text}: the number of a peak, = and its error, as 3=0.02"))
+}
+
+fn held(text: &str) -> Result<(String, f64), String> {
+    let both = text.split_once('=');
+    let both = both.and_then(|(name, own)| Some((name.trim().into(), own.trim().parse().ok()?)));
+    both.ok_or_else(|| format!("{text}: the name of a constant, = and its value, as V=0"))
 }
 
 pub fn smoothing(text: &str) -> Result<Smoothing, String> {
@@ -101,6 +130,23 @@ fn print_specimen(found: &WilliamsonHall) {
             shown(own.strain)
         );
     }
+    for note in &found.notes {
+        println!("{note}");
+    }
+}
+
+fn print_widths(found: &Resolution) {
+    println!("widths of the instrument");
+    for (name, value, esd) in found.fit.constants() {
+        let esd = (esd > 0.0 && esd.is_finite()).then_some(esd);
+        println!("{name:>14} {}", with_esd(value, esd));
+    }
+    println!("           at      fwhm  by itself");
+    for (peak, [_, own, _]) in found.fit.peaks().iter().zip(&found.own) {
+        println!("{:>13.5} {:>9.5}  {own:>9.5}", peak.at, peak.fwhm);
+    }
+    let (rwp, chi2, points) = found.fit.quality();
+    println!("Rwp {:.2} %, chi2 {chi2:.3}, {points} points", 100.0 * rwp);
     for note in &found.notes {
         println!("{note}");
     }
@@ -174,6 +220,28 @@ pub fn run(args: &Args) -> Result<(), Error> {
         let failed = |error| format!("{}: {error}", path.display());
         std::fs::write(path, text).map_err(failed)?;
         print_specimen(&found);
+    }
+    if let Some(path) = &args.widths {
+        let asked = FitResolution {
+            pattern: Some(pattern),
+            refine: (!args.refine.is_empty()).then(|| args.refine.clone()),
+            hold: (args.hold.iter())
+                .map(|(name, value)| (name.clone(), (*value).into()))
+                .collect(),
+            place_error: args.place_error,
+            each: args.each.clone(),
+            ..FitResolution::default()
+        };
+        let found = asked.asked(&snapshot)?.run(&snapshot)?;
+        let text = found.file(path)?;
+        let failed = |error| format!("{}: {error}", path.display());
+        std::fs::write(path, text).map_err(failed)?;
+        print_widths(&found);
+        if args.to_pattern {
+            for command in found.commands(&snapshot)? {
+                project.execute(command)?;
+            }
+        }
     }
     if let Some(path) = args.save.clone() {
         project.execute(Request::Save { path })?;

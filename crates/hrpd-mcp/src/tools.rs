@@ -14,7 +14,8 @@ use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
-use hrpd_project::create::{Monochromator, New, Polarization, Structure};
+use hrpd_project::create::{Beam, Monochromator, New, Polarization, Structure};
+use hrpd_project::emission;
 use hrpd_project::given;
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
@@ -116,6 +117,9 @@ struct NewProject {
     resolution_function: Option<i32>,
     /// Of an instrument file with several, from 1.
     bank: Option<usize>,
+    /// The element of the anode of an X-ray tube that sends K-alpha1 and K-alpha2, such as "Cu", in
+    /// place of `wavelength` and `second_line`. The ratio is 0.5.
+    tube: Option<String>,
     /// A second line such as K-alpha2: its wavelength, and its intensity over that of the first.
     second_line: Option<[f64; 2]>,
     /// Keeps the values of the instrument in this new file, with those that are not known empty.
@@ -1549,10 +1553,12 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
+    /// For pairs: the longest distance in Å, as for the tool pairs.
+    reach: Option<f64>,
     /// For anomalous_difference, which needs it and `pattern`: the pattern to compare with, of the
     /// same phases at a wavelength away from the absorption edge.
     reference: Option<String>,
-    /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections, all if left out.
+    /// For cif, density, simulated_crystal, drawing and shape, not needed when there is only one, and for reflections and pairs, all if left out.
     phase: Option<String>,
     /// For cif, xye, curves, cycles, simulated, simulated_crystal, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
@@ -2623,7 +2629,7 @@ impl Server {
                     &snapshot,
                     &pattern,
                     asked.phase.as_deref(),
-                    None,
+                    asked.reach,
                 )?)
             }
             Kind::Widths => file_of_pattern(&snapshot, &pattern_name(&snapshot, pattern)?)?,
@@ -2696,19 +2702,33 @@ impl Server {
                 path: folders.input(&own.path),
                 name: own.name,
             });
+            let mut lines = (
+                asked.wavelength,
+                (asked.second_line).map(|[wavelength, ratio]| Second { wavelength, ratio }),
+            );
+            if let Some(tube) = &asked.tube {
+                if lines != (None, None) {
+                    return Err("give `tube` or the wavelengths, not both".into());
+                }
+                let (first, second) = emission::tube(tube)?;
+                lines = (Some(first), Some(second));
+            }
             let mut new = New {
                 patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
                 pairs: Vec::new(),
                 frame: asked.frame,
                 structures: structures.collect(),
                 instrument: given.instrument.clone(),
-                wavelength: asked.wavelength,
-                second: (asked.second_line).map(|[wavelength, ratio]| Second { wavelength, ratio }),
+                wavelength: lines.0,
+                second: lines.1,
                 weighting: asked.weighting.map(Weighting::from),
                 mu_per_cm: asked.mu_per_cm,
                 qmax: asked.qmax,
                 distances: asked.distances.map_or([None; 2], |own| own.map(Some)),
             };
+            if asked.tube.is_some() {
+                new.instrument.radiation.get_or_insert(Beam::Xray);
+            }
             let mut notes = new.fill();
             notes.extend(new.propose(&given));
             notes.extend(given.notes);

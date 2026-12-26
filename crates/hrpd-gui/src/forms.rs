@@ -40,7 +40,10 @@ pub fn leaves(value: &Value) -> Vec<Leaf> {
             Value::Object(fields) => fields.iter().for_each(|(name, value)| inner(name, value)),
             Value::Array(items) if !plain(value) => {
                 let items = items.iter().enumerate();
-                items.for_each(|(index, value)| inner(&index.to_string(), value));
+                items.for_each(|(index, value)| {
+                    let label = format!("{label} {}", index + 1);
+                    collect(value, format!("{pointer}/{index}"), label, all);
+                });
             }
             _ => all.push(Leaf {
                 pointer,

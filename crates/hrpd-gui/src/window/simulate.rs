@@ -190,7 +190,7 @@ impl Crystal {
             ui.horizontal(|ui| {
                 caption(ui, desk.colors, label);
                 let edit = TextEdit::singleline(text).hint_text(hint);
-                let mut response = ui.add(edit.desired_width(90.0));
+                let mut response = ui.add(edit.desired_width(130.0));
                 if label == "field or UB" {
                     response = response.on_hover_text(
                         "Three components along a, b, c; or UB by rows, nine numbers that turn h, \

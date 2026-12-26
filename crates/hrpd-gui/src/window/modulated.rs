@@ -112,9 +112,9 @@ impl State {
             let words = format!("wave vector k of the waves of {own}");
             name(ui.ctx(), response.id, &words);
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             caption(ui, desk.colors, "superspace group");
-            let edit = TextEdit::singleline(&mut self.operations).desired_width(220.0);
+            let edit = TextEdit::singleline(&mut self.operations).desired_width(180.0);
             let response = ui.add(edit.hint_text("-x1,x2+1/2,-x3,-x4"));
             name(ui.ctx(), response.id, &format!("superspace group of {own}"));
             let button = ui.button("From the space group");

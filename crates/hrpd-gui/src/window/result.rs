@@ -24,15 +24,23 @@ pub fn show(
     requests: &mut Vec<Request>,
 ) -> Option<Target> {
     let judged = match shown.and_then(|shown| shown.judged.as_ref()) {
-        None => {
-            ui.label("Nothing was refined yet.");
-            return None;
-        }
-        Some(Err(reason)) => {
-            ui.label(colored(format!("⚠ {reason}"), desk.colors.critical));
-            return None;
-        }
         Some(Ok(judged)) => judged,
+        none => {
+            // A map needs no refinement.
+            ui.columns(3, |columns| {
+                match none {
+                    Some(Err(reason)) => {
+                        let text = format!("⚠ {reason}");
+                        columns[0].label(colored(text, desk.colors.critical));
+                    }
+                    _ => {
+                        columns[0].label("Nothing was refined yet.");
+                    }
+                }
+                column(&mut columns[2], 2, |ui| maps.show(ui, desk, requests));
+            });
+            return None;
+        }
     };
     let (mut named, mut region) = (None, None);
     ui.columns(3, |columns| {
@@ -52,14 +60,18 @@ pub fn show(
             },
         ];
         for (index, (ui, part)) in columns.iter_mut().zip(parts).enumerate() {
-            let scroll = ScrollArea::vertical().id_salt(("result", index));
-            scroll.auto_shrink(false).show(ui, |ui| {
-                ui.set_max_width(ui.available_width() - BESIDE);
-                part(ui);
-            });
+            column(ui, index, part);
         }
     });
     named.or(region)
+}
+
+fn column(ui: &mut Ui, index: usize, part: impl FnOnce(&mut Ui)) {
+    let scroll = ScrollArea::vertical().id_salt(("result", index));
+    scroll.auto_shrink(false).show(ui, |ui| {
+        ui.set_max_width(ui.available_width() - BESIDE);
+        part(ui);
+    });
 }
 
 fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<Target>) {

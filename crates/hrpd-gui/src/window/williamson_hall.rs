@@ -66,7 +66,15 @@ impl Breadths {
         }
         let listed = snapshot.peaks(&member.name);
         let used = listed.iter().filter(|own| own.used).count();
-        ui.label(format!("{used} peaks in use"));
+        ui.horizontal(|ui| {
+            ui.label(format!("{used} peaks in use"));
+            if ui.button("Show the peaks").clicked() {
+                requests.push(Request::Peaks);
+            }
+            if used == 0 {
+                ui.label(colored("Find the peaks first.", desk.colors.muted));
+            }
+        });
         let tick = Checkbox::new(&mut self.without_instrument, "Take off the instrument");
         let tick = ui.add(tick).on_hover_text(
             "The widths that the pattern has now, with its resolution file. They have to come \
