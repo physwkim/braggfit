@@ -615,7 +615,7 @@ struct SetModel {
     /// in the unit of the axis too. `mode_amplitudes` changes nothing by itself: it adds the unknowns
     /// `<phase>/amplitude_<name>`, one for all patterns, to which the ties of positions, occupancies,
     /// displacements or moments can refer, as for the modes of a distorted structure.
-    /// `magnetic_domains`, for a list of a crystal alone, has the magnetic domains after the first with
+    /// `magnetic_domains`, for a list of intensities alone, has the magnetic domains after the first with
     /// their shares `<phase>/domain2`, …, the first having the rest: `rotation`, by rows of whole
     /// numbers, turns the moments, with `turns_atoms` true the atoms as well, and `conjugate` true gives
     /// a helix its other sense. `amplitudes` n above 0 takes instead of the `amplitudes` of the basis

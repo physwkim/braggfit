@@ -807,7 +807,7 @@ coordinates, has to keep the cell and turns the moments; with `turns_atoms = tru
 vector never. `conjugate` gives a helix its other sense. Where neither says it, as for a helix of several atoms
 with basis vectors, each basis vector has `domains = […]` beside `amplitudes`, with an entry of the same form for every
 further domain, and `{ amplitudes = 1 }` in `magnetic_domains` takes the first of them; the coefficients are shared.
-What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists of a crystal without flipping ratios.
+What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists without flipping ratios; in one of a powder every line is the sum over the domains, each with its share.
 FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
 and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
 reflections; a `flipping` of your own goes before them. The structure factors of the nuclei come from the atoms. With `partial`

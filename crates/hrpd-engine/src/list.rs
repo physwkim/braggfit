@@ -220,7 +220,7 @@ impl IntensityList {
                 | TermSpec::Extinction { .. }
                 | TermSpec::BeckerCoppens { .. },
             ) => true,
-            Some(TermSpec::MagneticDomains { .. }) => !powder && self.flipping.is_none(),
+            Some(TermSpec::MagneticDomains { .. }) => self.flipping.is_none(),
             Some(
                 TermSpec::Capillary { .. }
                 | TermSpec::March { .. }
@@ -291,8 +291,8 @@ impl IntensityList {
                     }
                     ListKind::Crystal => "corrections other than extinction and magnetic domains",
                     ListKind::Powder => {
-                        "corrections other than extinction, texture and the absorption of a \
-                         capillary"
+                        "corrections other than extinction, magnetic domains, texture and the \
+                         absorption of a capillary"
                     }
                 },
             ),

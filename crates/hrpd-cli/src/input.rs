@@ -2210,13 +2210,13 @@ impl Input {
         let has_texture = !(is_beside && list.as_ref().is_none_or(|(own, ..)| of_crystal(own)));
         let has_extinction = list.is_some()
             || !is_beside && (self.patterns.iter()).all(|own| own.data.intensities.is_none());
-        // What is beside the list of a crystal does not tell the domains apart, and X-rays see none.
-        let is_crystal = matches!(&list, Some((own, ..)) if of_crystal(own));
+        // The profile beside a list does not tell the domains apart, and X-rays see none.
         let mut others = self
             .patterns
             .iter()
             .filter(|one| Some(one.name.as_str()) != own.name);
-        let has_domains = !xray && (is_crystal || others.all(|one| one.data.intensities.is_none()));
+        let has_domains =
+            !xray && (list.is_some() || others.all(|one| one.data.intensities.is_none()));
         for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
                 let bank = instrument.time_of_flight.as_ref();
@@ -4507,7 +4507,7 @@ mod tests {
     "#;
 
     #[test]
-    fn only_a_crystal_tells_the_magnetic_domains_apart() {
+    fn only_a_list_tells_the_magnetic_domains_apart() {
         let shares = |rest: &str| {
             let phase = "magnetic_domains = [{ rotation = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]] }]\n\
                          [phase.magnetic]\nwaves = [[0, 0, 0]]\n\
@@ -4524,11 +4524,11 @@ mod tests {
         let crystal = CRYSTAL.split("[pattern.anomalous]").next().unwrap();
         let crystal = crystal.replace("wavelength = 0.71", neutrons);
         assert_eq!(shares(&crystal).unwrap(), ["c/g/domain2"]);
+        let powder = crystal.replace("\"hklf5\"", "\"hklf4\"\nkind = \"powder\"");
+        assert_ne!(powder, crystal);
+        assert_eq!(shares(&powder).unwrap(), ["c/g/domain2"]);
         let error = shares("").unwrap_err().to_string();
-        assert!(
-            error.contains("need the intensities of a crystal"),
-            "{error}"
-        );
+        assert!(error.contains("need a list of intensities"), "{error}");
     }
 
     #[test]

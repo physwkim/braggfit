@@ -859,7 +859,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     ] {
         for example in examples {
             let kind = kind(&example);
-            // These come with their data; an anisotropic extinction and magnetic domains need a crystal.
+            // These come with their data; an anisotropic extinction needs a crystal, magnetic domains a list.
             let of_crystal = example["extinction"]["model"] == "anisotropic";
             if matches!(
                 kind,
