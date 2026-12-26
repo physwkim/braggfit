@@ -1763,7 +1763,9 @@ displacements of the parts are tied to the first one. A restraint of a distance 
 equal to it. In a phase with moments the operations are those of its magnetic group; without any, the phase takes the symmetry of its
 moments as a whole. A subgroup keeps the cell: for one that loses translations go to the larger cell with `hrpd axes` first. Refused by
 name are modulated phases, layers with faults, rigid bodies, moments with another wave vector than 0, and anything whose pattern would
-change, such as a texture or a strain by direction with terms that the subgroup writes otherwise. Over MCP this is `lower_symmetry`, and
+change, such as a texture or a strain by direction with terms that the subgroup writes otherwise. An atom whose rounded coordinates,
+as 0.33333 for 1/3, lie beside its special position is put exactly there first, which a note tells with both coordinates; so does
+`hrpd stack-layers`. Over MCP this is `lower_symmetry`, and
 in the window the button Write in it below the subgroups of the phase.
 
 `hrpd random-displacements model.toml phase --box 0.2 --supercell 4,4,4 --seed 1 --save disorder.json` makes a model of disorder: the

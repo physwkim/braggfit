@@ -205,3 +205,15 @@ fn what_is_no_stack_is_refused() {
     let reason = stack(&project, "Co").unwrap_err();
     assert!(reason.contains("has layers already"), "{reason}");
 }
+
+#[test]
+fn layers_come_from_rounded_coordinates_too() {
+    let cell = [3.8227, 3.8227, 6.2607, 90.0, 90.0, 120.0];
+    let atoms = "Zn Zn 0.3333 0.6667 0 1 0.006\nS S 0.3333 0.6667 0.3748 1 0.006";
+    let own = project(cell, "P 63 m c", atoms);
+    let now = stack(&own, "Zn").unwrap();
+    let notes = now.notes().join("\n");
+    let said = "Zn of s was put from 0.3333 0.6667 0 exactly on its special position, \
+                0.333333333 0.666666667 0";
+    assert_eq!(notes.matches(said).count(), 1, "{notes}");
+}

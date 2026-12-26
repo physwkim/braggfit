@@ -592,6 +592,99 @@ impl Origins {
     }
 }
 
+/// The model with the atoms of a phase that count as on a special position, but lie beside it by
+/// the rounding of their coordinates, exactly there, and what is to be said of them. The full
+/// symmetry averages over their images, which a subgroup no longer does.
+pub(super) fn placed_exactly(
+    current: &Snapshot,
+    phase: &str,
+) -> Result<(Snapshot, Vec<String>), EngineError> {
+    let mut now = current.clone();
+    now.params = hrpd_engine::resolve(&*current.experiment, &current.params)?;
+    let present = structures(&now).or_else(refuse)?;
+    let mut exact = current.clone();
+    let mut notes = BTreeSet::new();
+    let members = &mut Arc::make_mut(&mut exact.experiment).patterns;
+    for (member, (_, phases)) in members.iter_mut().zip(present) {
+        let mut own = member.setup.phases.iter_mut();
+        let own = own.find(|own| own.name == phase);
+        let there = phases.into_iter().find(|own| own.name == phase);
+        let (Some(own), Some(there)) = (own, there) else {
+            continue;
+        };
+        let mut sites = own.sites();
+        for (site, there) in sites.iter_mut().zip(there.sites()) {
+            let Some(onto) = special_position(own, there.xyz)? else {
+                continue;
+            };
+            let to = onto(there.xyz);
+            let names = PLACE.map(|last| {
+                let name = format!("{phase}/{}/{last}", in_names(&site.label));
+                global(&current.params, &member.name, &name)
+            });
+            let is_tied = names.iter().any(|name| {
+                let param = current.params.get(name);
+                param.is_some_and(|param| matches!(param.state, State::Tied(_)))
+            });
+            if is_tied || (0..3).all(|i| (to[i] - there.xyz[i]).abs() < TINY) {
+                continue;
+            }
+            site.xyz = onto(site.xyz);
+            for (name, value) in names.iter().zip(to) {
+                if let Some(param) = exact.params.get_mut(name) {
+                    param.value = value;
+                }
+            }
+            let text = |xyz: Vector| xyz.map(short).join(" ");
+            notes.insert(format!(
+                "{} of {phase} was put from {} exactly on its special position, {}",
+                site.label,
+                text(there.xyz),
+                text(to)
+            ));
+        }
+        own.restore(own.cell(), &sites)?;
+    }
+    Ok((exact, notes.into_iter().collect()))
+}
+
+/// What takes a point onto the special position that `xyz` counts as on, if it does.
+fn special_position(
+    own: &Phase,
+    xyz: Vector,
+) -> Result<Option<impl Fn(Vector) -> Vector>, EngineError> {
+    let group = own.space_group();
+    let images = group.expand_sites(&[xyz], NEAR);
+    let count = images.or_else(|error| refuse(error.to_string()))?;
+    let count = count.fractional_xyz.len();
+    let staying = group.operations().iter().filter_map(|by| {
+        let mut by = Turning {
+            rotation: by.rotation(),
+            translation: by.translation().map(|t| t.as_f64()),
+            reverses_time: false,
+        };
+        let at = by.at(xyz);
+        let cells = [0, 1, 2].map(|i| (at[i] - xyz[i]).round());
+        by.translation = [0, 1, 2].map(|i| by.translation[i] - cells[i]);
+        let near = |i: usize| (at[i] - xyz[i] - cells[i]).abs() < NEAR * (1.0 + 1.0e-6);
+        (0..3).all(near).then_some(by)
+    });
+    let staying: Vec<Turning> = staying.collect();
+    // Of points beside each other, as on two sides of a centre, they make no group.
+    let is_group = staying.len() * count == group.operations().len();
+    Ok((is_group && staying.len() > 1).then_some(move |x: Vector| {
+        let all = staying.iter().map(|by| by.at(x));
+        let sum = all.fold([0.0; 3], |sum, at| [0, 1, 2].map(|i| sum[i] + at[i]));
+        sum.map(|v| v / staying.len() as f64)
+    }))
+}
+
+fn short(v: f64) -> String {
+    let text = format!("{v:.9}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    text.to_owned()
+}
+
 /// The name of a parameter that a pattern has for itself, if it does.
 fn global(params: &Params, member: &str, name: &str) -> String {
     let own = format!("{member}/{name}");
@@ -652,6 +745,10 @@ impl LowerSymmetry {
     }
 
     pub(crate) fn apply(&self, next: &mut Snapshot, current: &Snapshot) -> Result<(), EngineError> {
+        let (exact, moved) = placed_exactly(current, &self.phase)?;
+        let current = &exact;
+        next.experiment = Arc::clone(&current.experiment);
+        next.params = current.params.clone();
         let mut now = current.clone();
         now.params = hrpd_engine::resolve(&*current.experiment, &current.params)?;
         if let Some(body) = (current.experiment.bodies.iter()).find(|own| own.phase == self.phase) {
@@ -749,7 +846,7 @@ impl LowerSymmetry {
         let common = Arc::clone(&next.experiment);
         renew(next, current, &common)?;
         compare(next, current, "in the subgroup")?;
-        let mut notes = notes;
+        let mut notes = [moved, notes].concat();
         if has_restraints {
             notes.push(format!(
                 "a restraint of a distance or an angle in {} holds the one that it names, not those \

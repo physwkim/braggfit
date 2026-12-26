@@ -523,3 +523,50 @@ fn the_atoms_are_placed_whatever_the_least_background() {
         assert!((phase(&project.snapshot()).cell()[0] - 4.1).abs() < 1.0e-12);
     }
 }
+
+#[test]
+fn rounded_coordinates_are_put_on_their_special_position() {
+    let cell = [3.8227, 3.8227, 6.2607, 90.0, 90.0, 120.0];
+    let sites = |places: [&str; 3]| {
+        let [zn, s, o] = places;
+        let own =
+            format!("Zn Zn2+ {zn} 0 1 0.006\nS S2- {s} 0.3748 1 0.006\nO O2- {o} 0.1 0.2 0.01\n");
+        cif(cell, "P 63 m c", &own)
+    };
+    let exact = sites([
+        "0.333333333333 0.666666666667",
+        "0.666666666667 0.333333333333",
+        "0.15 0.30",
+    ]);
+    let exact = project(&exact, None);
+    lower(&exact, &["-x,-y,z+1/2"]);
+    for places in [
+        ["0.33333 0.66667", "0.66667 0.33333", "0.15 0.30"],
+        ["0.3333 0.6667", "0.6667 0.3333", "0.15 0.30"],
+        ["0.33333 0.66667", "0.66667 0.33333", "0.15001 0.29999"],
+    ] {
+        let own = project(&sites(places), None);
+        let before = patterns(&own);
+        own.execute(asked(&["-x,-y,z+1/2"])).unwrap();
+        let notes = own.snapshot().notes().join("\n");
+        let is_moved = |label: &str| notes.contains(&format!("{label} of g was put from "));
+        assert!(is_moved("Zn") && is_moved("S"), "{notes}");
+        assert_eq!(is_moved("O"), places[2] != "0.15 0.30", "{notes}");
+        assert!(notes.contains("0.333333333 0.666666667 0"), "{notes}");
+        let after = patterns(&own);
+        assert!(off(&before, &after) < 1.0e-3);
+        if places[2] == "0.15 0.30" {
+            assert!(off(&patterns(&exact), &after) < 1.0e-9);
+        }
+    }
+}
+
+#[test]
+fn a_tied_coordinate_stays_where_its_formula_puts_it() {
+    let own = "Zn Zn2+ 0 0 0 1 0.006\nO O2- 0.15001 0.29999 0.1 1 0.01\n";
+    let cell = [3.8227, 3.8227, 6.2607, 90.0, 90.0, 120.0];
+    let own = project(&cif(cell, "P 63 m c", own), None);
+    set(&own, "g/O/x", 0.15001);
+    state(&own, "g/O/x", tied("0.15001 + 0 * {g/scale}"));
+    refused(&own, &["-x,-y,z+1/2"], "would change by up to");
+}
