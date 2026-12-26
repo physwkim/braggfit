@@ -868,6 +868,25 @@ fn a_reflection_over_times_has_a_shift_and_widths_of_its_own() {
 }
 
 #[test]
+fn a_refined_gaussian_width_of_a_reflection_is_refined_as_its_square() {
+    let own = "SPECIAL_REFLECTIONS\n  2 0 0 3.0 10.0 6.0\n  END_SPECIAL_REFLECTIONS";
+    let text = ordered(&timed(own), "", "VARY SGAU_1\n  LIMITS SGAU_1 0.0 20.0");
+    let project = Project::of(&text);
+    assert!(project.is_free("Salt/variance_2_0_0"));
+    let own = project.entry("Salt/variance_2_0_0");
+    let end = |name: &str| own.get(name).and_then(toml::Value::as_float).unwrap();
+    let width = (40.0 * 2.8f64.powi(4) + 60.0 * 2.8f64.powi(2) + 20.0).sqrt();
+    let most = (width + 20.0 * variance(1.0).sqrt()).powi(2) - width.powi(2);
+    assert!(end("min").abs() < 1.0e-6 && (end("max") - most).abs() < 1.0e-3 * most);
+    let tied = text.replace("LIMITS SGAU_1 0.0 20.0", "TIE SGAU_1 SLOR_1");
+    let told = &rewritten(&tied).unwrap().unsupported;
+    assert!(
+        told[0].to_string().contains("its square is refined"),
+        "{told:?}"
+    );
+}
+
+#[test]
 fn a_gaussian_width_of_a_reflection_asks_for_a_lorentzian_sample() {
     let own = |sample: &str, width: &str| {
         let text = format!(

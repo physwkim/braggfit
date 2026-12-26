@@ -2337,14 +2337,19 @@ impl Maker<'_> {
                 continue;
             };
             // The control file limits those that move one to one with the variable.
+            let as_written = |(place, name): &Key, value: f64| {
+                let of = self.special_of(*place, name);
+                of.map_or(value, |(index, p, hkl)| self.widened(index, p, hkl, value))
+            };
             let mut starts = (self.model.codes.iter())
                 .filter(|(_, code)| **code == (number, 1.0))
-                .map(|(key, _)| self.model.values[key]);
+                .map(|(key, _)| as_written(key, self.model.values[key]));
             let start = starts
                 .next()
                 .filter(|first| starts.all(|start| start == *first));
-            let own = self.model.value(place, &name);
-            let [one, other] = ends.map(|end| (end - own) / factor);
+            let key = (place, name);
+            let own = as_written(&key, self.model.value(place, &key.1));
+            let [one, other] = ends.map(|end| (as_written(&key, end) - own) / factor);
             let limit = found.entry(number).or_insert(Limited {
                 line,
                 number,
@@ -2550,18 +2555,20 @@ impl Maker<'_> {
             let own = |name: &str| format!("{name}_{}", i + 1);
             let shift = self.row(place, &[&own("SPOS")]);
             let gaussian = self.model.value(place, &own("SGAU"));
-            let mut row = Row::default();
-            row.add(self.widened(index, p, [h, k, l], gaussian), 0.0);
-            if gaussian != 0.0 && self.phases[index].has_gaussian_form(p) {
-                let reason = "a Gaussian width of a reflection beside a size or strain by \
-                              direction that has a Gaussian part has no counterpart";
+            let mut code = self.code(place, &own("SGAU"));
+            if code != 0.0 && self.users(place, &own("SGAU")) > 1 {
+                let reason = "a Gaussian width of a reflection that moves with another number has \
+                              no counterpart: its square is refined";
                 self.made
                     .unsupported
                     .push(Issue::new(line, "Special_Reflections", reason));
+                code = 0.0;
             }
-            if self.code(place, &own("SGAU")) != 0.0 {
-                let reason = "a refined Gaussian width added to that of a reflection has no \
-                              counterpart";
+            let mut row = Row::default();
+            row.add(self.widened(index, p, [h, k, l], gaussian), code);
+            if gaussian != 0.0 && self.phases[index].has_gaussian_form(p) {
+                let reason = "a Gaussian width of a reflection beside a size or strain by \
+                              direction that has a Gaussian part has no counterpart";
                 self.made
                     .unsupported
                     .push(Issue::new(line, "Special_Reflections", reason));
@@ -2641,6 +2648,16 @@ impl Maker<'_> {
             coded(self, line, "STR", counts);
             self.push(line, format!("{} 0.0", number(lorentzian)));
         }
+    }
+
+    /// The reflection to whose Gaussian width the number is added.
+    fn special_of(&self, place: Place, name: &str) -> Option<(usize, usize, [i32; 3])> {
+        let Place::Both(index, p) = place else {
+            return None;
+        };
+        let count: usize = name.strip_prefix("SGAU_")?.parse().ok()?;
+        let own = self.phases[index].special.get(&p)?;
+        Some((index, p, own.get(count.checked_sub(1)?)?.hkl))
     }
 
     /// What the square of the Gaussian width of a reflection gains by `more` on the width: degrees²,
