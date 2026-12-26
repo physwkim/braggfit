@@ -725,6 +725,16 @@ fn extinction_and_single_reflections_over_times_come_back() {
 }
 
 #[test]
+fn a_plate_passed_backwards_comes_back() {
+    let bank = "[instrument.time_of_flight]\ntwo_theta = 60.0\ndif_c = 6000.0\npulse = \"symmetric\"\n\
+                absorption = { plate_backwards = { mu_t = 0.2, per_angstrom = 0.1 } }\n";
+    let folder = of_times("backwards", bank, "", "");
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+    assert_eq!(back.params["pattern/muT"].value, 0.2);
+}
+
+#[test]
 fn shifts_of_classes_over_times_come_back() {
     let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n");
     let phase = "shifts = [{ form = 2 }]\n";
