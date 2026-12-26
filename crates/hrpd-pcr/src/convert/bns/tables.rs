@@ -13,7 +13,7 @@ use phasesmith_io::space_group_by_number;
 
 use super::super::magnetic::Rotation;
 use super::{
-    Element, FORMER, UNIT, closure, elements, family, generators, operations, signs, within,
+    Element, FORMER, UNIT, axes, closure, elements, family, generators, operations, signs, within,
 };
 
 /// Families in which one of several axes that are alike is marked, and it is not the first one:
@@ -211,7 +211,7 @@ fn opechowski(symbol: &str) -> Option<([[f64; 3]; 3], Vec<Element>)> {
         _ => return None,
     };
     let own = operations(&info);
-    let mut elements = generators(&own, body, info.number)?;
+    let mut elements = generators(&own, body, axes(info.number))?;
     let pivot = reversed.iter().position(|own| *own)?;
     let step = basis[pivot];
     for (row, _) in basis.iter_mut().zip(reversed).filter(|own| own.1) {

@@ -11,8 +11,10 @@ use phasesmith_io::{SpaceGroupInfo, space_group_by_number, space_group_by_symbol
 use super::magnetic::{Rotation, determinant, triplet};
 
 mod tables;
+mod waves;
 
 pub use tables::named;
+pub use waves::superspace;
 
 const UNIT: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const TURN: Rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
@@ -216,16 +218,24 @@ fn reversing(lattice: char, mark: char) -> Option<[f64; 3]> {
     })
 }
 
-/// The elements in the symbol, with −1 for those with a prime.
-fn generators(own: &[(Rotation, [f64; 3])], body: &str, number: i32) -> Option<Vec<Element>> {
-    let axes: [[i32; 3]; 3] = match number {
+/// The axes that the places of a symbol stand for.
+fn axes(number: i32) -> [[i32; 3]; 3] {
+    match number {
         1..=2 => [[0, 0, 0]; 3],
         3..=15 => [[0, 1, 0]; 3],
         16..=74 => [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
         75..=142 => [[0, 0, 1], [1, 0, 0], [1, -1, 0]],
         143..=194 => [[0, 0, 1], [1, 0, 0], [1, -1, 0]],
         _ => [[0, 0, 1], [1, 1, 1], [1, 1, 0]],
-    };
+    }
+}
+
+/// The elements in the symbol, with −1 for those with a prime.
+fn generators(
+    own: &[(Rotation, [f64; 3])],
+    body: &str,
+    axes: [[i32; 3]; 3],
+) -> Option<Vec<Element>> {
     let mut generators: Vec<Element> = Vec::new();
     let mut rest = body;
     let mut places = axes.iter();
@@ -319,7 +329,7 @@ fn sense(rotation: &Rotation, axis: &[i32; 3]) -> i32 {
 
 /// The sign of each rotation: those of the elements in the symbol, and of their products.
 fn signs(own: &[(Rotation, [f64; 3])], body: &str, number: i32) -> Option<Vec<(Rotation, i32)>> {
-    let generators = generators(own, body, number)?;
+    let generators = generators(own, body, axes(number))?;
     let mut all = vec![(UNIT, 1)];
     let mut at = 0;
     while at < all.len() {

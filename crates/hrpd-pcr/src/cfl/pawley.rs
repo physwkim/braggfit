@@ -737,6 +737,8 @@ impl<'a> Maker<'a> {
                 "CELL"
                 | "SPGR"
                 | "SHUB"
+                | "SSG"
+                | "SUPER"
                 | "SPACEG"
                 | "HALL"
                 | "CONTRIBUTES_TO_PATTERNS"
@@ -1263,8 +1265,14 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     if block.lines().any(is_symbol) {
         return Ok(None);
     }
-    let generators = operators(block);
-    let Some(first) = generators.first().map(|own| own.line) else {
+    let named = block
+        .lines()
+        .find(|line| matches!(line.keyword.as_str(), "SSG" | "SUPER"));
+    let mut generators = operators(block);
+    let Some(first) = named
+        .map(|line| line.line)
+        .or(generators.first().map(|own| own.line))
+    else {
         return Ok(None);
     };
     let refuse = |reason: &str| Issue::new(first, "operators", reason);
@@ -1282,6 +1290,18 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     let vector: [f64; 3] = std::array::from_fn(|i| line.number(i, WAVE[i]).unwrap_or(f64::NAN));
     if vector.iter().any(|value| value.is_nan()) {
         return Err(line.refuse("needs kx ky kz"));
+    }
+    if let Some(line) = named {
+        if !generators.is_empty() {
+            return Err(line.refuse("a symbol beside operators says the group twice"));
+        }
+        let place = |item: String| At {
+            line: line.line,
+            item,
+        };
+        let own = bns::superspace(&line.words.concat(), vector);
+        let own = own.map_err(|reason| line.refuse(reason))?;
+        generators = own.into_iter().map(place).collect();
     }
     let mut order = 0.0_f64;
     for line in block.lines().filter(|line| line.keyword == "Q_COEFF") {

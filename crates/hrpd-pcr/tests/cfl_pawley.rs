@@ -913,6 +913,65 @@ fn satellites_of_a_superspace_group_are_extracted_with_the_main_reflections() {
     assert!(operations.any(|own| own.as_str() == Some("x+1/2,y+1/2,z,x4+1/2,1")));
 }
 
+fn of_wave(symbol: &str, vector: &str) -> String {
+    let text = with(
+        &modulated(""),
+        "  GENR -x,-y,-z,-t,1\n  GENLIST -x,-y,z,t,1;-x,y,-z,-t,1\n",
+        &format!("  SSG {symbol}\n"),
+    );
+    with(&text, "KVECT 0.0 0.0 0.31", &format!("KVECT {vector}"))
+}
+
+#[test]
+fn a_superspace_group_is_taken_by_its_symbol() {
+    let is_in = |text: &str, wanted: &[&str]| {
+        let project = Project::of(text);
+        let own = project.phase()["modulated"]["operations"].clone();
+        for one in wanted {
+            let is_it = |o: &toml::Value| o.as_str() == Some(*one);
+            assert!(own.as_array().unwrap().iter().any(is_it), "{one} {own:?}");
+        }
+    };
+    let along = "0.0 0.0 0.31";
+    // The second letter is that of the mirror plane.
+    is_in(
+        &of_wave("Pnma(0,0,g)0s0", along),
+        &["x,-y+1/2,z,x4+1/2,1", "-x+1/2,y+1/2,z+1/2,x4,1"],
+    );
+    is_in(&of_wave("P2_1(0,0,g)s", along), &["-x,-y,z+1/2,x4+1/2,1"]);
+    // Half of a* in the vector doubles the cell along a, and the lost translation moves the wave.
+    is_in(
+        &of_wave("Pmmm(1/2,0,g)000", along),
+        &["x+1/2,y,z,x4+1/2,1", "-x,y,z,x4,1"],
+    );
+}
+
+#[test]
+fn a_symbol_that_leaves_the_superspace_group_open_is_refused() {
+    let along = "0.0 0.0 0.31";
+    for (symbol, vector, word) in [
+        ("62.1.9.3", along, "not its number"),
+        ("Pnma", along, "not a symbol"),
+        ("Pnma(0,0,g)00", along, "one letter for each"),
+        ("P4(0,0,g)t", along, "make no group"),
+        ("Pnma1'(0,0,g)0s0s", along, "time reversal"),
+        ("Pnma(0,0,g)0s0", "0.0 0.31 0.0", "for them in the vector"),
+        ("P222(0,0,g)s00", along, "turns the wave"),
+        ("Pmmm(1/2,0,g)000", "0.5 0.0 0.31", "2a, b, c"),
+        ("P4nc(1/2,1/2,g)qq0", along, "which of two waves"),
+        ("P4(a,0,0)0", "0.31 0.0 0.0", "another wave"),
+    ] {
+        let told = rewritten(&of_wave(symbol, vector)).unwrap_err();
+        assert!(told.contains(word), "{symbol}: {told}");
+    }
+    let twice = with(
+        &of_wave("Pnma(0,0,g)0s0", along),
+        "  SSG",
+        "  GENR -x,-y,-z,-t,1\n  SSG",
+    );
+    assert!(rewritten(&twice).unwrap_err().contains("twice"));
+}
+
 /// The reflections that a centring with time reversal takes away can still have moments.
 #[test]
 fn time_reversal_is_for_neutrons_alone() {
