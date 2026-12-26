@@ -536,7 +536,8 @@ magnetic reflection, else the calculation is refused. The field "ion" of the win
 `Mn3+: table 0 1, 0.05 0.99, …`.
 
 The CIF of a phase can be a magnetic one (`.mcif`, with a magnetic space group): cell, atoms, operations and moments come with it, in its
-own cell and so with k = 0. It names no form factors: give them by atom, else they are 1 at every angle, which every
+own cell and so with k = 0, or in the OG setting with the k that the file names. One with a magnetic superspace group and one wave vector
+gives `[phase.modulated]`: waves of moment, position, occupancy and displacement parameters, and crenels. It names no form factors: give them by atom, else they are 1 at every angle, which every
 front end warns of when the file is read.
 
 ```toml
@@ -546,7 +547,8 @@ cif = "a.mcif"
 magnetic_form_factors = { Mn1 = { table = "magnetic_form_factors.json", ion = "Mn3+" } }   # in place of [phase.magnetic]
 ```
 
-Files with a superspace group, with operations given only in another setting (OG) or with Cartesian or spherical components are refused.
+Files with two or more wave vectors, with sawtooth functions, Legendre polynomials or other functions than waves and crenels, or with
+Cartesian or spherical components are refused.
 
 A density that depends on the direction in the atom has `multipoles = { table = "…", ion = "Mn3+", orders = [2, 4] }`
 beside `form_factor`, for an atom or a site of basis vectors: 1 + Σ C y with the harmonics y that the symmetry of the site
