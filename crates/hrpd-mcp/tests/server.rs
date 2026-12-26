@@ -7677,6 +7677,17 @@ fn a_cell_is_found_from_the_peaks() {
     let _ = own.job().unwrap().wait();
     let status = client.call("job_status", json!({ "job": job })).unwrap();
     assert_eq!(status["cells"][0]["given"], json!(true), "{status}");
+    let lines = ["6.61 6.61 5.97", "6.605 6.605 5.98"].map(|cell| {
+        format!("20 60.1 260.8 1.00 P ONE/log 1Jan20 02:40:54 3 {cell} 90 90 90 oxide\n")
+    });
+    std::fs::write(place.root.join("project/found.sum"), lines.concat()).unwrap();
+    let asked = json!({ "base_revision": base, "cells_file": "found.sum" });
+    let job = client.call("index", asked).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let found = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(found["cells"].as_array().unwrap().len(), 1, "{found}");
+    let edge = |status: &Value| status["cells"][0]["constants"][0].as_f64().unwrap();
+    assert!((edge(&found) - edge(&status)).abs() < 1.0e-3, "{found}");
     assert_eq!(status["cells"][0]["lattice"], json!("I"), "{status}");
     let zones = json!({
         "base_revision": base,

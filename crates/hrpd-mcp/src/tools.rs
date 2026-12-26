@@ -4502,7 +4502,13 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let base = asked.base_revision;
-            answer(&server.start(base, Command::Index(Box::new(asked.into())))?)
+            let file = asked.cells_file.clone();
+            let mut index = hrpd_project::index::Index::from(asked);
+            if let Some(path) = file {
+                let path = server.folders.input(Path::new(&path));
+                index.cells.extend(hrpd_project::index::cells_of(&path)?);
+            }
+            answer(&server.start(base, Command::Index(Box::new(index)))?)
         })
         .await
     }

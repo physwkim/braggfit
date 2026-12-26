@@ -135,6 +135,8 @@ pub enum Purpose {
     CrystalData,
     /// Of a fit without a structure.
     ExtractedList,
+    /// A summary of CRYSFIRE.
+    TrialCells,
     CalculatorCif,
     /// Of the map of a phase.
     Coefficients,
@@ -907,6 +909,10 @@ impl App {
             }
             Purpose::ExtractedList => {
                 self.groups.reflections.file = Some(path);
+                return;
+            }
+            Purpose::TrialCells => {
+                self.index.take(&path);
                 return;
             }
             Purpose::CrystalData => {
@@ -2349,11 +2355,11 @@ impl App {
                 let pattern = self.plot.pattern;
                 self.peaks.show(ui, &mut desk, pattern, &mut requests);
             }
-            Side::Index => {
-                if self.index.show(ui, &desk, self.plot.pattern) {
-                    self.side = Side::Peaks;
-                }
-            }
+            Side::Index => match self.index.show(ui, &desk, self.plot.pattern) {
+                None => {}
+                Some(index::Next::Peaks) => self.side = Side::Peaks,
+                Some(index::Next::Summary) => requests.push(Request::Files(Purpose::TrialCells)),
+            },
             Side::Waves => match self.waves.show(ui, &mut desk, self.plot.pattern) {
                 None => {}
                 Some(waves::Next::Peaks) => self.side = Side::Peaks,
@@ -3046,6 +3052,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         | Purpose::ExtractedList => ask("Choose the list of intensities", None),
         Purpose::SearchPoints(_) => ask("Choose the points of the profile", None),
         Purpose::Coefficients => ask("Choose the coefficients or the map", None),
+        Purpose::TrialCells => Question {
+            kinds: vec![("CRYSFIRE", &["sum", "SUM"]), ("any file", &["*"])],
+            ..ask("Choose the summary with the cells", None)
+        },
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
             ..ask("Choose the structure", None)

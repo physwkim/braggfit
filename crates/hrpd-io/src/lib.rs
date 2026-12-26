@@ -29,7 +29,7 @@ pub use distances::Distances;
 pub use gsas_instrument::{
     GsasBank, GsasIncident, GsasInstrument, GsasProfile, is_gsas_instrument, read_gsas_instrument,
 };
-pub use indexing::{IndexingLine, IndexingList, IndexingProgram};
+pub use indexing::{IndexingLine, IndexingList, IndexingProgram, summary_cells};
 pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Beam, Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TangentLaw, TimeOfFlight};

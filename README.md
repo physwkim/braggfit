@@ -1621,7 +1621,9 @@ What is known of the cell shortens the search: the longest edges and the angle (
 (`--least-volume`), and the weight of a formula unit with the density (`--weight 203.8 --density 4.71`), of which the cell then holds a whole
 number within a tenth of the density (`--density-error`). The edges and β are those of the setting that is told.
 `--try "4.16 4.16 4.16 90 90 90"` looks for nothing: this cell, and others given the same way, is refined on the peaks and judged, with the
-indices of every line.
+indices of every line. `--try-file found.sum` takes the cells of a summary of CRYSFIRE instead, which other programs filled; the same
+cell found by several stands there once. This was tried on the lines that the CCP14 tutorials show, not on a file of the program itself.
+Over MCP it is `cells_file` of `index`, in the window "From .sum…" under What is known of the cell.
 A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
 The cells are ranked by the ln of the odds against so good an agreement by chance, for as many cells and choices of left-over lines
 as were possible, and told with de Wolff's M(N), F of Smith and Snyder and the indices of every line. With many lines left over cells of
