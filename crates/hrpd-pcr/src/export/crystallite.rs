@@ -72,6 +72,14 @@ impl Writer<'_, '_, '_> {
             .collect()
     }
 
+    /// What one of the program is here, over one of a pattern of angles.
+    fn unit(&self, law: Law) -> f64 {
+        match law {
+            Law::Shift if self.plan.flight.is_some() => 1.0_f64.to_degrees(),
+            Law::Quartic | Law::Harmonics | Law::Size | Law::Shift => 1.0,
+        }
+    }
+
     /// The first model that says all parameters of the term, and its lines.
     fn by_model(&mut self, law: Law, term: &TermSpec) -> Option<(i32, Vec<Block>)> {
         let names = self.names(term);
@@ -86,8 +94,10 @@ impl Writer<'_, '_, '_> {
             let own = self.own(name);
             self.codes.constant(&own, "it");
         }
+        let less = self.unit(law).recip();
         let numbers = inverse.numbers.iter().map(|sum| {
-            let sum: Vec<_> = sum.iter().map(|(n, gain)| (self.own(n), *gain)).collect();
+            let sum = sum.iter().map(|(n, gain)| (self.own(n), less * gain));
+            let sum: Vec<_> = sum.collect();
             self.codes.sum(&sum)
         });
         let numbers: Vec<Param> = numbers.collect();

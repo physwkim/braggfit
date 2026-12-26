@@ -636,6 +636,15 @@ fn extinction_and_single_reflections_over_times_come_back() {
 }
 
 #[test]
+fn shifts_of_classes_over_times_come_back() {
+    let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"symmetric\"\n");
+    let phase = "shifts = [{ form = 2 }]\n";
+    let folder = of_times("shifts", &bank, phase, "\"c/shift_002\" = 0.05\n");
+    let (ours, back) = comes_back(&folder, "capillary");
+    same(&ours, &back);
+}
+
+#[test]
 fn two_spectra_come_back() {
     let bank = format!("[instrument.time_of_flight]\n{BACK}pulse = \"crossover\"\n");
     let values = "\"pattern/difC_e\" = 5990.0\n\"pattern/zero_e\" = 1.5\n\
