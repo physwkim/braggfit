@@ -1454,6 +1454,9 @@ fn share(reader: &mut Reader, owner: &str, links: &mut Links, log: &mut Log) {
 /// The units of 10⁻⁴ of the rms Δd/d in one of the program's.
 const HARMONIC_STRAIN: f64 = 0.5;
 
+/// Those of Str 3, and of Str 1 without a model.
+const GENERAL_STRAINS: usize = 12;
+
 fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -1507,6 +1510,17 @@ fn strain(
     }
     if kind != 0 {
         idle(&three, STRAINS, log);
+    }
+    if kind == 3 || kind == 1 && model == 0 {
+        let given = reader.coded(GENERAL_STRAINS);
+        if let Some(param) = active(&given) {
+            let reason = "has no effect in the program and is left out";
+            log.note(param.line, "generalised strain", reason);
+        }
+        if let Some(Block::Pairs(_)) = reader.blocks.clone().next() {
+            reader.blocks.next();
+        }
+        return None;
     }
     if kind == 4 && model != 0 {
         if matches!(model, 11 | 12) {

@@ -2258,14 +2258,6 @@ fn flight_contribution(
     let (sample, strain_model) = coded_with(lines, "scale", FLIGHT_SAMPLE, "Strain-Model")?;
     let own = FlightProfile::LABELS;
     let (gaussian, size_model) = coded_with(lines, "widths", &own[1..8], "Size-Model")?;
-    if phase.str == 3 || phase.str == 1 && strain_model.item == 0 {
-        let reason = format!(
-            "{}: the program does not read the strain parameters by the lines of the manual over \
-             times of flight",
-            phase.str
-        );
-        return Err(Issue::new(control.line, "Str", reason));
-    }
     let lorentzian = coded(lines, "Lorentzian widths", &own[8..13])?;
     let cell = coded(lines, "cell", Cell::LABELS)?;
     let mut labels = Shape::LABELS[..2].to_vec();

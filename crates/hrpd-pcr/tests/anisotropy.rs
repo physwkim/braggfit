@@ -656,6 +656,27 @@ fn deviations_of_unequal_lengths_need_a_group_that_allows_them() {
 }
 
 #[test]
+fn generalised_strains_have_no_effect() {
+    for (kind, strain) in [(3, "0 0 0 0"), (3, "0 0 0 2"), (1, "0 0 0 0")] {
+        let sizes = if kind == 3 {
+            "0.2 0.2 0.2 0 0 0\n0 0 0 0 0 0\n"
+        } else {
+            ""
+        };
+        let strains = "3 2 1 0 0 0\n191 0 0 0 0 0\n";
+        let lines = format!("{sizes}{strains}{strains}0.3 0\n");
+        let cell = "4 5 5 90 90 90";
+        let (phase, p, notes) = strained_kind(kind, ORTHORHOMBIC, cell, strain, "0 0 0", &lines);
+        assert!(
+            notes.contains("generalised strain: has no effect"),
+            "{notes}"
+        );
+        assert!(phase.keys().all(|key| !key.contains("strain")));
+        assert_eq!(p.contains_key("Hexagonal/size_200"), kind == 3);
+    }
+}
+
+#[test]
 fn the_strain_of_lanthanum_nickel() {
     let more = "0.2 0 0 0 0\n0 0 0 0 0\n0 0\n";
     let (phase, p, notes) = strained_phase(ORTHORHOMBIC, 5.0, "0.5 0.3 0 9", "191 0 0", more);
