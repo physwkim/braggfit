@@ -224,13 +224,15 @@ what was left out.
 One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
-terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts and the quartic one, sizes that
-depend on the direction (quadratic, platelet, needle, by rules, harmonics), satellites of
+terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts, sizes and strains that
+depend on the direction (quadratic, platelet, needle, by rules, harmonics; quartic, along an axis, harmonics), satellites of
 one wave with the operators of a superspace group, magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
 Smirnova, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
-cell, and the first three of cubic ones; elsewhere only the constant. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
+cell, and the first three of cubic ones; elsewhere only the constant. Those of a strain are converted except for classes
+where the program does not widen by them (hexagonal, cubic) or by ones without the symmetry of the crystal; it refines
+them all by one amount, `hrpd lebail` each by itself. `BCK_MIN` and `BCK_POSITIVE` become `least` of the
 background. A shape of the instrument over times of flight is not converted; what is only left out needs
 `--drop-unsupported`.
 

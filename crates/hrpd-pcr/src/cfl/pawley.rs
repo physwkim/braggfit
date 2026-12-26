@@ -227,9 +227,19 @@ struct Pattern<'a> {
     folded: Option<Folded>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Law {
+    Quartic,
+    Harmonics,
+    /// The square of the cosine to a vector of the reciprocal lattice.
+    Axial([f64; 3]),
+}
+
+/// A strain that depends on the direction.
 #[derive(Clone, Copy)]
 struct Strain {
     line: usize,
+    law: Law,
     model: i32,
     count: usize,
 }
@@ -308,18 +318,42 @@ impl Phase<'_> {
     fn generalised(&self) -> i32 {
         let mut sizes = self.sizes.values();
         let has_form = sizes.any(Size::is_quadratic);
-        match (has_form, self.strains.is_empty()) {
-            (false, true) => 0,
-            (false, false) => 1,
-            (true, true) => 2,
-            (true, false) => -1,
+        match (has_form, self.strains.values().next().map(|own| own.law)) {
+            (false, None | Some(Law::Axial(_))) => 0,
+            (_, Some(Law::Harmonics)) => 4,
+            (false, Some(Law::Quartic)) => 1,
+            (true, None) => 2,
+            (true, Some(_)) => -1,
         }
     }
 
-    /// With `Str` for one pattern, every other has the lines too.
+    /// With `Str` for the quartic strain of one pattern, every other has the lines too.
     fn strain_of(&self, p: usize) -> Option<Strain> {
-        let own = self.strains.get(&p).or(self.strains.values().next());
-        own.copied()
+        let others = self.strains.values().find(|own| own.law == Law::Quartic);
+        self.strains.get(&p).or(others).copied()
+    }
+
+    /// `Str` is one for all patterns of the phase.
+    fn has_one_law(&self) -> Result<(), Issue> {
+        let mut own = self.strains.values();
+        let Some(first) = own.next() else {
+            return Ok(());
+        };
+        let refuse = |line, reason| Err(Issue::new(line, "Aniso_STRAIN", reason));
+        let kind = |law: Law| std::mem::discriminant(&law);
+        if let Some(other) = own.find(|own| kind(own.law) != kind(first.law)) {
+            return refuse(
+                other.line,
+                "another model than in the pattern before; a control file has one for a phase",
+            );
+        }
+        if first.law != Law::Quartic && self.sizes.values().any(Size::is_quadratic) {
+            return refuse(
+                first.line,
+                "beside a size by Quadratic_Form only the strain by Quartic_Form is converted",
+            );
+        }
+        Ok(())
     }
 }
 
@@ -870,27 +904,31 @@ impl<'a> Maker<'a> {
             }
         }
         if let Some(line) = of_sample("ANISO_STRAIN") {
-            let is_quartic = line.words.first().map(|w| w.to_uppercase());
-            if is_quartic.as_deref() != Some("QUARTIC_FORM") {
-                self.unsupported(line, "of these models only Quartic_Form is converted");
-            } else if !matches!(
+            if !matches!(
                 kind,
                 Profile::Thompson { .. } | Profile::Pulse { lorentzian: true }
             ) {
                 self.note(line, "without effect with this profile");
-            } else if is_timed && phase.sizes.get(&p).is_some_and(Size::is_quadratic) {
-                let reason = "over times of flight not converted beside a size by Quadratic_Form";
-                self.unsupported(line, reason);
             } else {
-                let (strain, lorentzian, values) = quartic(line, &phase.symbol)?;
-                let key = (place, DIRECTED_STRAIN_SHARE.to_owned());
-                self.model.values.insert(key, lorentzian);
-                for i in 0..strain.count {
-                    let key = (place, format!("STR{}", i + 1));
-                    let value = values.get(i).copied().unwrap_or(0.0);
-                    self.model.values.insert(key, value);
+                let (strain, lorentzian, values) = strained(line, &phase.symbol)?;
+                let has_form = phase.sizes.get(&p).is_some_and(Size::is_quadratic);
+                if is_timed && has_form && strain.law == Law::Quartic {
+                    let reason =
+                        "over times of flight not converted beside a size by Quadratic_Form";
+                    self.unsupported(line, reason);
+                } else if strain.law == Law::Harmonics && matches!(strain.model, 11 | 12) {
+                    let reason = "left out: the program does not widen by them for a hexagonal \
+                                  crystal; `harmonic_strain` of a project does";
+                    self.note(line, reason);
+                } else {
+                    let key = (place, DIRECTED_STRAIN_SHARE.to_owned());
+                    self.model.values.insert(key, lorentzian);
+                    for (i, value) in values.into_iter().enumerate() {
+                        let key = (place, format!("STR{}", i + 1));
+                        self.model.values.insert(key, value);
+                    }
+                    phase.strains.insert(p, strain);
                 }
-                phase.strains.insert(p, strain);
             }
         }
         let inner = own.iter().rev().chain(std::iter::once(&phase.block));
@@ -1478,8 +1516,10 @@ fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, f64, Vec<f64>)
     Ok((size, gaussian, values))
 }
 
-/// `Quartic_Form [Laue "class"] [Lorentz_Fract z] p1 p2 …`
-fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, f64, Vec<f64>), Issue> {
+/// `model [Laue "class"] [Axis a b c] [Lorentz_Fract z] p1 p2 …`
+fn strained(line: &Statement, symbol: &str) -> Result<(Strain, f64, Vec<f64>), Issue> {
+    let kind = line.word(0, "the model")?.to_uppercase();
+    let is_axial = kind == "UNIAXIAL_STRAIN";
     let mut model = None;
     let mut lorentzian = 0.0;
     let mut next = 1;
@@ -1505,10 +1545,39 @@ fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, f64, Vec<f64>), Is
                 lorentzian = line.number(next, "the fraction")?;
                 next += 1;
             }
+            "AXIS" if is_axial => {}
             "AXIS" => return Err(line.refuse("this model has no axis")),
             _ => values.push(line.number(next - 1, "a coefficient")?),
         }
     }
+    let limited = |values: Vec<f64>, count: usize| {
+        if values.len() > count {
+            let reason = format!("more than the {count} coefficients of its Laue class");
+            return Err(line.refuse(reason));
+        }
+        Ok(values
+            .into_iter()
+            .chain(std::iter::repeat(0.0))
+            .take(count)
+            .collect::<Vec<f64>>())
+    };
+    if is_axial {
+        let [a, b, c, own @ ..] = values.as_slice() else {
+            return Err(line.refuse("give the axis, a b c, and the strain"));
+        };
+        let strain = Strain {
+            line: line.line,
+            law: Law::Axial([*a, *b, *c]),
+            model: 7,
+            count: 1,
+        };
+        return Ok((strain, lorentzian, limited(own.to_vec(), 1)?));
+    }
+    let law = match kind.as_str() {
+        "QUARTIC_FORM" => Law::Quartic,
+        "SPHERICAL_HARMONICS" => Law::Harmonics,
+        _ => return Err(line.refuse(format!("{kind}: this model is not converted"))),
+    };
     let of_group = || {
         let number = space_group(symbol)?.number;
         Some(match number {
@@ -1528,19 +1597,38 @@ fn quartic(line: &Statement, symbol: &str) -> Result<(Strain, f64, Vec<f64>), Is
     };
     let model = model.or_else(of_group);
     let model = model.ok_or_else(|| line.refuse("give the Laue class behind `Laue`"))?;
-    let count = quartic_terms(model).expect("a class of the table");
-    if values.len() > count {
-        return Err(line.refuse(format!(
-            "more than the {count} coefficients of its Laue class"
-        )));
-    }
-    values.resize(count, 0.0);
+    let count = match (law, model) {
+        (Law::Harmonics, 7 | 8) => {
+            return Err(line.refuse("the program takes no harmonics of a strain for this class"));
+        }
+        (Law::Harmonics, 13 | 14) => {
+            let reason = "the program does not calculate with harmonics of the strain of a cubic \
+                          crystal; `harmonic_strain` of a project does";
+            return Err(line.refuse(reason));
+        }
+        (Law::Harmonics, _) => harmonic_counts(model).iter().sum(),
+        _ => quartic_terms(model).expect("a class of the table"),
+    };
     let strain = Strain {
         line: line.line,
+        law,
         model,
         count,
     };
-    Ok((strain, lorentzian, values))
+    Ok((strain, lorentzian, limited(values, count)?))
+}
+
+/// Numbers in the lines of the control file for a strain model of `Str` 4.
+fn harmonic_counts(model: i32) -> &'static [usize] {
+    match model {
+        1 => &[5, 1],
+        2 => &[5, 4],
+        3 => &[6],
+        4 => &[4, 4],
+        5 | 11 => &[4, 2],
+        6 | 12 => &[4, 1],
+        _ => &[4, 3],
+    }
 }
 
 /// The single parameters behind a name of a command.
@@ -1969,35 +2057,113 @@ impl Maker<'_> {
                     }
                     continue;
                 }
-                for (places, by) in crystal.counted_from_c(model) {
-                    let names: Vec<String> = places.iter().map(|i| format!("SIZ{i}")).collect();
-                    let codes = names.iter().map(|name| self.model.code(place, name));
-                    let codes: Vec<Option<Code>> = codes.collect();
-                    if codes.iter().any(Option::is_some) {
-                        let is_own = |name: &String| {
-                            let is_limited = |limit: &(usize, Key, [f64; 2])| {
-                                limit.1.0 == place && limit.1.1 == *name
-                            };
-                            self.users(place, name) == 1
-                                && !self.model.limits.iter().any(is_limited)
-                        };
-                        if !(codes.iter().all(Option::is_some) && names.iter().all(is_own)) {
-                            let all = names.join(", ");
+                let turned = self.turned(place, "SIZ", crystal.counted_from_c(model));
+                turned.or_else(|reason| refuse(&reason))?;
+            }
+            self.harmonics_of_strain(index)?;
+        }
+        Ok(())
+    }
+
+    fn harmonics_of_strain(&mut self, index: usize) -> Result<(), Issue> {
+        self.phases[index].has_one_law()?;
+        for (p, strain) in self.phases[index].strains.clone() {
+            if strain.law != Law::Harmonics {
+                continue;
+            }
+            let place = Place::Both(index, p);
+            let refuse = |reason: &str| Err(Issue::new(strain.line, "Aniso_STRAIN", reason));
+            let crystal = Crystal::new(&self.phases[index].group, self.phases[index].cell);
+            match strain.model {
+                1 | 2 => {
+                    let turned = self.turned(place, "STR", crystal.strain_from_c(strain.model));
+                    turned.or_else(|reason| refuse(&reason))?;
+                }
+                // Those over sin 3φ and cos 3φ stand the other way round, one with its sign.
+                6 => self.moved(place, [("STR4", "STR5", 1.0), ("STR5", "STR4", -1.0)]),
+                7 | 9 | 10 => {
+                    for name in ["STR4", "STR6"] {
+                        if self.model.value(place, name) != 0.0 || self.code(place, name) != 0.0 {
                             return refuse(&format!(
-                                "{all} become sums of each other; refine all or none of them, \
-                                 without ties or limits"
+                                "{name}, over cos 3φ from a, does not have the symmetry of -3m1 \
+                                 and has no counterpart for -31m; refine the others by name"
                             ));
                         }
                     }
-                    let values = names.iter().map(|name| self.model.value(place, name));
-                    let values: Vec<f64> = values.collect();
-                    for (j, name) in names.into_iter().enumerate() {
-                        let sum = values.iter().zip(&by).map(|(value, row)| value * row[j]);
-                        self.model.values.insert((place, name.clone()), sum.sum());
-                        if let Some(code) = self.model.codes.get_mut(&(place, name)) {
-                            code.1 = 1.0;
-                        }
-                    }
+                    self.moved(place, [("STR7", "STR7", -1.0)]);
+                }
+                _ => {}
+            }
+            let is_refined = |i: &usize| self.code(place, &format!("STR{i}")) != 0.0;
+            if (1..=strain.count).filter(is_refined).count() > 1 {
+                let reason = "the program moves the harmonics of a strain that it refines \
+                              together by one amount; here each is refined by itself";
+                let issue = Issue::new(strain.line, "Aniso_STRAIN", reason);
+                self.made.notes.push(issue);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives parameters other names, some with the other sign.
+    fn moved<const N: usize>(&mut self, place: Place, names: [(&str, &str, f64); N]) {
+        let model = &mut self.model;
+        let of = |(from, to, sign): (&str, &str, f64)| {
+            let [from, to] = [from, to].map(|name| (place, name.to_owned()));
+            let value = model.values.remove(&from);
+            let code = model.codes.remove(&from);
+            (from, to, sign, value, code)
+        };
+        let taken = names.map(of);
+        for (_, key, ends) in &mut model.limits {
+            if let Some((_, to, sign, ..)) = taken.iter().find(|own| own.0 == *key) {
+                *key = to.clone();
+                *ends = ends.map(|end| sign * end);
+                ends.sort_by(f64::total_cmp);
+            }
+        }
+        for (_, to, sign, value, code) in taken {
+            if let Some(value) = value {
+                model.values.insert(to.clone(), sign * value);
+            }
+            if let Some((number, factor)) = code {
+                model.codes.insert(to, (number, sign * factor));
+            }
+        }
+    }
+
+    /// Replaces parameters by sums of them: their places, from 1, and each in turn as such a sum.
+    fn turned(
+        &mut self,
+        place: Place,
+        stem: &str,
+        sums: Vec<(Vec<usize>, Vec<Vec<f64>>)>,
+    ) -> Result<(), String> {
+        for (places, by) in sums {
+            let names: Vec<String> = places.iter().map(|i| format!("{stem}{i}")).collect();
+            let codes = names.iter().map(|name| self.model.code(place, name));
+            let codes: Vec<Option<Code>> = codes.collect();
+            if codes.iter().any(Option::is_some) {
+                let is_own = |name: &String| {
+                    let is_limited =
+                        |limit: &(usize, Key, [f64; 2])| limit.1.0 == place && limit.1.1 == *name;
+                    self.users(place, name) == 1 && !self.model.limits.iter().any(is_limited)
+                };
+                if !(codes.iter().all(Option::is_some) && names.iter().all(is_own)) {
+                    let all = names.join(", ");
+                    return Err(format!(
+                        "{all} become sums of each other; refine all or none of them, without \
+                         ties or limits"
+                    ));
+                }
+            }
+            let values = names.iter().map(|name| self.model.value(place, name));
+            let values: Vec<f64> = values.collect();
+            for (j, name) in names.into_iter().enumerate() {
+                let sum = values.iter().zip(&by).map(|(value, row)| value * row[j]);
+                self.model.values.insert((place, name.clone()), sum.sum());
+                if let Some(code) = self.model.codes.get_mut(&(place, name)) {
+                    code.1 = 1.0;
                 }
             }
         }
@@ -2550,12 +2716,20 @@ impl Maker<'_> {
             .map_or(Vec::new(), |all| {
                 all.iter().map(|own| (own.line, own.hkl)).collect()
             });
-        let strain_model = self.phases[index].strain_of(p).map_or(0, |own| own.model);
+        let own_strain = self.phases[index].strain_of(p);
+        let strain_model = own_strain.map_or(0, |own| own.model);
+        let along = |maker: &Self, scale: &mut Row| {
+            if own_strain.is_some_and(|own| matches!(own.law, Law::Axial(_))) {
+                scale.values[3] = maker.model.value(place, "STR1");
+                scale.codes[3] = maker.code(place, "STR1");
+            }
+        };
         let size_model = self.phases[index].sizes.get(&p).map_or(0, Size::model);
         let is_axial = matches!(size_model, 1 | -1);
         if profile.is_timed() {
             let mut scale = Row::default();
             scale.fixed(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            along(self, &mut scale);
             self.push(
                 line,
                 format!("{} {strain_model}", Row::joined(&scale.values)),
@@ -2606,6 +2780,7 @@ impl Maker<'_> {
             scale.fixed(&[1.0]);
             scale.add(self.model.value(place, first), self.code(place, first));
             scale.fixed(&[0.0; 4]);
+            along(self, &mut scale);
             self.push(
                 line,
                 format!("{} {strain_model}", Row::joined(&scale.values)),
@@ -2738,13 +2913,20 @@ impl Maker<'_> {
                 }
             }
         }
-        if let Some(Strain { line, count, .. }) = own_strain {
-            let counts: &[usize] = match count {
-                15 => &[5, 5, 5],
-                9 => &[5, 4],
-                _ => &[count],
-            };
-            coded(self, line, "STR", counts);
+        if let Some(strain) = own_strain {
+            let line = strain.line;
+            match (strain.law, strain.count) {
+                (Law::Axial(axis), _) => self.push(line, Row::joined(&axis)),
+                (Law::Harmonics, _) => {
+                    coded(self, line, "STR", harmonic_counts(strain.model));
+                    if strain.model == 1 {
+                        self.push(line, "0.0 0.0 0.0");
+                    }
+                }
+                (Law::Quartic, 15) => coded(self, line, "STR", &[5, 5, 5]),
+                (Law::Quartic, 9) => coded(self, line, "STR", &[5, 4]),
+                (Law::Quartic, count) => coded(self, line, "STR", &[count]),
+            }
             let share = self.row(place, &[DIRECTED_STRAIN_SHARE]);
             self.push(line, share.pairs());
         }

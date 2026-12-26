@@ -820,16 +820,32 @@ impl Crystal {
                 ),
             ],
             22 => {
-                let c = self.edge();
-                let [alpha, gamma] = [self.cell[3], self.cell[5]].map(f64::to_radians);
-                let b = [gamma.cos(), gamma.sin(), 0.0];
-                let star = cross(b, c).map(|x| x / alpha.sin());
-                let across = cross(c, star);
+                let [c, star, across] = self.about_c();
                 let axes = std::array::from_fn(|i| [c[i], star[i], across[i]]);
                 vec![((2..=6).collect(), seconds(axes).map(Vec::from).to_vec())]
             }
             _ => Vec::new(),
         }
+    }
+
+    /// c, a* and the axis across both.
+    fn about_c(&self) -> [[f64; 3]; 3] {
+        let c = self.edge();
+        let [alpha, gamma] = [self.cell[3], self.cell[5]].map(f64::to_radians);
+        let b = [gamma.cos(), gamma.sin(), 0.0];
+        let star = cross(b, c).map(|x| x / alpha.sin());
+        [c, star, cross(c, star)]
+    }
+
+    /// As [`Crystal::counted_from_c`] those of the strain models 1 and 2 of `Str` 4, the first with
+    /// c for its axis.
+    pub fn strain_from_c(&self, model: i32) -> Vec<(Vec<usize>, Vec<Vec<f64>>)> {
+        if model != 1 {
+            return self.counted_from_c(15);
+        }
+        let [c, star, across] = self.about_c();
+        let axes = std::array::from_fn(|i| [star[i], across[i], c[i]]);
+        vec![((2..=6).collect(), seconds(axes).map(Vec::from).to_vec())]
     }
 
     /// Parameters of a size model as those named `owner` with the label of a harmonic, in units of

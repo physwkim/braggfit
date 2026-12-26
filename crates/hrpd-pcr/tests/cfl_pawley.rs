@@ -610,6 +610,154 @@ fn coefficients_that_a_line_leaves_out_are_refined_with_the_others() {
     assert!(told.unwrap().contains("the fourth"));
 }
 
+/// `FILE` with this cell, group and line of a strain by direction.
+fn strained(cell: &str, group: &str, strain: &str) -> String {
+    let text = with(FILE, "5.6 5.6 5.6 90 90 90", cell);
+    let line = format!("  Spgr {group}\n  Aniso_STRAIN {strain}\n");
+    with(&text, "  Spgr F m -3 m\n", &line)
+}
+
+const ORTHORHOMBIC: &str = "5.0 5.5 6.0 90 90 90";
+const TETRAGONAL: &str = "5.0 5.0 6.0 90 90 90";
+const HEXAGONAL: &str = "5.0 5.0 6.0 90 90 120";
+
+#[test]
+fn a_strain_along_an_axis_falls_off_with_the_fourth_power_of_the_cosine() {
+    let own = "Uniaxial_Strain Axis 0 0 1 Lorentz_Fract 0.4 12.0";
+    let text = strained(TETRAGONAL, "P 4/m m m", own);
+    let project = Project::of(&ordered(&text, "", "VARY STR1"));
+    project.is("Salt/strain1", 12.0);
+    project.is("Salt/strain_mixing", 0.4);
+    assert!(project.is_free("Salt/strain1"));
+    let bare = strained(TETRAGONAL, "P 4/m m m", "Uniaxial_Strain 0 0 1 -12.0");
+    Project::of(&bare).is("Salt/strain1", 12.0);
+
+    let over_times = timed("Aniso_STRAIN Uniaxial_Strain Axis 0 0 1 12.0");
+    let over_times = with(&over_times, "  Spgr F m -3 m\n", "  Spgr P 4/m m m\n");
+    let over_times = with(&over_times, "5.6 5.6 5.6 90 90 90", TETRAGONAL);
+    Project::of(&over_times).is("Salt/strain1", 12.0);
+
+    let across = strained(TETRAGONAL, "P 4/m m m", "Uniaxial_Strain Axis 1 0 0 12.0");
+    let made = rewritten(&across).unwrap();
+    let pcr = Pcr::parse(&made.text).unwrap().pcr;
+    let told = convert_with(&pcr, &[Input::default()], &Options::default()).unwrap_err();
+    let is_told = |issue: &hrpd_pcr::Issue| issue.to_string().contains("without the symmetry");
+    assert!(told.iter().any(is_told), "{told:?}");
+}
+
+#[test]
+fn harmonics_of_a_strain_have_the_axes_of_the_program() {
+    // The square roots of the mean squares of harmonics that are 1 where they are highest.
+    let (along, across) = (5.0_f64.sqrt().recip(), 2.0 / 15.0_f64.sqrt());
+    let of = |cell: &str, group: &str, own: &str| {
+        let own = format!("Spherical_Harmonics {own}");
+        Project::of(&strained(cell, group, &own))
+    };
+    let project = of(ORTHORHOMBIC, "P m m m", "Lorentz_Fract 0.3 30 6 -8 5");
+    for (name, value) in [
+        ("Salt/strain_0_0", 15.0),
+        ("Salt/strain_2_0", 3.0 * along),
+        ("Salt/strain_2_2+", -4.0 * across),
+        ("Salt/strain_4_0", 2.5 / 3.0),
+        ("Salt/strain_mixing", 0.3),
+    ] {
+        project.is(name, value);
+    }
+
+    // From x along c to x along a, a quarter turn and the 15° of the cell further.
+    let project = of("5.0 5.5 6.0 90 105 90", "P 1 2/m 1", "30 6 8");
+    project.is("Salt/strain_2_0", 3.0 * along);
+    let (sin, cos) = 210.0_f64.to_radians().sin_cos();
+    project.is("Salt/strain_2_2+", 4.0 * cos * across);
+    project.is("Salt/strain_2_2-", -4.0 * sin * across);
+    let project = of("5.0 5.5 6.0 90 105 90", "P -1", "30 6");
+    project.is("Salt/strain_2_0", 3.0 * along);
+
+    // The mean square of sin³θ cosθ cos 3φ is 8/315, its highest value 3√3/16.
+    let third = (8.0_f64 / 315.0).sqrt() * 16.0 / 27.0_f64.sqrt();
+    let project = of(HEXAGONAL, "R -3", "Laue \"-3 R\" 30 0 0 4 6");
+    project.is("Salt/strain_4_3-", 2.0 * third);
+    project.is("Salt/strain_4_3+", -3.0 * third);
+
+    let project = of(HEXAGONAL, "P -3 m 1", "Laue \"-3m1\" 30 0 -9 0 0 0 4");
+    project.is("Salt/strain_4_0", -1.5);
+    // That of sin⁶θ cos 6φ is 512/3003 of its highest value squared.
+    project.is("Salt/strain_6_6+", -2.0 * (512.0_f64 / 3003.0).sqrt());
+}
+
+#[test]
+fn refined_harmonics_of_a_strain_are_each_refined_by_themselves() {
+    let text = strained(ORTHORHOMBIC, "P m m m", "Spherical_Harmonics 30 6");
+    let of = |commands: &str| ordered(&text, "", commands);
+    let notes = |commands: &str| rewritten(&of(commands)).unwrap().notes;
+    let is_told = |commands| {
+        let mut notes = notes(commands).into_iter();
+        notes.any(|note| note.to_string().contains("by one amount"))
+    };
+    assert!(is_told("VARY ANIS_STRAIN") && !is_told("VARY STR1"));
+    let project = Project::of(&of("VARY ANIS_STRAIN"));
+    assert!(project.is_free("Salt/strain_0_0") && project.is_free("Salt/strain_4_4+"));
+}
+
+#[test]
+fn harmonics_of_a_strain_without_a_counterpart_are_told() {
+    let hexagonal = strained(HEXAGONAL, "P 6/m m m", "Spherical_Harmonics 30 6");
+    let made = rewritten(&hexagonal).unwrap();
+    let is_told = |note: &hrpd_pcr::Issue| note.to_string().contains("does not widen");
+    assert!(made.notes.iter().any(is_told));
+    assert!(
+        Project::of(&hexagonal)
+            .phase()
+            .get("harmonic_strain")
+            .is_none()
+    );
+
+    let quadratic = "Spherical_Harmonics 30\n  Aniso_SIZE Quadratic_Form 0.4 0.1 0.2";
+    for (cell, group, own, reason) in [
+        (
+            HEXAGONAL,
+            "P -3 m 1",
+            "Laue \"-3m1\" 30 0 0 5",
+            "over cos 3φ",
+        ),
+        (
+            HEXAGONAL,
+            "P -3",
+            "Laue \"-3\" 30",
+            "no harmonics of a strain",
+        ),
+        (
+            TETRAGONAL,
+            "P 4/m m m",
+            "30 0 0 5",
+            "lacks the fourfold axis",
+        ),
+        (ORTHORHOMBIC, "P m m m", "1 2 3 4 5 6 7", "more than the 6"),
+    ] {
+        let text = strained(cell, group, &format!("Spherical_Harmonics {own}"));
+        let told = match rewritten(&text) {
+            Err(told) => told,
+            Ok(made) => {
+                let pcr = Pcr::parse(&made.text).unwrap().pcr;
+                let input = [Input::default()];
+                let told = convert_with(&pcr, &input, &Options::default()).unwrap_err();
+                format!("{told:?}")
+            }
+        };
+        assert!(told.contains(reason), "{told}");
+    }
+    for (text, reason) in [
+        (strained(ORTHORHOMBIC, "P m m m", quadratic), "Quartic_Form"),
+        (
+            strained("5.6 5.6 5.6 90 90 90", "F m -3 m", "Spherical_Harmonics 30"),
+            "of a cubic crystal",
+        ),
+    ] {
+        let told = rewritten(&text).err().unwrap();
+        assert!(told.contains(reason), "{told}");
+    }
+}
+
 #[test]
 fn a_quartic_strain_needs_its_laue_class_only_where_it_is_open() {
     let line = "  Spgr F m -3 m\n  Aniso_STRAIN Quartic_Form 0.5 0.7\n";
