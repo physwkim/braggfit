@@ -85,6 +85,15 @@ fn a_name_belongs_to_one_term() {
 #[test]
 fn a_term_gives_back_what_it_was_made_from() {
     let mut phases = setup(Vec::new()).phases;
+    phases[0].modulated = Some(Modulated {
+        operations: Vec::new(),
+        wave: [0.0, 0.0, 0.29],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
+        satellites: Vec::new(),
+        period: Period::Incommensurate { order: 1 },
+        atoms: Vec::new(),
+    });
     phases[0].magnetic = Some(Magnetic {
         nuclear: true,
         waves: vec![[0.0; 3]],
@@ -289,6 +298,7 @@ fn a_term_gives_back_what_it_was_made_from() {
         },
         TermSpec::MagneticLines { phase: 0 },
         TermSpec::SmallestMagneticSpacing { phase: 0, d: 1.5 },
+        TermSpec::SmallestSatelliteSpacing { phase: 0, d: 1.5 },
         TermSpec::SatelliteSize { phase: 0 },
         TermSpec::OverallDisplacement { phase: 0, b: -0.3 },
         TermSpec::Extinction {

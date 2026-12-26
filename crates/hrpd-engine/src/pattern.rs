@@ -63,8 +63,8 @@ use crate::stacked::Stacked;
 use crate::tails::Pulse;
 use crate::terms::{
     AXIAL, Broadening, Condition, Divergence, Effect, FixedAngle, Parameter, Peaks as ShapePeaks,
-    Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails,
-    Term, TermSpec, Terms, Widths, beyond, nothing_of_a_list,
+    Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSatelliteSpacing,
+    SmallestSpacing, Tails, Term, TermSpec, Terms, Widths, beyond, nothing_of_a_list,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -2041,12 +2041,13 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Of the main reflections and of the satellites. Those of moments are satellites even at a
-    /// main reflection.
-    fn least_spacings(&self, p: usize) -> [Option<f64>; 2] {
+    /// Of the main reflections, of what the moments scatter, which are satellites even at a main
+    /// reflection, and of the satellites of a modulated phase.
+    fn least_spacings(&self, p: usize) -> [Option<f64>; 3] {
         let all = SmallestSpacing::of(self.setup, p);
         let magnetic = SmallestMagneticSpacing::of(self.setup, p);
-        [all, all.into_iter().chain(magnetic).reduce(f64::max)]
+        let modulated = SmallestSatelliteSpacing::of(self.setup, p);
+        [None, magnetic, modulated].map(|own| all.into_iter().chain(own).reduce(f64::max))
     }
 
     /// The reflections that the smallest spacings leave in. The cell and the waves are those
@@ -2059,8 +2060,15 @@ impl<'a> Model<'a> {
         let own = phase.waves.iter().flat_map(|waves| waves.own());
         let own: Vec<f64> = own.map(|own| own.default).collect();
         let indices = phase.indices(&own).into_iter().enumerate();
+        let is_modulated = matches!(phase.waves, Some(Waves::Modulated(_)));
+        let kind = |r: usize| match r.checked_sub(phase.hkl.len()) {
+            Some(own) if is_modulated && phase.satellites[own].order == 0 => 0,
+            Some(_) if is_modulated => 2,
+            Some(_) => 1,
+            None => 0,
+        };
         indices
-            .map(|(r, hkl)| metric.q_squared(hkl).0 <= most[usize::from(r >= phase.hkl.len())])
+            .map(|(r, hkl)| metric.q_squared(hkl).0 <= most[kind(r)])
             .collect()
     }
 

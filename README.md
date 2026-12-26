@@ -697,7 +697,8 @@ coefficients of the form factor and the name of its ion, not the table. `magneti
 phase, one for each k or for each harmonic, which broadens the satellites alone.
 In the window and in `set_model` these are the corrections `magnetic_lines` and `satellite_size`.
 `smallest_magnetic_d`, under `[data]` like `smallest_d`, leaves out only what the moments scatter below it, with
-`[phase.magnetic]`; its correction is `smallest_magnetic_spacing`.
+`[phase.magnetic]`; its correction is `smallest_magnetic_spacing`. With `[phase.modulated]`, `smallest_satellite_d` (the
+correction `smallest_satellite_spacing`) leaves out only the satellites below it: 1/(2 s) for a limit s of sin θ/λ.
 
 A magnetic refinement starts from a nuclear one whose scale, cell and widths have converged. The scale stays free: the
 moment is measured against it. No table of magnetic form factors is shipped, because its licence is not settled;

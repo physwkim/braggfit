@@ -301,6 +301,11 @@ pub enum TermSpec {
         phase: usize,
         d: f64,
     },
+    /// [`SmallestSatelliteSpacing::new`]
+    SmallestSatelliteSpacing {
+        phase: usize,
+        d: f64,
+    },
     /// `pattern/U2`, `pattern/V2` and `pattern/W2`, which add to U, V and W for the second of
     /// [`Setup::lines`], `line` = 1, and so on.
     LineWidths {
@@ -517,6 +522,9 @@ impl TermSpec {
             Self::LeastMeasured { share } => Arc::new(LeastMeasured::new(share)?),
             Self::SmallestMagneticSpacing { phase: index, d } => {
                 Arc::new(SmallestMagneticSpacing::new(index, phase(index)?, d)?)
+            }
+            Self::SmallestSatelliteSpacing { phase: index, d } => {
+                Arc::new(SmallestSatelliteSpacing::new(index, phase(index)?, d)?)
             }
             Self::LineWidths { line } => Arc::new(LineWidths { line }),
             Self::PhaseLineWidths { phase: index, line } => {
@@ -2047,6 +2055,52 @@ impl Term for SmallestMagneticSpacing {
 
     fn spec(&self) -> Option<TermSpec> {
         Some(TermSpec::SmallestMagneticSpacing {
+            phase: self.phase,
+            d: self.d,
+        })
+    }
+}
+
+/// Leaves the satellites of a modulated phase with a spacing below `d` (Å) out of the pattern, and
+/// its main reflections in.
+#[derive(Debug)]
+pub struct SmallestSatelliteSpacing {
+    phase: usize,
+    d: f64,
+}
+
+impl SmallestSatelliteSpacing {
+    /// `index` is the position of `phase` in [`Setup::phases`].
+    pub fn new(index: usize, phase: &Phase, d: f64) -> Result<Self, EngineError> {
+        check_spacing(phase, d)?;
+        if phase.modulated.is_none() {
+            return Err(EngineError::Unsupported(format!(
+                "{}: a smallest d of the satellites of a phase that is not modulated",
+                phase.name
+            )));
+        }
+        Ok(Self { phase: index, d })
+    }
+
+    /// What `setup` has for the phase at `index`.
+    #[must_use]
+    pub fn of(setup: &Setup, index: usize) -> Option<f64> {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        let own = specs.filter_map(|spec| match spec {
+            TermSpec::SmallestSatelliteSpacing { phase, d } if phase == index => Some(d),
+            _ => None,
+        });
+        own.reduce(f64::max)
+    }
+}
+
+impl Term for SmallestSatelliteSpacing {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::SmallestSatelliteSpacing {
             phase: self.phase,
             d: self.d,
         })

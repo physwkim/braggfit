@@ -431,13 +431,6 @@ fn what_has_no_counterpart_is_refused() {
     };
     refused(
         Phase {
-            limit: 0.2,
-            ..Phase::default()
-        },
-        "sintl_lim",
-    );
-    refused(
-        Phase {
             generators: "generators -y,x-y,z,+1\n",
             ..Phase::default()
         },
@@ -811,6 +804,21 @@ fn orders_that_are_left_out_have_no_satellites() {
     assert_eq!(made.replace(' ', ""), "[[1],[3]]");
     let project = two().project();
     assert!(modulated(&project).get("satellites").is_none());
+}
+
+#[test]
+fn satellites_end_at_the_limit_of_their_vector() {
+    let of = |limit| {
+        let phase = Phase {
+            limit,
+            ..Phase::default()
+        };
+        let project = phase.project();
+        let least = project["data"].get("smallest_satellite_d");
+        least.map(|own| own["Moments"].as_float().unwrap())
+    };
+    assert_eq!(of(0.2), Some(2.5));
+    assert_eq!(of(1.0), None);
 }
 
 /// The threefold axis takes (1, 0) to (0, -1) and that to (-1, 1).

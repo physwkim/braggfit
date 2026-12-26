@@ -8,8 +8,9 @@ use hrpd_engine::{
     Control, Crenel, DisplacementWave, Experiment, FourierMoment, Harmonic, Line, Magnetic,
     MagneticAtom, MagneticCurve, MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment,
     Moments, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, Quantity,
-    RadialTerm, Radiation, Restraint, Sampling, Setup, SlaterMultipole, State, Weighting,
-    calculate, initial_parameters, lebail, observed_intensities, rietveld,
+    RadialTerm, Radiation, Restraint, Sampling, Setup, SlaterMultipole, SmallestSatelliteSpacing,
+    SmallestSpacing, State, Term, Weighting, calculate, initial_parameters, lebail,
+    observed_intensities, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -377,6 +378,44 @@ fn waves_of_no_size_leave_the_average_structure() {
             );
         }
     }
+}
+
+#[test]
+fn satellites_end_at_a_spacing_of_their_own() {
+    let mut phase = average();
+    phase.modulated = Some(along_c(&[], waves()));
+    let limit = 2.1;
+    let made = |of_all: Option<f64>, of_satellites: Option<f64>| {
+        let mut setup = setup(phase.clone(), &Radiation::Neutron);
+        if let Some(d) = of_all {
+            let own = SmallestSpacing::new(0, &phase, d).unwrap();
+            setup.terms.push(Arc::new(own) as Arc<dyn Term>);
+        }
+        if let Some(d) = of_satellites {
+            let own = SmallestSatelliteSpacing::new(0, &phase, d).unwrap();
+            setup.terms.push(Arc::new(own));
+        }
+        let mut params = initial_parameters(&setup).unwrap();
+        params
+            .get_mut(&format!("{}/scale", phase.name))
+            .unwrap()
+            .value = 1.0;
+        for name in ["pattern/X", "pattern/Y"] {
+            params.get_mut(name).unwrap().value = 0.0;
+        }
+        calculate(&setup, &params).unwrap().calculated
+    };
+    let cut = made(None, Some(limit));
+    let above = made(Some(limit), None);
+    let main = made(None, Some(1.0e4));
+    let main_above = made(Some(limit), Some(1.0e4));
+    let wanted = above.iter().zip(&main).zip(&main_above);
+    let wanted: Vec<f64> = wanted.map(|((a, all), above)| a + all - above).collect();
+    compare(&cut, &wanted, 1.0e-9);
+    assert_ne!(cut, made(None, None));
+    assert_ne!(cut, main);
+    let still = average();
+    assert!(SmallestSatelliteSpacing::new(0, &still, limit).is_err());
 }
 
 /// The screw axis with half a period leaves (0 0 l m) with l + m even alone.

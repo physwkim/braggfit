@@ -1098,6 +1098,13 @@ fn curve(
             writeln!(tables, "{key} = {{ {} }}", least.join(", ")).ok()?;
         }
     }
+    let satellites = (setting.phases.iter())
+        .filter_map(|member| Some((&member.name, superspace::least_satellite(setting, member)?)));
+    let satellites: Vec<String> = satellites.map(|(p, d)| format!("{p} = {d:?}")).collect();
+    if !satellites.is_empty() {
+        let least = satellites.join(", ");
+        writeln!(tables, "smallest_satellite_d = {{ {least} }}").ok()?;
+    }
     if setting.pcr.control.item.dum == 3 {
         let limit = setting.pattern.optics.item.wdt.get();
         let share = peaks::least_measured(limit);

@@ -173,8 +173,8 @@ pub use symmetry::{
 pub use tails::{back_to_back, erfc, pulsed};
 pub use terms::{
     Condition, Depth, Effect, HeldBackground, LeastMeasured, LineRatio, LineWavelength, LineWidths,
-    Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails,
-    Term, TermSpec, Wavelength, Widths,
+    Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSatelliteSpacing,
+    SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, Resolved, check_ties};

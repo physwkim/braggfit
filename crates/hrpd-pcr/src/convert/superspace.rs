@@ -599,6 +599,14 @@ pub fn extracted(
     places(member, &superspace, links, log).map(|places| places.head)
 }
 
+/// The spacing that a limit of sinθ/λ leaves the satellites of a pattern, if some are beyond it.
+pub fn least_satellite(setting: &Setting, member: &Member) -> Option<f64> {
+    let limits = &member.phase.superspace.as_ref()?.limits;
+    let limit = limits.iter().map(|own| own.item.get()).reduce(f64::max)?;
+    let is_within = limit > 0.0 && limit < 1.0 / setting.wavelength()?;
+    (is_within && setting.pattern.flight.is_none()).then(|| 0.5 / limit)
+}
+
 pub fn superspace(
     setting: &Setting,
     member: &Member,
@@ -620,8 +628,8 @@ pub fn superspace(
     if setting.pattern.flight.is_some() {
         let reason = "not used: satellites are taken as far as the pattern goes";
         log.note(limit.line, "sintl_lim", reason);
-    } else if (setting.wavelength()).is_some_and(|lambda| limit.item.get() < 1.0 / lambda) {
-        let reason = "satellites up to a limit that a pattern of this wavelength can pass";
+    } else if setting.pattern.is_list && least_satellite(setting, member).is_some() {
+        let reason = "a limit of the satellites beside a list of intensities";
         log.drop(limit.line, "sintl_lim", reason);
     }
 

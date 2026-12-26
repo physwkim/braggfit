@@ -19,10 +19,10 @@ use hrpd_engine::{
     PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
     PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
     Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
-    SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
-    SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
-    TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
-    Weighting,
+    SmallestMagneticSpacing, SmallestSatelliteSpacing, SmallestSpacing, SpecimenShape,
+    SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term,
+    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
+    VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -520,6 +520,8 @@ struct Data {
     smallest_d: Option<SmallestD>,
     /// The same for what the moments scatter, while the nuclei keep all of their reflections.
     smallest_magnetic_d: Option<SmallestD>,
+    /// The same for the satellites of a modulated phase.
+    smallest_satellite_d: Option<SmallestD>,
     /// Of its profile on measured points, 0 to 1, for a reflection to be in the R values of the
     /// phases and in the lists of reflections.
     least_measured: Option<f64>,
@@ -2180,6 +2182,7 @@ impl Input {
             weighting: Some(Weighting::Unit),
             smallest_d: None,
             smallest_magnetic_d: None,
+            smallest_satellite_d: None,
             least_measured: None,
             reflection_factors: BTreeMap::new(),
             absent: true,
@@ -2505,6 +2508,13 @@ impl Input {
             if let Some(d) = least {
                 terms.push(Arc::new(SmallestMagneticSpacing::new(index, phase, d)?));
             }
+            let least = match &own.data.smallest_satellite_d {
+                Some(SmallestD::All(_)) if phase.modulated.is_none() => None,
+                given => given.as_ref().and_then(|given| given.of(&entry.name)),
+            };
+            if let Some(d) = least {
+                terms.push(Arc::new(SmallestSatelliteSpacing::new(index, phase, d)?));
+            }
         }
         if let Some(iterations) = own.background.as_ref().and_then(|own| own.held) {
             terms.push(Arc::new(HeldBackground::new(iterations)?));
@@ -2518,6 +2528,7 @@ impl Input {
         for (field, given) in [
             ("smallest_d", &own.data.smallest_d),
             ("smallest_magnetic_d", &own.data.smallest_magnetic_d),
+            ("smallest_satellite_d", &own.data.smallest_satellite_d),
         ] {
             let Some(given) = given else { continue };
             if list.is_some() {
@@ -3772,6 +3783,31 @@ mod tests {
             let told = given(entry, "").unwrap_err().to_string();
             assert!(told.contains(wanted), "{told}");
         }
+    }
+
+    #[test]
+    fn satellites_have_a_smallest_d_of_their_own() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let modulated = "[phase.modulated]\nwave = [0.31, 0, 0]\noperations = [\
+                         \"-x+1/2,-y,z+1/2,-x4\", \"-x,y+1/2,-z+1/2,-x4\"]\n\
+                         period = { incommensurate = { order = 1 } }";
+        let given = |entry: &str, phase: &str| {
+            let entry = format!("[data]\nsmallest_satellite_d = {entry}");
+            let text = text.replacen("[data]", &entry, 1);
+            let input: Input = toml::from_str(&format!("{text}\n{phase}"))?;
+            let snapshot = input.project(&directory)?.snapshot();
+            let terms = &snapshot.experiment.patterns[0].setup.terms;
+            let least = TermSpec::SmallestSatelliteSpacing { phase: 0, d: 1.5 };
+            let mut own = terms.iter().filter_map(|term| term.spec());
+            Ok::<_, Error>(own.any(|own| own == least))
+        };
+        for entry in ["1.5", "{ g = 1.5 }"] {
+            assert!(given(entry, modulated).unwrap(), "{entry}");
+        }
+        assert!(!given("1.5", "").unwrap());
+        let told = given("{ g = 1.5 }", "").unwrap_err().to_string();
+        assert!(told.contains("not modulated"), "{told}");
     }
 
     #[test]

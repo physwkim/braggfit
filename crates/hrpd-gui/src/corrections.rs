@@ -286,6 +286,11 @@ const GROUPS: [Group; 8] = [
                 "Only what the moments scatter there; the nuclei scatter as before",
             ),
             (
+                "smallest_satellite_spacing",
+                "Leave out small d of the satellites",
+                "Of a modulated phase, whose main reflections stay",
+            ),
+            (
                 "least_measured",
                 "Leave out reflections measured in part",
                 "Those beside an excluded region or an end of the data do not count in the R values \
@@ -504,7 +509,9 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
         ("size", "diameter") => ("starts at (Å)", "The same in all directions"),
         ("phase_shift", "cos_2theta") => ("also by cos 2θ", "true or false"),
         ("overall_displacement", "b") => ("starts at B (Å²)", ""),
-        ("smallest_spacing" | "smallest_magnetic_spacing", "d") => ("least d (Å)", ""),
+        ("smallest_spacing" | "smallest_magnetic_spacing" | "smallest_satellite_spacing", "d") => {
+            ("least d (Å)", "")
+        }
         ("held_background", "iterations") => ("iterations", "With the background held"),
         ("least_measured", "share") => (
             "least share",

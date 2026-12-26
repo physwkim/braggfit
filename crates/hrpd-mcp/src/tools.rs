@@ -660,7 +660,8 @@ struct SetModel {
     /// such steps, 2 for FullProf's.
     /// `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
-    /// its moments scatter there. `least_measured` leaves the reflections with less than a `share` of
+    /// its moments scatter there, `smallest_satellite_spacing` only the satellites of a modulated
+    /// one. `least_measured` leaves the reflections with less than a `share` of
     /// their profile on measured points, beside an excluded region or an end of the data, out of the
     /// R values of the phases and the list of reflections, not out of the fit. `held_background` keeps
     /// the refined parameters of the background as they are for the first `iterations`, or until

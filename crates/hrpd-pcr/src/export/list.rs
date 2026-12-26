@@ -132,7 +132,9 @@ pub fn pattern<'a>(
                 model: ExtinctionModel::Empirical | ExtinctionModel::Anisotropic,
                 ..
             } if !is_powder => terms.push(spec),
-            TermSpec::SmallestSpacing { .. } | TermSpec::SmallestMagneticSpacing { .. } => {}
+            TermSpec::SmallestSpacing { .. }
+            | TermSpec::SmallestMagneticSpacing { .. }
+            | TermSpec::SmallestSatelliteSpacing { .. } => {}
             TermSpec::Extinction { .. } | TermSpec::BeckerCoppens { .. } => {
                 leave_term(codes, scope, setup, &spec, "extinction");
             }
