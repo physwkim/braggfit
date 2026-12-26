@@ -292,8 +292,9 @@ impl Source<'_> {
                 Some(made) => rewritten(made, &pcr, index, path, data),
                 None => input(&pcr, index, path, data),
             };
-            // A crystal file names its data itself.
-            let seek = beside.seek && given.is_none() && made.is_none();
+            // A crystal file names its data itself, and a list that `Cry` 4 has calculated is none.
+            let is_calculated = pcr.control.item.cry == 4;
+            let seek = beside.seek && given.is_none() && made.is_none() && !is_calculated;
             let found = seek.then(|| sought(path, &text, &pcr, index)).flatten();
             let own = match &found {
                 None => of(given)?,
@@ -384,7 +385,7 @@ fn rewritten(
         held_background: made.held_background,
         folded: made.folded[index],
         split_over_times: made.split_over_times[index],
-        ratio: made.ratios[index],
+        ratio_code: made.ratio_codes[index],
         magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()
     })
@@ -410,6 +411,29 @@ pub fn data_beside(path: &Path, options: &Options) -> Vec<Option<PathBuf>> {
     }
 }
 
+fn beside(control: &Path) -> Vec<PathBuf> {
+    let folder = match control.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    let there = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    there.map(|entry| entry.path()).collect()
+}
+
+/// On Windows, where many of these files are made, case makes no difference.
+fn named<'a>(there: &'a [PathBuf], control: &Path, name: &str) -> Option<&'a PathBuf> {
+    let is = |path: &&PathBuf, same: fn(&str, &str) -> bool| {
+        let own = path.file_name().unwrap_or_default().to_string_lossy();
+        path.is_file() && path.as_path() != control && same(&own, name)
+    };
+    let exact = there.iter().find(|path| is(path, |a, b| a == b));
+    exact.or_else(|| {
+        there
+            .iter()
+            .find(|path| is(path, str::eq_ignore_ascii_case))
+    })
+}
+
 /// The data of a pattern beside the control file, with the line that names them. EdPCR and WinPLOTR
 /// name those of a single pattern in a comment, `! Files => DAT-file: a.dat,  PCR-file: b`.
 fn sought(control: &Path, text: &str, pcr: &Pcr, index: usize) -> Option<(usize, PathBuf)> {
@@ -419,26 +443,8 @@ fn sought(control: &Path, text: &str, pcr: &Pcr, index: usize) -> Option<(usize,
         true => &["int"][..],
         false => &PROFILES,
     };
-    let folder = control.parent()?;
-    let folder = match folder.as_os_str().is_empty() {
-        true => Path::new("."),
-        false => folder,
-    };
-    let there = std::fs::read_dir(folder).ok()?.flatten();
-    let there: Vec<PathBuf> = there.map(|entry| entry.path()).collect();
-    // On Windows, where many of these files are made, case makes no difference.
-    let of = |name: &str| {
-        let is = |path: &&PathBuf, same: fn(&str, &str) -> bool| {
-            let own = path.file_name().unwrap_or_default().to_string_lossy();
-            path.is_file() && path.as_path() != control && same(&own, name)
-        };
-        let exact = there.iter().find(|path| is(path, |a, b| a == b));
-        exact.or_else(|| {
-            there
-                .iter()
-                .find(|path| is(path, str::eq_ignore_ascii_case))
-        })
-    };
+    let there = beside(control);
+    let of = |name: &str| named(&there, control, name);
     let with_ends = |name: &str| {
         let named = ends.iter().find_map(|end| of(&format!("{name}.{end}")));
         named.cloned()
@@ -481,6 +487,19 @@ fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result
     if let Some(name) = &pattern.resolution {
         let path = first(&[control.with_file_name(&name.item)]);
         input.resolution = path.as_deref().map(read).transpose()?;
+    }
+    let points = match (pattern.output.item.ipr, &pattern.points) {
+        (-1, _) => Some(control.with_extension("spr")),
+        (-2, Some(name)) => {
+            let name = name.item.trim();
+            let there = beside(control);
+            let of = |name: &str| self::named(&there, control, name).cloned();
+            of(name).or_else(|| of(&format!("{name}.spr")))
+        }
+        _ => None,
+    };
+    if let Some(path) = first(&points.into_iter().collect::<Vec<_>>()) {
+        input.points = Some(read(&path)?);
     }
     if pattern.control.item.cor != 0 {
         let place = match pcr.patterns.len() {

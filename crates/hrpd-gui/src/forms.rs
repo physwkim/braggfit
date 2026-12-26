@@ -40,7 +40,10 @@ pub fn leaves(value: &Value) -> Vec<Leaf> {
             Value::Object(fields) => fields.iter().for_each(|(name, value)| inner(name, value)),
             Value::Array(items) if !plain(value) => {
                 let items = items.iter().enumerate();
-                items.for_each(|(index, value)| inner(&index.to_string(), value));
+                items.for_each(|(index, value)| {
+                    let label = format!("{label} {}", index + 1);
+                    collect(value, format!("{pointer}/{index}"), label, all);
+                });
             }
             _ => all.push(Leaf {
                 pointer,
@@ -245,6 +248,9 @@ pub fn choices(label: &str) -> &'static [&'static str] {
         "factor" => &["corrected", "in_plane"],
         "kind" => &["crystal", "powder"],
         "model" => &["sabine", "empirical", "anisotropic"],
+        "part" => &["primary", "type_1", "type_2", "both"],
+        "solution" => &["1974", "2026"],
+        "distribution" => &["gaussian", "lorentzian", "fresnel"],
         "stacking" => &["a", "b", "c"],
         "pulse" => &["back_to_back", "ikeda_carpenter", "crossover", "symmetric"],
         "interpolation" => &["linear", "spline"],

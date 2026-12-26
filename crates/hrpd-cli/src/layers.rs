@@ -81,7 +81,7 @@ pub enum Layers {
         /// As for rod
         #[arg(long)]
         layers: Option<f64>,
-        /// .png, or the intensities as numbers in .txt
+        /// .png or .bmp, or the intensities as numbers in .txt
         #[arg(long)]
         out: PathBuf,
     },

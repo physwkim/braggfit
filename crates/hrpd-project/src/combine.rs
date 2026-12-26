@@ -189,7 +189,8 @@ impl Combination {
 }
 
 fn notes(stack: &Stack, left_out: usize) -> Vec<String> {
-    let mut notes = Vec::new();
+    let said = |layer: &Layer| Some(format!("{}: {}", layer.item, layer.remark.as_ref()?));
+    let mut notes: Vec<String> = stack.layers.iter().filter_map(said).collect();
     let count = |errors: Errors| {
         let layers = stack.layers.iter();
         layers.filter(|own| own.errors == errors).count()

@@ -12,9 +12,8 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, MagneticOperations, Ratio, SampleWidth, SampleWidths,
-    asked_for, average, constants, in_space, listed_image, members, quartic_terms, space_group,
-    standard,
+    BackgroundPeak, Crystal, Folded, MagneticOperations, SampleWidth, SampleWidths, asked_for,
+    average, constants, in_space, listed_image, members, quartic_terms, space_group, standard,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -50,8 +49,8 @@ pub struct Rewritten {
     pub folded: Vec<Option<Folded>>,
     /// Whether the peaks of each pattern have two sides over times of flight.
     pub split_over_times: Vec<bool>,
-    /// Whether the ratio of the two wavelengths of each pattern is refined.
-    pub ratios: Vec<Ratio>,
+    /// The codeword of the ratio of the two wavelengths of each pattern; 0 is none.
+    pub ratio_codes: Vec<Number>,
     /// By the number of the phase, from 1.
     pub magnetic_operations: BTreeMap<usize, MagneticOperations>,
     pub notes: Vec<Issue>,
@@ -485,7 +484,7 @@ impl<'a> Maker<'a> {
                 "D2TOF" => &TIMES,
                 "LAMBDA" => {
                     wavelength = line.number(0, "the wavelength")?;
-                    if line.words.len() > 2 {
+                    if line.words.len() > 1 {
                         let [_, second, ratio] = line.numbers::<3>(0, "the wavelengths")?;
                         if ratio > 0.0 && second != wavelength {
                             (self.model.values).insert((place, RATIO.to_owned()), ratio);
@@ -650,8 +649,11 @@ impl<'a> Maker<'a> {
         let (group, symbol, wave) = if let Some((group, symbol, own)) = magnetic(block)? {
             self.made.magnetic_operations.insert(index + 1, own);
             (group, symbol, None)
-        } else if let Some(modulated) = superspace(block)? {
-            modulated
+        } else if let Some((group, symbol, own, wave)) = superspace(block)? {
+            if let Some(own) = own.filter(|_| wave.is_none()) {
+                self.made.magnetic_operations.insert(index + 1, own);
+            }
+            (group, symbol, wave)
         } else {
             let (group, symbol) = named_group(block)?;
             (group, symbol, None)
@@ -1181,7 +1183,8 @@ fn named_operators(line: &Statement) -> Result<Vec<Element>, Issue> {
     let standard = bns::elements(symbol).ok_or_else(|| {
         line.refuse(format!(
             "{symbol} is not a symbol of Belov, Neronova and Smirnova in the standard setting; \
-             write the operators of the group in lines Genr"
+             write the operators of the group in lines Genr; `hrpd magnetic-group` prints those of \
+             a BNS or OG number"
         ))
     })?;
     let Some(setting) = setting else {
@@ -1207,10 +1210,15 @@ fn operators(block: &Block) -> Vec<At<String>> {
     all
 }
 
-type Modulated = (SpaceGroup, String, Option<(Wave, [f64; 3])>);
+type Modulated = (
+    SpaceGroup,
+    String,
+    Option<MagneticOperations>,
+    Option<(Wave, [f64; 3])>,
+);
 
-/// The average group with its symbol, and the wave unless its satellites are left out, of a group
-/// given by operators on x, y, z and t.
+/// The average group with its symbol, or its operators where it has none, and the wave unless its
+/// satellites are left out, of a group given by operators on x, y, z and t.
 fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     let is_symbol = |line: &Statement| matches!(line.keyword.as_str(), "SPGR" | "SPACEG" | "HALL");
     if block.lines().any(is_symbol) {
@@ -1267,12 +1275,21 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
         },
     };
     let all = members(&group)?;
-    let (_, own) = average(&group, "the operators")?;
-    let info = standard(&own.group).ok_or_else(|| {
-        refuse("the average group is not in a standard setting, so its symbol is not known")
-    })?;
+    let (triclinic, own) = average(&group, "the operators")?;
+    let (average, symbol, operators) = match standard(&own.group) {
+        Some(info) => (info.space_group, info.hm_symbol, None),
+        None => {
+            let given = MagneticOperations {
+                operators: (group.generators.iter())
+                    .map(|own| own.item.clone())
+                    .collect(),
+                cause: Cause::Nuclear,
+            };
+            (own.group, triclinic.hm_symbol, Some(given))
+        }
+    };
     if order == 0.0 {
-        return Ok(Some((info.space_group, info.hm_symbol, None)));
+        return Ok(Some((average, symbol, operators, None)));
     }
     let turned = |o: &Operation, j: usize| -> f64 {
         (0..3)
@@ -1304,11 +1321,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
         is_free,
         is_still,
     };
-    Ok(Some((
-        info.space_group,
-        info.hm_symbol,
-        Some((wave, vector)),
-    )))
+    Ok(Some((average, symbol, operators, Some((wave, vector)))))
 }
 
 fn named_group(block: &Block) -> Result<(SpaceGroup, String), Issue> {
@@ -1918,8 +1931,19 @@ impl Maker<'_> {
 
     /// The number the file has for a variable; those that nothing refers to have none.
     fn numbered(&mut self) {
+        // A codeword has room for factors below 10 alone; what counts is how they compare.
+        let mut largest: BTreeMap<usize, f64> = BTreeMap::new();
+        for (number, factor) in self.model.codes.values() {
+            let own = largest.entry(*number).or_insert(*factor);
+            if factor.abs() > own.abs() {
+                *own = *factor;
+            }
+        }
         let mut order = BTreeMap::new();
-        for (number, _) in self.model.codes.values_mut() {
+        for (number, factor) in self.model.codes.values_mut() {
+            if largest[number].abs() >= 10.0 {
+                *factor /= largest[number];
+            }
             let next = order.len() + 1;
             *number = *order.entry(*number).or_insert(next);
         }
@@ -1996,29 +2020,6 @@ impl Maker<'_> {
             }
         }
         Ok(())
-    }
-
-    /// The control file has no code for the ratio.
-    fn refined_ratio(&mut self, p: usize) -> Ratio {
-        let place = Place::Pattern(p);
-        let is_alone = self.users(place, RATIO) == 1;
-        let key = (place, RATIO.to_owned());
-        let Some((_, factor)) = self.model.codes.remove(&key) else {
-            return Ratio::AsWritten;
-        };
-        let mut limits = None;
-        self.model.limits.retain(|(_, own, ends)| {
-            if *own == key {
-                limits = Some([ends[0].min(ends[1]), ends[0].max(ends[1])]);
-            }
-            *own != key
-        });
-        if !(is_alone && factor == 1.0)
-            && let Some(line) = self.patterns[p].block.line("LAMBDA")
-        {
-            self.unsupported(line, "a refined ratio with a tie has no counterpart");
-        }
-        Ratio::Refined { limits }
     }
 
     /// The program shares the area of a background peak that is alike on both sides between its two
@@ -2214,10 +2215,10 @@ impl Maker<'_> {
             let areas = all.filter(|key| key.1.starts_with(PEAK_AREA)).cloned();
             self.model.free(&areas.collect::<Vec<_>>(), false);
         }
-        self.made.ratios = (0..self.patterns.len())
-            .map(|p| self.refined_ratio(p))
-            .collect();
         self.numbered();
+        self.made.ratio_codes = (0..self.patterns.len())
+            .map(|p| Number::new(self.code(Place::Pattern(p), RATIO)).unwrap_or_default())
+            .collect();
         self.made.background_peaks = (self.patterns.iter().enumerate())
             .map(|(p, pattern)| self.broad(Place::Pattern(p), &pattern.peaks))
             .collect();
@@ -2742,10 +2743,12 @@ impl Maker<'_> {
             )
         } else {
             let own = block.line("LAMBDA").expect("read before");
-            let ratio = if own.words.len() > 2 {
-                own.number(2, "the ratio")?
-            } else {
-                0.0
+            let of_model = (self.model.values).get(&(Place::Pattern(p), RATIO.to_owned()));
+            let ratio = match of_model {
+                Some(&ratio) if ratio > 0.0 => ratio,
+                Some(_) => return Err(own.refuse("COMMANDS leave no positive ratio")),
+                None if own.words.len() > 2 => own.number(2, "the ratio")?,
+                None => 0.0,
             };
             let second = if ratio != 0.0 {
                 own.number(1, "the second")?

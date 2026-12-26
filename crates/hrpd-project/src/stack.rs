@@ -24,6 +24,8 @@ pub struct Layer {
     pub errors: Errors,
     /// What its NXazint1d file says besides; `values` were taken out of it.
     pub(crate) azint: Option<Azint>,
+    /// What was read of the file in another way than its reader may expect.
+    pub(crate) remark: Option<String>,
 }
 
 /// Where the uncertainties of a pattern are from.
@@ -125,6 +127,7 @@ impl Stack {
                 sigma,
                 errors,
                 azint: loaded.azint,
+                remark: loaded.remark,
             }
         });
         let layers = layers.collect();

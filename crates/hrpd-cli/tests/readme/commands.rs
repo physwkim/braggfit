@@ -111,6 +111,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     ("hrpd calculator file crystal.p4p", &[]),
+    ("hrpd index lines.txt --as d", &[]),
     (
         "hrpd absences fit.hrpd --to 40",
         &[("fit.hrpd", "profile.hkl --system tetragonal")],
@@ -151,6 +152,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     ("hrpd geometry lab6.h5 --reach 2.5", &[]),
+    ("hrpd geometry pbso4.cif", &[("pbso4.cif", "sulfate.cif")]),
     ("hrpd magnetic-group \"Pn'ma'\" --point \"0.5 0 0\"", &[]),
     (
         "hrpd magnetic-group \"-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1\"",
@@ -204,10 +206,26 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd pattern adjust sample.xye --shift 0.02 --background 15 --step 0.02 --out even.xye",
+        &[],
+    ),
+    (
+        "hrpd pattern adjust many.dat --as columns:1,3 --factor 2 --out third.xye",
+        &[],
+    ),
+    (
         "hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5",
         &[],
     ),
     ("hrpd peaks data.toml --williamson-hall sample.whp", &[]),
+    (
+        "hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0",
+        &[],
+    ),
+    (
+        "hrpd fragment pbso4.h5 S --whole --without-bonds Pb-O --body so4 --save with-so4.h5",
+        &[],
+    ),
     (
         "hrpd twin-domains --ub \"0.2 0 0; 0 0.2 0; 0 0 0.1\" --ub \"0 -0.2 0; 0.2 0 0; 0 0 0.1\"",
         &[],
@@ -302,6 +320,14 @@ const SECTION: &str = "hrpd density lab6.h5 --plane 1,-1,0 @";
 /// Options with their values in the prose, and a command that takes them at the place of `@`.
 const OPTIONS: &[(&str, &str)] = &[
     (
+        "--background 15",
+        "hrpd pattern adjust sample.xye @ --out flat-background.xye",
+    ),
+    (
+        "--as fullprof:3",
+        "hrpd pattern adjust scans.dat @ --factor 2 --out scans.xye",
+    ),
+    (
         "--level 1",
         "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --d-min 1 @",
     ),
@@ -364,6 +390,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "--atoms S1,O1,O2,O3,O4",
         "hrpd calculator molecule sulfate.cif @",
     ),
+    ("--domain 2", "hrpd draw domains.toml --out model.vesta @"),
     ("--cells 1 1 4", "hrpd draw model.h5 --out model.vesta @"),
     (
         "--cells 3 3 2",
@@ -393,6 +420,8 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--frames 3", "hrpd sequence frames.toml frames.h5 @"),
     ("--http PORT", ""),
     ("--lebail fit.json", "hrpd index data.toml @"),
+    ("--wavelength 1.5406", "hrpd index angles.txt --as 2theta @"),
+    ("--error 0.01", "hrpd index lines.txt --as d @"),
     ("--lines 40 --impurities 30", "hrpd index data.toml @"),
     ("--d-max 4", "hrpd density lab6.h5 @"),
     ("--from own.txt", "hrpd density lab6.h5 @"),
@@ -600,6 +629,15 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
         let why = failure(&shell(&folder, line));
         assert!(why.is_none(), "{line}: {}", why.unwrap());
     };
+    // The first lines of a cubic cell of 4.157 Å.
+    write(
+        "lines.txt",
+        "4.157\n2.9394\n2.4\n2.0785\n1.8591\n1.6971\n1.4697\n1.3857\n",
+    );
+    write(
+        "angles.txt",
+        "21.357\n30.385\n37.442\n43.507\n48.958\n53.989\n63.219\n67.548\n",
+    );
     write(
         "satellites.txt",
         "1 2 3 1 10 1\n-1 2 3 1 11 1\n1 2 3 0 20 1\n",
@@ -613,6 +651,12 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     }
     inputs::fill(&folder);
     write("own.json", tools::IRREPS);
+    let scans = [
+        format!("a title\n\n\n{:31.3}{:54.3}\n  10\n", 10.0, 0.1),
+        format!("{:2}{:8}", 1, 40).repeat(10),
+    ];
+    write("scans.dat", &(scans.concat() + "\n"));
+    write("many.dat", "x a b\n10 1 2\n11 1 3\n12 1 4\n");
     write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
     write("settings.txt", "8.9 90 0\n8.9 0 0\n");
     write("places.txt", "3 -2 8.9 90 0\n0 5 8.9 0 0\n");
@@ -675,6 +719,15 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
         "list.toml",
         "[data]\nfile = \"crystal.hkl\"\n[data.intensities]\nformat = \"hklf4\"\n\
          [instrument]\nwavelength = 1.54\npolarization = 0.5\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n",
+    );
+    let domains = "magnetic_domains = [{ rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]] }]";
+    write(
+        "domains.toml",
+        &format!(
+            "[data]\nfile = \"crystal.hkl\"\n[data.intensities]\nformat = \"hklf4\"\n\
+             [instrument]\nwavelength = 1.54\nradiation = \"neutron\"\n{}",
+            MAGNETIC.replace("[phase.magnetic]", &format!("{domains}\n[phase.magnetic]"))
+        ),
     );
     write("settings.toml", SEARCH.split_once("[search]\n").unwrap().1);
     write("one.cfl", CFL);
@@ -857,8 +910,11 @@ fn options_of_the_prose_run() {
         let names = names.take_while(|name| name != "help");
         names.map(|name| format!("{group} {name}")).collect()
     };
-    let asked = (commands.map(first).take_while(|name| name != "help"))
-        .chain(["calculator", "layers"].into_iter().flat_map(parts));
+    let asked = (commands.map(first).take_while(|name| name != "help")).chain(
+        ["calculator", "layers", "pattern"]
+            .into_iter()
+            .flat_map(parts),
+    );
     for command in asked {
         help +=
             &String::from_utf8(shell(&folder, &format!("hrpd {command} --help")).stdout).unwrap();

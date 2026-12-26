@@ -24,7 +24,9 @@ mod reflections;
 mod resolution;
 mod restraints;
 mod rigid;
+mod search;
 mod shubnikov;
+mod simulation;
 mod specimen;
 mod spline;
 mod sums;
@@ -47,7 +49,7 @@ use phasesmith_workflows::SiteCoordinateModel;
 use crate::data::Data;
 use crate::model::{
     Atom, Background, Beta, Coded, Contribution, Crenel, ELECTRONS, Form, Microabsorption, Param,
-    Pattern, Pcr, Phase, Point, Symmetry, WHITE,
+    Pattern, Pcr, Phase, Point, SimulatedList, Symmetry, Temperature, WHITE,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, anisotropy};
@@ -98,6 +100,9 @@ pub struct Input {
     /// Text of the file with corrections of the intensities, for `Cor`: the name of the control file,
     /// or `cor`, with `.cor`; of several patterns with `_` and the number of the pattern before that.
     pub correction: Option<String>,
+    /// Text of the points of a profile over the reflections of `list`, which a search compares for
+    /// `Ipr` −1 and −2: the name of the control file, or the one it gives, with `.spr`.
+    pub points: Option<String>,
     /// The measured background, which has the name of the control file or the data, with `.bac`.
     pub background: Option<Data>,
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
@@ -138,8 +143,8 @@ pub struct Input {
     /// the split function are on the left Sigma-2 to Sigma-0, Gamma-2 and Gamma-1, and on the right
     /// alph0, beta0, alph1, beta1 and alphQ.
     pub split_over_times: bool,
-    /// Of the two wavelengths, in place of what the control file says of it.
-    pub ratio: Ratio,
+    /// The codeword of the ratio of the two wavelengths, for which the control file has no place.
+    pub ratio_code: Number,
     /// The magnetic group of a phase whose intensities are extracted, by its number from 1, for a
     /// program that takes one there.
     pub magnetic_operations: BTreeMap<usize, MagneticOperations>,
@@ -165,16 +170,6 @@ impl MagneticOperations {
             self.operators
         )
     }
-}
-
-/// Whether the control file decides on the refinement of the ratio of two wavelengths.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Ratio {
-    #[default]
-    AsWritten,
-    Refined {
-        limits: Option<[f64; 2]>,
-    },
 }
 
 /// What crystallites alike in all directions add to the widths of a phase.
@@ -350,6 +345,26 @@ struct Setting<'a> {
     /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
     /// cos θ. The control file alone says so, whatever is in the resolution file.
     shifts_about_an_axis: bool,
+    /// Of the sample, in K, as far as it is known.
+    temperature: Option<f64>,
+}
+
+impl Setting<'_> {
+    /// Whether a restraint acts at the temperature of the sample, with a word on it if not.
+    fn acts(&self, when: Option<Temperature>, line: usize, what: &str, log: &mut Log) -> bool {
+        let Some(when) = when else { return true };
+        let Some(now) = self.temperature else {
+            let reason = "it depends on a temperature that is not known here; give the \
+                          temperature of the sample";
+            log.drop(line, what, reason);
+            return false;
+        };
+        if !when.holds(now) {
+            let reason = format!("does not act at {now} K; left out");
+            log.note(line, what, reason);
+        }
+        when.holds(now)
+    }
 }
 
 struct Member<'a> {
@@ -436,13 +451,20 @@ impl Setting<'_> {
     }
 
     fn wavelength(&self) -> Option<f64> {
-        if !self.pattern.is_list {
+        if let Some(own) = self.simulated() {
+            Some(own.item.wavelength.get())
+        } else if !self.pattern.is_list {
             Some(self.pattern.optics.item.lambda1.get())
         } else if self.is_white() {
             None
         } else {
             list::wavelength(self.input)
         }
+    }
+
+    /// The list to calculate; the program does so for the first phase alone.
+    fn simulated(&self) -> Option<At<SimulatedList>> {
+        self.phases.first()?.contribution.list.as_ref()?.simulated
     }
 
     fn is_neutron(&self) -> bool {
@@ -455,7 +477,7 @@ impl Setting<'_> {
 
     /// Whether each reflection of the list has a wavelength of its own.
     fn is_white(&self) -> bool {
-        is_white(self.pattern)
+        is_white(self.pattern) && self.simulated().is_none()
     }
 }
 
@@ -609,6 +631,12 @@ fn files(
         }));
     }
     let none = Input::default();
+    let of_the_data = match &inputs[..] {
+        [only] if pcr.patterns.len() == 1 => only.data.as_ref().and_then(|data| data.temperature),
+        _ => None,
+    };
+    let given = inputs.iter().find_map(|input| input.temperature);
+    let temperature = given.or(of_the_data);
     let mut settings = Vec::new();
     for (place, &index) in chosen.iter().enumerate() {
         let phases = pcr.phases.iter().zip(&names).enumerate();
@@ -643,6 +671,7 @@ fn files(
             scope: scopes.get(place).cloned(),
             shifts_about_an_axis: is_about_an_axis(&as_given.patterns[origin])
                 && !inputs.get(place).unwrap_or(&none).shifts_with_cos_theta,
+            temperature,
         };
         if setting.phases.is_empty() {
             log.fatal(setting.line(), "phases", "none contributes to this pattern");
@@ -717,6 +746,7 @@ fn files(
     }
     toml.push_str(&tables);
     toml.push_str(&sums::restraints(&settings, &links, log));
+    toml.push_str(&search::search(pcr, &settings, &mut files, &links, log));
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
     if toml.contains(&format!("table = {:?}", magnetic::TABLE)) {
@@ -904,9 +934,12 @@ fn pattern_tables(
         let own = setting.input.extraction.get(&member.number);
         let (mut own, held) = own.map_or_else(Default::default, |own| extraction(own, name));
         match &converted.known {
-            Some(known @ Known::Extracted(_)) => {
+            Some(known @ Known::Extracted(list)) => {
                 let file = format!("{name}.hkl");
                 own.insert(0, format!("listed = \"{file}\""));
+                if list.iter().any(|(_, area)| area.is_some()) {
+                    own.insert(1, format!("start = \"{file}\""));
+                }
                 if place.is_none() {
                     files.push((file, known.text()));
                 }
@@ -999,6 +1032,15 @@ fn curve(
                       intensity, as in the program, in place of that of the data";
         log.note(setting.pattern.control.line, "Iwg", reason);
     }
+    let is_likelihood =
+        setting.pattern.control.item.iwg == 1 && data.kept.intensity.iter().all(|y| *y >= 0.0);
+    if is_likelihood && data.kept.sigma.is_some() && !holds_counters(setting) {
+        data.forget_errors();
+        let reason = "the weights are one over the calculated intensity, as in the program, which \
+                      leaves out the standard uncertainties of the data; they are left out of the \
+                      data here";
+        log.note(setting.pattern.control.line, "Iwg", reason);
+    }
     let measured = setting.file(DATA);
     let mut tables = format!(
         "[{}]\nfile = \"{measured}\"\nsampling = \"point\"\n",
@@ -1033,7 +1075,7 @@ fn curve(
         log.note(setting.pcr.control.line, "Dum", reason);
     }
     let control = &setting.pattern.control;
-    if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
+    if control.item.iwg == 1 && !is_likelihood {
         let reason = "negative intensities have no likelihood; the weights are those of the data";
         log.note(control.line, "Iwg", reason);
     }
@@ -1042,9 +1084,7 @@ fn curve(
             let weighting = list::weighting(setting.pattern, log)?;
             writeln!(tables, "weighting = {weighting}").ok()?;
         }
-        (1, _) if data.kept.intensity.iter().all(|y| *y >= 0.0) => {
-            tables.push_str("weighting = \"likelihood\"\n");
-        }
+        _ if is_likelihood => tables.push_str("weighting = \"likelihood\"\n"),
         (_, None) => tables.push_str("weighting = \"sqrt\"\n"),
         _ => {}
     }
@@ -1123,7 +1163,7 @@ fn curve(
 }
 
 fn is_extracted(phase: &Phase) -> bool {
-    phase.control.item.jbt == 2
+    phase.control.item.jbt.abs() == 2
 }
 
 fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
@@ -1190,6 +1230,25 @@ impl Observed {
         for data in [&mut self.whole, &mut self.kept] {
             data.sigma = Some(vec![1.0; data.intensity.len()]);
         }
+    }
+
+    fn forget_errors(&mut self) {
+        self.whole.sigma = None;
+        self.kept.sigma = None;
+    }
+}
+
+/// Whether the data are means over counters, whose numbers the program does use in the weights of
+/// maximum likelihood. The data of GSAS have either counters or uncertainties.
+fn holds_counters(setting: &Setting) -> bool {
+    let is_whole = |number: f64| number > 0.5 && (number - number.round()).abs() < 1.0e-6;
+    match setting.pattern.output.item.ins {
+        1 | 3 | 6 => true,
+        12 => setting.input.data.as_ref().is_some_and(|data| {
+            let sigma = data.sigma.iter().flatten();
+            (data.intensity.iter().zip(sigma)).all(|(y, sigma)| is_whole(y / (sigma * sigma)))
+        }),
+        _ => false,
     }
 }
 
@@ -1295,7 +1354,7 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
     };
     for region in &setting.pattern.excluded {
         let [a, b] = region.item.map(Number::get);
-        if setting.phases[0].phase.control.item.jbt == 2 && a > first && b < last && a < b {
+        if is_extracted(setting.phases[0].phase) && a > first && b < last && a < b {
             let reason = "intensities of peaks inside this gap in the data are not determined";
             log.note(region.line, "excluded region", reason);
         }
@@ -1379,7 +1438,10 @@ fn optics(
     }
     let ilo = pattern.control.item.ilo;
     let Some(specimen) = specimen::of(pattern) else {
-        let reason = format!("{ilo}: the program has -2 to 5 and 7");
+        let reason = match ilo {
+            6 => "6: the program gives no number for any intensity with it".to_owned(),
+            _ => format!("{ilo}: the program has -2 to 5 and 7"),
+        };
         log.fatal(pattern.control.line, "Ilo", reason);
         return None;
     };
@@ -1451,6 +1513,11 @@ fn optics(
     }
     let mut constant = 1.0;
     let mut rough = pattern.microabsorption.filter(|&given| is_rough(given));
+    if let Some(ignored) = rough.filter(|_| !matches!(ilo, -2 | -1 | 0 | 3)) {
+        let reason = format!("has no effect in the program with Ilo = {ilo}");
+        log.note(ignored.p0.line, "P0 Cp Tau", reason);
+        rough = None;
+    }
     if let Some(ignored) = rough
         && round
     {
@@ -1458,11 +1525,6 @@ fn optics(
                       of a flat plate, but the specimen is a capillary by its absorption muR or \
                       by the choice of the user; if it is a flat plate, convert with the \
                       geometry plate";
-        log.drop(ignored.p0.line, "P0 Cp Tau", reason);
-        rough = None;
-    }
-    if let Some(ignored) = rough.filter(|_| !specimen.is_reflecting()) {
-        let reason = "the roughness of a plate in symmetric reflection, with another specimen";
         log.drop(ignored.p0.line, "P0 Cp Tau", reason);
         rough = None;
     }
@@ -1560,18 +1622,15 @@ fn optics(
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
-        if let Ratio::Refined { limits } = setting.input.ratio {
-            toml.push_str("own_ratio = true\n");
-            let ratio = ("pattern/ratio2".to_owned(), second_weight);
-            links.free_within(
-                vec![ratio],
-                limits.map(|ends| ends.map(|end| end * thicker)),
-            );
-        } else if links.refines(pattern.ratio) {
+        let mut coded = pattern.ratio;
+        if setting.input.ratio_code.get() != 0.0 {
+            coded.item.code = setting.input.ratio_code;
+        }
+        if links.refines(coded) {
             toml.push_str("own_ratio = true\n");
             links.set("pattern/ratio2", second_weight);
             let unit = Unit::scale(ratio.signum() * thicker);
-            links.refine("pattern/ratio2", pattern.ratio, unit, log);
+            links.refine("pattern/ratio2", coded, unit, log);
         }
         if setting.has_second_widths() && !peaks::own_line_widths(setting) {
             toml.push_str("own_widths = true\n");
@@ -2225,12 +2284,14 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             reason += " only writes ";
             reason += what;
             let ours = match keyword.as_str() {
-                "MAG_MERGE" => Some("merged.int"),
-                "SAVE_MAG_STRF" => Some("factors.mstf"),
+                "MAG_MERGE" => Some("reflections RESULT --out merged.int"),
+                "SAVE_MAG_STRF" => Some("reflections RESULT --out factors.mstf"),
+                "GENERATE_NEW_IRF" => Some("resolution RESULT --out own.irf"),
+                "MULTCELL" => Some("draw RESULT --out cells.mcif"),
                 _ => None,
             };
-            if let Some(file) = ours {
-                reason += &format!(", as `hrpd reflections RESULT --out {file}` does");
+            if let Some(ours) = ours {
+                reason += &format!(", as `hrpd {ours}` does");
             }
             log.note(command.line, "command", reason);
             continue;
@@ -2549,17 +2610,7 @@ fn structure(
                 }
             }
         }
-        // Which reflections are extracted as one follows from the symbol of the group.
-        Some((_, own)) if lebail => {
-            let Some(info) = superspace::standard(&own.group) else {
-                let reason = format!(
-                    "{}: the average group is not in a standard setting, so reflections that are \
-                     equivalent could not be extracted as one",
-                    symbol.item
-                );
-                log.fatal(symbol.line, "superspace group", reason);
-                return None;
-            };
+        Some((_, own)) if lebail && let Some(info) = superspace::standard(&own.group) => {
             Some((info, None))
         }
         Some((info, own)) => Some((info, Some(own))),
@@ -2768,7 +2819,7 @@ fn structure(
         }
         let own = restraints(phase, name, group, &structure, log);
         structure.tables.extend(own);
-        let own = restraints_of_moments(phase, name, &structure, log);
+        let own = restraints_of_moments(setting, phase, name, &structure, log);
         structure.tables.extend(own);
     }
     Some(structure)
@@ -2867,7 +2918,8 @@ pub(crate) fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])
     axes.into_iter().zip(columns).collect()
 }
 
-/// Free the values of a site that codewords move, along the directions symmetry leaves.
+/// Free the values of a site that codewords move, along the directions symmetry leaves, and tell
+/// which of those directions nothing moves.
 fn refine_site<const N: usize>(
     names: [String; N],
     params: [Param; N],
@@ -2875,7 +2927,8 @@ fn refine_site<const N: usize>(
     free: &[(usize, [f64; N])],
     links: &mut Links,
     log: &mut Log,
-) {
+) -> Vec<usize> {
+    let mut at_rest = Vec::new();
     let bare = |p: Param| p.item.parameter() == 0;
     let mut follows = [0.0; N];
     let mut movers: Vec<Param> = Vec::new();
@@ -2897,6 +2950,7 @@ fn refine_site<const N: usize>(
             mover
         };
         let Some(mover) = mover else {
+            at_rest.push(axis);
             continue;
         };
         let moved = params[mover];
@@ -2928,6 +2982,7 @@ fn refine_site<const N: usize>(
             log.note(param.line, "codeword", reason);
         }
     }
+    at_rest
 }
 
 /// The β a site allows: their mean over the operations that leave it in place, in the order 11,
@@ -3199,14 +3254,16 @@ fn atoms(
             }
         };
         if place.is_none() {
-            refine_site(
-                ["x", "y", "z"].map(|axis| format!("{prefix}/{axis}")),
+            let names = ["x", "y", "z"].map(|axis| format!("{prefix}/{axis}"));
+            let at_rest = refine_site(
+                names.clone(),
                 [site.x, site.y, site.z],
                 units,
                 &directions(model.basis()),
                 links,
                 log,
             );
+            links.rest(at_rest.into_iter().map(|axis| names[axis].clone()));
         }
 
         let count = shell.as_ref().map_or(1.0, Shell::count);

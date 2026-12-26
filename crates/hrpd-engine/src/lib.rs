@@ -4,6 +4,7 @@ mod absorption;
 mod anomalous;
 mod axial;
 mod background;
+mod becker_coppens;
 mod bragg;
 mod cif;
 mod density;
@@ -69,6 +70,7 @@ pub use background::{
     Background, BackgroundSpec, Curve, Debye, Hump, Humps, Interpolation, Inverse, Measured,
     Points, Sides, background_part_at, fourier_filter,
 };
+pub use becker_coppens::{BeckerCoppens, BeckerCoppensForm, ExtinctionPart, MosaicSpread};
 pub use bragg::{
     Observed, PairPeak, PhaseFit, Reflection, density, effective_reflections, measured_shares,
     observed_intensities, pair_peaks,
@@ -84,7 +86,7 @@ pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
 };
 pub use experiment::{Experiment, Member, Patterns};
-pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
+pub use extinction::{Beam, ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
 pub use extraction::{Extraction, Held, Overlap, Part, Tie, read_held, read_indices};
 pub use factors::{HklFactor, HklFactors};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
@@ -132,6 +134,7 @@ pub use pattern::{
 pub use pattern::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};
 pub use pattern::{Generated, Generation, Spot, generate};
+pub use pattern::{MagneticImages, SiteImage, magnetic_images};
 pub use plate::{Pitschke, Plate, PlateLine, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,

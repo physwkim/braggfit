@@ -1,10 +1,13 @@
 //! Global search for a structure that explains integrated intensities: simulated annealing over
-//! the free positions of atoms and rigid bodies, or over the magnetic moments of its atoms.
+//! the free positions of atoms and rigid bodies, over the magnetic moments of its atoms, or over
+//! both together.
 
 mod anneal;
 mod contacts;
 mod data;
 mod geometry;
+mod joint;
+mod knobs;
 mod moments;
 mod problem;
 mod random;
@@ -16,9 +19,10 @@ mod walk;
 pub use anneal::{Options, Report, Run, Solution, search};
 pub use contacts::{Contact, Weights};
 pub use data::{
-    Observed, Overlap, Reflection, Sum, clusters, group, read_intensities, read_points, sums,
-    write_intensities,
+    Observed, Overlap, ProfilePoint, Reflection, Sum, clusters, group, observed_points,
+    read_intensities, read_points, sums, write_intensities,
 };
+pub use joint::{JointProblem, beside_positions, search_joint};
 pub use moments::{Intensities, MomentProblem, Scale, moments, search_moments};
 pub use problem::{Around, Problem, positions};
 pub use random::Random;

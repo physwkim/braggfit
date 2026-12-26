@@ -121,7 +121,7 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 - More는 앞의 어느 단계에도 들지 않는 변수(모멘트, 강체, 흡수 보정 등)가 있을 때만 나온다. 변수를
   단계에 나누는 규칙의 주인은 hrpd-project 하나다(창과 AI가 같은 답을 낸다).
 - Background points: 그림을 눌러 점을 놓고 끌어 옮긴다. 엔진의 점 배경(`SetBackground`의 Points)을 쓴다.
-- Export ▸ Plot image: PNG와 SVG(아래 "그림 저장").
+- Export ▸ Plot image: PNG, BMP, SVG, EPS, PS(아래 "그림 저장").
 - 단계 3은 배경 항 수도 바꾼다. 단계 1은 파장, 장비, 구간, 가중. 단계 2는 CIF, 원자 목록, 공간군.
 - 최소 크기 960×600에서는 오른쪽 패널을 접을 수 있게 하고, 아래 서랍은 접힌 채 시작한다.
 
@@ -216,7 +216,7 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 
 ### 그림 저장
 
-`Export ▸ Plot image…`는 지금 보는 패턴·범위·눈금을 PNG나 SVG로 쓴다. 그리는 코드는 MCP의 `plot`과
+`Export ▸ Plot image…`는 지금 보는 패턴·범위·눈금을 PNG, BMP, SVG, EPS, PS로 쓴다. 그리는 코드는 MCP의 `plot`과
 하나(`hrpd-mcp`의 plot.rs를 함께 씀)라서 창과 AI의 그림이 같다. rsplot의 SVG는 PNG를 감싼 것뿐이어서
 확대하면 깨진다. 벡터 SVG는 이 공용 그리기에 SVG 출력을 더해 만든다.
 

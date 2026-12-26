@@ -1904,7 +1904,7 @@ fn a_plane_through_a_map_is_shown_and_written() {
     assert!((top / highest.height - 1.0).abs() < 0.01, "{top}");
     assert_eq!(cut.levels[0].len(), ((top - mean) / (2.0 * rms)) as usize);
 
-    for file in ["plane.png", "plane.svg", "plane.txt"] {
+    for file in ["plane.png", "plane.svg", "plane.ps", "plane.txt"] {
         let asked = json!({
             "kind": "density", "path": file, "map": { "kind": "calculated" }, "section": section
         });
@@ -2624,7 +2624,7 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
     );
 
     let refused = write("a.jpg", json!({})).unwrap_err();
-    assert!(refused.contains(".png or .svg"), "{refused}");
+    assert!(refused.contains(".eps or .ps"), "{refused}");
     assert!(!folder.join("a.jpg").exists());
     let refused = write("b.png", json!({ "intensities": [5, 5] })).unwrap_err();
     assert!(refused.contains("from 5 to 5"), "{refused}");
@@ -4638,6 +4638,10 @@ fn a_pattern_becomes_g_of_r() {
     client.call("export", asked).unwrap();
     let text = std::fs::read_to_string(place.root.join("project/pairs.txt")).unwrap();
     assert!(text.starts_with("# pattern, up to 9 Å\n"), "{text:.200}");
+    let asked = json!({ "kind": "pairs", "path": "far.txt", "reach": 25.0 });
+    client.call("export", asked).unwrap();
+    let text = std::fs::read_to_string(place.root.join("project/far.txt")).unwrap();
+    assert!(text.starts_with("# pattern, up to 25 Å\n"), "{text:.200}");
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["r_angstrom"], json!([1.0, 9.0]));
     plain().unwrap();
@@ -5262,6 +5266,36 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
 }
 
 #[test]
+fn a_new_project_knows_the_lines_of_a_tube() {
+    let place = example("new-tube");
+    let client = place.client();
+    let made = |changes: Value| {
+        let mut asked = json!({
+            "patterns": ["search.xy"],
+            "structures": [{ "path": "search.cif" }],
+            "tube": "cu",
+            "weighting": "sqrt",
+            "instrument": { "name": "tube", "polarization": 0.5, "sampling": "point" },
+        });
+        for (name, value) in changes.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.raw("new_project", asked)
+    };
+    let refused = made(json!({ "wavelength": 1.5 })).unwrap_err();
+    assert!(refused.contains("not both"), "{refused}");
+    let refused = made(json!({ "tube": "Xx" })).unwrap_err();
+    assert!(refused.contains("only Cr, Fe"), "{refused}");
+    let project: Value = serde_json::from_str(&made(json!({})).unwrap()).unwrap();
+    let same = json!({ "base_revision": project["revision"], "radiation": { "x_ray": { "polarization": 0.5 } } });
+    let setup = client.call("set_model", same).unwrap().to_string();
+    assert!(
+        setup.contains("1.5405929") && setup.contains("1.5444274"),
+        "{setup}"
+    );
+}
+
+#[test]
 fn a_new_project_takes_g_of_r_alone_or_beside_angles() {
     let place = example("new-pairs");
     let folder = place.root.join("project");
@@ -5507,6 +5541,16 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
         "frames.h5, frame 2 by the efficiency of share.xye"
     );
     assert_eq!(even["points"], share["points"]);
+    let own = json!({ "adjust": { "shift": [0.5, 0, 0], "factor": 2 } });
+    let asked = json!({
+        "file": share["path"], "as": "columns:1,2", "change": own, "path": "moved.xye"
+    });
+    let moved = client.call("change_pattern", asked).unwrap();
+    let title = "share.xye (columns:1,2): places + 0.5, × 2";
+    assert_eq!(moved["made_of"], title);
+    let asked = json!({ "frame": 2, "as": "columns:1,2", "change": own, "path": "moved.xye" });
+    let told = client.call("change_pattern", asked).unwrap_err();
+    assert!(told.contains("of a data file"), "{told}");
     let area = json!({ "file": "frames.h5", "frame": 2, "ends": 0 });
     let area = client.call("integrate_pattern", area).unwrap();
     assert_eq!(area["points"], made["points"]);
@@ -5931,6 +5975,19 @@ fn the_moments_of_the_example_are_searched_and_taken() {
     assert_eq!(fitted["state"], "converged", "{fitted}");
     base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
     search["base_revision"] = base.clone();
+    let mut both = search.clone();
+    both["moments"]["atoms"] = json!(true);
+    both["around"] = json!({ "distance": 0.1 });
+    both["contacts"] = json!([{ "apart": { "atoms": ["Mn1", "O1"], "least": 1, "sigma": 0.1 } }]);
+    both["fixed"] = json!(["A/O1/x", "A/O1/y", "A/O1/z"]);
+    both["runs"] = json!(3);
+    let status = ended("search", both);
+    let best = &status["solutions"][0];
+    assert!(best["spread_angstrom"].is_number(), "{status}");
+    let labels: Vec<&String> = best["atoms"].as_object().unwrap().keys().collect();
+    assert_eq!(labels, ["Mn1", "O1"]);
+    assert_eq!(best["moments"].as_array().unwrap().len(), 2, "{best}");
+
     let status = ended("search", search);
     let best = &status["solutions"][0];
     let names = |own: &Value| own["name"].as_str().unwrap().to_owned();
@@ -6261,7 +6318,7 @@ fn every_command_has_a_tool() {
             "anomalous": { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } },
             "own_widths": true,
             "lebail": true,
-            "extraction": { "region": [20.0, 60.0], "listed": [[1.0, 0.0, 0.0]], "overlap": { "within": 0.3, "spread": 1.4 } },
+            "extraction": { "region": [20.0, 60.0], "listed": [[1.0, 0.0, 0.0]], "start": [{ "hkl": [1.0, 0.0, 0.0], "area": 2.0 }], "overlap": { "within": 0.3, "spread": 1.4 } },
             "particle_um": { "g": 28.0 },
             "restraints": [],
             "bodies": [],
@@ -7202,6 +7259,18 @@ fn a_cell_is_found_from_the_peaks() {
     let index = |base: u64| client.call("index", json!({ "base_revision": base, "threads": 2 }));
     let early = index(base).unwrap_err();
     assert!(early.contains("the list has 0 in use"), "{early}");
+    let of = |n: f64| 4.157 / n.sqrt();
+    let places = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 9.0, 10.0, 11.0].map(of);
+    let plain = json!({
+        "base_revision": base, "threads": 2, "systems": ["cubic"],
+        "places": { "kind": "d", "places": places, "errors": [0.001] },
+    });
+    let job = client.call("index", plain).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["pattern"], Value::Null, "{status}");
+    let edge = status["cells"][0]["constants"][0].as_f64().unwrap();
+    assert!((edge - 4.157).abs() < 0.001, "{status}");
 
     let by = json!({ "by": "fourier", "points": 4 });
     let asked = json!({ "base_revision": base, "smoothing": by });
@@ -7581,6 +7650,13 @@ fn atoms_that_are_picked_become_a_z_matrix_and_a_rigid_body() {
     let across = ask(across).unwrap();
     let told = across["warnings"].to_string();
     assert!(!told.contains("only an image of C1"), "{told}");
+    let without = json!({ "atoms": ["C1"], "whole": true, "without_bonds": [["O", "C"]] });
+    let found = ask(without).unwrap();
+    let atoms = found["atoms"].as_array().unwrap();
+    assert!(
+        !atoms.is_empty() && atoms.iter().all(|own| own["element"] != "O"),
+        "{found}"
+    );
     let endless = json!({ "atoms": ["C1"], "whole": true, "longest_bond": 8.5 });
     for (asked, why) in [
         (endless, "without an end"),

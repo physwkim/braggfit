@@ -54,7 +54,7 @@ are kept with "Save instrument…" in a named JSON file and chosen again next ti
 in the file): the form names it, and does not create the refinement as long as the calculation needs it.
 "From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and GSAS (`.prm`, `.ins`, `.inst`, `.iparm`: profile functions 1 to 5
 for one wavelength and for times of flight) and a resolution file of FullProf (`.irf`), and says what it converted and what it
-left out; "Import" (`import_model`) puts such a file onto a pattern of the open project. A file for times of flight goes onto a
+left out. "X-ray tube" (`tube`, such as `Cu`) enters the Kα1 and Kα2 lines of a tube. "Import" (`import_model`) puts such a file onto a pattern of the open project. A file for times of flight goes onto a
 pattern of a bank only: it sets the angle, difC, difA and zero, the pulse and the widths.
 
 "background points" above the curves places points of the background: a click makes one, dragging moves it, Shift+click removes
@@ -67,8 +67,8 @@ Over MCP they are the part `points` of the background in `set_model`.
 the field beside it says, and each gives the mean of its lowest stretch, unless that lies within a peak. `find_background` does
 the same over MCP and `find_points = 15` under `[background]` of an input file.
 
-Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
-name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
+Export > "Plot image…" writes the pattern, range and scale on the screen in the format of the name's ending: `.png`
+and `.bmp` are made of pixels, `.svg` of lines and text, `.eps` of lines for a text and `.ps` the same on an A4 page to print. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
 "plot axis" beside "√ scale" draws the pattern over d, Q or 1/d instead of the axis it was measured on, and so do both
 pictures; `plot` takes `over`: `measured`, `d`, `q` or `s`. Only the drawing changes: ranges, regions, peaks and points of the
@@ -98,6 +98,11 @@ stages before the files. Tick "keep those of every file" in Series, or give `run
 such as mythen-reduce writes, and the model is averaged over each bin.
 
 `file` may also be data of GSAS with constant steps of 2θ (`.fxye`, `.gsa`, `.raw`), whose angles are hundredths of a degree.
+It may be as a diffractometer or a program left it, which is told by what stands in it: `.xrdml`, `.udf` and `.csv` of PANalytical,
+`.uxd` of Bruker, `.ras` of Rigaku, `.cpi` of Sietronics, `.chi` of Fit2D, the `GENERAL` and `IGOR` files of RIETAN, first angle, step and
+last angle with the counts after them, the profile in a powder CIF, and two or three columns under lines of titles. Scans of
+one file over different angles are put together by their counting times. What was put together, multiplied in or left out is said
+under the pattern.
 `file` may be an HDF5 file with an NXazint1d entry, as MAX IV's azint writes it, on its own or beside the 2D data.
 `frame = 3` picks one of several. The axis may be 2θ or q. The wavelength is taken from the monochromator and can be left out
 under `[instrument]`; the rounded energy is not used. Bins without a value are left out. Without `I_errors` the
@@ -196,6 +201,14 @@ the occupancy there and are turned back. The images a restraint names by the num
 distance, as the order of the operations differs between versions of those programs; a note says when the coordinates of
 the file do not settle one. `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map`
 that ask for the same.
+
+A PCR file that looks for a structure or for moments in the list of one phase (`Cry` 2 or 3) becomes a project for `hrpd search`
+too: what has a codeword moves within the limits of the file, the rest stays, with the cooling, cycles and seed of an
+annealing. Random trials become an annealing within the same limits. With `Ipr` −1 or −2 the points of the profile come
+along from the `.spr` file beside it. `hrpd rietveld` refines the same file from its values.
+
+A PCR file that calculates the list of a crystal (`Cry` 4) becomes a project without data. A note has the command of
+`hrpd simulate-crystal` with the range of angles and, for flipping ratios, the orientation and the beam.
 
 A file of PowderCell (`.cel`) starts a phase with its cell, space group and atoms, each with its atomic number or its ion,
 occupancy and B. Only the first setting of a group is read, as PowderCell counts the others in its own way; where a group
@@ -375,6 +388,7 @@ size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/si
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
+becker_coppens = { part = "type_1", mosaic = 500, path = 1.5 }   # in its place: PbSO4/extinction_mosaic
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
 own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees;
                                              # over times of flight or energies PbSO4/zero alone, µs or keV
@@ -441,8 +455,27 @@ rule has to describe. A reflection that only the magnetic structure of the phase
 X-rays then go without it.
 
 `extinction` divides |F|² by (1 + 0.001 X |F|² λ³ / sin 2θ)^½ with `model = "empirical"`. `model = "sabine"` is the
-formula of Sabine (1988), whose parameter is the squared path through a crystallite (µm²); it has not been compared with
-published values, and every fit with it says so.
+formula of T. M. Sabine, R. B. Von Dreele and J.-E. Jørgensen, *Acta Cryst.* A44 (1988) 374–379, for a powder whose crystallites all have one size.
+Its parameter is D² (µm²), D the edge of a cube; for a sphere of diameter D it is (3D/4)², for a cylinder (8D/3π)².
+It is for neutrons, or X-rays polarised perpendicular to the plane of diffraction; a fit with other X-rays says so.
+
+`becker_coppens` is the extinction of P. J. Becker and P. Coppens, *Acta Cryst.* A30 (1974) 129–147 and 148–153, in a crystal of
+spherical crystallites: |F|² is multiplied by y_p y_s. `part` says what there is: `primary` within the crystallites, `type_1`
+secondary by their mosaic spread, `type_2` secondary by their size, or `both`: primary, and secondary of both causes. The parameters are the radius r of the
+crystallites (`radius`, µm, `<phase>/extinction_radius`) and g of the mosaic spread (`mosaic`, 1/rad,
+`<phase>/extinction_mosaic`); `path` is the mean way of a ray through the crystal in mm, one for all reflections, and stays
+fixed. A part takes only the keys it needs: `mosaic` and `path`, `radius` and `path`, or for `primary` `radius` alone. The
+definitions are those of the second paper: x_p = 3/2 (λ r |F| / V)² and x_s = λ³ |F|² T ψ / V², ψ being g / sin 2θ for type 1
+and r / λ for type 2. `distribution` is that of the mosaic spread: `lorentzian`, the default, of a full width of 0.318 / g
+radians, `gaussian`, of 0.626 / g, or `fresnel`. X-rays take the mean over both directions of polarization. The absorption must
+be weak, and there is no anisotropic form.
+
+`solution = "2026"`, the default, is the solution by T. Kittelmann, D. D. DiJulio, S. Xu and J. I. Márquez Damián, *Acta Cryst.* A82
+(2026) 163–178, of the same equations, whose coefficients come from their repository
+<https://github.com/tkittel/bc-extinction-paper>. `solution = "1974"` is the fit printed in 1974, which other programs use. Against the integral itself
+it is off by up to 0.02 at 2θ = 0; at 180° by up to 0.04 for x ≤ 1, and beyond it by 0.12 at x = 3 and 0.28 at x = 10 for
+primary extinction, for which its formula breaks down there. A fit with it names the reflections for which it is off by
+more than 5 %.
 
 `resolution = { file = "instrument.irf", res = 1 }` under `[instrument]` adds the widths of a resolution file to
 those of the sample; `bank` counts from 0, and `wavelengths = [λ1, λ2]` says which lines two sets of constants are for.
@@ -507,7 +540,10 @@ Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "k
 = 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"`, `"satellites"`, to which those of moments alone belong, or `"magnetic"`, also those at the place of a nuclear one; a kind that the phase cannot have is refused) keep
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
 `held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
-takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
+takes only these reflections and their equivalents from the data, and a warning names those that the data do not have.
+`start = "start.hkl"` or `start = [[3, 3, 3, 1.0], [5, 1, 1, 3.0]]` says where the division of overlaps begins, by areas or by
+multiplicity × |F|² in any unit: reflections at one place, between which the data cannot tell, keep this ratio, and without it they
+have equal areas. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it. `overlap = { within = 0.1,
 weight = 1.0 }` instead is the restraint of FullProf's Pawley program (`Overlap_Fraction`, `Restraint_Weight`): stiffer the
 closer two reflections are, neighbours or not, and measured against what the data say of each. Its FWHM leaves out the size,
@@ -536,7 +572,8 @@ magnetic reflection, else the calculation is refused. The field "ion" of the win
 `Mn3+: table 0 1, 0.05 0.99, …`.
 
 The CIF of a phase can be a magnetic one (`.mcif`, with a magnetic space group): cell, atoms, operations and moments come with it, in its
-own cell and so with k = 0. It names no form factors: give them by atom, else they are 1 at every angle, which every
+own cell and so with k = 0, or in the OG setting with the k that the file names. One with a magnetic superspace group and one wave vector
+gives `[phase.modulated]`: waves of moment, position, occupancy and displacement parameters, and crenels. It names no form factors: give them by atom, else they are 1 at every angle, which every
 front end warns of when the file is read.
 
 ```toml
@@ -546,7 +583,8 @@ cif = "a.mcif"
 magnetic_form_factors = { Mn1 = { table = "magnetic_form_factors.json", ion = "Mn3+" } }   # in place of [phase.magnetic]
 ```
 
-Files with a superspace group, with operations given only in another setting (OG) or with Cartesian or spherical components are refused.
+Files with two or more wave vectors, with sawtooth functions, Legendre polynomials or other functions than waves and crenels, or with
+Cartesian or spherical components are refused.
 
 A density that depends on the direction in the atom has `multipoles = { table = "…", ion = "Mn3+", orders = [2, 4] }`
 beside `form_factor`, for an atom or a site of basis vectors: 1 + Σ C y with the harmonics y that the symmetry of the site
@@ -806,7 +844,7 @@ other.
 `hrpd reciprocal-plane 0 0 1 --cell "5.411 5.411 5.411 90 90 90" --group "F m -3 m" --d-min 0.8 --out plane.svg` draws the plane
 of the reciprocal lattice perpendicular to a direction u v w of the crystal, with dots for the nodes and crosses for those that the
 group forbids, and prints how many there are, with the intensities and settings on it. `--level 1` takes the plane with h·u + k·v + l·w = 1, `--all-levels` the whole body, seen
-from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` writes `.svg`, `.png` or the list as `.txt`.
+from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` writes a picture (`.png`, `.bmp`, `.svg`, `.eps`, `.ps`) or the list as `.txt`.
 `--in pbso4.toml --shown calculated` takes cell, group and waves of a phase, and draws F² as discs whose area goes with |F|;
 `--shown observed` has the F² that a refinement shared out of the pattern, in which lines that overlap are not measured apart.
 `--file crystal.hkl --format hklf4` has the measured intensities of a crystal. Equivalents of the group get the same disc, unless `--as-measured` is
@@ -1003,7 +1041,10 @@ In the window a molecule becomes such a body from the picture of the structure: 
 drawn bonds lead to, Shift and click puts single atoms in or out. "Z-matrix" (also Tools > Fragment of a structure) then shows
 distances, angles and the torsions about bonds outside rings, with the first atom chosen by itself or by you, and "Add to the model" makes
 the rigid body with the atoms where they are. Images by symmetry are written with their operation, `O2 -x+1,y,z`; the fragment is moved to
-where most of its atoms are those of the list, and an image is a point without an atom in the body. An AI client has `fragment`.
+where most of its atoms are those of the list, and an image is a point without an atom in the body. An AI client has `fragment`, and
+`hrpd fragment pbso4.h5 S --whole --without-bonds Pb-O --body so4 --save with-so4.h5` the same on the command line: atoms by their
+labels, an image as "O3 x,-y+1/2,z", what is printed as `[[body]]` goes into an input, and `--save` writes the project with the
+body in it.
 
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
@@ -1063,7 +1104,8 @@ authors are those of `--with`. Over MCP the picture is `picture`, in the window 
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
 cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds the waves. `--arrows displacements` shows what the waves
 of a modulated phase do to its atoms. `--envelopes` adds to `.fst` the ellipses that moments go round from cell to cell, which FullProf Studio
-draws for atoms with one wave only; in the window it is a box beside that button. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
+draws for atoms with one wave only; in the window it is a box beside that button. `--domain 2` draws the moments of that magnetic domain of the phase,
+1 being the first; in the window it is the field "domain" above. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
 `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
 drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
 Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it leaves out is printed.
@@ -1084,9 +1126,13 @@ in sectors by occupancy, white where it is empty. "From … to …" draws any pa
 turned to a direction [uvw] or to the normal of the planes (hkl). "Surface of" draws the last Fourier or bond valence map as surfaces of
 one value: yellow at the level and blue at the same level below 0, green for a bond valence map. The balls have 0.35 of their size beside it
 unless you chose one, so that they do not hide it.
-"Save PNG…" writes what is seen in twice the size on white. Over MCP it is `structure`, and `export` of `picture` writes the file; both
+"Save picture…" writes what is seen in twice the size on white, as `.png` or `.bmp`. Over MCP it is `structure`, and `export` of `picture` writes the file; both
 give a picture only from a server that runs in the window.
-`hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
+`hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit. A CIF does in place of a project or an input,
+`hrpd geometry pbso4.cif`, as it does for `restraints`, `polyhedra`, `valences`, `charges`, `valence-map`, `draw` and `groups`. Without a fit the
+esds come from those of the cell and the positions in the CIF, taken as independent since a CIF has no correlations; a phase
+whose cell, positions or occupancies are no longer those of its CIF has none. In the window "Open…" takes a CIF, over MCP `open_project`; the
+instrument is then a stand-in, neutrons of 1 Å, until you set another.
 `hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
 from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
@@ -1135,7 +1181,8 @@ background and the shares taken as exact, so it is too small where reflections o
 that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) come from the integral
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
-MCP it is `reflections`, in the window Export ▸ Reflections. The last columns are the FWHM of the Gaussian and the Lorentzian part
+MCP it is `reflections`, in the window Export ▸ Reflections, and Tools ▸ Reflections shows
+them on the screen: a click on one leads to its place in the curves. The last columns are the FWHM of the Gaussian and the Lorentzian part
 of every peak, of its low and its high side, as the `.wid` file of FullProf's Pawley program has them.
 `--out lab6.mstf` writes the reflections from moments with their magnetic structure factor ∫ M(r) exp(2πi q·r) dr of one cell and
 the magnetic interaction vector, its part across q, both complex in μB along unit vectors parallel to a, b and c; those of a
@@ -1220,7 +1267,7 @@ written, in P1. The data need σ. Both follow the manual of Dysnomia and are rea
 `--out lab6.fou` writes the coefficients of any of the maps, that of a moment too, and `--out lab6.inp` the input with which GFourier
 and Fourier of the FullProf suite draw it, also in P1. These programs count h and −h as one term, so the input asks for half of F(000) and twice the sum.
 `--plane 1,-1,0 --height 0.5` cuts the map along a lattice plane, there where hx + ky + lz = 0.5 (0 without `--height`), and
-`--out plane.png` or `.svg` draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
+`--out plane.png` (or `.bmp`, `.svg`, `.eps`, `.ps`) draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
 `--out plane.txt` writes the values at its points. Over MCP it is `density` and `export` with `section`, in the window
 "Density" of the Result and Export ▸ Density.
 
@@ -1341,7 +1388,7 @@ the ratio. With `exponential = true` they have 1 - exp(-s r) times the usual wid
 
 `hrpd pairs nacl.json --reach 5 --out pairs.txt` tells which pairs a peak is made of: their distance, the two atoms, how many
 the cell has, the area of the peak in the radial distribution function and its width, with the factor on it for near pairs.
-In the window it is "Pairs of …" under Export, over MCP `pairs` or `export`.
+In the window it is Reflections under Tools, with the distance as a field, over MCP `pairs` or `export`.
 
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
@@ -1381,7 +1428,7 @@ against it. The command line takes it as `--x-name temperature --x-unit K --x-va
 other, as a surface, or from above with the intensity as colour. A drag turns the first two; in the third the pattern under the
 pointer is named below, a dragged range is enlarged, and a double click shows all again. The patterns stand in their order or
 by a value they have, such as the temperature. Those with other points are brought to the points of the first one for the
-picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
+picture alone. An AI client has `plot_series`, which also writes these formats to a file.
 
 "Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
 each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`
@@ -1401,6 +1448,15 @@ The same points over 2θ at another wavelength, times of flight, energies, d, Q,
 The efficiency of a detector comes from a sample that scatters evenly, each point by the smoothed curve:
 `hrpd pattern efficiency flat.xye --smooth polynomial:101 --out efficiency.xye`. Any text file of places and efficiencies then
 corrects a pattern: `hrpd pattern correct sample.xye --efficiency efficiency.xye --out corrected.xye`.
+`adjust` does what is asked for in this order: places times `--stretch` and plus `--shift` (one number, or z1,z2,z3 of
+z1 + z2 cos θ + z3 sin θ), the range `--from` `--to`, `--smooth`, the background off (`--background 15`, found in so many parts, or
+the points of `--background-file`), values times `--factor` and plus `--offset`, and equal steps, each new point the mean over its step:
+`hrpd pattern adjust sample.xye --shift 0.02 --background 15 --step 0.02 --out even.xye`. It also says what share of the area is above
+the background, which is that of the crystals if all below it is of what is amorphous. This is for other programs, for a look or for a table: a refinement is better given
+the data as measured, with a zero shift and a background of its own.
+A file that does not say how it is laid out is read with `--as` by all of these: `--as fullprof:3` with FullProf's number of the format
+(`Ins`), `fullprof:14,2` for its second bank, `gsas-times:2` for a bank of GSAS by time of flight, or `columns:1,3` for the third of many columns,
+with a third number for the uncertainties: `hrpd pattern adjust many.dat --as columns:1,3 --factor 2 --out third.xye`.
 The area between two places is given with and without a straight background, through the means of a few points at each limit, and with
 the height, the centroid and the width of what stands above it: `hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5`, or
 `integrate_pattern`.
@@ -1453,7 +1509,9 @@ and β of rise and fall. After the law, "of its own for every peak" fits σ², �
 file and the pattern then get the list by d-spacing (Res = 5) in place of the law. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
 least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
 over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
-instrument (`.json`) for new projects. An AI client has `fit_resolution`.
+instrument (`.json`) for new projects. An AI client has `fit_resolution`. On the command line
+`hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0` does the same with the peaks that it finds or, with `--keep`,
+those of a saved project; `--to-pattern` with `--save` gives the widths to the pattern.
 
 `hrpd peaks data.toml --williamson-hall sample.whp` gives the size of the crystallites and the strain in them from the
 breadths of the peaks in use, and Tools, Size and strain draws it. β* is the area of a peak over its height, in 1/d. One line is
@@ -1491,6 +1549,11 @@ as were possible, and told with de Wolff's M(N), F of Smith and Snyder and the i
 chance have an M of 50 as well, but a rank below 0 mostly; a `NOTE` says when the rank is below 10, or when the next
 cell is about as good. A cell is called centred only if enough of its lines are seen to tell. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
 high symmetries the low ones take long: the search ends after 5 minutes (`--minutes`) with what it has, and says so.
+
+`hrpd index lines.txt --as d` takes a plain list instead, of a table or another program: a text file with a place on each line, d in Å,
+`q` = 2π/d in Å⁻¹, or `2theta` in degrees with `--wavelength 1.5406`. A second number on a line is the error of the place, not an
+intensity; `--error 0.01` gives one for all, and without either it is 0.02° of 2θ or 0.0015 Å⁻¹ of q. Only angles have a zero shift.
+There is no pattern then to compare the cells with, nor for `--lebail`. Over MCP it is `places` of `index`, in the window "A list of places instead".
 
 For a mixture give more lines and leave more of them over, say `--lines 40 --impurities 30`, and the number of phases with `--phases`:
 the peaks that the first cell explains are taken out of use, and the next cell is looked for in the others.
@@ -1579,7 +1642,7 @@ could also be a BNS symbol needs the word before it, as `Hall P 4 2`.
 `hrpd absences fit.hrpd --to 40` tells which space groups go with the intensities of a Le Bail or Pawley fit: those that forbid no
 reflection that is seen, the ones with the fewest reflections first, then those with a single place against them, which is named.
 Fit with a group without glide planes and screw axes first. Reflections nearer than `--apart` widths count as one, and what is seen
-is above `--seen` percent of the strongest and above 3σ. It takes an .hkl file of FullProf from profile matching too, with
+is above `--seen` percent of the strongest and above `--sigmas`, 3 if left out. It takes an .hkl file of FullProf from profile matching too, with
 `--system`. An AI client has `groups_from_reflections`, and the window Tools, Space groups, From reflections.
 
 `hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of a phase:
@@ -1634,6 +1697,7 @@ free in the project, by a quarter of the distance or 10°. The stages of the inp
 the intensities of the last one are what the structure has to explain. Rigid bodies move as a whole, and a distance or
 angle inside one is searched only if it has limits. A position tied in `[parameters]`, `set_parameters` or the table of
 parameters to others, as `"A/Si2/x" = { tie = "2 * {A/Si1/x} - {A/O1/z}" }`, is no variable of its own: it follows them.
+So the amplitudes of displacement modes, to which the positions are tied, are searched between their limits.
 
 If the crystals are oriented, refine r of `march` or the harmonics with a phase of known structure in the same specimen, or take
 it from another measurement, and leave it at this value: the intensities are divided by it, with `profile` too. A Le Bail fit
@@ -1647,6 +1711,7 @@ limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
 periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
+# overlap = { equal = true }                  # every intensity counts alike, whatever its σ
 intensities = "list.int"                      # in place of those of the pattern
 # points = "list.spr"                         # the points of a profile as sums over the reflections of that list
 # profile = true                              # compares every point of the pattern; without the two lines above
@@ -1681,10 +1746,15 @@ A pattern that is a list of a crystal needs no Le Bail fit: its intensities are 
 the `transmission` of a white beam but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
 `intensities`.
 
+Some lists give reflections that were not observed as a value about 0 with a tiny σ. While the model is rough such lines
+outweigh all others and lead the search astray; `equal = true` in `overlap` then lets every intensity count alike.
+
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
 Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2
-for a powder; 1 there means that the values of overlapping reflections are sums of |F|. `points` is the `.spr` file that
-FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. An input with
+for a powder; 1 there means that the values of overlapping reflections are sums of |F|. The line of a monochromator that a
+powder list may have after it is used; a μR is refused. `points` is the `.spr` file that
+FullProf writes with such a list: every point of the profile as a sum over the reflections of the list. A search for
+moments takes it too, over the list that the pattern itself is. An input with
 such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project has no `[search]`;
 `--settings FILE` gives its fields.
 
@@ -1705,8 +1775,19 @@ Intensities of moments alone tell their size only with a known scale, so refine 
 `scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
 purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
 well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
-angles back, but none of these can be tied. `[[search.contacts]]`, `around`, `[[search.bodies]]` and a file of `intensities`
-are for atoms only, extinction is left out, and flipping ratios are refused.
+angles back, but none of these can be tied. A file of `intensities` is for atoms only, and flipping ratios are refused.
+
+`atoms = true` in it moves the atoms in the same runs, for a structure of which neither the positions nor the moments are known:
+
+```toml
+[search]
+limits = { "A/Mn1/z" = [0, 0.5], "A/Mn/mz" = [0, 5] }
+moments = { atoms = true }
+```
+
+Then `[[search.contacts]]`, `around` and `[[search.bodies]]` count too, `same_within` is in Å again, and what is known already
+is held by `fixed`. The extinction of a single crystal is searched as well where `limits` or the project give it two limits, and stays at its value
+if not; that of Sabine is left out with a warning. Without `atoms` none of these has a use.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
@@ -1769,8 +1850,8 @@ Known limits:
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
 - The wavelengths of a list in a white beam are not refined. Flipping ratios
-  are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam. Of the
-  extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
+  are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam.
+- The extinction of Becker and Coppens has one path for all reflections: paths of their own in a list are not read.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its
   decay is left; those further out are

@@ -8,6 +8,7 @@ use hrpd_project::create::{
     Beam, Data, Geometry, Instrument, Monochromator, New, Polarization, Resolution, Sampling,
     Structure, Told, Widths, look, read_structure,
 };
+use hrpd_project::emission;
 use hrpd_project::instrument::{Given, Second};
 
 use super::Purpose;
@@ -328,8 +329,9 @@ impl Form {
     }
 
     fn read_source(&mut self) {
-        let given = self.source.as_mut().and_then(Source::read_for_angles);
-        self.take(given.unwrap_or_default());
+        if let Some(given) = self.source.as_mut().and_then(Source::read_for_angles) {
+            self.take(given);
+        }
     }
 
     fn take(&mut self, given: Given) {
@@ -643,7 +645,8 @@ impl Form {
                 drop(self.structures.remove(index));
             }
             ui.horizontal(|ui| {
-                if ui.button("Choose CIF files…").clicked() {
+                let choose = ui.button("Choose CIF files…");
+                if choose.on_hover_text(super::STRUCTURES_ARE).clicked() {
                     *wanted = Some(Wanted::Files(Purpose::NewStructures));
                 }
                 if self.structures.is_empty() && !self.is_pairs() {
@@ -710,6 +713,27 @@ impl Form {
         ui.label("Wavelength (Å)");
         ui.horizontal(|ui| {
             field(ui, "Wavelength", UNKNOWN, &mut self.wavelength);
+            let mut tube = None;
+            let xray = matches!(self.fields.radiation, None | Some(Beam::Xray));
+            if xray {
+                let combo = ComboBox::from_id_salt("tube").width(110.0);
+                let shown = combo.selected_text("X-ray tube").show_ui(ui, |ui| {
+                    for element in emission::tubes() {
+                        ui.selectable_value(
+                            &mut tube,
+                            Some(element),
+                            format!("{element} Kα1 + Kα2"),
+                        );
+                    }
+                });
+                name(ui.ctx(), shown.response.id, "X-ray tube");
+            }
+            let lines = tube.and_then(|tube| emission::tube(tube).ok());
+            if let Some((first, Second { wavelength, ratio })) = lines {
+                self.wavelength = first.to_string();
+                self.second = Some([wavelength, ratio].map(|value| value.to_string()));
+                self.fields.radiation = Some(Beam::Xray);
+            }
             match last {
                 Some(last) if self.wavelength.trim().is_empty() => {
                     if ui.button(format!("Use {last} of last time")).clicked() {
@@ -724,8 +748,10 @@ impl Form {
                         FROM_FILE
                     } else if is(proposed) {
                         FROM_INSTRUMENT
-                    } else {
+                    } else if self.wavelength.trim().is_empty() {
                         "not in a file of 2θ and intensity"
+                    } else {
+                        ""
                     };
                     ui.label(colored(text, colors.muted));
                 }
@@ -746,7 +772,9 @@ impl Form {
                 .on_hover_text("Its intensity over that of the first line");
             field(ui, "Ratio of the lines", UNKNOWN, ratio);
             gone = remove(ui, "Remove the second line");
-            ui.label(colored(FROM_INSTRUMENT, colors.muted));
+            if (self.proposed).is_some_and(|own| own.to_string() == self.wavelength) {
+                ui.label(colored(FROM_INSTRUMENT, colors.muted));
+            }
         });
         ui.end_row();
         if gone {
@@ -848,12 +876,16 @@ impl Form {
         });
         ui.end_row();
 
+        let mut gone = false;
         if let Some(source) = &mut self.source {
             ui.label("Its file");
             ui.vertical(|ui| {
                 let file = source.path.file_name().unwrap_or_default();
-                ui.label(file.to_string_lossy())
-                    .on_hover_text(source.path.display().to_string());
+                ui.horizontal(|ui| {
+                    ui.label(file.to_string_lossy())
+                        .on_hover_text(source.path.display().to_string());
+                    gone = remove(ui, "Remove the file of the instrument");
+                });
                 for note in &source.notes {
                     ui.add(egui::Label::new(colored(format!("• {note}"), colors.muted)).wrap());
                 }
@@ -862,6 +894,9 @@ impl Form {
             if source.rows(ui, colors) {
                 self.read_source();
             }
+        }
+        if gone {
+            (self.source, self.proposed) = (None, None);
         }
 
         let without = |what: &'static str| {

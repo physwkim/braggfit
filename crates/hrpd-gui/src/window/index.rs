@@ -4,7 +4,9 @@ use egui::{Align, Button, CollapsingHeader, ComboBox, Layout, ScrollArea, Sense,
 use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::cells::{FIRST, constants, method, stage, system};
 use hrpd_project::compare::{Candidate, Compared, Trial};
-use hrpd_project::index::{Cell, Content, Found, Index, Known, Limits, Method, Options, System};
+use hrpd_project::index::{
+    Cell, Content, Found, Index, Known, Limits, Method, Options, PlaceKind, Places, System,
+};
 use hrpd_project::peaks::{Listed, PeakEdit};
 use hrpd_project::{AddCell, Command, Compare, End, JobStatus, Method as Fit};
 
@@ -30,6 +32,11 @@ pub struct Cells {
     density: String,
     density_error: String,
     minutes: String,
+    /// What the numbers of the plain list are, and the list.
+    kind: PlaceKind,
+    wavelength: String,
+    error: String,
+    places: String,
     refused: Option<String>,
     /// Of the job whose cells are shown.
     job: Option<u64>,
@@ -63,6 +70,10 @@ impl Default for Cells {
             density: String::new(),
             density_error: String::new(),
             minutes: String::new(),
+            kind: PlaceKind::D,
+            wavelength: String::new(),
+            error: String::new(),
+            places: String::new(),
             refused: None,
             job: None,
             chosen: 0,
@@ -128,9 +139,28 @@ impl Cells {
         })
     }
 
+    fn plain(&self) -> Result<Option<Places>, String> {
+        if self.places.trim().is_empty() {
+            return Ok(None);
+        }
+        let wavelength = match self.kind {
+            PlaceKind::TwoTheta => parse_optional(&self.wavelength)?,
+            _ => None,
+        };
+        let mut places = Places::parse(self.kind, wavelength, &self.places)?;
+        if let Some(error) = parse_optional(&self.error)?
+            && places.errors.is_empty()
+        {
+            places.errors = vec![error];
+        }
+        Ok(Some(places))
+    }
+
     fn read(&self, pattern: &str) -> Result<Index, String> {
+        let places = self.plain()?;
         Ok(Index {
-            pattern: Some(pattern.to_owned()),
+            pattern: places.is_none().then(|| pattern.to_owned()),
+            places,
             options: Options {
                 systems: ticked(&System::ALL, &self.systems),
                 methods: ticked(&Method::ALL, &self.methods),
@@ -156,7 +186,7 @@ impl Cells {
     /// The peaks as marks in the curves: hollow where the chosen cell does not explain one,
     /// or where one is not in use once the list is another than the search had.
     pub fn marks(&self, found: Option<&Found>, pattern: &str, peaks: &[Listed]) -> Vec<PeakMark> {
-        let found = found.filter(|found| found.pattern == pattern);
+        let found = found.filter(|found| found.pattern.as_deref() == Some(pattern));
         let cell = found.and_then(|found| found.cells.get(self.chosen));
         let dropped = |own: &Listed| {
             let mut lines = cell.into_iter().flat_map(|cell| &cell.lines);
@@ -260,8 +290,11 @@ impl Cells {
             });
         }
         CollapsingHeader::new("What is known of the cell").show(ui, |ui| self.known(ui, desk));
+        CollapsingHeader::new("A list of places instead").show(ui, |ui| self.list(ui, desk));
+        let plain = !self.places.trim().is_empty();
         ui.horizontal(|ui| {
-            let ready = desk.view.running().is_none() && used >= Options::LEAST_LINES;
+            let enough = plain || used >= Options::LEAST_LINES;
+            let ready = desk.view.running().is_none() && enough;
             let start = ui.add_enabled(ready, Button::new("Look for the cell"));
             if start.clicked() {
                 match self.read(pattern) {
@@ -275,6 +308,7 @@ impl Cells {
                 }
             }
             let text = match (peaks.is_empty(), used < Options::LEAST_LINES) {
+                _ if plain => "The list of places is used, not the peaks.",
                 (true, _) => "Find the peaks first.",
                 (_, true) => "Five peaks at least have to be in use.",
                 _ => "The model stays as it is.",
@@ -285,6 +319,48 @@ impl Cells {
             ui.label(colored(format!("⚠ {reason}"), colors.critical));
         }
         to_peaks
+    }
+
+    fn list(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "numbers are");
+            for (kind, label) in [
+                (PlaceKind::D, "d Å"),
+                (PlaceKind::Q, "Q Å⁻¹"),
+                (PlaceKind::TwoTheta, "2θ °"),
+            ] {
+                ui.radio_value(&mut self.kind, kind, label);
+            }
+        });
+        let angles = self.kind == PlaceKind::TwoTheta;
+        for (label, hint, about, value) in [
+            (
+                "wavelength Å",
+                "",
+                "Of the angles",
+                angles.then_some(&mut self.wavelength),
+            ),
+            (
+                "error",
+                "usual",
+                "How far a cell may put its reflection from a place, in the same unit; 0.02° or \
+                 0.0015 Å⁻¹ of Q without it",
+                Some(&mut self.error),
+            ),
+        ] {
+            let Some(value) = value else { continue };
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::singleline(value).hint_text(hint);
+                let field = ui.add(field.desired_width(110.0)).on_hover_text(about);
+                name(ui.ctx(), field.id, &format!("list {label}"));
+            });
+        }
+        let field = TextEdit::multiline(&mut self.places)
+            .hint_text("a place on each line, with its error behind it or not")
+            .desired_rows(5);
+        let field = ui.add(field.desired_width(f32::INFINITY));
+        name(ui.ctx(), field.id, "list of places");
     }
 
     fn known(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
@@ -476,7 +552,9 @@ impl Cells {
                 });
             });
         ui.add_space(6.0);
-        self.compare(ui, desk, found);
+        if let Some(pattern) = &found.pattern {
+            self.compare(ui, desk, found, pattern);
+        }
         if let Some(job) = desk.view.compared() {
             self.comparison(ui, desk, job);
         } else if let Some((found, cell)) = self.cell(desk) {
@@ -484,7 +562,7 @@ impl Cells {
                 name: self.phase.clone(),
                 cell: Trial::from(cell),
                 group: None,
-                pattern: Some(found.pattern.clone()),
+                pattern: found.pattern.clone(),
             };
             lebail(ui, desk, &mut self.phase, &of_cell(self.chosen), add);
         }
@@ -502,6 +580,9 @@ impl Cells {
         let Some((found, cell)) = self.cell(desk) else {
             return;
         };
+        let Some(pattern) = &found.pattern else {
+            return;
+        };
         ui.horizontal(|ui| {
             let ready = desk.view.running().is_none();
             let button = ui.add_enabled(ready, Button::new("Go on with the rest"));
@@ -511,7 +592,7 @@ impl Cells {
             );
             if button.clicked() {
                 let command = Command::EditPeaks {
-                    pattern: found.pattern.clone(),
+                    pattern: pattern.clone(),
                     edit: PeakEdit::Rest { cell: cell.into() },
                 };
                 let base = desk.view.snapshot.revision;
@@ -524,7 +605,7 @@ impl Cells {
         });
     }
 
-    fn compare(&mut self, ui: &mut Ui, desk: &Desk<'_>, found: &Found) {
+    fn compare(&mut self, ui: &mut Ui, desk: &Desk<'_>, found: &Found, pattern: &str) {
         ui.horizontal(|ui| {
             let ready = desk.view.running().is_none();
             let start = ui.add_enabled(ready, Button::new("Compare the cells"));
@@ -540,7 +621,7 @@ impl Cells {
                     Ok(count) => {
                         self.refused = None;
                         let compare = Compare {
-                            pattern: Some(found.pattern.clone()),
+                            pattern: Some(pattern.to_owned()),
                             cells: found.cells.iter().take(count).map(Trial::from).collect(),
                             threads: 0,
                         };

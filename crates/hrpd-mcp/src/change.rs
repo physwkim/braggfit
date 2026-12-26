@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_project::change::{Change, Scale};
+use hrpd_project::change::{Adjust, Change, Ground, Scale};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
@@ -15,6 +15,10 @@ pub struct ChangePattern {
     pub file: Option<PathBuf>,
     /// Of an NXazint1d file with several frames, from 1.
     pub frame: Option<usize>,
+    /// How a data file is laid out, if it does not say it: fullprof:INS[,BANK] with FullProf's number
+    /// of the format, gsas-times:BANK, or columns:X,Y[,SIGMA] counted from 1.
+    #[serde(rename = "as")]
+    pub layout: Option<String>,
     /// Of a project with several patterns.
     pub pattern: Option<String>,
     pub change: AskedChange,
@@ -49,6 +53,29 @@ pub enum AskedChange {
         /// A data file with the same x axis whose values are efficiencies.
         efficiency: PathBuf,
     },
+    /// The points moved, cut to a range, smoothed, freed of a background, scaled and brought to
+    /// equal steps: what is given, in this order.
+    Adjust {
+        /// Places times this.
+        stretch: Option<f64>,
+        /// z1, z2 and z3 of z1 + z2 cos θ + z3 sin θ, which is added to the places; [0.02, 0, 0]
+        /// moves all alike.
+        shift: Option<[f64; 3]>,
+        /// The range that is kept, on the moved axis.
+        from: Option<f64>,
+        to: Option<f64>,
+        smoothing: Option<Smooth>,
+        /// Take off the background found in so many parts of the range, from 2 to 100.
+        background: Option<usize>,
+        /// Take off the lines between the points of this data file.
+        background_file: Option<PathBuf>,
+        /// Values times this.
+        factor: Option<f64>,
+        /// Added to the values.
+        offset: Option<f64>,
+        /// Between the points of the result, each the mean over its step.
+        step: Option<f64>,
+    },
 }
 
 impl AskedChange {
@@ -64,6 +91,32 @@ impl AskedChange {
             Self::Correct { efficiency } => Change::Correct {
                 by: input(efficiency),
             },
+            Self::Adjust {
+                stretch,
+                shift,
+                from,
+                to,
+                smoothing,
+                background,
+                background_file,
+                factor,
+                offset,
+                step,
+            } => Change::Adjust(Adjust {
+                stretch: stretch.unwrap_or(1.0),
+                shift: shift.unwrap_or_default(),
+                from: *from,
+                to: *to,
+                smoothing: smoothing.map(Into::into),
+                background: match (background, background_file) {
+                    (Some(_), Some(_)) => return Err("give one background, not two".into()),
+                    (Some(parts), None) => Some(Ground::Found(*parts)),
+                    (None, file) => file.as_deref().map(|file| Ground::File(input(file))),
+                },
+                factor: factor.unwrap_or(1.0),
+                offset: offset.unwrap_or(0.0),
+                step: *step,
+            }),
             Self::Convert { from, to } => Change::Convert {
                 from: from.as_deref().map(str::parse::<Scale>).transpose()?,
                 to: to.parse()?,
@@ -79,6 +132,10 @@ pub struct IntegratePattern {
     pub file: Option<PathBuf>,
     /// Of an NXazint1d file with several frames, from 1.
     pub frame: Option<usize>,
+    /// How a data file is laid out, if it does not say it: fullprof:INS[,BANK] with FullProf's number
+    /// of the format, gsas-times:BANK, or columns:X,Y[,SIGMA] counted from 1.
+    #[serde(rename = "as")]
+    pub layout: Option<String>,
     /// Of a project with several patterns.
     pub pattern: Option<String>,
     /// On the x axis of the data; without it from the first point.

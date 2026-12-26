@@ -20,7 +20,7 @@ use hrpd_mcp::density::{AskedSection, Cut, Drawn, density, given as given_densit
 use hrpd_mcp::drawing::{Look, drawing};
 use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::planes;
-use hrpd_mcp::plot::{Format, Plot, picture};
+use hrpd_mcp::plot::{Format, Plot, converted, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
 use hrpd_mcp::structure::Painter;
@@ -266,9 +266,11 @@ pub enum Export {
     Peaks {
         pattern: String,
     },
-    /// Those of a G(r).
+    /// Those of a G(r), of all phases or of one, up to `reach` (Å).
     Pairs {
         pattern: String,
+        phase: Option<String>,
+        reach: Option<f64>,
     },
     /// The widths it has now, as a resolution file.
     Widths {
@@ -312,7 +314,7 @@ pub enum Export {
         phase: Option<String>,
         asked: Coordination,
     },
-    /// PNG or SVG, by the name of the file.
+    /// In the format of the name of the file.
     Plot(Plot),
 }
 
@@ -1630,7 +1632,7 @@ impl Worker {
             Export::CrystalList(text) | Export::PowderList(text) => {
                 return Ok(text.clone().into_bytes());
             }
-            Export::Picture(file) => return Ok(file.clone()),
+            Export::Picture(file) => return converted(file, path),
             Export::Cif(text) => return Ok(text.clone().into_bytes()),
             Export::Rod(found) => return Ok(found.file(path).into_bytes()),
             Export::Layers(found) => return found.file(path),
@@ -1701,9 +1703,12 @@ impl Worker {
                 contrast(&self.project, None, pattern, reference).map(|found| found.text())
             }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
-            Export::Pairs { pattern } => {
-                pairs::listed(&snapshot, pattern, None, None).map(|found| pairs::text(&found))
-            }
+            Export::Pairs {
+                pattern,
+                phase,
+                reach,
+            } => pairs::listed(&snapshot, pattern, phase.as_deref(), *reach)
+                .map(|found| pairs::text(&found)),
             Export::Widths { pattern } => file_of_pattern(&snapshot, pattern),
             Export::Drawing { phase, look } => {
                 drawing(&self.project, None, phase.as_deref(), look, path).map(|made| {

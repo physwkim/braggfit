@@ -84,6 +84,22 @@ impl Smoothing {
 
     /// The smoothed counts at rising places. Nothing is carried over a gap.
     pub fn curve(&self, places: &[f64], counts: &[f64]) -> Result<Vec<f64>, IndexError> {
+        self.sums(places, counts, |weight| weight)
+    }
+
+    /// The uncertainties of the smoothed counts, from those of independent counts.
+    pub fn errors(&self, places: &[f64], sigma: &[f64]) -> Result<Vec<f64>, IndexError> {
+        let squares: Vec<f64> = sigma.iter().map(|own| own * own).collect();
+        let sums = self.sums(places, &squares, |weight| weight * weight)?;
+        Ok(sums.into_iter().map(f64::sqrt).collect())
+    }
+
+    fn sums(
+        &self,
+        places: &[f64],
+        counts: &[f64],
+        by: impl Fn(f64) -> f64,
+    ) -> Result<Vec<f64>, IndexError> {
         self.check()?;
         if places.len() != counts.len() {
             return refuse("there are not as many counts as places");
@@ -92,8 +108,8 @@ impl Smoothing {
         let value = |(i, run): (usize, &Range<usize>)| {
             let weights = kernel.at(i, run);
             let pairs = weights.iter().enumerate().skip(1);
-            let pairs = pairs.map(|(j, w)| w * (counts[i - j] + counts[i + j]));
-            weights[0] * counts[i] + pairs.sum::<f64>()
+            let pairs = pairs.map(|(j, w)| by(*w) * (counts[i - j] + counts[i + j]));
+            by(weights[0]) * counts[i] + pairs.sum::<f64>()
         };
         let runs = runs(places);
         let points = runs

@@ -64,7 +64,9 @@ impl Axis {
                 ..
             } => list == Some(ListKind::Crystal),
             TermSpec::MagneticDomains { .. } => list == Some(ListKind::Crystal),
-            TermSpec::OverallDisplacement { .. } | TermSpec::Extinction { .. } => true,
+            TermSpec::OverallDisplacement { .. }
+            | TermSpec::Extinction { .. }
+            | TermSpec::BeckerCoppens { .. } => true,
             TermSpec::Capillary { .. }
             | TermSpec::March { .. }
             | TermSpec::TextureMixture { .. }

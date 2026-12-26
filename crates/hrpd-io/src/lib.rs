@@ -14,6 +14,9 @@ mod gsas_instrument;
 mod instprm;
 mod intensities;
 mod irf;
+mod measurement;
+pub mod panalytical;
+mod unreadable;
 mod uxd;
 mod volume;
 
@@ -27,7 +30,9 @@ pub use gsas_instrument::{
 pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Beam, Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TangentLaw, TimeOfFlight};
-pub use uxd::{Uxd, UxdError};
+pub use measurement::Measurement;
+pub use unreadable::Unreadable;
+pub use uxd::Uxd;
 pub use volume::{Grid, Volume, volume};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,43 +66,12 @@ fn is_cif(line: &str) -> bool {
 }
 
 impl Pattern {
-    /// Columns are separated by blanks or commas; lines starting with `#` are comments, as is the
-    /// first line `XYDATA` of times of flight. Zeros without an uncertainty at either end lie
-    /// outside what was measured and are left out. A `.uxd` file is known by its first keyword,
-    /// one of GSAS by its line `BANK`, and one of G(r) by the settings before its points.
+    /// Two or three columns between blanks, commas or semicolons, perhaps under lines of titles;
+    /// lines starting with `#` or `!` are comments. Zeros without an uncertainty at either end lie
+    /// outside what was measured and are left out. The files of diffractometers and programs are
+    /// known by what stands in them, see [`Measurement`].
     pub fn parse(text: &str) -> Result<Self, PatternError> {
-        if uxd::is_uxd(text) {
-            return Uxd::in_order(text).map(|read| read.pattern);
-        }
-        match gsas::rows(text).or_else(|| distances::rows(text)) {
-            Some(rows) => Self::from_rows(rows?),
-            None => Self::from_rows(Self::rows(text)?),
-        }
-    }
-
-    fn rows(text: &str) -> Result<Vec<Row>, PatternError> {
-        let mut rows = Vec::new();
-        for (index, raw) in text.lines().enumerate() {
-            let line = index + 1;
-            let fail = |reason| PatternError::Line { line, reason };
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "XYDATA" {
-                continue;
-            }
-            if rows.is_empty() && is_cif(trimmed) {
-                return Err(fail(
-                    "this is a CIF, which is read as a structure and not as data",
-                ));
-            }
-            let values = trimmed
-                .split([' ', '\t', ','])
-                .filter(|field| !field.is_empty())
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| fail("not a number"))?;
-            rows.push((line, values));
-        }
-        Ok(rows)
+        Measurement::parse(text).map(|read| read.pattern)
     }
 
     fn from_rows(rows: Vec<Row>) -> Result<Self, PatternError> {
@@ -165,10 +139,8 @@ impl Pattern {
             path: path.display().to_string(),
             source,
         })?;
-        if uxd::is_uxd(&text) {
-            return Uxd::in_order(&text).map(|read| (read.pattern, read.remark));
-        }
-        Ok((Self::parse(&text)?, None))
+        let Measurement { pattern, remarks } = Measurement::parse(&text)?;
+        Ok((pattern, (!remarks.is_empty()).then(|| remarks.join("; "))))
     }
 
     /// Keep the points with `min <= 2θ <= max`.
@@ -356,7 +328,7 @@ mod tests {
     fn a_cif_is_named_as_one() {
         let refused = Pattern::parse("# of a database\ndata_NAC\n_cell_length_a 10\n");
         let reason = refused.unwrap_err().to_string();
-        assert!(reason.starts_with("line 2: this is a CIF"), "{reason}");
+        assert!(reason.starts_with("this is a CIF"), "{reason}");
     }
 
     #[test]

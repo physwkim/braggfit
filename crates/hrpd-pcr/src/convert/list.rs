@@ -6,10 +6,10 @@ use hrpd_io::{Indexed, Intensities, IntensityFormat};
 
 use super::flipping::Flipping;
 use super::links::{Links, Unit};
-use super::{Input, Log, Member, Setting, holds_restraints, is_active};
-use crate::model::{DomainScales, ListScale, Param, Pattern, Pcr, Phase};
+use super::{Input, Log, Member, Setting, holds_restraints, is_active, simulation};
+use crate::model::{Atom, DomainScales, ListScale, Param, Pattern, Pcr, Phase};
 
-const FILE: &str = "list.int";
+pub const FILE: &str = "list.int";
 /// The program has neutron lengths in 10⁻¹² cm and the engine in fm.
 const NEUTRON: f64 = 0.01;
 /// The Lorentz factor of the program is half of ours.
@@ -19,10 +19,12 @@ const COMPTON: f64 = 0.024_263_102_35;
 
 /// A list as the engine takes it.
 pub struct Given {
-    is_powder: bool,
-    is_flipping: bool,
+    pub is_powder: bool,
+    pub is_flipping: bool,
+    /// Whether there is no list, but one to calculate.
+    pub is_simulated: bool,
     /// How many scales the reflections of each phase use.
-    domains: Vec<usize>,
+    pub domains: Vec<usize>,
 }
 
 const NO_LIST_OF_PHASE: &str = "the list of this phase is missing: the name of the control file \
@@ -54,7 +56,9 @@ pub fn parted(pcr: &Pcr, chosen: &[usize], inputs: &[Input], log: &mut Log) -> O
         let members: Vec<usize> = (0..pcr.phases.len())
             .filter(|&i| is_in(&pcr.phases[i]))
             .collect();
-        let is_one = members.len() < 2 || input.list.as_deref().is_some_and(is_mixed);
+        let is_simulated = pcr.control.item.cry == 4;
+        let is_one =
+            members.len() < 2 || is_simulated || input.list.as_deref().is_some_and(is_mixed);
         if is_one || !pattern.is_list {
             all.chosen.push(origin);
             all.origins.push(origin);
@@ -109,6 +113,8 @@ const UNUSED_FOR_POWDER: &str = "the program has no use for it in a list of powd
 const UNUSED_FOR_RATIOS: &str = "the program has no use for it in a list of flipping ratios; the key \
                                  half_wavelength of data.intensities takes it up";
 
+const UNUSED_FOR_SIMULATION: &str = "the program has no use for it in a list that it calculates";
+
 /// `[data]` and `[instrument]`. With them comes by how much the program's intensities exceed ours
 /// at the same scale.
 pub fn tables(
@@ -119,11 +125,14 @@ pub fn tables(
     let control = &setting.pattern.control;
     let member = setting.phases.first()?;
     if let Some(other) =
-        (setting.phases.iter()).find(|m| matches!(m.phase.control.item.jbt, 2 | 3 | -3))
+        (setting.phases.iter()).find(|m| matches!(m.phase.control.item.jbt.abs(), 2 | 3))
     {
         let reason = "integrated intensities without a structure";
         log.fatal(other.phase.control.line, "Jbt", reason);
         return None;
+    }
+    if let Some(own) = setting.simulated() {
+        return simulation::tables(setting, member, own, log);
     }
     let kind = member.contribution.control;
     let read = match &setting.input.list {
@@ -237,7 +246,28 @@ pub fn tables(
     if is_flipping {
         writeln!(toml, "wavelength = {:?}", setting.wavelength()?).ok()?;
     }
-    let intensity = if setting.is_neutron() {
+    let intensity = radiation(setting, &mut toml, log)?;
+    let intensity = if is_powder {
+        POWDER * polarized * intensity
+    } else {
+        intensity
+    };
+    if setting.scope.is_none() {
+        toml.push_str("\n[model]\n");
+    }
+    files.push((name, text));
+    let given = Given {
+        is_powder,
+        is_flipping,
+        is_simulated: false,
+        domains,
+    };
+    Some((toml, given, intensity))
+}
+
+/// The key of the radiation, and by how much the program's intensities exceed ours by its kind.
+pub fn radiation(setting: &Setting, toml: &mut String, log: &mut Log) -> Option<f64> {
+    Some(if setting.is_neutron() {
         toml.push_str("radiation = \"neutron\"\n");
         NEUTRON
     } else if setting.is_electron() {
@@ -250,29 +280,7 @@ pub fn tables(
         1.0 / (1.0 + (COMPTON / setting.wavelength()?).powi(2))
     } else {
         1.0
-    };
-    let intensity = if is_powder {
-        POWDER * polarized * intensity
-    } else {
-        intensity
-    };
-    if setting.scope.is_none() {
-        toml.push_str("\n[model]\n");
-    }
-    let search = setting.pcr.control.item.cry;
-    if search > 1 {
-        let reason = format!(
-            "{search}: a search; the project starts a refinement from the values of the file"
-        );
-        log.note(setting.pcr.control.line, "Cry", reason);
-    }
-    files.push((name, text));
-    let given = Given {
-        is_powder,
-        is_flipping,
-        domains,
-    };
-    Some((toml, given, intensity))
+    })
 }
 
 /// A list as the project has it.
@@ -340,6 +348,12 @@ fn mixed_read(setting: &Setting, text: &str, log: &mut Log) -> Option<Read> {
     })
 }
 
+/// An atom with a moment that is not a density along the field.
+pub fn without_density<'a>(member: &Member<'a>) -> Option<&'a Atom> {
+    let has_moment = |atom: &&Atom| (atom.moment.as_ref()).is_some_and(|m| !m.values.is_empty());
+    member.phase.atoms.iter().find(has_moment)
+}
+
 fn ratios_read(
     setting: &Setting,
     member: &Member,
@@ -354,10 +368,7 @@ fn ratios_read(
     if !setting.is_neutron() {
         return fatal(control.line, "Job", "flipping ratios of X-rays");
     }
-    let mut atoms = member.phase.atoms.iter();
-    if let Some(atom) =
-        atoms.find(|atom| (atom.moment.as_ref()).is_some_and(|own| !own.values.is_empty()))
-    {
+    if let Some(atom) = without_density(member) {
         let reason = "flipping ratios of a moment that is not a density along the field";
         return fatal(atom.numbers.line, &atom.label, reason);
     }
@@ -700,6 +711,10 @@ type Places = fn(&[String]) -> Option<[usize; 2]>;
 
 /// Whether the intensities are of a crystal, and no flipping ratios.
 pub fn is_of_crystal(setting: &Setting) -> bool {
+    if let Some(own) = setting.simulated() {
+        let first = setting.phases.first();
+        return first.is_some_and(|member| !simulation::is_of_ratios(member, &own.item));
+    }
     let is_powder = |text: &String| {
         let third = text.lines().nth(2);
         third.and_then(|line| line.split_whitespace().nth(2)) == Some("2")
@@ -796,7 +811,9 @@ pub fn scale(
     log: &mut Log,
 ) -> Option<String> {
     let own = member.contribution.list.as_ref()?;
-    if given.is_flipping {
+    if given.is_simulated {
+        links.set(format!("{}/scale", member.name), 1.0);
+    } else if given.is_flipping {
         links.set(format!("{}/scale", member.name), intensity);
     } else {
         domains(setting, member, own, given, intensity, links, log);
@@ -810,7 +827,9 @@ pub fn scale(
             log.drop(own.domains.first().line, "x-Lambda/2", reason);
         }
     } else if let Some(half) = half.filter(|p| is_active(*p)) {
-        if given.is_powder {
+        if given.is_simulated {
+            log.note(half.line, "x-Lambda/2", UNUSED_FOR_SIMULATION);
+        } else if given.is_powder {
             log.note(half.line, "x-Lambda/2", UNUSED_FOR_POWDER);
         } else if given.is_flipping {
             log.note(half.line, "x-Lambda/2", UNUSED_FOR_RATIOS);
@@ -833,13 +852,24 @@ pub fn scale(
         log.note(first.line, "Ext1", UNUSED_FOR_POWDER);
         return None;
     }
+    if given.is_simulated && !given.is_flipping {
+        log.note(first.line, "Ext1", UNUSED_FOR_SIMULATION);
+        return None;
+    }
     let (model, labels, unit): (_, &[&str], _) = match own.model.item {
         1 => ("empirical", &[""], intensity),
         // The program's constant is 0.001 for neutrons and electrons, and 0.000001 for X-rays.
         4 if setting.is_neutron() || setting.is_electron() => ("anisotropic", &TENSOR, intensity),
         4 => ("anisotropic", &TENSOR, 1.0e-3 * intensity),
+        2 | 3 => {
+            let reason = "the extinction of Becker and Coppens needs the mean path through the \
+                          crystal, which the file does not have: give becker_coppens = { part = \
+                          \"type_1\", mosaic, path } to the phase";
+            log.drop(own.model.line, "Ext-Model", reason);
+            return None;
+        }
         other => {
-            let reason = format!("{other}: only 1 and 4 for integrated intensities");
+            let reason = format!("{other}: only 1 to 4 for integrated intensities");
             log.drop(own.model.line, "Ext-Model", reason);
             return None;
         }

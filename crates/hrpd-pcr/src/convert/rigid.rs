@@ -795,7 +795,11 @@ pub fn bodies(
         for (param, own) in angles.into_iter().zip(["theta", "phi", "chi"]) {
             let value = param.item.value.get();
             let unit = Unit::meeting(degree, value, main.angle(value));
-            builder.refine(format!("{name}/{body}/{own}"), param, unit);
+            let own = format!("{name}/{body}/{own}");
+            if !builder.links.can_move(param) {
+                builder.links.rest([own.clone()]);
+            }
+            builder.refine(own, param, unit);
         }
         let shape = if satellites.is_empty() && main.head.kind != Internal::Cylindrical {
             builder.plain(main, &body, &turned)?
@@ -813,14 +817,19 @@ pub fn bodies(
                 return None;
             }
         };
-        refine_site(
-            ["x", "y", "z"].map(|axis| format!("{name}/{body}/{axis}")),
+        let names = ["x", "y", "z"].map(|axis| format!("{name}/{body}/{axis}"));
+        let at_rest = refine_site(
+            names.clone(),
             centre,
             [Unit::scale(1.0); 3],
             &directions(site.basis()),
             links,
             log,
         );
+        // On an element of symmetry the centre has no parameters.
+        if site.basis().len() == 3 {
+            links.rest(at_rest.into_iter().map(|axis| names[axis].clone()));
+        }
 
         let mut toml = format!("[[body]]\nname = {body:?}\nphase = {name:?}\n");
         writeln!(toml, "atoms = {:?}", shape.labels).ok()?;

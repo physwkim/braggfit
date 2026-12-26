@@ -684,6 +684,18 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
         coded_with(f, &list.extinction.values(), list.model.item)?;
         coded(f, &c.cell.values())?;
         coded(f, &list.half_wavelength)?;
+        if let Some(own) = list.simulated.map(|own| own.item) {
+            let [up, down] = own.polarizations;
+            let has_matrix = i32::from(own.orientation.is_some());
+            writeln!(
+                f,
+                "{} {} {} {up} {down} {has_matrix}",
+                own.wavelength, own.kind, own.power
+            )?;
+            for row in own.orientation.iter().flatten() {
+                line(f, row)?;
+            }
+        }
     } else if let Some(flight) = &c.flight {
         let own = flight.values();
         sample[1] = own[0];

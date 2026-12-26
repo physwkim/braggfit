@@ -48,6 +48,15 @@ The covalent radii that say what is drawn as a bond, and how large an atom is dr
 (2008) 2832–2838, <https://doi.org/10.1039/b801115j>, taken from `periodictable/covalent_radius.py` of periodictable at the commit
 above, whose file states "This program is in the public domain". The colours of the elements are our own.
 
+## Extinction after Becker and Coppens: bc-extinction-paper
+
+The coefficients of both forms in `crates/hrpd-engine/src/becker_coppens.rs`, and the 36 reference values of its tests, are taken
+from the files `src/bcextn/curves.py`, `recipes/bc2025.py` and `data/bcdata_*table1pts.json` of the repository of T. Kittelmann, D. D. DiJulio, S. Xu and
+J. I. Márquez Damián, <https://github.com/tkittel/bc-extinction-paper>, at commit `316d98b0b78efb39f4763ff60eb7cbd383aa7773`, under Apache-2.0
+([LICENSE-APACHE](LICENSE-APACHE)). Modified: the formulas are written anew in Rust, with derivatives. The papers are
+"Revisiting Becker-Coppens (1974)", *Acta Cryst.* A82 (2026) 163–178, by the same authors, and P. J. Becker and P. Coppens,
+*Acta Cryst.* A30 (1974) 129–147, <https://doi.org/10.1107/S0567739474000337>, whose coefficients the older form has.
+
 ## Wavelengths of X-ray tubes
 
 The measured wavelengths of Kα1, Kα2 and Kβ of nine anodes and of Lα1 of tungsten are those that R. D. Deslattes et al., *Rev. Mod.

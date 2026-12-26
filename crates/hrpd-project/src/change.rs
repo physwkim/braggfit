@@ -1,6 +1,8 @@
 //! One pattern made into other data. The pattern itself stays as it is.
 
+mod adjust;
 mod efficiency;
+mod layout;
 mod scale;
 
 use std::path::{Path, PathBuf};
@@ -13,6 +15,8 @@ use crate::axis::Places;
 use crate::combine::{nxazint::named_hdf5, text};
 use crate::{Axis, ProjectError, Snapshot, file};
 
+pub use adjust::{Adjust, Ground};
+pub use layout::Layout;
 pub use scale::Scale;
 
 /// The points that are changed.
@@ -104,14 +108,24 @@ impl Source {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     /// The slope of the parabola that is fitted to so many points around each one.
-    Derivative { points: usize },
+    Derivative {
+        points: usize,
+    },
     /// The same points on another axis; `from` is only for data that do not say what theirs is.
-    Convert { from: Option<Scale>, to: Scale },
+    Convert {
+        from: Option<Scale>,
+        to: Scale,
+    },
     /// The points by their smoothed values: what the detector counts at each place, if the
     /// source is of something that scatters evenly.
-    Efficiency { smoothing: Smoothing },
+    Efficiency {
+        smoothing: Smoothing,
+    },
     /// The points divided by the efficiencies of a data file.
-    Correct { by: PathBuf },
+    Correct {
+        by: PathBuf,
+    },
+    Adjust(Adjust),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +145,7 @@ impl Change {
             Self::Derivative { points } => derivative(source, *points),
             Self::Efficiency { smoothing } => efficiency::efficiency(source, *smoothing),
             Self::Correct { by } => efficiency::correct(source, by),
+            Self::Adjust(asked) => adjust::adjust(source, asked),
             Self::Convert { from, to } => scale::convert(source, *from, *to),
         }
     }

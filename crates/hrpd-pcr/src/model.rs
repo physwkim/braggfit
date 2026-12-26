@@ -299,6 +299,27 @@ pub enum Temperature {
     Below(Number),
 }
 
+impl Temperature {
+    /// `T>x` or `T<x`, without a gap.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        let limit = |text: &str| text.parse().ok().and_then(Number::new);
+        match word.strip_prefix("T>") {
+            Some(text) => limit(text).map(Self::Above),
+            None => word.strip_prefix("T<").and_then(limit).map(Self::Below),
+        }
+    }
+
+    /// Whether it holds at `now`, in K.
+    #[must_use]
+    pub fn holds(self, now: f64) -> bool {
+        match self {
+            Self::Above(limit) => now > limit.get(),
+            Self::Below(limit) => now < limit.get(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
     /// Whether the pattern takes part, and its weight; the single layout has neither.
@@ -310,7 +331,8 @@ pub struct Pattern {
     /// Name of the resolution file, there when `Res` is not zero.
     pub resolution: Option<At<String>>,
     pub output: At<PatternOutput>,
-    /// Name of a file with points of the profile, there when `Ipr` is −2.
+    /// Name of a file with points of the profile, there when `Ipr` is −2; for −1 it is that of the
+    /// control file.
     pub points: Option<At<String>>,
     /// With time of flight and with energies there are only `Bkpos` and `Wdt`.
     pub optics: At<Optics>,
@@ -750,6 +772,21 @@ pub struct ListScale {
     pub model: At<i32>,
     /// `x-Lambda/2`, and up to four values without a meaning.
     pub half_wavelength: Vec<Param>,
+    /// There when `Cry` is 4.
+    pub simulated: Option<At<SimulatedList>>,
+}
+
+/// The list that the program calculates in place of reading one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimulatedList {
+    pub wavelength: Number,
+    /// `itypd`: 2 for flipping ratios.
+    pub kind: i32,
+    pub power: i32,
+    /// `Polarp` and `Polarm`.
+    pub polarizations: [Number; 2],
+    /// The rows of UB (Å⁻¹, without 2π), there when `UB_mat` is 1.
+    pub orientation: Option<[[Number; 3]; 3]>,
 }
 
 /// A line of numbers, or one of values and one of their codewords.

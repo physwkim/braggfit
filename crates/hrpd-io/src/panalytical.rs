@@ -2,11 +2,23 @@
 
 use roxmltree::{Document, Node};
 
-use crate::data::{Data, angles, numbers};
-use crate::text::Issue;
+use crate::unreadable::numbers;
+use crate::uxd::Point;
+use crate::{Measurement, Pattern, Unreadable, Uxd};
 
-/// `Ins` = 13. The program goes by the extension of the name, which is not known here.
-pub fn parse(text: &str) -> Result<Data, Issue> {
+/// Whether `text` is one of these files.
+pub(crate) fn is_one(text: &str) -> bool {
+    text.contains("<xrdMeasurement")
+        || text.contains("[Scan points]")
+        || (text.lines()).any(|line| {
+            line.split(',')
+                .next()
+                .is_some_and(|w| w.trim() == "RawScan")
+        })
+}
+
+/// The kind is told by what stands in the file, not by its name.
+pub fn parse(text: &str) -> Result<Measurement, Unreadable> {
     let data = if text
         .trim_start_matches('\u{feff}')
         .trim_start()
@@ -18,15 +30,19 @@ pub fn parse(text: &str) -> Result<Data, Issue> {
     } else {
         list(text)?
     };
-    match data.intensity.len() {
-        0 => Err(Issue::new(1, "data", "no intensities")),
+    match data.pattern.intensity.len() {
+        0 => Err(Unreadable::new(1, "data", "no intensities")),
         _ => Ok(data),
     }
 }
 
-fn at(node: &Node, reason: impl Into<String>) -> Issue {
+fn angles(first: f64, step: f64, count: usize) -> Vec<f64> {
+    (0..count).map(|i| first + step * i as f64).collect()
+}
+
+fn at(node: &Node, reason: impl Into<String>) -> Unreadable {
     let line = node.document().text_pos_at(node.range().start).row;
-    Issue::new(line as usize, node.tag_name().name(), reason)
+    Unreadable::new(line as usize, node.tag_name().name(), reason)
 }
 
 fn inner<'a, 'b>(node: &Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
@@ -34,7 +50,7 @@ fn inner<'a, 'b>(node: &Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
     within.find(|n| n.tag_name().name() == name)
 }
 
-fn values(node: &Node) -> Result<Vec<f64>, Issue> {
+fn values(node: &Node) -> Result<Vec<f64>, Unreadable> {
     let words = node.text().unwrap_or_default().split_whitespace();
     let read = words.map(|word| {
         let value = word.parse().ok().filter(|v: &f64| v.is_finite());
@@ -43,10 +59,58 @@ fn values(node: &Node) -> Result<Vec<f64>, Issue> {
     read.collect()
 }
 
+fn added(scans: &[(Node, Pattern)]) -> Result<Measurement, Unreadable> {
+    let Some(((_, first), others)) = scans.split_first() else {
+        return Ok(Measurement::of(Vec::new(), Vec::new()));
+    };
+    let is_first = |own: &Pattern| {
+        first.two_theta.len() == own.two_theta.len()
+            && (first.two_theta.iter().zip(&own.two_theta)).all(|(a, b)| (a - b).abs() < 1.0e-4)
+    };
+    let Some((other, _)) = others.iter().find(|(_, own)| !is_first(own)) else {
+        let mut data = Measurement::of(first.two_theta.clone(), first.intensity.clone());
+        for (_, own) in others {
+            for (sum, y) in data.pattern.intensity.iter_mut().zip(&own.intensity) {
+                *sum += y;
+            }
+        }
+        if !others.is_empty() {
+            data.remarks
+                .push(format!("the sum of {} scans", scans.len()));
+        }
+        return Ok(data);
+    };
+    let mut points = Vec::new();
+    for (node, own) in scans {
+        let time = inner(node, "commonCountingTime").map(|time| values(&time));
+        let time = time.transpose()?.and_then(|own| own.first().copied());
+        let time = time.filter(|time| *time > 0.0).ok_or_else(|| {
+            let reason = "is at other angles than the first one, and scans over different points \
+                          are put together by the counting time of each, which is missing";
+            at(other, reason)
+        })?;
+        points.extend(
+            own.two_theta
+                .iter()
+                .zip(&own.intensity)
+                .map(|(x, y)| Point {
+                    two_theta: *x,
+                    counts: *y,
+                    time: Some(time),
+                }),
+        );
+    }
+    let Uxd { pattern, remark } = Uxd::together(points, scans.len());
+    Ok(Measurement {
+        pattern,
+        remarks: remark.into_iter().collect(),
+    })
+}
+
 /// The scans of the first measurement, one on top of the other.
-fn measurements(text: &str) -> Result<Data, Issue> {
+fn measurements(text: &str) -> Result<Measurement, Unreadable> {
     let document = Document::parse(text)
-        .map_err(|error| Issue::new(error.pos().row as usize, "XML", error.to_string()))?;
+        .map_err(|error| Unreadable::new(error.pos().row as usize, "XML", error.to_string()))?;
     let root = document.root_element();
     let mut all = (root.descendants()).filter(|n| n.tag_name().name() == "xrdMeasurement");
     let first = all.next().ok_or_else(|| at(&root, "no xrdMeasurement"))?;
@@ -54,34 +118,16 @@ fn measurements(text: &str) -> Result<Data, Issue> {
     let scans = first
         .descendants()
         .filter(|n| n.tag_name().name() == "scan");
-    let mut data = Data::default();
-    let mut count = 0;
+    let mut all = Vec::new();
     let mut is_attenuated = false;
     for scan in scans {
-        let own = one_scan(&scan)?;
         is_attenuated |= inner(&scan, "beamAttenuationFactors")
             .map(|node| values(&node))
             .transpose()?
             .is_some_and(|factors| factors.iter().any(|f| *f != 1.0));
-        count += 1;
-        if count == 1 {
-            data = own;
-            continue;
-        }
-        let is_same = data.two_theta.len() == own.two_theta.len()
-            && (data.two_theta.iter().zip(&own.two_theta)).all(|(a, b)| (a - b).abs() < 1.0e-4);
-        if !is_same {
-            let reason = "is at other angles than the first one, and only scans over the same \
-                          points are added up";
-            return Err(at(&scan, reason));
-        }
-        for (sum, y) in data.intensity.iter_mut().zip(&own.intensity) {
-            *sum += y;
-        }
+        all.push((scan, one_scan(&scan)?));
     }
-    if count > 1 {
-        data.remarks.push(format!("the sum of {count} scans"));
-    }
+    let mut data = added(&all)?;
     if others > 0 {
         let remark = format!("the first measurement of the file; {others} more are left out");
         data.remarks.push(remark);
@@ -94,7 +140,7 @@ fn measurements(text: &str) -> Result<Data, Issue> {
     Ok(data)
 }
 
-fn one_scan(scan: &Node) -> Result<Data, Issue> {
+fn one_scan(scan: &Node) -> Result<Pattern, Unreadable> {
     let counts = inner(scan, "intensities").or_else(|| inner(scan, "counts"));
     let counts = counts.ok_or_else(|| at(scan, "has no intensities"))?;
     if let Some(unit) = counts.attribute("unit").filter(|unit| *unit != "counts") {
@@ -105,7 +151,7 @@ fn one_scan(scan: &Node) -> Result<Data, Issue> {
     let positions = positions
         .find(|n| n.attribute("axis") == Some("2Theta"))
         .ok_or_else(|| at(scan, "has no positions of 2Theta"))?;
-    let number = |name: &str| -> Result<f64, Issue> {
+    let number = |name: &str| -> Result<f64, Unreadable> {
         let node = inner(&positions, name);
         let node = node.ok_or_else(|| at(&positions, format!("without {name}")))?;
         let value = values(&node)?.first().copied();
@@ -126,16 +172,16 @@ fn one_scan(scan: &Node) -> Result<Data, Issue> {
     if two_theta.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(at(&positions, "do not rise"));
     }
-    Ok(Data {
+    Ok(Pattern {
         two_theta,
         intensity,
-        ..Data::default()
+        sigma: None,
     })
 }
 
 /// Angle and intensity after the line `[Scan points]` and the names of the columns.
-fn table(text: &str) -> Result<Data, Issue> {
-    let mut data = Data::default();
+fn table(text: &str) -> Result<Measurement, Unreadable> {
+    let (mut two_theta, mut intensities) = (Vec::new(), Vec::new());
     let lines = (1..).zip(text.lines());
     let mut rows = lines.skip_while(|(_, line)| !line.starts_with("[Scan points]"));
     let names = rows.nth(1);
@@ -143,24 +189,24 @@ fn table(text: &str) -> Result<Data, Issue> {
         && !names.replace(' ', "").starts_with("Angle,Intensity")
     {
         let reason = format!("{names:?} are not Angle,Intensity");
-        return Err(Issue::new(number, "columns", reason));
+        return Err(Unreadable::new(number, "columns", reason));
     }
     for (number, line) in rows.filter(|(_, line)| !line.trim().is_empty()) {
         let [angle, intensity, ..] = numbers(line)[..] else {
             let reason = format!("{line:?} is not an angle and an intensity");
-            return Err(Issue::new(number, "point", reason));
+            return Err(Unreadable::new(number, "point", reason));
         };
-        if data.two_theta.last().is_some_and(|last| *last >= angle) {
-            return Err(Issue::new(number, "Angle", "does not rise"));
+        if two_theta.last().is_some_and(|last| *last >= angle) {
+            return Err(Unreadable::new(number, "Angle", "does not rise"));
         }
-        data.two_theta.push(angle);
-        data.intensity.push(intensity);
+        two_theta.push(angle);
+        intensities.push(intensity);
     }
-    Ok(data)
+    Ok(Measurement::of(two_theta, intensities))
 }
 
 /// Lines `name, value, … /`, and the counts from the line behind `RawScan` to a `/`.
-fn list(text: &str) -> Result<Data, Issue> {
+fn list(text: &str) -> Result<Measurement, Unreadable> {
     let mut lines = (1..).zip(text.lines());
     let (mut range, mut step) = (None, None);
     let mut is_there = false;
@@ -178,11 +224,11 @@ fn list(text: &str) -> Result<Data, Issue> {
     }
     if !is_there {
         let reason = "neither .xrdml, nor .udf with RawScan, nor .csv with [Scan points]";
-        return Err(Issue::new(1, "Ins", reason));
+        return Err(Unreadable::new(1, "Ins", reason));
     }
     let (Some(first), Some(step)) = (range, step.filter(|step| *step > 0.0)) else {
         let reason = "DataAngleRange or ScanStepSize is missing";
-        return Err(Issue::new(1, "RawScan", reason));
+        return Err(Unreadable::new(1, "RawScan", reason));
     };
     let mut intensity = Vec::new();
     for (number, line) in lines {
@@ -192,15 +238,14 @@ fn list(text: &str) -> Result<Data, Issue> {
         for word in counts.split([',', ' ', '\t']).filter(|w| !w.is_empty()) {
             let value: Option<f64> = word.parse().ok().filter(|v: &f64| v.is_finite());
             let reason = format!("{word:?} is not a number");
-            intensity.push(value.ok_or_else(|| Issue::new(number, "RawScan", reason))?);
+            intensity.push(value.ok_or_else(|| Unreadable::new(number, "RawScan", reason))?);
         }
         if end {
             break;
         }
     }
-    Ok(Data {
-        two_theta: angles(first, step, intensity.len()),
+    Ok(Measurement::of(
+        angles(first, step, intensity.len()),
         intensity,
-        ..Data::default()
-    })
+    ))
 }

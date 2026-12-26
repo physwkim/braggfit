@@ -1753,7 +1753,7 @@ fn an_x_ray_tube_beside_a_capillary_is_read_as_a_synchrotron() {
         near(number(&p.toml["instrument"]["polarization"]), polarization);
         assert_eq!(p.notes().contains("an X-ray tube"), noted);
     }
-    assert!(refusal(&seen("0.0", "6", "0.0", false)).contains("-2 to 5 and 7"));
+    assert!(refusal(&seen("0.0", "8", "0.0", false)).contains("-2 to 5 and 7"));
 }
 
 #[test]
@@ -1815,6 +1815,23 @@ fn microabsorption_is_the_roughness_of_a_plate() {
     );
     let none = project(&more(" 0.0 0.00 0.0 0.00 0.0500 0.00\n"));
     assert!(none.toml.get("specimen").is_none());
+}
+
+#[test]
+fn microabsorption_without_effect_in_the_program_is_left_out() {
+    for ilo in ["1", "5", "7"] {
+        let p = project(&seen("0.0", ilo, "0.0", true));
+        assert!(p.toml.get("specimen").is_none(), "{ilo}");
+        let told = format!("no effect in the program with Ilo = {ilo}");
+        assert!(p.notes().contains(&told), "{}", p.notes());
+    }
+    let p = project(&seen("0.0", "3", "0.0", true));
+    assert!(p.toml["specimen"]["plate"].get("roughness").is_some());
+}
+
+#[test]
+fn a_position_of_the_specimen_without_a_curve_is_refused() {
+    assert!(refusal(&seen("0.0", "6", "0.0", false)).contains("no number for any intensity"));
 }
 
 #[test]
@@ -2781,6 +2798,52 @@ fn weights_that_follow_the_calculated_intensity() {
 }
 
 #[test]
+fn likelihood_leaves_out_the_errors_of_the_data_but_not_its_counters() {
+    let text = |ins: u8| {
+        let control = "1   1   1   0   0   0   0   0   0   1";
+        let text = with(SINGLE, control, "1   1   1   0   1   0   0   0   0   1");
+        with(
+            &text,
+            "   0   0   0   1   0   0   0   0   0   1   0   0   0   0   0   0   0",
+            &format!("0 0 0 1 0 0 0 0 0 1 {ins} 0 0 0 0 0 0"),
+        )
+    };
+    let intensity: Vec<f64> = (0..5000).map(|i| f64::from(100 + i % 7)).collect();
+    let of = |ins: u8, variance: fn(usize) -> f64| {
+        let sigma = |(i, y): (usize, &f64)| (y * variance(i)).sqrt();
+        let data = Data {
+            two_theta: (0..5000).map(|i| 5.0 + 0.03 * f64::from(i)).collect(),
+            sigma: Some(intensity.iter().enumerate().map(sigma).collect()),
+            intensity: intensity.clone(),
+            ..Data::default()
+        };
+        let input = Input {
+            data: Some(data),
+            ..Input::default()
+        };
+        let p = supplied(&text(ins), &input, &Options::default())
+            .ok()
+            .unwrap();
+        assert_eq!(p.toml["data"]["weighting"].as_str(), Some("likelihood"));
+        let first = p.file("data.xye").lines().find(|l| !l.starts_with('#'));
+        let columns = first.unwrap().split_whitespace().count();
+        let is_told = p.notes().contains("leaves out the standard uncertainties");
+        assert_eq!(is_told, columns == 2, "{}", p.notes());
+        columns
+    };
+    let counters = |i: usize| if i < 2500 { 1.0 } else { 1.0 / 3.0 };
+    let errors = |i: usize| if i < 2500 { 1.0 } else { 0.7 };
+    let columns = [
+        of(10, counters),
+        of(10, errors),
+        of(6, counters),
+        of(12, counters),
+        of(12, errors),
+    ];
+    assert_eq!(columns, [2, 2, 3, 3, 2]);
+}
+
+#[test]
 fn weights_of_several_patterns() {
     let first = "   0   7   0   0   0   0   0   0";
     let second = "   0   7   2   1   0   0   0   0";
@@ -2846,6 +2909,44 @@ fn intensities_of_a_list_in_place_of_the_atoms() {
     }
     let single = header.replacen("1.0   0", "1.0   3", 1);
     assert!(refusal(&with(SINGLE, header, &single)).contains("Irf"));
+}
+
+#[test]
+fn an_extraction_starts_from_the_values_of_its_file() {
+    let header = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
+    let of = |jbt: i32, irf: i32, values: [f64; 2]| {
+        let text = header.replacen("1.0   0   0", &format!("1.0   {jbt}   {irf}"), 1);
+        let [a, b] = values;
+        let list = format!("one\ntwo\n 1 0 0 6 {a}\n 0 0 2 2 {b}\n");
+        let input = Input {
+            intensities: [(2, list)].into(),
+            ..Input::default()
+        };
+        supplied(&with(SINGLE, header, &text), &input, &Options::default())
+    };
+    let cases = [
+        (2, 1, None, "1 0 0\n0 0 2\n"),
+        (2, 2, Some("Hexagonal.hkl"), "1 0 0 40\n0 0 2 10\n"),
+        (-2, 1, None, "1 0 0\n0 0 2\n"),
+        // Multiplicity times |F|².
+        (-2, 2, Some("Hexagonal.hkl"), "1 0 0 9600\n0 0 2 200\n"),
+    ];
+    for (jbt, irf, start, list) in cases {
+        let p = of(jbt, irf, [40.0, 10.0]).ok().unwrap();
+        let phase = &p.toml["phase"][1];
+        assert_eq!(phase["lebail"].as_bool(), Some(true));
+        let extraction = &phase["extraction"];
+        assert_eq!(extraction["listed"].as_str(), Some("Hexagonal.hkl"));
+        assert_eq!(extraction.get("start").and_then(|own| own.as_str()), start);
+        assert_eq!(p.file("Hexagonal.hkl"), list);
+    }
+    let nothing = of(2, 2, [0.0; 2]).ok().unwrap();
+    assert!(
+        nothing.toml["phase"][1]["extraction"]
+            .get("start")
+            .is_none()
+    );
+    assert!(of(2, 2, [40.0, -1.0]).is_err() && of(-2, 2, [40.0, -1.0]).is_ok());
 }
 
 #[test]
@@ -2926,7 +3027,7 @@ fn an_extraction_takes_the_reflections_of_the_file() {
     let p = beside_reflections("2   2", list).unwrap();
     let phase = &p.toml["phase"][1];
     let path = phase["extraction"]["listed"].as_str().unwrap();
-    assert_eq!(p.file(path), "1 0 0\n0 0 2\n");
+    assert_eq!(p.file(path), "1 0 0 20\n0 0 2 0\n");
 }
 
 const HEXAGONAL: &str = "0.000   0   7   0\nP 63 m c";

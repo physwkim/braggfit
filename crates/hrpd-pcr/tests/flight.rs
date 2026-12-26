@@ -695,15 +695,49 @@ fn rules_of_a_size_do_nothing_over_times() {
 }
 
 #[test]
-fn a_general_strain_without_a_model_is_refused_over_times() {
-    for own in [1, 3] {
+fn a_general_strain_without_a_model_is_left_out_over_times() {
+    for (own, lines) in [(1, 2), (3, 3)] {
         let text = with(
             BANKS,
             "Nickel in both\n!Nat Dis Ang Jbt Isy Str Furth        ATZ     Nvk More\n   1   0   0   0   0   0   0",
             &format!("Nickel in both\n   1   0   0   0   0   {own}   0"),
         );
-        assert!(unread(&text).contains("strain parameters"));
+        let block = "0.2 0.2 0.2 0 0 0\n0 0 0 0 0 0\n".repeat(lines) + "0 0\n";
+        let text = with(
+            &text,
+            FIRST_ABSORPTION,
+            &format!("{FIRST_ABSORPTION}{block}"),
+        );
+        let second = "    0.06000  131.00  0.00000    0.00\nCubic";
+        let own_lines = second.replace("Cubic", &format!("{block}Cubic"));
+        let p = project(&with(&text, second, &own_lines));
+        assert!(p.notes().contains("generalised strain"), "{}", p.notes());
+        assert!(!p.conversion.files[0].1.contains("Nickel_in_both/strain"));
     }
+}
+
+#[test]
+fn a_general_size_beside_a_general_strain_is_left_out_over_times() {
+    let text = with(
+        BANKS,
+        "Nickel in both\n!Nat Dis Ang Jbt Isy Str Furth        ATZ     Nvk More\n   1   0   0   0   0   0   0",
+        "Nickel in both\n   1   0   0   0   0  -1   0",
+    );
+    let sizes = "0.2 0.2 0.2 0 0 0\n0 0 0 0 0 0\n0 0\n";
+    let text = with(
+        &text,
+        FIRST_ABSORPTION,
+        &format!("{FIRST_ABSORPTION}{sizes}"),
+    );
+    let second = "    0.06000  131.00  0.00000    0.00\nCubic";
+    let sized = second.replace("Cubic", &format!("{sizes}Cubic"));
+    let p = project(&with(&text, second, &sized));
+    assert!(
+        p.notes().contains("no use of the generalised size"),
+        "{}",
+        p.notes()
+    );
+    assert!(!p.conversion.files[0].1.contains("Nickel_in_both/size"));
 }
 
 #[test]

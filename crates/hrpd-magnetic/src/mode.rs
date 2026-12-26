@@ -78,13 +78,13 @@ pub struct ModeStructure {
     model: ModeModel,
     parameters: Vec<ModeParameter>,
     /// By [`Domain::amplitudes`], the first always there.
-    domains: Vec<Arrangement>,
+    pub(crate) domains: Vec<Arrangement>,
     /// Site and image of each atom of `structure`.
-    origins: Vec<(usize, usize)>,
+    pub(crate) origins: Vec<(usize, usize)>,
 }
 
-struct Arrangement {
-    structure: Structure,
+pub(crate) struct Arrangement {
+    pub(crate) structure: Structure,
     /// For each parameter of `structure`, how it moves with those of the modes.
     links: Vec<Vec<(usize, f64)>>,
 }

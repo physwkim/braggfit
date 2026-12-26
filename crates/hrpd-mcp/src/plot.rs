@@ -17,6 +17,7 @@ use serde::Deserialize;
 use crate::curves::{MarkRow, Scattering};
 use crate::density::Cut;
 use crate::peaks::Smooth;
+use crate::postscript::postscript;
 use crate::view::{
     FILE_ALONE, ONE_OF, curves, curves_at, excluded, job_status, mark_rows, of_file, of_job, one,
     overlay, reached, refines, shown,
@@ -81,7 +82,7 @@ struct Other<'a> {
     calculated: &'a [f64],
 }
 
-/// What is drawn, in the order of drawing. A PNG and an SVG are made of the same shapes.
+/// What is drawn, in the order of drawing. Every format is made of the same shapes.
 #[derive(Clone, Debug)]
 pub enum Shape {
     Line {
@@ -134,8 +135,13 @@ impl Canvas<'_> {
 
     pub(crate) fn file(&self, format: Format) -> Result<Vec<u8>, String> {
         match format {
-            Format::Png => self.png(),
+            Format::Png => encoded(&self.pixels()?, format),
+            Format::Bmp => encoded(&self.pixels()?, format),
             Format::Svg => Ok(self.svg().into_bytes()),
+            Format::Ps | Format::Eps => {
+                let on_page = format == Format::Ps;
+                Ok(postscript(self.size, &self.font, &self.shapes, on_page).into_bytes())
+            }
             Format::Tikz => Ok(self.tikz().into_bytes()),
         }
     }
@@ -209,7 +215,7 @@ impl Canvas<'_> {
         cut + "…"
     }
 
-    fn png(&self) -> Result<Vec<u8>, String> {
+    fn pixels(&self) -> Result<Pixmap, String> {
         let (width, height) = self.size;
         let mut pixels = Pixmap::new(width, height).ok_or("no picture of this size")?;
         pixels.fill(Color::WHITE);
@@ -281,7 +287,7 @@ impl Canvas<'_> {
                 pixels.fill_path(&path, &paint(*color), rule, at, mask.as_ref());
             }
         }
-        pixels.encode_png().map_err(|error| error.to_string())
+        Ok(pixels)
     }
 
     fn write(&self, pixels: &mut Pixmap, text: &str, (x, y): (f32, f32), color: [u8; 3]) {
@@ -688,7 +694,12 @@ pub struct Picture {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Png,
+    Bmp,
     Svg,
+    /// A page to print.
+    Ps,
+    /// A drawing to put into a text.
+    Eps,
     /// A `tikzpicture` for a LaTeX document.
     Tikz,
 }
@@ -699,13 +710,61 @@ impl Format {
         let ending = path.extension().map(|e| e.to_ascii_lowercase());
         match ending.as_ref().and_then(|ending| ending.to_str()) {
             Some("png") => Ok(Self::Png),
+            Some("bmp") => Ok(Self::Bmp),
             Some("svg") => Ok(Self::Svg),
+            Some("ps") => Ok(Self::Ps),
+            Some("eps") => Ok(Self::Eps),
             _ => Err(format!(
-                "{}: the name of a picture ends in .png or .svg",
+                "{}: the name of a picture ends in .png, .bmp, .svg, .eps or .ps",
                 path.display()
             )),
         }
     }
+}
+
+/// Of what is no drawing of lines: a picture in 3D or an image.
+pub(crate) fn encoded(pixels: &Pixmap, format: Format) -> Result<Vec<u8>, String> {
+    match format {
+        Format::Png => pixels.encode_png().map_err(|error| error.to_string()),
+        Format::Bmp => Ok(bitmap(pixels)),
+        _ => Err("a picture made of pixels is written as .png or .bmp".into()),
+    }
+}
+
+/// The picture that the graphics card made, in the format of the name.
+pub fn converted(png: &[u8], path: &Path) -> Result<Vec<u8>, String> {
+    let format = Format::of(path)?;
+    if format == Format::Png {
+        return Ok(png.to_vec());
+    }
+    let pixels = Pixmap::decode_png(png).map_err(|error| error.to_string())?;
+    encoded(&pixels, format)
+}
+
+/// 24 bits for each pixel, the lowest row first, each filled up to four bytes; on white.
+fn bitmap(pixels: &Pixmap) -> Vec<u8> {
+    const HEAD: u32 = 54;
+    let (width, height) = (pixels.width(), pixels.height());
+    let row = (3 * width).next_multiple_of(4);
+    let size = row * height;
+    let mut out = Vec::with_capacity((HEAD + size) as usize);
+    out.extend(b"BM");
+    for own in [HEAD + size, 0, HEAD, 40, width, height] {
+        out.extend(own.to_le_bytes());
+    }
+    out.extend([1, 0, 24, 0]);
+    // 3780 pixels in a metre are 96 in an inch.
+    for own in [0, size, 3780, 3780, 0, 0] {
+        out.extend(own.to_le_bytes());
+    }
+    for line in pixels.pixels().chunks(width as usize).rev() {
+        for own in line {
+            let clear = 255 - own.alpha();
+            out.extend([own.blue(), own.green(), own.red()].map(|own| own + clear));
+        }
+        out.resize(out.len() + (row - 3 * width) as usize, 0);
+    }
+    out
 }
 
 /// The one way to a picture, for the tools and for the window.
@@ -1301,5 +1360,78 @@ mod tests {
         };
         assert_eq!(count(&marks[..1]), 0);
         assert!(count(&marks) >= MARK_ROW as usize - 6);
+    }
+
+    fn drawn() -> Canvas<'static> {
+        let mut canvas = Canvas::new((101, 60)).unwrap();
+        canvas.line([(0.0, 10.0), (101.0, 10.0)], CALCULATED, 2.0);
+        canvas
+            .shapes
+            .push(Shape::Clip(Rect::from_ltrb(0.0, 0.0, 50.0, 60.0)));
+        canvas.dots([(20.0, 40.0)], OBSERVED, 2.5);
+        canvas.shapes.push(Shape::Clip(None));
+        canvas.text("θθ Å", 5.0, 50.0, INK);
+        canvas
+    }
+
+    #[test]
+    fn a_bitmap_holds_the_pixels_of_the_png() {
+        let canvas = drawn();
+        let png = canvas.file(Format::Png).unwrap();
+        let pixels = Pixmap::decode_png(&png).unwrap();
+        let file = canvas.file(Format::Bmp).unwrap();
+        let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+        assert_eq!(&file[..2], b"BM");
+        assert_eq!(
+            [word(2) as usize, word(18) as usize, word(22) as usize],
+            [file.len(), 101, 60]
+        );
+        // 303 bytes and one to fill up.
+        assert_eq!(file.len(), 54 + 304 * 60);
+        for (x, y) in [(3, 10), (20, 40), (100, 0), (100, 59), (9, 47)] {
+            let at = 54 + 304 * (59 - y) + 3 * x;
+            let own = pixels.pixel(x as u32, y as u32).unwrap();
+            assert_eq!(file[at..at + 3], [own.blue(), own.green(), own.red()]);
+        }
+        let named = |name: &str| converted(&png, Path::new(name));
+        assert_eq!(named("a.BMP").unwrap(), file);
+        assert!(named("a.eps").unwrap_err().contains(".png or .bmp"));
+    }
+
+    #[test]
+    fn postscript_counts_from_below() {
+        let text = |format| String::from_utf8(drawn().file(format).unwrap()).unwrap();
+        let eps = text(Format::Eps);
+        assert!(eps.starts_with("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 101 60\n"));
+        for part in [
+            "0.957 0.447 0.188 c 2 setlinewidth\nnewpath\n0.00 50.00 m\n101.00 50.00 l\nstroke\n",
+            "gsave 0.00 0.00 50.00 60.00 rectclip\n",
+            "20.00 20.00 2.5 o\ngrestore\n",
+            "gsave 5.00 10.00 translate g",
+        ] {
+            assert!(eps.contains(part), "{part}");
+        }
+        assert!(eps.is_ascii());
+        // One of each letter, and the gap has nothing to draw.
+        assert_eq!(eps.matches("\n/g").count(), 2);
+        let page = text(Format::Ps);
+        assert!(page.starts_with("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 595 842\n"));
+        assert!(
+            page.contains("%%Orientation: Landscape") && page.contains("90 rotate\n7.62376 dup")
+        );
+        for text in [eps, page] {
+            let words = |own: &str| text.split_whitespace().filter(|w| *w == own).count();
+            assert_eq!(words("gsave"), words("grestore"));
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_cut_for_old_printers() {
+        let mut canvas = Canvas::new((100, 100)).unwrap();
+        canvas.line((0..2001).map(|i| (i as f32 / 20.0, 5.0)), INK, 1.0);
+        let text = String::from_utf8(canvas.file(Format::Eps).unwrap()).unwrap();
+        assert_eq!(text.matches("stroke\n").count(), 2);
+        // The second begins where the first ends.
+        assert!(text.contains("50.00 95.00 l\nstroke\nnewpath\n50.00 95.00 m\n"));
     }
 }

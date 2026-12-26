@@ -47,7 +47,9 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
         | TermSpec::TextureMixture { phase, .. }
         | TermSpec::Harmonics { phase, .. } => Some((*phase, "a texture")),
         TermSpec::Oriented { phase, .. } => Some((*phase, "an orientation")),
-        TermSpec::Extinction { phase, .. } => Some((*phase, "extinction")),
+        TermSpec::Extinction { phase, .. } | TermSpec::BeckerCoppens { phase, .. } => {
+            Some((*phase, "extinction"))
+        }
         TermSpec::HklFactors { phase, .. } => Some((*phase, "factors by reflection")),
         TermSpec::HklShifts { phase, .. } => Some((*phase, "shifts by reflection")),
         TermSpec::Turbostratic { phase, .. } => Some((*phase, "a turbostratic stack beside it")),
