@@ -1294,6 +1294,30 @@ fn a_peak_over_times_has_two_sides() {
     let angles = with(&text, "  BANK_ANGLE 90", "  IRF_UVW 1 0 1\n  BANK_ANGLE 90");
     assert!(rewritten(&angles).unwrap_err().contains("for angles"));
 }
+/// The program too takes the region on the axis of each pattern.
+#[test]
+fn one_region_is_for_patterns_over_angles_and_times() {
+    let timed = timed("");
+    let (start, end) = ("PATTERN_One 1", "PHASE_Salt");
+    let second = timed[timed.find(start).unwrap()..timed.find(end).unwrap()]
+        .replace("_One", "_Two")
+        .replace("Two 1", "Two 2");
+    let text = with(
+        FILE,
+        "PHASE_Salt\n  Cell",
+        &format!("{second}PHASE_Salt\n  Cell"),
+    );
+    let text = with(
+        &text,
+        "  Spgr F m -3 m\n",
+        "  Spgr F m -3 m\n  Pawley_Region 20 45\n",
+    );
+    let made = rewritten(&text).unwrap();
+    assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
+    assert_eq!(made.data.len(), 2);
+    assert_eq!(made.extraction[&1].region, Some([20.0, 45.0]));
+}
+
 
 #[test]
 fn sizes_and_strains_by_direction_are_taken_over_times() {

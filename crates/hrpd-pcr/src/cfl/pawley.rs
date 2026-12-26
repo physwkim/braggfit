@@ -1056,7 +1056,6 @@ impl<'a> Maker<'a> {
                 });
             }
             let phase = &self.phases[index];
-            let of_times = |p: &usize| self.patterns[*p].profile.is_timed();
             let block = phase.block;
             let at = Place::Cell(index);
             let waves = (phase.waves.as_ref()).map(|own| {
@@ -1067,14 +1066,8 @@ impl<'a> Maker<'a> {
             });
             let cause = (self.made.magnetic_operations.get(&(index + 1)))
                 .map_or(Cause::Nuclear, |own| own.cause);
-            let is_mixed =
-                phase.patterns.iter().any(of_times) && !phase.patterns.iter().all(of_times);
             for line in block.lines() {
                 match line.keyword.as_str() {
-                    "PAWLEY_REGION" if is_mixed => {
-                        let reason = "one region for angles and times is not converted";
-                        self.unsupported(line, reason);
-                    }
                     "PAWLEY_REGION" => own.region = Some(line.numbers(0, "xmin xmax")?),
                     "PAWLEY_ONLY" => {
                         let kind = line.word(0, "which reflections")?.to_uppercase();
