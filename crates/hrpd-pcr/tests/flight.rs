@@ -763,6 +763,7 @@ fn a_general_size_beside_a_general_strain_is_left_out_over_times() {
         "{}",
         p.notes()
     );
+    assert!(p.notes().contains("\"quadratic\""), "{}", p.notes());
     assert!(!p.conversion.files[0].1.contains("Nickel_in_both/size"));
 }
 

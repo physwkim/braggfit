@@ -1460,7 +1460,7 @@ fn general_size(
     let model = member.contribution.size_model.item;
     if kind == -1 && member.size_share.is_none() {
         let reason = "the program makes no use of the generalised size beside this strain model; \
-                      it is left out";
+                      it is left out; `size` of the phase with the shape \"quadratic\" takes it up";
         log.note(first.line, SIZE, reason);
         return None;
     }
@@ -1568,7 +1568,8 @@ fn strain(
     if kind == 3 || kind == 1 && model == 0 {
         let given = reader.coded(GENERAL_STRAINS);
         if let Some(param) = active(&given) {
-            let reason = "has no effect in the program and is left out";
+            let reason = "has no effect in the program and is left out; `correlated_strain` \
+                          of the phase takes it up";
             log.note(param.line, "generalised strain", reason);
         }
         if let Some(Block::Pairs(_)) = reader.blocks.clone().next() {
