@@ -503,7 +503,7 @@ fn an_element_is_fixed_or_given_one_displacement() {
     assert_eq!(again.free("Hexagonal"), [&o, &zn]);
 
     let notes = project(&both("FIX_SPC Zn\nCONTENT Zn 2 O 2\nMULTCELL 2 2 2")).notes();
-    assert!(notes.contains("no atom") && notes.contains("another program"));
+    assert!(notes.contains("no atom") && notes.contains("reflections RESULT --out own.cdr"));
 }
 
 #[test]

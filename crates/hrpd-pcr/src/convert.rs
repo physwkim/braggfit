@@ -2305,6 +2305,7 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
                 "SAVE_MAG_STRF" => Some("reflections RESULT --out factors.mstf"),
                 "GENERATE_NEW_IRF" => Some("resolution RESULT --out own.irf"),
                 "MULTCELL" => Some("draw RESULT --out cells.mcif"),
+                "CONTENT" => Some("reflections RESULT --out own.cdr"),
                 _ => None,
             };
             if let Some(ours) = ours {
