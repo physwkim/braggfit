@@ -9,7 +9,7 @@ use hrpd_engine::{
     MagneticCurve, MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment, Moments,
     Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, RadialTerm, Radiation,
     Sampling, Setup, SlaterMultipole, State, Weighting, calculate, initial_parameters, lebail,
-    observed_intensities,
+    observed_intensities, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -35,9 +35,10 @@ fn form_factor() -> MagneticFormFactor {
 const STILL: [f64; 6] = [0.012, 0.014, 0.016, 0.001, -0.002, 0.003];
 
 /// Atoms by label, position, occupancy and displacement tensor in P 1.
-fn oblique(name: &str, c: f64, atoms: &[(String, [f64; 3], f64, [f64; 6])]) -> Phase {
+fn oblique(name: &str, abc: [f64; 3], atoms: &[(String, [f64; 3], f64, [f64; 6])]) -> Phase {
+    let [a, b, c] = abc;
     let mut text = format!(
-        "data_o\n_cell_length_a 5\n_cell_length_b 6\n_cell_length_c {c}\n\
+        "data_o\n_cell_length_a {a}\n_cell_length_b {b}\n_cell_length_c {c}\n\
          _cell_angle_alpha 82\n_cell_angle_beta 97\n_cell_angle_gamma 108\n\
          _symmetry_space_group_name_H-M 'P 1'\nloop_\n_atom_site_label\n\
          _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
@@ -68,7 +69,7 @@ fn average() -> Phase {
     let atoms: Vec<_> = (0..3)
         .map(|i| (LABELS[i].to_string(), PLACES[i], OCCUPANCIES[i], STILL))
         .collect();
-    oblique("g", 7.0, &atoms)
+    oblique("g", [5.0, 6.0, 7.0], &atoms)
 }
 
 fn setup(phase: Phase, radiation: &Radiation) -> Setup {
@@ -259,6 +260,8 @@ fn is_a_supercell(
     modulated.modulated = Some(Modulated {
         operations: Vec::new(),
         wave: [0.0, 0.0, 1.0 / 3.0],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Commensurate { phase: PHASE },
         atoms: waves.clone(),
     });
@@ -315,7 +318,7 @@ fn is_a_supercell(
         }
     }
     assert_eq!(absent, 1);
-    let supercell = oblique("h", 21.0, &atoms);
+    let supercell = oblique("h", [5.0, 6.0, 21.0], &atoms);
     let mut magnetic = supercell.clone();
     magnetic.magnetic = Some(Magnetic {
         nuclear: true,
@@ -351,6 +354,8 @@ fn along_c(operations: &[&str], atoms: Vec<ModulatedAtom>) -> Modulated {
     Modulated {
         operations: operations.iter().map(|o| o.to_string()).collect(),
         wave: [0.0, 0.0, 0.29],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 2 },
         atoms,
     }
@@ -446,6 +451,8 @@ fn a_wave_of_moments_alone_is_that_of_a_magnetic_phase() {
     modulated.modulated = Some(Modulated {
         operations: Vec::new(),
         wave,
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![ModulatedAtom {
             moment: Some(ModulatedMoment {
@@ -502,6 +509,8 @@ fn a_wave_of_moments_has_the_symmetry_of_a_magnetic_phase() {
         modulated.modulated = Some(Modulated {
             operations: operations.clone(),
             wave,
+            further_waves: Vec::new(),
+            harmonics: Vec::new(),
             period: Period::Incommensurate { order: 1 },
             atoms: vec![ModulatedAtom {
                 moment: Some(ModulatedMoment {
@@ -716,6 +725,8 @@ fn a_coordinate_that_would_turn_the_phase_is_held() {
     phase.modulated = Some(Modulated {
         operations: vec!["-x,-y,z,z-x4".into()],
         wave: [0.0, 0.31, 0.5],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![ModulatedAtom {
             occupancy: vec![[-0.1, 0.0]],
@@ -723,6 +734,198 @@ fn a_coordinate_that_would_turn_the_phase_is_held() {
         }],
     });
     assert_eq!(names(&phase), ["g/O1/z"]);
+}
+
+/// Without shifts, so that no satellite is beyond the order.
+#[test]
+fn two_waves_with_their_sum_are_a_supercell() {
+    const N: usize = 5;
+    let moment = [
+        harmonic([1.2, -0.7, 2.1], [0.4, 1.5, -0.3]),
+        harmonic([0.3, 0.9, -1.1], [-0.8, 0.2, 0.6]),
+        harmonic([-0.5, 0.4, 0.7], [0.1, -0.9, 0.3]),
+    ];
+    let filling = [[0.10, -0.05], [-0.07, 0.08], [0.04, 0.03]];
+    let mut modulated = average();
+    modulated.modulated = Some(Modulated {
+        operations: Vec::new(),
+        wave: [1.0 / N as f64, 0.0, 0.0],
+        further_waves: vec![[0.0, 1.0 / N as f64, 0.0]],
+        harmonics: vec![vec![1, 0], vec![0, 1], vec![1, 1]],
+        period: Period::Incommensurate { order: 2 },
+        atoms: vec![
+            ModulatedAtom {
+                occupancy: filling.to_vec(),
+                ..atom("Pb1")
+            },
+            ModulatedAtom {
+                moment: Some(ModulatedMoment {
+                    form_factor: form_factor(),
+                    multipoles: Vec::new(),
+                    mean: [0.5, 0.0, -0.4],
+                    waves: moment.to_vec(),
+                }),
+                ..atom("O1")
+            },
+        ],
+    });
+    let mut atoms = Vec::new();
+    let mut moments = Vec::new();
+    for (site, average) in PLACES.iter().enumerate() {
+        for cell in 0..N * N {
+            let label = format!("{}{cell}", LABELS[site].replace('1', "1_"));
+            let place = [
+                average[0] + (cell % N) as f64,
+                average[1] + (cell / N) as f64,
+                average[2],
+            ];
+            let [x4, x5] = [place[0] / N as f64, place[1] / N as f64];
+            let turns = [x4, x5, x4 + x5].map(|x| (std::f64::consts::TAU * x).sin_cos());
+            let mut occupancy = OCCUPANCIES[site];
+            if site == 0 {
+                let each = filling.iter().zip(turns);
+                occupancy += each
+                    .map(|([c, s], (sin, cos))| c * cos + s * sin)
+                    .sum::<f64>();
+            }
+            if site == 2 {
+                let mut real = [0.5, 0.0, -0.4];
+                for (wave, (sin, cos)) in moment.iter().zip(turns) {
+                    (0..3).for_each(|i| real[i] += wave.cosine[i] * cos + wave.sine[i] * sin);
+                }
+                moments.push(MagneticAtom {
+                    name: format!("m{cell}"),
+                    site: label.clone(),
+                    image: "x,y,z".into(),
+                    form_factor: form_factor(),
+                    multipoles: Vec::new(),
+                    moments: vec![FourierMoment {
+                        real,
+                        imaginary: [0.0; 3],
+                    }],
+                    form: hrpd_engine::MomentForm::Components,
+                });
+            }
+            let place = [x4, x5, place[2]];
+            atoms.push((label, place, occupancy, STILL));
+        }
+    }
+    let mut supercell = oblique("h", [5.0 * N as f64, 6.0 * N as f64, 7.0], &atoms);
+    supercell.magnetic = Some(Magnetic {
+        nuclear: true,
+        waves: vec![[0.0; 3]],
+        operations: Vec::new(),
+        moments: Moments::Atoms(moments),
+    });
+    compare(
+        &pattern(modulated, &Radiation::Neutron, 1.0),
+        &pattern(supercell, &Radiation::Neutron, 1.0 / (N as f64).powi(4)),
+        1.0e-6,
+    );
+}
+
+fn tetragonal(atoms: Vec<ModulatedAtom>, harmonics: Vec<Vec<i32>>) -> Phase {
+    let text = "data_t\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 7\n\
+                _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+                _symmetry_space_group_name_H-M 'P 4'\nloop_\n_atom_site_label\n\
+                _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                _atom_site_fract_z\n_atom_site_U_iso_or_equiv\n\
+                Fe1 Fe 0 0 0 0.01\nO1 O 0.2 0.3 0.15 0.01\n";
+    let mut phase = Phase::from_cif_text("g", text.into()).unwrap();
+    phase.lengths = [("Fe1", 9.45), ("O1", 5.8)]
+        .map(|(label, b)| (label.to_string(), [b, 0.0].into()))
+        .into();
+    phase.modulated = Some(Modulated {
+        operations: vec!["-y,x,z,-x5,x4".into()],
+        wave: [0.23, 0.11, 0.0],
+        further_waves: vec![[-0.11, 0.23, 0.0]],
+        harmonics,
+        period: Period::Incommensurate { order: 2 },
+        atoms,
+    });
+    phase
+}
+
+/// The axis takes x₄ to −x₅, so that an atom on it has one cosine for both waves.
+#[test]
+fn waves_that_symmetry_exchanges_are_refined_together() {
+    let along = |v: f64| harmonic([0.0, 0.0, v], [0.0; 3]);
+    let around = [
+        harmonic([0.0; 3], [0.02, 0.01, 0.0]),
+        harmonic([0.0; 3], [-0.01, 0.02, 0.0]),
+    ];
+    let iron = ModulatedAtom {
+        occupancy: vec![[-0.1, 0.0]; 2],
+        position: vec![along(0.02), along(0.02)],
+        ..atom("Fe1")
+    };
+    let oxygen = ModulatedAtom {
+        position: vec![harmonic([0.02, -0.01, 0.015], [0.01, 0.02, -0.02])],
+        ..atom("O1")
+    };
+    let phase = tetragonal(vec![iron.clone(), oxygen], Vec::new());
+    let mut setup = setup(phase, &Radiation::Neutron);
+    setup.max_iterations = 30;
+    let names = own_names(&setup);
+    let first = names.iter().filter(|name| name.starts_with("g/Fe1"));
+    let first: Vec<_> = first.cloned().collect();
+    assert!(names.contains(&"g/kx".into()) && names.contains(&"g/ky".into()));
+    assert!(!names.iter().any(|name| name.contains("_2")), "{names:?}");
+    assert_eq!(
+        first.iter().filter(|name| name.contains("occ")).count(),
+        1,
+        "{first:?}"
+    );
+
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("pattern/W").unwrap().value = 0.02;
+    let mut data = Pattern::clone(&setup.data);
+    data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    data.sigma = Some(vec![1.0e-3; data.two_theta.len()]);
+    setup.data = Arc::new(data);
+    setup.weighting = None;
+    let mut start = truth.clone();
+    let mut moved = Vec::new();
+    for name in &names {
+        let param = start.get_mut(name).unwrap();
+        param.value += if name.contains("/k") { 1.0e-4 } else { 2.0e-3 };
+        param.state = State::Free {
+            min: None,
+            max: None,
+        };
+        moved.push(name);
+    }
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+    for name in moved {
+        let (found, truth) = (outcome.params[name].value, truth[name].value);
+        assert!((found - truth).abs() < 1.0e-6, "{name}: {found} {truth}");
+    }
+
+    let of = |atoms: Vec<ModulatedAtom>, harmonics: &[[i32; 2]]| {
+        let harmonics = harmonics.iter().map(|own| own.to_vec()).collect();
+        initial_parameters(&self::setup(
+            tetragonal(atoms, harmonics),
+            &Radiation::Neutron,
+        ))
+        .map_err(|error| error.to_string())
+    };
+    let ring = |position: [Harmonic; 2]| ModulatedAtom {
+        position: position.to_vec(),
+        ..atom("Fe1")
+    };
+    assert!(of(vec![ring(around)], &[]).is_ok());
+    let error = of(vec![ring([around[0], around[0]])], &[]).unwrap_err();
+    assert!(error.contains("against the symmetry"), "{error}");
+    let one = ModulatedAtom {
+        position: vec![along(0.02)],
+        ..atom("Fe1")
+    };
+    let error = of(vec![one], &[]).unwrap_err();
+    assert!(error.contains("give both"), "{error}");
+    let error = of(vec![iron.clone()], &[[1, 0], [1, 1]]).unwrap_err();
+    assert!(error.contains("[0, 1") || error.contains("0 1"), "{error}");
+    let error = of(vec![iron], &[[1, 0]]).unwrap_err();
+    assert!(error.contains("give that too"), "{error}");
 }
 
 #[test]

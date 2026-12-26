@@ -283,15 +283,28 @@ pub(crate) fn largest(phase: &Phase) -> Result<Vec<f64>, String> {
 }
 
 fn largest_of_waves(phase: &Phase, modulated: &Modulated) -> Result<Vec<f64>, String> {
-    /// Of a period; at the fifth harmonic the largest is missed by a part in 10⁴ at most.
-    const STEPS: u32 = 1440;
+    /// Of a period, for one, two and three waves. The largest is missed at the fifth harmonic of
+    /// one wave by a part in 10⁴ at most, at the first of three by 3 in 10³.
+    const STEPS: [u32; 3] = [1440, 360, 72];
+    let count = modulated.waves().count();
+    let steps = STEPS[count.clamp(1, 3) - 1];
     let all = with_moments(modulated).map(|(label, moment)| {
         let own = modulated.atoms.iter().find(|atom| atom.site == label);
         let crenel = own.and_then(|atom| atom.crenel.as_ref());
         let (centre, width) = crenel.map_or((0.5, 1.0), |own| (own.centre, own.width));
-        let places: Vec<f64> = match modulated.period {
-            Period::Incommensurate { .. } => (0..=STEPS)
-                .map(|step| centre + width * (f64::from(step) / f64::from(STEPS) - 0.5))
+        let places: Vec<[f64; 3]> = match modulated.period {
+            Period::Incommensurate { .. } if count > 1 => {
+                let last = if count > 2 { steps } else { 1 };
+                let part = |step: u32| f64::from(step) / f64::from(steps);
+                let all = (0..steps * steps * last).map(|n| {
+                    let [a, b, c] = [n % steps, n / steps % steps, n / steps / steps];
+                    [part(a), part(b), part(c)]
+                });
+                all.collect()
+            }
+            Period::Incommensurate { .. } => (0..=steps)
+                .map(|step| centre + width * (f64::from(step) / f64::from(steps) - 0.5))
+                .map(|x4| [x4, 0.0, 0.0])
                 .collect(),
             Period::Commensurate { phase: start } => {
                 let at = site(phase, label)?.xyz;
@@ -302,13 +315,15 @@ fn largest_of_waves(phase: &Phase, modulated: &Modulated) -> Result<Vec<f64>, St
                     let off = x4 - centre;
                     (off - off.round()).abs() <= 0.5 * width + 1.0e-6
                 };
-                places.filter(inside).collect()
+                places.filter(inside).map(|x4| [x4, 0.0, 0.0]).collect()
             }
         };
-        let there = |x4: f64| {
+        let there = |x: [f64; 3]| {
             let mut total = moment.mean;
-            for (Harmonic { cosine, sine }, n) in moment.waves.iter().zip(1_u32..) {
-                let (sin, cos) = (TAU * f64::from(n) * x4).sin_cos();
+            for (n, Harmonic { cosine, sine }) in moment.waves.iter().enumerate() {
+                let orders = modulated.harmonic(n).map(f64::from);
+                let turns: f64 = (0..3).map(|wave| orders[wave] * x[wave]).sum();
+                let (sin, cos) = (TAU * turns).sin_cos();
                 for axis in 0..3 {
                     total[axis] += cosine[axis] * cos + sine[axis] * sin;
                 }
@@ -344,7 +359,7 @@ fn sections(modulated: &Modulated, phase: f64) -> Result<Vec<f64>, String> {
         for operation in &operations {
             let along: f64 = (0..3).map(|i| k[i] * operation.translation[i]).sum();
             for fourth in &operation.extra {
-                let made = f64::from(fourth.sign) * (start + along - fourth.translation);
+                let made = f64::from(fourth.waves[0]) * (start + along - fourth.translation);
                 let same = |other: &f64| whole((made - other) * f64::from(count), 1.0e-3);
                 if !found.iter().any(same) {
                     found.push(made);
@@ -744,6 +759,8 @@ mod tests {
         phase.modulated = Some(Modulated {
             operations: operations.iter().map(|&text| text.to_owned()).collect(),
             wave: [0.0, 0.0, k],
+            further_waves: Vec::new(),
+            harmonics: Vec::new(),
             period,
             atoms: vec![hrpd_engine::ModulatedAtom {
                 site: "Mn1".into(),
@@ -783,6 +800,23 @@ mod tests {
             let phase = waving(period, k, &[], mean, &waves);
             let found = largest(&phase).unwrap()[0];
             assert!((found - size).abs() < 1.0e-4, "{found} {size}");
+        }
+        // The sum of two vectors and their difference: 3 (cos a + cos b + cos(a + b)) has 9 at 0;
+        // with the sine of the sum the largest is at a = b = 30°, 3 · 3 · √3 / 2.
+        let turned = harmonic([0.0; 3], [3.0, 0.0, 0.0]);
+        for (third, size) in [(sine, 9.0), (turned, 4.5 * 3.0_f64.sqrt())] {
+            let mut phase = waving(endless, 0.31, &[], 0.0, &[sine, sine, third]);
+            let own = phase.modulated.as_mut().unwrap();
+            own.further_waves = vec![[0.0, 0.23, 0.0]];
+            own.harmonics = vec![vec![1, 0], vec![0, 1], vec![1, 1]];
+            let found = largest(&phase).unwrap()[0];
+            assert!((found - size).abs() < 1.0e-3, "{found} {size}");
+            // A third vector without a wave changes nothing but the steps of the grid.
+            let own = phase.modulated.as_mut().unwrap();
+            own.further_waves.push([0.37, 0.0, 0.0]);
+            own.harmonics.iter_mut().for_each(|n| n.push(0));
+            let found = largest(&phase).unwrap()[0];
+            assert!((found - size).abs() < 0.01 * size, "{found} {size}");
         }
     }
 

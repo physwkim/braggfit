@@ -12,6 +12,7 @@ use phasesmith_crystallography::{SpaceGroup, UnitCell};
 use phasesmith_io::space_group_settings_for_cell;
 use serde::{Deserialize, Serialize};
 
+use super::lower::placed_exactly;
 use super::{LowerSymmetry, mentioned, operation_text, refuse, replaced, types, written};
 use crate::{Snapshot, renew, specs, structures};
 
@@ -398,6 +399,8 @@ impl StackLayers {
             };
             Ok::<_, EngineError>(all.into_iter().map(own).collect::<Vec<Option<Phase>>>())
         };
+        let (exact, moved) = placed_exactly(current, &self.phase)?;
+        let current = &exact;
         let whole = phases(current)?;
         let Some(first) = whole.iter().flatten().next() else {
             return refuse(format!("no phase is named {}", self.phase));
@@ -463,7 +466,7 @@ impl StackLayers {
                 .push("what was refined of the atoms is fixed now".into());
         }
         hrpd_engine::calculate_extracted(&*next.experiment, &next.params, &[])?;
-        next.notes = made.notes.into();
+        next.notes = [moved, made.notes].concat().into();
         Ok(())
     }
 

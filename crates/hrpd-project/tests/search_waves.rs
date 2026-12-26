@@ -44,6 +44,8 @@ fn setup() -> Setup {
     phase.modulated = Some(Modulated {
         operations: vec!["-x1,-x2,-x3,-x4".into()],
         wave: [0.13, 0.21, 0.37],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![
             atom("Mn1", Vec::new(), vec![SHIFT]),

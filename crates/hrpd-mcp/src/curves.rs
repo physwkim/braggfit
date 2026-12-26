@@ -87,7 +87,13 @@ pub fn reflections(setup: &Setup) -> Vec<String> {
                 let hkl = indices(part.hkl, Added::Nothing);
                 format!("{hkl} {sign} k{}", wave.unsigned_abs())
             }
-            (_, order) => indices(part.hkl, Added::Order(order)),
+            (_, number) => {
+                let modulated = setup.phases.get(part.phase);
+                let modulated = modulated.and_then(|phase| phase.modulated.as_ref());
+                let several = modulated.filter(|own| !own.further_waves.is_empty());
+                let orders = several.and_then(|own| own.numbers().orders(number));
+                indices(part.hkl, orders.map_or(Added::Order(number), Added::Orders))
+            }
         }
     };
     let numbers = setup.data.two_theta.iter();
@@ -309,11 +315,23 @@ pub enum Added {
     Wave(usize),
     /// So many times the wave vector of a modulated structure.
     Order(i32),
+    /// So many times each of the wave vectors of a modulated structure that has several.
+    Orders([i32; 3]),
+}
+
+/// Such as ` − 2k1`, with the name of the vector.
+fn times(order: i32, name: &str) -> String {
+    let sign = if order < 0 { '−' } else { '+' };
+    match order.unsigned_abs() {
+        0 => String::new(),
+        1 => format!(" {sign} {name}"),
+        times => format!(" {sign} {times}{name}"),
+    }
 }
 
 impl Mark {
     /// Such as `(1 0 2)`, `(1 0 2) + k1` with the first wave vector of a magnetic structure or
-    /// `(1 0 2) + 2k` for a satellite of the second order.
+    /// `(1 0 2) + 2k` for a satellite of the second order, `(1 0 2) + k1 − k2` with several vectors.
     pub fn indices(&self) -> String {
         indices(self.hkl, self.added)
     }
@@ -321,14 +339,13 @@ impl Mark {
 
 fn indices([h, k, l]: [i32; 3], added: Added) -> String {
     let added = match added {
-        Added::Nothing | Added::Order(0) => String::new(),
+        Added::Nothing => String::new(),
         Added::Wave(wave) => format!(" + k{}", wave + 1),
-        Added::Order(order) => {
-            let sign = if order < 0 { '−' } else { '+' };
-            match order.unsigned_abs() {
-                1 => format!(" {sign} k"),
-                times => format!(" {sign} {times}k"),
-            }
+        Added::Order(order) => times(order, "k"),
+        Added::Orders(orders) => {
+            let each = (1..).zip(orders);
+            each.map(|(n, order)| times(order, &format!("k{n}")))
+                .collect()
         }
     };
     format!("({h} {k} {l}){added}")
@@ -400,9 +417,13 @@ pub fn marks(
     if let Some(own) = &phase.modulated {
         let found = modulated::reflections(phase, own, setup.radiation, shortest)?;
         let satellites = scattering == Scattering::Satellites;
+        let added = |orders: [i32; 3]| match own.further_waves[..] {
+            [] => Added::Order(orders[0]),
+            _ => Added::Orders(orders),
+        };
         let marks = (found.iter())
-            .filter(|r| (r.order != 0) == satellites)
-            .map(|r| place(r.hkl, Added::Order(r.order), r.spacing));
+            .filter(|r| (r.orders != [0; 3]) == satellites)
+            .map(|r| place(r.hkl, added(r.orders), r.spacing));
         return Ok(marks.filter(within).collect());
     }
     if scattering == Scattering::Satellites {
@@ -488,6 +509,15 @@ mod tests {
             background: vec![0.0; count],
             observed,
         }
+    }
+
+    #[test]
+    fn several_wave_vectors_have_numbers_in_the_indices() {
+        let of = |added| indices([1, 0, 2], added);
+        assert_eq!(of(Added::Order(-2)), "(1 0 2) − 2k");
+        assert_eq!(of(Added::Orders([0; 3])), "(1 0 2)");
+        assert_eq!(of(Added::Orders([0, 1, 0])), "(1 0 2) + k2");
+        assert_eq!(of(Added::Orders([1, -2, 0])), "(1 0 2) + k1 − 2k2");
     }
 
     /// `off` σ from the calculated ones, all others by one.

@@ -493,7 +493,7 @@ impl SatelliteSize {
     /// `index` is the position of `phase` in [`crate::Setup::phases`].
     pub fn new(index: usize, phase: &Phase) -> Result<Self, EngineError> {
         let count = match (&phase.magnetic, &phase.modulated) {
-            (_, Some(modulated)) => modulated.harmonics(),
+            (_, Some(modulated)) => modulated.numbers().count(),
             (Some(magnetic), None) => magnetic.waves.len(),
             (None, None) => 0,
         };
@@ -796,10 +796,12 @@ mod tests {
         let wave = |period, wave| crate::Modulated {
             operations: Vec::new(),
             wave,
+            further_waves: Vec::new(),
+            harmonics: Vec::new(),
             period,
             atoms: Vec::new(),
         };
-        let count = |modulated: crate::Modulated| modulated.harmonics();
+        let count = |modulated: crate::Modulated| modulated.numbers().count();
         let commensurate = crate::Period::Commensurate { phase: 0.0 };
         assert_eq!(count(wave(commensurate, [0.0, 0.5, 0.0])), 1);
         assert_eq!(count(wave(commensurate, [0.0, 0.3333, 0.25])), 6);

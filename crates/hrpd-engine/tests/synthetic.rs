@@ -3245,6 +3245,8 @@ fn wavy(setup: &mut Setup, occupancy: [f64; 2], position: Harmonic, moment: Opti
     setup.phases[0].modulated = Some(Modulated {
         operations: operations.map(String::from).to_vec(),
         wave: [0.0, 0.0, 0.31],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![ModulatedAtom {
             site: "Pb1".into(),

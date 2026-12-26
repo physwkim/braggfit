@@ -455,7 +455,8 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         Command::SetModulated { phase, modulated } => match modulated {
             None => format!("no waves in {phase}"),
             Some(modulated) => {
-                let k = hrpd_mcp::magnetic::wave(modulated.wave);
+                let k = modulated.waves().map(hrpd_mcp::magnetic::wave);
+                let k = k.collect::<Vec<_>>().join(" ");
                 format!("waves of {phase} with k = {k}")
             }
         },

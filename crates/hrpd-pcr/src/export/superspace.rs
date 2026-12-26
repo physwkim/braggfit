@@ -41,7 +41,12 @@ fn refusal(known: &Known) -> Option<&'static str> {
         let of_nuclei = atom.position.len().max(atom.occupancy.len());
         moments.max(of_nuclei).max(atom.displacement.len())
     });
-    if order > MOST {
+    let is_counted = |(i, own): (usize, &Vec<i32>)| own[..] == [i as i32 + 1];
+    if !own.further_waves.is_empty() {
+        Some("more than one wave vector is not written by this version")
+    } else if !own.harmonics.iter().enumerate().all(is_counted) {
+        Some("harmonics in another order are not written by this version")
+    } else if order > MOST {
         Some("more harmonics than the program has")
     } else if longest.max().is_some_and(|longest| longest > order) {
         Some("harmonics above the order of the satellites")
@@ -179,7 +184,7 @@ impl<'a> Space<'a> {
                 let rotated = (0..3).map(|i| main[i] * member.rotation[i][j]);
                 rotated.sum::<i32>() + order * own.index[j]
             });
-            let order = order * own.sign;
+            let order = order * own.waves[0];
             family.extend([(turned, order), (turned.map(|v| -v), -order)]);
         }
         Some((main, order, family.len()))

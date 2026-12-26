@@ -396,8 +396,15 @@ pub(super) fn places(phase: &Phase) -> Vec<(i32, [f64; 3])> {
         }
     }
     if let Some(own) = &phase.modulated {
-        let orders = (1..=own.harmonics() as i32).flat_map(|n| [n, -n]);
-        places.extend(orders.map(|n| (n, times(own.wave, n))));
+        let numbers = own.numbers();
+        let all = (1..=numbers.count() as i32).flat_map(|n| [n, -n]);
+        places.extend(all.filter_map(|n| {
+            let mut along = [0.0; 3];
+            for (order, wave) in numbers.orders(n)?.into_iter().zip(own.waves()) {
+                (along.iter_mut().zip(times(wave, order))).for_each(|(sum, c)| *sum += c);
+            }
+            Some((n, along))
+        }));
     }
     places
 }
@@ -473,6 +480,8 @@ mod tests {
         phase.modulated = Some(Modulated {
             operations: Vec::new(),
             wave: [0.0, 0.0, 0.2137],
+            further_waves: Vec::new(),
+            harmonics: Vec::new(),
             period: crate::Period::Incommensurate { order: 2 },
             atoms: Vec::new(),
         });

@@ -127,9 +127,14 @@ const BLOCKS: &[Entry] = &[
         "[instrument]\nradiation = \"neutron\"\n@",
     ),
     (
-        "[phase.modulated]",
+        "wave = [0, 0, 0.31]",
         &[],
         "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"g\"\ncif = \"Pb1.cif\"\nsymmetry = [\"-x,1/2+y,1/2-z\"]\n@",
+    ),
+    (
+        "further_waves = ",
+        &[],
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"g\"\ncif = \"Pb1.cif\"\nlebail = true\nsymmetry = [\"-x,1/2+y,1/2-z\"]\n@",
     ),
     ("[data.intensities]", &[], "@"),
     (

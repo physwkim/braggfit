@@ -92,7 +92,7 @@ fn after(second: &Operation, first: &Operation) -> Operation {
 fn is_same(a: &Operation, b: &Operation) -> bool {
     a.rotation == b.rotation
         && a.reverses_time == b.reverses_time
-        && a.extra[0].sign == b.extra[0].sign
+        && a.extra[0].waves[0] == b.extra[0].waves[0]
         && is_whole(a.extra[0].translation - b.extra[0].translation)
         && (0..3).all(|i| is_whole(a.translation[i] - b.translation[i]))
 }
@@ -105,7 +105,7 @@ pub fn group(generators: &[Operation]) -> Option<Vec<Operation>> {
         reverses_time: false,
         extra: vec![Fourth {
             index: [0; 3],
-            sign: 1,
+            waves: vec![1],
             translation: 0.0,
         }],
     }];
@@ -173,7 +173,7 @@ impl<'a> Keepers<'a> {
     pub fn still<const N: usize>(&self, order: usize, matrix: Matrix) -> Vec<(usize, [f64; N])> {
         let mut sum = vec![0.0; N * N];
         for member in &self.members {
-            let is_odd = member.extra[0].sign < 0 && order % 2 == 1;
+            let is_odd = member.extra[0].waves[0] < 0 && order % 2 == 1;
             let sign = if is_odd { -1.0 } else { 1.0 };
             for (at, value) in sum.iter_mut().enumerate() {
                 *value += sign * matrix(member, at / N, at % N);
@@ -191,7 +191,11 @@ impl<'a> Keepers<'a> {
             let phase = Complex64::cis(TAU * f64::from(harmonic) * self.delay(member));
             for column in 0..M {
                 let given = [Complex64::ONE, Complex64::I][column / half];
-                let given = if fourth.sign < 0 { given.conj() } else { given };
+                let given = if fourth.waves[0] < 0 {
+                    given.conj()
+                } else {
+                    given
+                };
                 for row in 0..half {
                     let made = phase * given * matrix(member, row, column % half);
                     sum[M * row + column] += made.re;
@@ -210,14 +214,14 @@ impl<'a> Keepers<'a> {
     /// Whether all of them leave a crenel with this centre where it is.
     fn keep(&self, centre: f64) -> bool {
         self.members.iter().all(|member| {
-            let to = f64::from(member.extra[0].sign) * centre + self.delay(member);
+            let to = f64::from(member.extra[0].waves[0]) * centre + self.delay(member);
             let apart = to - centre;
             (apart - apart.round()).abs() < 1.0e-3
         })
     }
 
     fn turn_round(&self) -> bool {
-        self.members.iter().any(|m| m.extra[0].sign < 0)
+        self.members.iter().any(|m| m.extra[0].waves[0] < 0)
     }
 }
 
@@ -246,7 +250,7 @@ pub fn tensor(edges: [f64; 3]) -> impl Fn(&Operation, usize, usize) -> f64 {
 pub fn turning(members: &[Operation]) -> [f64; 9] {
     let mut sum = [0.0; 9];
     for member in members {
-        let sign = f64::from(member.extra[0].sign);
+        let sign = f64::from(member.extra[0].waves[0]);
         for (at, value) in sum.iter_mut().enumerate() {
             *value += sign * f64::from(member.rotation[at % 3][at / 3]);
         }

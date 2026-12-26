@@ -4,5 +4,6 @@ mod domains;
 mod images;
 mod modes;
 mod modulated;
+mod several_waves;
 mod spherical;
 mod support;

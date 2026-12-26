@@ -2485,7 +2485,8 @@ impl<'a> Model<'a> {
         }
         let reach = self.wave_reach(p, params, &corners)?;
         for (range, satellite) in ranges[phase.hkl.len()..].iter_mut().zip(&phase.satellites) {
-            let reach = f64::from(satellite.order.abs()) * reach[satellite.wave];
+            let orders = phase.waves.iter().flat_map(|waves| waves.orders(satellite));
+            let reach: f64 = orders.map(|(wave, order)| order.abs() * reach[wave]).sum();
             *range = [
                 (range[0].recip() + reach).recip(),
                 (range[1].recip() - reach).max(LONGEST.recip()).recip(),
@@ -3783,8 +3784,7 @@ impl<'a> Model<'a> {
                 return Turn::default();
             }
             let satellite = &phase.satellites[r - phase.hkl.len()];
-            let direction = waves.wave_by(satellite.wave, i);
-            let direction = direction.map(|v| f64::from(satellite.order) * v);
+            let direction = waves.along_by(satellite, i);
             if direction == [0.0; 3] {
                 return Turn::default();
             }
@@ -7283,8 +7283,27 @@ mod tests {
                 .map(String::from)
                 .into(),
             wave: [0.0, 0.0, 0.29],
+            further_waves: Vec::new(),
+            harmonics: Vec::new(),
             period: crate::Period::Incommensurate { order: 2 },
             atoms: vec![one, two],
+        });
+        setup
+    }
+
+    /// Along two vectors, so that what was the second harmonic goes with the other one.
+    pub(super) fn modulated_twice(radiation: Radiation) -> Setup {
+        let mut setup = modulated(radiation);
+        let own = setup.phases[0].modulated.as_mut().unwrap();
+        own.operations = ["-x+1/2,-y,z+1/2,x4+1/2,-x5", "-x,y+1/2,-z+1/2,-x4,x5+1/2"]
+            .map(String::from)
+            .into();
+        own.further_waves = vec![[0.0, 0.21, 0.0]];
+        own.atoms[1].crenel = None;
+        let moment = own.atoms[0].moment.as_mut().unwrap();
+        moment.waves.push(crate::Harmonic {
+            cosine: [-0.4, 0.9, 0.7],
+            sine: [0.8, -0.2, 0.5],
         });
         setup
     }
@@ -7363,16 +7382,24 @@ mod tests {
 
     #[test]
     fn modulated_derivatives_match_finite_differences() {
-        modulated_derivatives(Radiation::Neutron);
+        modulated_derivatives(modulated(Radiation::Neutron));
     }
 
     #[test]
     fn modulated_derivatives_for_x_rays_match_finite_differences() {
-        modulated_derivatives(X_RAYS);
+        modulated_derivatives(modulated(X_RAYS));
     }
 
-    fn modulated_derivatives(radiation: Radiation) {
-        let mut setup = modulated(radiation);
+    #[test]
+    fn derivatives_of_two_wave_vectors_match_finite_differences() {
+        // The lowest orders suffice, and the size of satellites has its test with one vector.
+        let mut setup = modulated_twice(Radiation::Neutron);
+        setup.phases[0].modulated.as_mut().unwrap().period =
+            crate::Period::Incommensurate { order: 1 };
+        check_setup(&setup, &Intensities::Structure, true);
+    }
+
+    fn modulated_derivatives(mut setup: Setup) {
         let second = Line {
             wavelength: 1.004 * setup.lines[0].wavelength,
             weight: 0.5,

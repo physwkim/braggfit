@@ -73,7 +73,7 @@ impl Waves {
                     state.random.show(ui, desk, &phase.name);
                 }
                 for index in 0..now.atoms.len() {
-                    atom(ui, desk, &phase.name, &now, index, table);
+                    atom(ui, desk, phase, &now, index, table);
                 }
                 if modulated::flat(&now) {
                     let words = "⚠ every wave is zero, and a refinement cannot leave zero by \
@@ -110,7 +110,7 @@ impl State {
         ui.horizontal(|ui| {
             caption(ui, desk.colors, "wave vector k");
             let edit = TextEdit::singleline(&mut self.k).desired_width(150.0);
-            let response = ui.add(edit.hint_text("0 0 0.31"));
+            let response = ui.add(edit.hint_text("0 0 0.31, or two with ;"));
             let words = format!("wave vector k of the waves of {own}");
             name(ui.ctx(), response.id, &words);
         });
@@ -122,8 +122,8 @@ impl State {
             let button = ui.button("From the space group");
             name(ui.ctx(), button.id, &format!("From the space group {own}"));
             if button.clicked() {
-                let made = hrpd_mcp::magnetic::parse_wave(&self.k);
-                match made.and_then(|k| modulated::suggested(phase, k)) {
+                let made = waves(&self.k);
+                match made.and_then(|k| modulated::suggested(phase, &k)) {
                     Ok(text) => self.operations = text,
                     Err(reason) => requests.push(Request::Refuse(reason)),
                 }
@@ -134,9 +134,9 @@ impl State {
         let of = format!("{own} modulated");
         pick(ui, desk, "period", &of, &words, &mut self.period);
         let start = |state: &Self| {
-            let k = hrpd_mcp::magnetic::parse_wave(&state.k)?;
+            let k = waves(&state.k)?;
             let operations = modulated::operations(&state.operations);
-            Ok(modulated::started(k, operations, state.period == 1))
+            Ok(modulated::started(&k, operations, state.period == 1))
         };
         self.add(ui, desk, phase, start, requests);
     }
@@ -176,6 +176,15 @@ impl State {
     }
 }
 
+/// One to three.
+fn waves(text: &str) -> Result<Vec<[f64; 3]>, String> {
+    let waves = hrpd_mcp::magnetic::parse_waves(text)?;
+    match waves.len() {
+        1..=3 => Ok(waves),
+        count => Err(format!("{count} wave vectors; three are the most")),
+    }
+}
+
 const PERIODS: [&str; 2] = ["incommensurate", "commensurate"];
 const OPERATIONS: &str = "generators such as -x1,x2+1/2,-x3,-x4+1/2 with a semicolon between them, \
                           a fifth item −1 for time reversal; without x4 they are the space group \
@@ -200,16 +209,49 @@ fn remove(ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
 fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
     let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
     let key = format!("{phase}: modulation k");
-    desk.line(ui, &key, "wave vector k", &typed::shown(now.wave), |text| {
-        let wanted = kept(now.wave, hrpd_mcp::magnetic::parse_wave(text)?);
+    let was: Vec<[f64; 3]> = now.waves().collect();
+    let shown: Vec<String> = was.iter().map(|k| typed::shown(*k)).collect();
+    let title = if was.len() > 1 {
+        "wave vectors"
+    } else {
+        "wave vector k"
+    };
+    desk.line(ui, &key, title, &shown.join("; "), |text| {
+        let mut wanted = waves(text)?;
+        let pairs = wanted.iter_mut().zip(&was).enumerate();
+        let mut all = Vec::new();
+        for (wave, (wanted, was)) in pairs {
+            *wanted = kept(*was, *wanted);
+            let name = |i: usize| format!("k{}{}", AXES[i], typed::suffix(wave));
+            all.extend(numbers(name, *was, *wanted));
+        }
         let changed = Modulated {
-            wave: wanted,
+            wave: wanted[0],
+            further_waves: wanted[1..].to_vec(),
             ..now.clone()
         };
-        let numbers = numbers(|i| format!("k{}", AXES[i]), now.wave, wanted);
         let whole = set(phase, Some(changed));
-        Ok(typed::values(&snapshot.params, phase, &numbers, whole))
+        Ok(match wanted.len() == was.len() {
+            true => typed::values(&snapshot.params, phase, &all, whole),
+            false => vec![whole],
+        })
     });
+    if was.len() > 1 || !now.harmonics.is_empty() {
+        let key = format!("{phase}: harmonics");
+        let list = now.harmonics.iter().map(|own| {
+            let own = own.iter().map(|n| n.to_string());
+            own.collect::<Vec<_>>().join(" ")
+        });
+        let shown = list.collect::<Vec<_>>().join("; ");
+        desk.line(ui, &key, "harmonics", &shown, |text| {
+            let changed = Modulated {
+                harmonics: harmonics(text)?,
+                ..now.clone()
+            };
+            Ok(vec![set(phase, Some(changed))])
+        });
+        ui.label(colored(HARMONICS, desk.colors.muted));
+    }
     let key = format!("{phase}: superspace group");
     let shown = now.operations.join("; ");
     desk.line(ui, &key, "superspace group", &shown, |text| {
@@ -260,11 +302,32 @@ fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
     }
 }
 
+const HARMONICS: &str = "how often each wave vector is in harmonic 1, 2, …, such as 1 0; 0 1; 1 1 \
+                         for the first, the second and their sum; empty: each wave vector by itself";
+
+fn harmonics(text: &str) -> Result<Vec<Vec<i32>>, String> {
+    let parts = text.split(';').filter(|part| !part.trim().is_empty());
+    let all = parts.map(|part| {
+        let numbers = part.split_whitespace().map(|n| n.parse::<i32>());
+        let numbers = numbers.collect::<Result<_, _>>();
+        numbers.map_err(|_| format!("“{}” has something else than whole numbers", part.trim()))
+    });
+    all.collect()
+}
+
 fn convention(ui: &mut Ui, now: &Modulated) {
     let phase = match now.period {
         Period::Incommensurate { .. } => "",
         Period::Commensurate { .. } => " + phase",
     };
+    if !now.further_waves.is_empty() {
+        let words = "Wave n adds cosine · cos 2πX + sine · sin 2πX to the average, where X is the \
+                     sum of x4 = k₁·r, x5 = k₂·r and so on, each as often as harmonic n has its \
+                     wave vector. It is counted from r, the average position of the atom itself, \
+                     not from its cell R as the parts of a magnetic structure are";
+        ui.label(words);
+        return;
+    }
     let words = format!(
         "Wave n adds cosine · cos 2πn·x4 + sine · sin 2πn·x4 to the average, with x4 = k·r{phase}. \
          It is counted from r, the average position of the atom itself, not from its cell R as the \
@@ -278,11 +341,12 @@ fn convention(ui: &mut Ui, now: &Modulated) {
 fn atom(
     ui: &mut Ui,
     desk: &mut Desk<'_>,
-    phase: &str,
+    average: &Phase,
     now: &Modulated,
     index: usize,
     table: Option<&(String, String)>,
 ) {
+    let phase = average.name.as_str();
     let own = &now.atoms[index];
     let site = &own.site;
     ui.horizontal(|ui| {
@@ -302,7 +366,7 @@ fn atom(
                 let words = format!("Remove {} wave {phase}/{site}", of.name());
                 name(ui.ctx(), button.id, &words);
                 if button.clicked() {
-                    let left = modulated::without_last(now.clone(), index, of);
+                    let left = modulated::without_last(now.clone(), average, index, of);
                     desk.change(vec![set(phase, left)]);
                 }
             }

@@ -295,7 +295,7 @@ pub fn superspaces(
     let mut waves = asked.waves.as_deref().map(parse_waves).transpose()?;
     if waves.is_none() && asked.count.is_none() && asked.group.is_none() {
         let modulated = phase.and_then(|own| own.modulated.as_ref());
-        waves = modulated.map(|own| vec![own.wave]);
+        waves = modulated.map(|own| own.waves().collect());
     }
     let count = asked.count.unwrap_or(1);
     let found = superspace_groups(&average.all, average.is_magnetic, waves.as_deref(), count);

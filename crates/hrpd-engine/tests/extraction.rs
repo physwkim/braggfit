@@ -840,6 +840,8 @@ fn reflections_that_the_phase_cannot_have_are_refused() {
             .map(String::from)
             .to_vec(),
         wave,
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     };

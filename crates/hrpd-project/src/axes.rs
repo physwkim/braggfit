@@ -198,14 +198,15 @@ impl Turn {
 /// What the readers of the engine take: no factors before a letter.
 fn operation_text(rotation: &[[i32; 3]; 3], translation: Vector, letters: [&str; 3]) -> String {
     [0, 1, 2]
-        .map(|i| row_text(rotation[i], None, translation[i], letters))
+        .map(|i| row_text(rotation[i], &[], translation[i], letters))
         .join(",")
 }
 
-fn row_text(row: [i32; 3], wave: Option<(i32, String)>, shift: f64, letters: [&str; 3]) -> String {
+fn row_text(row: [i32; 3], waves: &[i32], shift: f64, letters: [&str; 3]) -> String {
     let mut text = String::new();
     let own = row.into_iter().zip(letters.map(str::to_owned));
-    for (factor, letter) in own.chain(wave) {
+    let beyond = (waves.iter().zip(4..)).map(|(factor, place)| (*factor, format!("x{place}")));
+    for (factor, letter) in own.chain(beyond) {
         for _ in 0..factor.abs() {
             text.push_str(match factor < 0 {
                 true => "-",
@@ -236,9 +237,8 @@ fn magnetic_text(own: &Operation) -> String {
     }
     let letters = ["x1", "x2", "x3"];
     let mut text = operation_text(&own.rotation, own.translation, letters);
-    for (i, fourth) in own.extra.iter().enumerate() {
-        let wave = Some((fourth.sign, format!("x{}", i + 4)));
-        let row = row_text(fourth.index, wave, fourth.translation, letters);
+    for fourth in &own.extra {
+        let row = row_text(fourth.index, &fourth.waves, fourth.translation, letters);
         let _ = write!(text, ",{row}");
     }
     format!("{text},{time}")
@@ -249,12 +249,12 @@ fn magnetic_operation(turn: &Turn, text: &str, waves: &[Vector]) -> Result<Strin
     let mut extra = Vec::new();
     for (fourth, wave) in own.extra.iter().zip(waves) {
         let index = fourth.index.map(f64::from);
-        let sign = f64::from(fourth.sign) - 1.0;
+        let along = |(factor, k): (&i32, &Vector)| f64::from(*factor) * dot(*k, turn.origin);
+        let made: f64 = fourth.waves.iter().zip(waves).map(along).sum();
         extra.push(Fourth {
             index: turn.whole_hkl(fourth.index)?,
-            sign: fourth.sign,
-            translation: fourth.translation
-                + sign * dot(*wave, turn.origin)
+            waves: fourth.waves.clone(),
+            translation: fourth.translation + made - dot(*wave, turn.origin)
                 + dot(index, turn.origin),
         });
     }
@@ -277,20 +277,21 @@ fn magnetic(turn: &Turn, own: &Magnetic) -> Result<Magnetic, EngineError> {
         .collect::<Result<_, _>>()?;
     if own.has_moments() {
         // A translation of the old lattice takes the wave along.
-        let extra = Fourth {
-            index: [0; 3],
-            sign: 1,
-            translation: 0.0,
-        };
         let is_steady = own.waves.iter().flatten().all(|v| v.abs() < TINY);
         let count = if is_steady { 0 } else { own.waves.len() };
+        let extra = (0..count).map(|i| Fourth {
+            index: [0; 3],
+            waves: (0..count).map(|j| i32::from(i == j)).collect(),
+            translation: 0.0,
+        });
+        let extra: Vec<Fourth> = extra.collect();
         new.operations
             .extend(turn.centrings().into_iter().map(|own_shift| {
                 magnetic_text(&Operation {
                     rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                     translation: own_shift,
                     reverses_time: false,
-                    extra: vec![extra; count],
+                    extra: extra.clone(),
                 })
             }));
     }

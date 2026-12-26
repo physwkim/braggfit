@@ -792,10 +792,11 @@ impl Now {
             Built::Atoms(built) => built.reflections(smallest).map(first),
             Built::Modes(built) => built.reflections(smallest).map(first),
             Built::Modulated(built) => built.reflections(smallest).map(|found| {
+                let number = |orders| built.numbers().number(orders).expect("it has a number");
                 let satellites = found.into_iter().map(|r| Satellite {
                     hkl: r.hkl,
                     wave: 0,
-                    order: r.order,
+                    order: number(r.orders),
                     spacing: r.spacing,
                     multiplicity: r.multiplicity,
                     domain: 0,
@@ -845,7 +846,8 @@ impl Now {
             Built::Modulated(built) => {
                 let satellite = magnetic::Satellite {
                     hkl,
-                    order,
+                    orders: (built.numbers().orders(order))
+                        .expect("the number is of the structure"),
                     spacing,
                     multiplicity,
                 };
@@ -1041,18 +1043,24 @@ fn kept(k: [f64; 3], rotation: &[[i32; 3]; 3]) -> Option<i32> {
         .find(|&sign| (0..3).all(|i| from_integer(turned[i] - f64::from(sign) * k[i]) < 1.0e-4))
 }
 
+fn to_another(k: [f64; 3]) -> EngineError {
+    unsupported(format!(
+        "a magnetic operation turns the propagation vector {k:?} into another one"
+    ))
+}
+
 impl Member {
     fn new(operation: &Operation, waves: &[[f64; 3]]) -> Result<Self, EngineError> {
         let mut actions = Vec::with_capacity(waves.len());
         for (w, &k) in waves.iter().enumerate() {
-            let sign = kept(k, &operation.rotation).ok_or_else(|| {
-                unsupported(format!(
-                    "a magnetic operation turns the propagation vector {k:?} into another one"
-                ))
-            })?;
+            let sign = kept(k, &operation.rotation).ok_or_else(|| to_another(k))?;
             actions.push(match operation.extra.get(w) {
                 Some(extra) => Action {
-                    sign: if self_opposite(k) { 1 } else { extra.sign },
+                    sign: if self_opposite(k) {
+                        1
+                    } else {
+                        extra.sign(w).ok_or_else(|| to_another(k))?
+                    },
                     along: operation.translation,
                     constant: -extra.translation,
                 },
@@ -1411,10 +1419,13 @@ impl MagneticModel {
     /// k can move where every operation keeps it or turns it into −k.
     fn add_waves(&mut self, waves: &[[f64; 3]], rotations: &[[[i32; 3]; 3]]) {
         for (w, &k) in waves.iter().enumerate() {
-            let turns = rotations.iter().filter_map(|r| Some((*r, kept(k, r)?)));
-            let turns = turns.collect();
+            let turns = rotations.iter().filter_map(|r| {
+                let sign = kept(k, r)?;
+                Some((*r, [[sign, 0, 0], [0; 3], [0; 3]]))
+            });
+            let turns: Vec<_> = turns.collect();
             let still = self_opposite(k);
-            let tied = wave_ties(&mut self.own, k, turns, still, &suffix(w));
+            let tied = wave_ties(&mut self.own, &[k], &turns, still, w);
             self.waves.extend(tied);
         }
     }
@@ -2317,47 +2328,63 @@ fn normal_of(axes: &SphericalAxes, one: [f64; 3], two: [f64; 3]) -> Option<[f64;
 }
 
 /// Refuses values that the directions left by the symmetry do not make up.
-/// A wave vector by what may move of it: along the directions that every rotation, given with its
-/// sign, keeps or turns around, or not at all where it is `still`.
+/// A matrix by rows.
+type Turn = [[i32; 3]; 3];
+
+/// Wave vectors by what may move of them, three for each: along the directions that every rotation,
+/// given with what it makes of the waves, by rows, keeps, or not at all where they are `still`.
+/// `first` is the number of the first in its list.
 pub(crate) fn wave_ties(
     own: &mut Vec<Own>,
-    k: [f64; 3],
-    turns: Vec<([[i32; 3]; 3], i32)>,
+    waves: &[[f64; 3]],
+    turns: &[(Turn, Turn)],
     still: bool,
-    suffix: &str,
+    first: usize,
 ) -> Vec<Tied> {
+    let k = waves.as_flattened();
     let mut directions = Vec::new();
     if !still {
-        let rows = turns.iter().flat_map(|(r, sign)| {
-            (0..3).map(move |j| {
-                let keeps = |i: usize| f64::from(sign * r[i][j] - i32::from(i == j));
-                (0..3).map(keeps).collect::<Vec<f64>>()
+        let rows = turns.iter().flat_map(|(r, among)| {
+            (0..k.len()).map(move |to| {
+                let part = |from: usize| {
+                    let turned = i32::from(to / 3 == from / 3) * r[from % 3][to % 3];
+                    let sum = among[to / 3][from / 3] * i32::from(from % 3 == to % 3);
+                    f64::from(turned - sum)
+                };
+                (0..k.len()).map(part).collect::<Vec<f64>>()
             })
         });
-        directions = allowed(rows.collect(), 3);
+        directions = allowed(rows.collect(), k.len());
     }
-    let away = (k.iter().map(|v| from_integer(2.0 * v) / 2.0)).fold(0.0, f64::max);
-    let reach = REACH.min(0.9 * away);
-    let first = own.len();
-    own.extend(directions.iter().map(|(axis, _)| Own {
-        name: format!("k{}{suffix}", AXES[*axis]),
-        default: k[*axis],
-        kind: Kind::Wave,
-        limits: [-reach, reach].map(|step| k[*axis] + step),
+    let name = |i: usize| format!("k{}{}", AXES[i % 3], suffix(first + i / 3));
+    let away = |wave: usize| {
+        let parts = waves[wave].iter().map(|v| from_integer(2.0 * v) / 2.0);
+        parts.fold(0.0, f64::max)
+    };
+    let start = own.len();
+    own.extend(directions.iter().map(|(axis, direction)| {
+        let moving = (0..k.len()).filter(|&i| direction[i].abs() > 1.0e-9);
+        let reach = moving.map(|i| 0.9 * away(i / 3)).fold(REACH, f64::min);
+        Own {
+            name: name(*axis),
+            default: k[*axis],
+            kind: Kind::Wave,
+            limits: [-reach, reach].map(|step| k[*axis] + step),
+        }
     }));
     let component = |i: usize| {
         let by: Vec<_> = (directions.iter().enumerate())
             .filter(|(_, (_, direction))| direction[i].abs() > 1.0e-9)
-            .map(|(n, (_, direction))| (first + n, direction[i]))
+            .map(|(n, (_, direction))| (start + n, direction[i]))
             .collect();
         let moving = by.iter().map(|&(n, weight)| weight * own[n].default);
         Tied {
-            name: format!("k{}{suffix}", AXES[i]),
+            name: name(i),
             reference: k[i] - moving.sum::<f64>(),
             by,
         }
     };
-    (0..3).map(component).collect()
+    (0..k.len()).map(component).collect()
 }
 
 /// Ties values, which are 0 at 0 of every parameter, to the directions they can take.

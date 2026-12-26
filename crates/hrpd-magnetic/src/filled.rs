@@ -113,15 +113,18 @@ impl ModulatedStructure {
                 if all[start..].iter().any(|own| same(own.position, position)) {
                     continue;
                 }
-                // x₄ = sign·(x₄' − from) is the coordinate at the atom of the model.
-                let from = dot(member.index.map(f64::from), atom.position) + member.shift;
-                let delayed = |order: usize, [cosine, sine]: [f64; 2]| {
-                    let own = Complex64::new(cosine, f64::from(member.sign) * sine);
-                    own * Complex64::cis(TAU * order as f64 * from)
-                };
-                let wave = |order: usize, own: &Harmonic| -> [Complex64; 3] {
-                    std::array::from_fn(|a| delayed(order, [own.cosine[a], own.sine[a]]))
-                };
+                let from = member.delay(atom.position);
+                let waves =
+                    |given: &[Harmonic], turn: &dyn Fn([Complex64; 3]) -> [Complex64; 3]| {
+                        let mut all = vec![Harmonic::default(); given.len()];
+                        for (n, own) in given.iter().enumerate() {
+                            let turned = turn(own.amplitude());
+                            let (place, made) = member.wave(&self.model, n, from, turned);
+                            all.resize(all.len().max(place + 1), Harmonic::default());
+                            all[place] = harmonic([made[0], made[1], made[2]]);
+                        }
+                        all
+                    };
                 let sign = member.moment_sign();
                 let axial = |given: [Complex64; 3]| {
                     turn_moment(&member.rotation, given, self.cell.lengths).map(|c| sign * c)
@@ -132,27 +135,26 @@ impl ModulatedStructure {
                         (0..3).map(|j| f64::from(row[j]) * given[j]).sum()
                     })
                 };
-                let fillings = atom.fillings.iter().enumerate().map(|(n, own)| {
-                    let made = delayed(n + 1, *own);
-                    [made.re, made.im]
-                });
-                let shifts = atom.shifts.iter().enumerate();
-                let shifts = shifts.map(|(n, own)| harmonic(polar(wave(n + 1, own))));
+                let mut fillings = vec![[0.0; 2]; atom.fillings.len()];
+                for (n, [cosine, sine]) in atom.fillings.iter().enumerate() {
+                    let given = [Complex64::new(*cosine, *sine)];
+                    let (place, made) = member.wave(&self.model, n, from, given);
+                    fillings.resize(fillings.len().max(place + 1), [0.0; 2]);
+                    fillings[place] = [made[0].re, made[0].im];
+                }
                 let (mean, moments) = match &atom.magnetism {
                     None => ([0.0; 3], Vec::new()),
                     Some(own) => {
-                        let waves = own.waves.iter().enumerate();
-                        let waves = waves.map(|(n, own)| harmonic(axial(wave(n + 1, own))));
                         let mean = axial(own.mean.map(Complex64::from)).map(|c| c.re);
-                        (mean, waves.collect())
+                        (mean, waves(&own.waves, &axial))
                     }
                 };
                 all.push(FilledWaves {
                     atom: number,
                     position,
                     occupancy: atom.occupancy,
-                    fillings: fillings.collect(),
-                    shifts: shifts.collect(),
+                    fillings,
+                    shifts: waves(&atom.shifts, &polar),
                     mean,
                     moments,
                 });
@@ -267,7 +269,8 @@ mod tests {
             operations: ["-x1,-x2,-x3,-x4,1", "-x1,-x2,x3+1/2,x4,-1"]
                 .map(|o| Operation::parse(o).unwrap())
                 .into(),
-            wave: k,
+            waves: vec![k],
+            harmonics: Vec::new(),
             period: Period::Incommensurate { order: 1 },
             atoms: vec![ModulatedAtom {
                 position,

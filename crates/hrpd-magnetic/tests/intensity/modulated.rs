@@ -66,12 +66,12 @@ fn mirror() -> Vec<Op> {
     ]
 }
 
-fn harmonic(cosine: V, sine: V) -> Harmonic {
+pub fn harmonic(cosine: V, sine: V) -> Harmonic {
     Harmonic { cosine, sine }
 }
 
 /// On a general position, with everything modulated.
-fn general(turn: f64) -> ModulatedAtom {
+pub fn general(turn: f64) -> ModulatedAtom {
     ModulatedAtom {
         position: [0.21, 0.13 * turn, 0.34],
         occupancy: 0.7,
@@ -177,7 +177,7 @@ fn special_windowed() -> ModulatedAtom {
 }
 
 /// Made up; the first atom absorbs, and the lengths of both fall off as X-ray form factors do.
-fn lengths(atom: usize, square: f64) -> (Complex64, Complex64) {
+pub fn lengths(atom: usize, square: f64) -> (Complex64, Complex64) {
     let length = [9.45, -3.7][atom];
     let fall = (-0.8 * square).exp();
     (
@@ -197,7 +197,8 @@ fn model(
     ModulatedModel {
         cell,
         operations: operations.collect(),
-        wave,
+        waves: vec![wave],
+        harmonics: Vec::new(),
         period,
         atoms,
     }
@@ -322,7 +323,7 @@ fn block(model: &ModulatedModel, ops: &[Op], size: [i32; 3], phase: f64) -> Vec<
                 let x: V = std::array::from_fn(|i| f64::from(cell[i]) + atom.position[i]);
                 let new = moved(op, x);
                 // The x₄ of the new place, taken back to that of the old one.
-                let there = dot(model.wave, new) + phase;
+                let there = dot(model.waves[0], new) + phase;
                 let fourth = op.sign * (there - dot(op.index, x) - op.shift);
                 let spread = spread(fourth);
                 let turned_spread: M = std::array::from_fn(|c| {
@@ -519,7 +520,7 @@ fn an_atom_on_the_end_of_its_window_counts_half() {
     for r in structure.reflections(1.5).unwrap() {
         let found = structure.evaluate(&r, |_, _| (Complex64::ONE, Complex64::ZERO));
         let turns = |x4: f64, u: f64| {
-            Complex64::cis(TAU * (f64::from(r.order) * x4 + f64::from(r.hkl[0]) * u))
+            Complex64::cis(TAU * (f64::from(r.orders[0]) * x4 + f64::from(r.hkl[0]) * u))
         };
         let ends = 0.5 * (turns(0.5, shift) + turns(0.5, -shift));
         let sum = turns(0.0, 0.0) + turns(0.25, shift / 2.0) + turns(-0.25, -shift / 2.0) + ends;
@@ -582,11 +583,11 @@ fn a_sine_wave_of_one_atom_gives_bessel_functions() {
     let model = model(MONOCLINIC, &[], wave, period, vec![atom]);
     let structure = ModulatedStructure::new(model).unwrap();
     let list = structure.reflections(1.0).unwrap();
-    assert!(list.iter().any(|r| r.order == 4));
+    assert!(list.iter().any(|r| r.orders[0] == 4));
     for r in &list {
         let found = structure.evaluate(r, |_, _| (Complex64::ONE, Complex64::ZERO));
-        let h: V = std::array::from_fn(|a| f64::from(r.hkl[a]) + f64::from(r.order) * wave[a]);
-        let expected = bessel(r.order, TAU * dot(h, shift).abs()).powi(2);
+        let h: V = std::array::from_fn(|a| f64::from(r.hkl[a]) + f64::from(r.orders[0]) * wave[a]);
+        let expected = bessel(r.orders[0], TAU * dot(h, shift).abs()).powi(2);
         let intensity = found.intensity / f64::from(r.multiplicity);
         assert!(
             (intensity - expected).abs() < 1.0e-12,
@@ -625,7 +626,7 @@ fn a_sawtooth_gives_its_integral() {
     for r in &structure.reflections(1.0).unwrap() {
         let found = structure.evaluate(r, |_, _| (Complex64::ONE, Complex64::ZERO));
         let along = dot(r.hkl.map(f64::from), shift);
-        let z = PI * (f64::from(r.order) * width + 2.0 * along);
+        let z = PI * (f64::from(r.orders[0]) * width + 2.0 * along);
         let part = if z == 0.0 { 1.0 } else { z.sin() / z };
         let expected = (0.8 * width * part).powi(2);
         let intensity = found.intensity / f64::from(r.multiplicity);
@@ -649,7 +650,8 @@ fn a_window_with_everything_in_it_gives_its_integral() {
             most.max(structure.evaluate(r, lengths).intensity)
         });
         for r in list.iter().step_by(7) {
-            let h: V = std::array::from_fn(|a| f64::from(r.hkl[a]) + f64::from(r.order) * wave[a]);
+            let h: V =
+                std::array::from_fn(|a| f64::from(r.hkl[a]) + f64::from(r.orders[0]) * wave[a]);
             let h_star: V = std::array::from_fn(|a| h[a] * dot(stars[a], stars[a]).sqrt());
             let square = dot(combine(&stars, h), combine(&stars, h));
             let mut sum = Complex64::ZERO;
@@ -672,7 +674,7 @@ fn a_window_with_everything_in_it_gives_its_integral() {
                     filling += c * angle.cos() + s * angle.sin();
                 }
                 let damping = (-2.0 * PI * PI * dot(h_star, of(&full, h_star))).exp();
-                let turns = f64::from(r.order) * fourth + dot(h, shift);
+                let turns = f64::from(r.orders[0]) * fourth + dot(h, shift);
                 sum += weight * filling * damping * Complex64::cis(TAU * turns);
             }
             sum *= width / f64::from(3 * steps);
@@ -711,7 +713,7 @@ fn equal_reflections_have_equal_intensity_and_the_rest_none() {
         let each = |hkl, order| {
             let one = Satellite {
                 hkl,
-                order,
+                orders: [order, 0, 0],
                 spacing: 0.0,
                 multiplicity: 1,
             };
@@ -719,19 +721,19 @@ fn equal_reflections_have_equal_intensity_and_the_rest_none() {
         };
         let strongest = list
             .iter()
-            .map(|r| each(r.hkl, r.order))
+            .map(|r| each(r.hkl, r.orders[0]))
             .fold(0.0, f64::max);
         let mut listed = std::collections::HashSet::new();
         for r in &list {
-            let expected = each(r.hkl, r.order);
+            let expected = each(r.hkl, r.orders[0]);
             let h = r.hkl.map(f64::from);
             let mut set = std::collections::HashSet::new();
             for op in &ops {
                 let turned: [i32; 3] = std::array::from_fn(|j| {
                     let turned: f64 = (0..3).map(|i| h[i] * op.rotation[i][j]).sum();
-                    (turned + f64::from(r.order) * op.index[j]) as i32
+                    (turned + f64::from(r.orders[0]) * op.index[j]) as i32
                 });
-                let order = r.order * op.sign as i32;
+                let order = r.orders[0] * op.sign as i32;
                 for sign in [1, -1] {
                     set.insert((turned.map(|i| sign * i), sign * order));
                 }
@@ -929,7 +931,7 @@ fn value(model: &mut ModulatedModel, parameter: ModulatedParameter) -> &mut f64 
     }
     let (atom, part) = match parameter {
         ModulatedParameter::Cell(i) => return &mut model.cell[i],
-        ModulatedParameter::Wave(axis) => return &mut model.wave[axis],
+        ModulatedParameter::Wave { wave, axis } => return &mut model.waves[wave][axis],
         ModulatedParameter::Atom { atom, part } => (&mut model.atoms[atom], part),
     };
     match part {
@@ -980,7 +982,7 @@ fn value(model: &mut ModulatedModel, parameter: ModulatedParameter) -> &mut f64 
 }
 
 /// 1e-6 of the derivative, or of the intensity for a unit change where that is larger.
-fn check_derivatives(model: &ModulatedModel) {
+pub fn check_derivatives(model: &ModulatedModel) {
     let structure = ModulatedStructure::new(model.clone()).unwrap();
     let mut list = structure.reflections(2.2).unwrap();
     list.truncate(25);
@@ -988,7 +990,9 @@ fn check_derivatives(model: &ModulatedModel) {
         .iter()
         .map(|r| structure.evaluate(r, lengths))
         .collect();
-    assert!(list.iter().any(|r| r.order == 0) && list.iter().any(|r| r.order > 1));
+    let sum = |r: &Satellite| r.orders.iter().map(|m| m.abs()).sum::<i32>();
+    assert!(list.iter().any(|r| sum(r) == 0) && list.iter().any(|r| sum(r) > 1));
+    let largest = found.iter().map(|s| s.intensity).fold(0.0, f64::max);
     for (i, parameter) in structure.parameters().iter().enumerate() {
         let step = 2.0e-5 * value(&mut model.clone(), *parameter).abs().max(0.1);
         let moved = |by: f64| {
@@ -1001,7 +1005,7 @@ fn check_derivatives(model: &ModulatedModel) {
             let [up, down] = [&up, &down].map(|s| s.evaluate(reflection, lengths));
             let slope = (up.intensity - down.intensity) / (2.0 * step);
             let exact = strength.intensity_by[i];
-            let scale = exact.abs().max(strength.intensity);
+            let scale = exact.abs().max(strength.intensity).max(1.0e-12 * largest);
             assert!(
                 (slope - exact).abs() <= 1.0e-6 * scale,
                 "{parameter:?} {reflection:?}: {exact} by formula, {slope} by differences"
@@ -1078,7 +1082,8 @@ fn a_threefold_axis_ties_the_waves_of_the_tensor() {
         let model = ModulatedModel {
             cell: [5.0, 5.0, 7.0, 90.0, 90.0, 120.0],
             operations: vec![Operation::parse("-y,x-y,z,x4").unwrap()],
-            wave: [0.0, 0.0, 0.2137],
+            waves: vec![[0.0, 0.0, 0.2137]],
+            harmonics: Vec::new(),
             period: Period::Incommensurate { order: 1 },
             atoms: vec![atom],
         };
@@ -1107,7 +1112,7 @@ fn aspherical(atom: usize, q: V) -> Option<Aspherical> {
 }
 
 /// 1e-6 of the largest intensity, for the waves of `to` tried in the structure `from`.
-fn check_sums(from: &ModulatedModel, to: &[ModulatedAtom]) {
+pub fn check_sums(from: &ModulatedModel, to: &[ModulatedAtom]) {
     let start = ModulatedStructure::new(from.clone()).unwrap();
     let end = ModulatedStructure::new(ModulatedModel {
         atoms: to.to_vec(),

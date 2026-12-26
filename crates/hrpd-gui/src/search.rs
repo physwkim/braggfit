@@ -1708,6 +1708,8 @@ mod tests {
             .map(String::from)
             .into(),
             wave: [0.0, 0.0, 0.3],
+            further_waves: Vec::new(),
+            harmonics: Vec::new(),
             period: Period::Incommensurate { order: 1 },
             atoms: vec![ModulatedAtom {
                 site: "Pb".into(),

@@ -46,17 +46,17 @@ impl Arrow {
 }
 
 /// The waves of superspace, which count from the origin, counted from the cell.
-fn from_cell(own: &FilledWaves, k: [f64; 3], start: f64, waves: &[Harmonic]) -> Waves {
+fn from_cell(own: &FilledWaves, space: &Superspace, waves: &[Harmonic]) -> Waves {
     let harmonic = |(n, wave): (usize, &Harmonic)| {
-        let n = (n + 1) as f64;
-        let turn = Complex64::cis(-TAU * n * (along(k, own.position) + start));
+        let (k, start) = space.harmonics[n];
+        let turn = Complex64::cis(-TAU * (along(k, own.position) + start));
         let made: [Complex64; 3] =
             std::array::from_fn(|i| Complex64::new(wave.cosine[i], wave.sine[i]) * turn);
         let moment = FourierMoment {
             real: made.map(|c| c.re),
             imaginary: made.map(|c| c.im),
         };
-        (k.map(|c| n * c), moment)
+        (k, moment)
     };
     waves.iter().enumerate().map(harmonic).collect()
 }
@@ -66,9 +66,8 @@ type Waves = Vec<([f64; 3], FourierMoment)>;
 struct Superspace {
     atoms: Vec<FilledWaves>,
     general: usize,
-    wave: [f64; 3],
-    /// x₄ at the origin.
-    start: f64,
+    /// The wave vector of each and where it is at the origin, in periods.
+    harmonics: Vec<([f64; 3], f64)>,
 }
 
 fn modulated(phase: &Phase) -> Result<Option<Superspace>, String> {
@@ -82,15 +81,29 @@ fn modulated(phase: &Phase) -> Result<Option<Superspace>, String> {
         ));
     }
     let built = own.structure(phase).map_err(words)?;
+    let atoms = built.filled();
     let start = match own.period {
         Period::Incommensurate { .. } => 0.0,
         Period::Commensurate { phase } => phase,
     };
+    let most = atoms
+        .iter()
+        .map(|own| own.shifts.len().max(own.moments.len()));
+    let harmonic = |place: usize| {
+        let orders = built.model().combination(place).map(f64::from);
+        let waves = &built.model().waves;
+        let k = |i| {
+            (orders.iter().zip(waves))
+                .map(|(n, wave)| n * wave[i])
+                .sum()
+        };
+        // Only the one wave of a commensurate structure starts elsewhere.
+        (std::array::from_fn(k), orders[0] * start)
+    };
     Ok(Some(Superspace {
-        atoms: built.filled(),
+        harmonics: (0..most.max().unwrap_or(0)).map(harmonic).collect(),
+        atoms,
         general: built.general(),
-        wave: built.model().wave,
-        start,
     }))
 }
 
@@ -101,13 +114,13 @@ fn label(phase: &Phase, number: usize) -> String {
 /// Of a modulated phase what the waves add to the average positions; without waves of position
 /// none.
 pub fn displacements(phase: &Phase) -> Result<Vec<Arrow>, String> {
-    let Some(own) = modulated(phase)? else {
+    let Some(space) = modulated(phase)? else {
         return Ok(Vec::new());
     };
-    let (k, start, cell) = (own.wave, own.start, phase.cell());
-    let own = own.atoms.iter().filter(|own| !own.shifts.is_empty());
+    let cell = phase.cell();
+    let own = space.atoms.iter().filter(|own| !own.shifts.is_empty());
     let arrows = own.map(|own| {
-        let mut waves = from_cell(own, k, start, &own.shifts);
+        let mut waves = from_cell(own, &space, &own.shifts);
         for (_, wave) in &mut waves {
             for (i, length) in cell.into_iter().take(3).enumerate() {
                 wave.real[i] *= length;
@@ -247,23 +260,17 @@ pub(crate) fn with_multiplicity(phase: &Phase) -> Result<(Vec<Arrow>, Option<usi
 
 /// As the domain gives the coefficients, but before its rotation where this turns the atoms too.
 fn arranged(phase: &Phase, domain: &MagneticDomain) -> Result<(Vec<Arrow>, Option<usize>), String> {
-    if let Some(own) = modulated(phase)? {
-        let Superspace {
-            atoms,
-            general,
-            wave,
-            start,
-        } = own;
+    if let Some(space) = modulated(phase)? {
         let magnetic = |own: &&FilledWaves| {
             !own.moments.is_empty() || own.mean.iter().any(|component| *component != 0.0)
         };
-        let arrows = atoms.iter().filter(magnetic).map(|own| {
+        let arrows = space.atoms.iter().filter(magnetic).map(|own| {
             let mean = FourierMoment {
                 real: own.mean,
                 imaginary: [0.0; 3],
             };
             let mut waves = vec![([0.0; 3], mean)];
-            waves.extend(from_cell(own, wave, start, &own.moments));
+            waves.extend(from_cell(own, &space, &own.moments));
             Arrow {
                 site: label(phase, own.atom),
                 position: own.position,
@@ -271,7 +278,7 @@ fn arranged(phase: &Phase, domain: &MagneticDomain) -> Result<(Vec<Arrow>, Optio
                 waves,
             }
         });
-        return Ok((arrows.collect(), Some(general)));
+        return Ok((arrows.collect(), Some(space.general)));
     }
     let Some(magnetic) = &phase.magnetic else {
         return Ok((Vec::new(), None));

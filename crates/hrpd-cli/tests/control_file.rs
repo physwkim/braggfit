@@ -1071,13 +1071,34 @@ fn is_free(project: &Snapshot, name: &str) -> bool {
 
 /// The project of a modulated phase, and what is read back.
 fn modulated(name: &str, head: &str, phase: &str, values: &str) -> (Arc<Snapshot>, Arc<Snapshot>) {
+    comes_back(&with_waves(name, head, phase, values), "capillary")
+}
+
+fn with_waves(name: &str, head: &str, phase: &str, values: &str) -> PathBuf {
     let phase = format!("[[phase]]\nname = \"c\"\ncif = \"c.cif\"\n{phase}");
     let start = (VALUES.replace("value = 1e-3", "value = 1.0"))
         .replace("value = 4.759, refine = true", "value = 5.2");
     let folder = made(name, &format!("{head}{phase}{start}{values}"));
     std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
     std::fs::write(folder.join("known.hkl"), "1 0 0.31\n0 2 0\n1 1 -0.62\n").unwrap();
-    comes_back(&folder, "capillary")
+    folder
+}
+
+#[test]
+fn a_second_wave_vector_is_refused() {
+    let two = "[phase.modulated]\nwave = [0.23, 0.1, 0]\nfurther_waves = [[-0.23, 0.1, 0]]\n\
+               period = { incommensurate = { order = 1 } }\n\
+               operations = [\"-x1,1/2+x2,1/2-x3,x5,x4,1\", \"-x1,-x2,-x3,-x4,-x5,1\"]\n\
+               [[phase.modulated.atoms]]\nsite = \"Fe1\"\n\
+               position = [{ cosine = [0.01, 0, 0], sine = [0, 0.01, 0] }]\n";
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let folder = with_waves("two-waves", &neutrons, two, "");
+    let refused = run(HRPD, &folder, &["pcr", "p.toml", "--out", "x.pcr"]);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("wave vector"),
+        "{said}"
+    );
 }
 
 #[test]
