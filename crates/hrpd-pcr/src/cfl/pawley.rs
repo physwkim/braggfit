@@ -666,6 +666,11 @@ impl<'a> Maker<'a> {
             .ok_or_else(|| Issue::new(block.head.line, "Cell", "missing"))?;
         let [a, b, c, alpha, beta, gamma]: [f64; 6] = line.numbers(0, "a b c alpha beta gamma")?;
         let (group, symbol, wave) = if let Some((group, symbol, own)) = magnetic(block)? {
+            if let Some(line) = block.line("SHUB")
+                && let Some(text) = other_name(line)
+            {
+                self.note(line, text);
+            }
             self.made.magnetic_operations.insert(index + 1, own);
             (group, symbol, None)
         } else if let Some((group, symbol, own, wave)) = superspace(block)? {
@@ -1196,24 +1201,42 @@ fn magnetic(block: &Block) -> Result<Option<(SpaceGroup, String, MagneticOperati
 
 /// `SHUB P2_1'/c :: -a-c,a,-b;3/4,0,0`, the axes of the file by the standard ones.
 fn named_operators(line: &Statement) -> Result<Vec<Element>, Issue> {
-    let text = line.words.join(" ");
-    let (symbol, setting) = match text.split_once("::") {
-        Some((symbol, setting)) => (symbol.trim(), Some(setting.trim())),
-        None => (text.trim(), None),
-    };
-    let standard = bns::elements(symbol).ok_or_else(|| {
+    let (symbol, setting) = symbol_and_axes(line);
+    let named = || bns::named(&symbol).map(|own| own.elements);
+    let standard = bns::elements(&symbol).or_else(named).ok_or_else(|| {
         line.refuse(format!(
-            "{symbol} is not a symbol of Belov, Neronova and Smirnova in the standard setting; \
-             write the operators of the group in lines Genr; `hrpd magnetic-group` prints those of \
-             a BNS or OG number"
+            "{symbol} is neither a symbol of a magnetic space group nor its BNS number; write the \
+             operators of the group in lines Genr; `hrpd magnetic-group` prints those of a BNS or \
+             OG number"
         ))
     })?;
     let Some(setting) = setting else {
         return Ok(standard);
     };
-    let own = bns::Setting::parse_reversed(setting)
+    let own = bns::Setting::parse_reversed(&setting)
         .ok_or_else(|| line.refuse(format!("{setting:?} is not axes and an origin")))?;
     own.of(&standard).map_err(|reason| line.refuse(reason))
+}
+
+fn symbol_and_axes(line: &Statement) -> (String, Option<String>) {
+    let text = line.words.join(" ");
+    match text.split_once("::") {
+        Some((symbol, setting)) => (symbol.trim().to_owned(), Some(setting.trim().to_owned())),
+        None => (text.trim().to_owned(), None),
+    }
+}
+
+/// The symbol of Belov, Neronova and Smirnova of a group that is given by another name.
+fn other_name(line: &Statement) -> Option<String> {
+    let (symbol, _) = symbol_and_axes(line);
+    if bns::elements(&symbol).is_some() {
+        return None;
+    }
+    let own = bns::named(&symbol)?.symbol;
+    Some(format!(
+        "{symbol} is {own} of Belov, Neronova and Smirnova; its operators are written for the \
+         standard axes of that symbol, which the cell has to follow"
+    ))
 }
 
 fn operators(block: &Block) -> Vec<At<String>> {

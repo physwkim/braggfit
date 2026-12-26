@@ -10,6 +10,10 @@ use phasesmith_io::{SpaceGroupInfo, space_group_by_number, space_group_by_symbol
 
 use super::magnetic::{Rotation, determinant, triplet};
 
+mod tables;
+
+pub use tables::named;
+
 const UNIT: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const TURN: Rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
 
@@ -143,13 +147,7 @@ pub fn elements(symbol: &str) -> Option<Vec<Element>> {
         .filter(|rest| !rest.ends_with('_') && family(lattice, rest).is_some());
     let plain = grey.map_or_else(|| body.replace('\'', ""), str::to_owned);
     let info = family(lattice, &plain)?;
-    let own: Vec<(Rotation, [f64; 3])> = (info.space_group.operations().iter())
-        .map(|operation| {
-            let t = operation.translation();
-            let t = t.map(|t| t.numerator() as f64 / t.denominator() as f64);
-            (operation.rotation(), t)
-        })
-        .collect();
+    let own = operations(&info);
     let with = |t: [f64; 3]| {
         let turned = (own.iter()).map(move |(r, own)| {
             let shift = std::array::from_fn(|i| within(own[i] + t[i]));
@@ -168,6 +166,16 @@ pub fn elements(symbol: &str) -> Option<Vec<Element>> {
         }
         _ => None,
     }
+}
+
+fn operations(info: &SpaceGroupInfo) -> Vec<(Rotation, [f64; 3])> {
+    (info.space_group.operations().iter())
+        .map(|operation| {
+            let t = operation.translation();
+            let t = t.map(|t| t.numerator() as f64 / t.denominator() as f64);
+            (operation.rotation(), t)
+        })
+        .collect()
 }
 
 /// The group in its standard setting, if that is what the short symbol names.
@@ -208,17 +216,17 @@ fn reversing(lattice: char, mark: char) -> Option<[f64; 3]> {
     })
 }
 
-/// The sign of each rotation: those of the elements in the symbol, and of their products.
-fn signs(own: &[(Rotation, [f64; 3])], body: &str, number: i32) -> Option<Vec<(Rotation, i32)>> {
+/// The elements in the symbol, with −1 for those with a prime.
+fn generators(own: &[(Rotation, [f64; 3])], body: &str, number: i32) -> Option<Vec<Element>> {
     let axes: [[i32; 3]; 3] = match number {
         1..=2 => [[0, 0, 0]; 3],
         3..=15 => [[0, 1, 0]; 3],
         16..=74 => [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-        75..=142 => [[0, 0, 1], [1, 0, 0], [1, 1, 0]],
+        75..=142 => [[0, 0, 1], [1, 0, 0], [1, -1, 0]],
         143..=194 => [[0, 0, 1], [1, 0, 0], [1, -1, 0]],
         _ => [[0, 0, 1], [1, 1, 1], [1, 1, 0]],
     };
-    let mut generators: Vec<(Rotation, i32)> = Vec::new();
+    let mut generators: Vec<Element> = Vec::new();
     let mut rest = body;
     let mut places = axes.iter();
     let mut axis = places.next()?;
@@ -238,7 +246,9 @@ fn signs(own: &[(Rotation, [f64; 3])], body: &str, number: i32) -> Option<Vec<(R
         };
         let kind = after.chars().next()?;
         rest = &after[kind.len_utf8()..];
+        let mut steps = 0;
         if let Some(screw) = rest.strip_prefix('_') {
+            steps = screw.chars().next()?.to_digit(10)?;
             rest = screw.get(1..)?;
         }
         let sign = match rest.strip_prefix('\'') {
@@ -260,14 +270,61 @@ fn signs(own: &[(Rotation, [f64; 3])], body: &str, number: i32) -> Option<Vec<(R
                 && of.contains(&(trace, order))
                 && (order == 1 || (0..3).all(|i| kept(i) == proper * axis[i]))
         };
-        let found = own.iter().map(|(r, _)| *r).find(is_it)?;
-        generators.push((found, sign));
+        let is_named = |(r, t): &(Rotation, [f64; 3])| {
+            let along = if inverts { [0.0; 3] } else { along(r, *t) };
+            let of = |i: usize| (along[i] * 2.0).round() == 1.0;
+            match kind {
+                'm' => along == [0.0; 3],
+                'a' => of(0) && !of(1) && !of(2),
+                'b' => !of(0) && of(1) && !of(2),
+                'c' => !of(0) && !of(1) && of(2),
+                'n' | 'd' | 'e' => true,
+                _ => {
+                    let length = f64::from(steps) / f64::from(order);
+                    is_same(along, axis.map(|v| f64::from(v) * length))
+                }
+            }
+        };
+        let turns_left = |r: &Rotation| order < 3 || sense(r, axis) * proper > 0;
+        let mut of_kind: Vec<_> = own.iter().filter(|(r, _)| is_it(r)).collect();
+        of_kind.sort_by_key(|own| (!turns_left(&own.0), !is_named(own)));
+        let (found, shift) = of_kind.first()?;
+        generators.push((*found, *shift, sign));
     }
+    Some(generators)
+}
+
+/// The translation along the axis or in the plane of an operation, which no origin takes away.
+fn along(rotation: &Rotation, shift: [f64; 3]) -> [f64; 3] {
+    let own = rotation.map(|row| row.map(f64::from));
+    let (mut sum, mut power, mut count) = (shift, own, 1.0);
+    let unit = UNIT.map(|row| row.map(f64::from));
+    while power != unit {
+        let step = turned(&power, shift);
+        sum = std::array::from_fn(|i| sum[i] + step[i]);
+        power = product(&power, &own);
+        count += 1.0;
+    }
+    sum.map(|v| within(v / count))
+}
+
+/// Positive for a turn to the left about the axis, if it is proper.
+fn sense(rotation: &Rotation, axis: &[i32; 3]) -> i32 {
+    let units = UNIT.iter().map(|own| {
+        let to: [i32; 3] = std::array::from_fn(|i| (0..3).map(|j| rotation[i][j] * own[j]).sum());
+        determinant(&[*own, to, *axis])
+    });
+    units.sum()
+}
+
+/// The sign of each rotation: those of the elements in the symbol, and of their products.
+fn signs(own: &[(Rotation, [f64; 3])], body: &str, number: i32) -> Option<Vec<(Rotation, i32)>> {
+    let generators = generators(own, body, number)?;
     let mut all = vec![(UNIT, 1)];
     let mut at = 0;
     while at < all.len() {
         let (from, sign) = all[at];
-        for (by, of) in &generators {
+        for (by, _, of) in &generators {
             let next: Rotation = std::array::from_fn(|i| {
                 std::array::from_fn(|j| (0..3).map(|k| from[i][k] * by[k][j]).sum())
             });

@@ -1331,6 +1331,43 @@ fn a_magnetic_group_is_read_by_its_symbol_or_its_operators() {
     }
 }
 
+#[test]
+fn a_magnetic_group_is_read_by_its_other_names() {
+    let mut cases: Vec<(String, &str)> = [
+        ("14.80", "P_a2_1/c"),
+        ("P2_1/c.1'_a[P2_1/c]", "P_a2_1/c"),
+        ("P2_1/c.1'", "P2_1/c1'"),
+        // The axis that goes with time reversal becomes a screw axis along the doubled b.
+        ("P_2b2'", "P_b2_1"),
+        ("P_2b2'/m", "P_b2_1/m"),
+        ("P_2c3_1", "P_c3_2"),
+        ("P_C4mm", "P_C4mm"),
+        ("P_P4mm", "P_C4mm"),
+    ]
+    .map(|(name, own)| (name.to_owned(), own))
+    .to_vec();
+    cases.push(("P 2_1/c.1'_a[P2_1/c]".to_owned(), "P_a2_1/c"));
+    for (name, own) in cases {
+        let lines = |group: &str| magnetic(&format!("SHUB {group}\nReflections All"));
+        let (by_name, known) = (Project::of(&lines(&name)), Project::of(&lines(own)));
+        assert_eq!(
+            by_name.phase().get("magnetic"),
+            known.phase().get("magnetic"),
+            "{name}"
+        );
+        assert_eq!(
+            by_name.phase()["symmetry"],
+            known.phase()["symmetry"],
+            "{name}"
+        );
+        let notes = rewritten(&lines(&name)).unwrap().notes;
+        let is_told = notes
+            .iter()
+            .any(|note| note.to_string().contains("standard axes"));
+        assert_eq!(is_told, name != own, "{name}");
+    }
+}
+
 /// `a` of the file along the standard `c`, `b` along `a` and `c` along `b`.
 #[test]
 fn the_axes_of_a_magnetic_group_are_those_of_the_file_by_the_standard_ones() {
@@ -1382,6 +1419,9 @@ fn either_part_of_a_magnetic_group_can_be_extracted_alone() {
 fn a_magnetic_group_that_cannot_be_converted_is_refused() {
     for (group, word) in [
         ("SHUB P_2s2_1/c", "Genr"),
+        ("SHUB P_2amm'2", "Genr"),
+        ("SHUB I_Pa-3d", "Genr"),
+        ("SHUB 14.90", "Genr"),
         ("SHUB P2_1'/c :: a,b", "axes and an origin"),
         ("SHUB P2_1/c1'\nReflections Magnetic", "time reversal"),
         ("SHUB P2_1'/c\nReflections Some", "Auto, All"),
