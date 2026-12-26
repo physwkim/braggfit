@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticDomain, MagneticFormFactor,
-    MagneticSite, Moments, Phase, RadialTerm,
+    MagneticSite, Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase, RadialTerm,
 };
 use hrpd_magnetic::{
     Atom, Complex64, Displacement, Domain, FormFactor, Model, Moment, Operation, Structure,
 };
-use hrpd_project::arrows::{Arrow, moments_in};
+use hrpd_project::arrows::{Arrow, moments, moments_in};
 
 const QUARTER: [[i32; 3]; 3] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]];
 const MIRROR: [[i32; 3]; 3] = [[1, 0, 0], [0, -1, 0], [0, 0, 1]];
@@ -203,4 +203,54 @@ fn basis_vectors_have_the_amplitudes_of_the_domain() {
     assert_eq!(first.real, second.real);
     assert!(first.imaginary[1].abs() > 1.0);
     assert_eq!(first.imaginary[1], -second.imaginary[1]);
+}
+
+#[test]
+fn the_sum_of_two_wave_vectors_counts_from_the_cell_as_they_do() {
+    let whole = atoms().cif().replace("P 41", "P 1");
+    let mut phase = Phase::from_cif_text("t", Arc::from(whole)).unwrap();
+    let vectors = [WAVE, [0.31, 0.0, 0.0]];
+    let harmonics = [[1, 0], [0, 1], [1, 1]];
+    let waves = [
+        ([1.0, 0.3, -0.4], [0.2, 1.1, 0.5]),
+        ([-0.7, 0.9, 0.1], [0.6, -0.2, 0.8]),
+        ([0.5, -0.6, 0.2], [-0.3, 0.4, 0.9]),
+    ];
+    phase.modulated = Some(Modulated {
+        operations: Vec::new(),
+        wave: vectors[0],
+        further_waves: vec![vectors[1]],
+        harmonics: harmonics.map(Vec::from).into(),
+        period: Period::Incommensurate { order: 1 },
+        atoms: vec![ModulatedAtom {
+            site: "Fe".into(),
+            occupancy: Vec::new(),
+            position: Vec::new(),
+            displacement: Vec::new(),
+            crenel: None,
+            moment: Some(ModulatedMoment {
+                form_factor: curve(),
+                multipoles: Vec::new(),
+                mean: [0.0; 3],
+                waves: waves
+                    .map(|(cosine, sine)| hrpd_engine::Harmonic { cosine, sine })
+                    .into(),
+            }),
+        }],
+    });
+    let arrows = moments(&phase).unwrap();
+    assert_eq!(arrows.len(), 1);
+    for cell in [[0.0; 3], [1.0, 0.0, 0.0], [3.0, 2.0, 7.0]] {
+        let r: [f64; 3] = std::array::from_fn(|i| cell[i] + PLACE[i]);
+        let angles = vectors.map(|k| TAU * (0..3).map(|i| k[i] * r[i]).sum::<f64>());
+        let found = arrows[0].at(cell);
+        for (i, found) in found.into_iter().enumerate() {
+            let each = harmonics.iter().zip(&waves).map(|(n, (cosine, sine))| {
+                let angle = f64::from(n[0]) * angles[0] + f64::from(n[1]) * angles[1];
+                cosine[i] * angle.cos() + sine[i] * angle.sin()
+            });
+            let expected: f64 = each.sum();
+            assert!((found - expected).abs() < 1.0e-9, "{found} {expected}");
+        }
+    }
 }

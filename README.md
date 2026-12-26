@@ -755,7 +755,7 @@ points), and the effective number of reflections, where those that overlap count
 - `extinction` takes the nuclear and the magnetic |F|² at one place together, also for a list of a crystal that names the
   magnetic part of a wave k = 0 alone.
 
-A phase can have waves of occupancy, position and moment along one vector k, in X-ray and neutron patterns; X-rays do not
+A phase can have waves of occupancy, position and moment along one vector k, or along two or three (below), in X-ray and neutron patterns; X-rays do not
 see the moments. It has main reflections at h and satellites at h ± n k. `[phase.magnetic]` cannot stand beside it:
 
 ```toml
@@ -783,6 +783,24 @@ k is no parameter. Without x₄ the operations must be the space group of the CI
 and `<phase>/<atom>/occ_c1`, `occ_s1`, `x_c1`, `x_s1` and so on, `mx` to `mz` for the mean moment and `mx_c1`, `mx_s1` for
 its waves; only those that the operations leave free exist. Without an operation that turns x₄ round, the data do not
 determine where an incommensurate wave starts: fix one of its parts.
+
+An incommensurate structure can have two or three wave vectors:
+
+```toml
+[phase.modulated]
+wave = [0.23, 0.1, 0]
+further_waves = [[-0.23, 0.1, 0]]    # one or two more
+harmonics = [[1, 0], [0, 1], [1, 1]] # how often each vector is in harmonic 1, 2, …; without it each is there by itself
+period = { incommensurate = { order = 2 } }  # satellites up to |m| + |n| = 2
+operations = ["-x1,1/2+x2,1/2-x3,x5,x4,1"]  # two that the axis exchanges; x₅ = k₂·r, x₆ = k₃·r
+```
+
+Entry n of `occupancy`, `position`, `displacement` and the `waves` of a moment is then cosine · cos(2πX) + sine · sin(2πX)
+with X the sum of x₄, x₅ and x₆ that entry n of `harmonics` counts. Where the operations exchange wave vectors, one of them
+follows from the other and only its components are parameters; else those of the second and third are `<phase>/kx_2`, `kx_3`
+and so on. An atom whose site exchanges two harmonics needs both of them, and they are refined as one. Reflection lists
+number the satellites by the sum |m| + |n|, −1 being the opposite of 1. Such a phase has no crenel and cannot be
+commensurate.
 
 Without `atoms`, for a phase with `lebail = true` or in the file of `hrpd lebail`, it gives the places of the satellites up
 to `order` alone, less those that the `operations` forbid, and their intensities come from the data. With time reversal in

@@ -145,6 +145,8 @@ pub(super) fn read(
     let mut modulated = Modulated {
         operations: own.into_iter().chain(centrings).collect(),
         wave,
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     };

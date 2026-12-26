@@ -339,6 +339,8 @@ fn waves_move_the_atoms_or_are_drawn_as_arrows() {
     own.modulated = Some(Modulated {
         operations: Vec::new(),
         wave: [1.0 / 3.0, 0.0, 0.0],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Commensurate { phase: 0.15 },
         atoms: vec![ModulatedAtom {
             site: "M".into(),

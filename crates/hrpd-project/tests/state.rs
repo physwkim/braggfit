@@ -1099,6 +1099,8 @@ fn waves_of_a_phase_go_to_every_pattern_that_has_it() {
             .map(Into::into)
             .to_vec(),
         wave: [0.0, 0.0, 0.31],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![ModulatedAtom {
             site: "Pb1".into(),

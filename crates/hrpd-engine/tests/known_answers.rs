@@ -452,6 +452,8 @@ fn superspace() -> Case {
     phase.modulated = Some(Modulated {
         operations: operations.map(String::from).to_vec(),
         wave,
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 2 },
         atoms: vec![ModulatedAtom {
             site: "Mn1".into(),

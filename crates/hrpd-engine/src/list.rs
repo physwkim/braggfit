@@ -35,7 +35,8 @@ pub enum ListKind {
 pub struct Component {
     pub hkl: [i32; 3],
     /// Of a phase with [`Phase::magnetic`] n for hkl + k and -n for hkl - k of its propagation
-    /// vector number n; of one with [`Phase::modulated`] the order. Zero has the nuclear part and
+    /// vector number n; of one with [`Phase::modulated`] the order, or with several waves the
+    /// number that [`hrpd_magnetic::SatelliteNumbers`] gives the orders. Zero has the nuclear part and
     /// the magnetic one of k = 0 together.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub satellite: i32,

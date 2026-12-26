@@ -2149,6 +2149,37 @@ fn type_waves(size: [f32; 2]) {
 }
 
 #[test]
+fn a_phase_gets_two_wave_vectors_and_their_sum() {
+    let path = folder("waves-two").join("p.json");
+    let setup = crate::common::setup(800, 1.0);
+    save(&hrpd_project::Project::new(setup).unwrap(), &path);
+    let mut screen = Screen::opened("", &path, SIZES[1]);
+    screen.click("1 Data");
+    screen.settle();
+    screen.reach("Modulation of g");
+    let k = "wave vector k of the waves of g";
+    screen.reach(k);
+    screen.typed(k, "0 0 0.31; 0 0.23 0");
+    screen.reach("From the space group g");
+    screen.click("From the space group g");
+    screen.reach("Add wave g");
+    takes(&mut screen, |s| s.click("Add wave g"));
+    assert_eq!(waves(&screen).further_waves, [[0.0, 0.23, 0.0]]);
+    let field = "harmonics g: harmonics";
+    screen.reach(field);
+    takes(&mut screen, |s| s.enter(field, "1 0; 0 1; 1 1; 1 -1"));
+    assert_eq!(waves(&screen).harmonics, [[1, 0], [0, 1], [1, 1], [1, -1]]);
+    let field = "wave vectors g: modulation k";
+    screen.reach(field);
+    takes(&mut screen, |s| s.enter(field, "0 0 0.31; 0 0.24 0"));
+    let params = &screen.session().view().snapshot.params;
+    assert_eq!(params["g/ky_2"].value, 0.24);
+    screen.settle();
+    screen.reach(field);
+    screen.picture("waves-two");
+}
+
+#[test]
 fn a_wave_has_fields_only_for_what_symmetry_allows() {
     let mut setup = crate::common::setup(800, 1.0);
     let cif = setup.phases[0]
@@ -2157,9 +2188,9 @@ fn a_wave_has_fields_only_for_what_symmetry_allows() {
     let cif = cif.replace("P 21 21 21", "P 2 2 2");
     let mut phase = hrpd_engine::Phase::from_cif_text("g", cif.into()).unwrap();
     let k = [0.0, 0.0, 0.31];
-    let operations = hrpd_gui::modulated::suggested(&phase, k).unwrap();
+    let operations = hrpd_gui::modulated::suggested(&phase, &[k]).unwrap();
     let operations = hrpd_gui::modulated::operations(&operations);
-    let made = hrpd_gui::modulated::started(k, operations, false);
+    let made = hrpd_gui::modulated::started(&[k], operations, false);
     let of = hrpd_gui::modulated::Of::Position;
     phase.modulated = Some(hrpd_gui::modulated::with_wave(made, &phase, "Pb1", of).unwrap());
     setup.phases = vec![phase];

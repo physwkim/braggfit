@@ -366,7 +366,7 @@ impl Model<'_> {
                 let own_waves = self.setup.phases[0].modulated.as_ref();
                 let own_waves = own_waves.expect("the waves are its");
                 let one = matches!(own_waves.period, Period::Commensurate { .. });
-                for n in 1..=own_waves.harmonics() as i32 {
+                for n in 1..=own_waves.numbers().count() as i32 {
                     for (order, kind) in [(n, 2 * n - 1), (-n, 2 * n)] {
                         let kind = if one { 0 } else { kind as usize };
                         all.push((order, kind, waves.along(&satellite(0, order), &own)));
@@ -387,7 +387,7 @@ impl Model<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{directional, modulated};
+    use super::super::tests::{directional, modulated, modulated_twice};
     use super::*;
     use crate::{Radiation, initial_parameters};
 
@@ -478,6 +478,7 @@ mod tests {
             directional(&[[0.13, 0.21, 0.0], [0.0, 0.0, 0.32]], true),
             directional(&[[0.13, 0.21, 0.37]], false),
             modulated(Radiation::Neutron),
+            modulated_twice(Radiation::Neutron),
             commensurate,
         ] {
             let found = generated(&setup, &ASKED);

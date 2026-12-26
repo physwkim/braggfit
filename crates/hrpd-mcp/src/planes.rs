@@ -87,7 +87,7 @@ impl AskedPlane {
                 .magnetic
                 .iter()
                 .flat_map(|own| own.waves.iter().copied());
-            let modulated = phase.modulated.iter().map(|own| own.wave);
+            let modulated = phase.modulated.iter().flat_map(|own| own.waves());
             plane.waves = magnetic
                 .chain(modulated)
                 .filter(|wave| *wave != [0.0; 3])

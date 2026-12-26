@@ -352,7 +352,7 @@ impl Model<'_> {
         };
         let of_crate = |own: &crate::modulated::Satellite| magnetic::Satellite {
             hkl: own.hkl,
-            orders: [own.order, 0, 0],
+            orders: (built.numbers().orders(own.order)).expect("the number is of the structure"),
             spacing: own.spacing,
             multiplicity: own.multiplicity,
         };

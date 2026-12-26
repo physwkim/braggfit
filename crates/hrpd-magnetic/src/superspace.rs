@@ -1,3 +1,5 @@
+//! The operations of a structure whose waves run along x₄, x₅ and x₆, all of them.
+
 use crate::cell::dot;
 use crate::modulated::MOST_WAVES;
 use crate::operation::{
@@ -7,12 +9,12 @@ use crate::operation::{
 use crate::{Error, Operation};
 
 /// Of x₄, x₅ and x₆, with 0 for each of those that are not there.
-pub(crate) type Along = [f64; MOST_WAVES];
+pub type Along = [f64; MOST_WAVES];
 
 /// A point (x, y), with y = (x₄, x₅, x₆), goes to (`rotation`·x + `translation`,
 /// `index`·x + `waves`·y + `shift`).
 #[derive(Clone, Debug)]
-pub(crate) struct Member {
+pub struct Member {
     pub rotation: Rotation,
     pub translation: [f64; 3],
     pub reverses_time: bool,
@@ -122,10 +124,10 @@ fn product(a: &Rotation, b: &Rotation) -> Rotation {
 }
 
 /// hkl and m of hkl + Σ mᵢ·kᵢ.
-pub(crate) type Indices = ([i32; 3], [i32; MOST_WAVES]);
+pub type Indices = ([i32; 3], [i32; MOST_WAVES]);
 
 /// All products of the operations, the identity first.
-pub(crate) fn close(operations: &[Operation], waves: &[[f64; 3]]) -> Result<Vec<Member>, Error> {
+pub fn close(operations: &[Operation], waves: &[[f64; 3]]) -> Result<Vec<Member>, Error> {
     let one = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
     let identity = Member {
         rotation: one,

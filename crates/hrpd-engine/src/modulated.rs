@@ -2,7 +2,8 @@
 //! is that of `hrpd_magnetic`.
 
 use hrpd_magnetic as magnetic;
-use magnetic::{Complex64, ModulatedParameter, ModulatedPart, Operation, Term};
+use magnetic::superspace::{Member, close};
+use magnetic::{Complex64, ModulatedParameter, ModulatedPart, Operation, SatelliteNumbers, Term};
 use serde::{Deserialize, Serialize};
 
 use crate::density::{Density, Multipole, Shape};
@@ -10,8 +11,8 @@ use crate::displacement::{COMPONENTS, Displacement, INDICES};
 use crate::harmonics::Metric;
 use crate::magnetic::{
     AXES, Built, By, Densities, Kind, MagneticFormFactor, MagneticModel, Now, Nuclear, Own,
-    SiteNow, Tied, UNBOUNDED, allowed, cells, determinant, from_integer, moved, of_crate, refusal,
-    tie, wave_ties,
+    SiteNow, Tied, UNBOUNDED, allowed, cells, from_integer, moved, of_crate, refusal, tie,
+    wave_ties,
 };
 use crate::{EngineError, Phase, RayKind, unsupported};
 
@@ -27,6 +28,10 @@ const NARROWEST: f64 = 1.0e-3;
 /// are the average structure. With r the average position of an atom, its cell included, x₄ = k·r,
 /// and harmonic n is `cosine`·cos(2πn x₄) + `sine`·sin(2πn x₄).
 ///
+/// With `further_waves` k₂ and k₃ there are x₅ = k₂·r and x₆ = k₃·r besides, and harmonic n goes by
+/// h₁x₄ + h₂x₅ + h₃x₆ with the numbers at n − 1 of `harmonics`. Waves that the symmetry takes to
+/// each other keep to it when they move, and so do the harmonics of an atom that lies on it.
+///
 /// [`crate::Magnetic`] counts its waves from the cell R of an atom at r = R + x instead: the same
 /// moments have `real` + i `imaginary` = (`cosine` + i `sine`)·exp(−2πi k·x) there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +43,13 @@ pub struct Modulated {
     pub operations: Vec<String>,
     /// In reciprocal lattice units.
     pub wave: [f64; 3],
+    /// Up to two.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub further_waves: Vec<[f64; 3]>,
+    /// By harmonic, one number for each wave. Left out, harmonic n is n times the one wave, or the
+    /// first of wave n of several.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harmonics: Vec<Vec<i32>>,
     pub period: Period,
     #[serde(default)]
     pub atoms: Vec<ModulatedAtom>,
@@ -46,7 +58,8 @@ pub struct Modulated {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Period {
-    /// With satellites up to ± `order`.
+    /// With satellites up to ± `order`, which is the sum of the orders in each wave, and those that
+    /// the symmetry takes them to.
     Incommensurate { order: u32 },
     /// The wave vector is a fraction and stays; x₄ = k·r + `phase`.
     Commensurate { phase: f64 },
@@ -138,6 +151,7 @@ impl Modulated {
             let mut still = modulated.clone();
             if matches!(still.period, Period::Incommensurate { .. }) {
                 still.wave = [0.0; 3];
+                still.further_waves.fill([0.0; 3]);
             }
             for (_, _, value) in still.values() {
                 *value = 0.0;
@@ -147,11 +161,42 @@ impl Modulated {
         still(self) == still(other)
     }
 
-    /// Largest order of a satellite. Those of a commensurate structure have the lowest of the
-    /// orders that fall on their place, which is at most half the period of the wave.
-    pub(crate) fn harmonics(&self) -> usize {
+    /// All wave vectors.
+    pub fn waves(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+        std::iter::once(self.wave).chain(self.further_waves.iter().copied())
+    }
+
+    /// Of the satellites. Those of a commensurate structure have the lowest of the orders that fall
+    /// on their place, which is at most half the period of the wave.
+    pub(crate) fn numbers(&self) -> SatelliteNumbers {
+        // Operations that cannot be read are refused where the structure is made.
+        let operations = self.operations.iter().map(|text| Operation::parse(text));
+        let operations: Vec<_> = operations.flatten().collect();
+        SatelliteNumbers::new(&operations, self.waves().count(), self.highest_order())
+    }
+
+    /// How often each wave is in harmonic `place` + 1.
+    pub fn harmonic(&self, place: usize) -> [i32; 3] {
+        match (self.harmonics.get(place), self.further_waves.is_empty()) {
+            (Some(own), _) => std::array::from_fn(|i| own.get(i).copied().unwrap_or(0)),
+            (None, true) => [place as i32 + 1, 0, 0],
+            (None, false) => std::array::from_fn(|i| i32::from(i == place)),
+        }
+    }
+
+    /// The number of the satellite with twice the orders of another, if there is one.
+    pub(crate) fn twice(&self, number: i32) -> Option<i32> {
+        if matches!(self.period, Period::Commensurate { .. }) {
+            return Some(2 * number);
+        }
+        let numbers = self.numbers();
+        let twice = numbers.number(numbers.orders(number)?.map(|m| 2 * m))?;
+        (twice.unsigned_abs() as usize <= numbers.count()).then_some(twice)
+    }
+
+    fn highest_order(&self) -> u32 {
         match self.period {
-            Period::Incommensurate { order } => order as usize,
+            Period::Incommensurate { order } => order,
             Period::Commensurate { .. } => {
                 // With the tolerances by which hrpd-magnetic finds the fractions.
                 let wave = self.wave.map(|c| {
@@ -166,7 +211,9 @@ impl Modulated {
                     let n = *n as f64;
                     (wave.iter()).all(|c| ((c * n).round() / n - c).abs() < 1.0e-6)
                 };
-                (1..=1000).find(is_period).map_or(0, |period| period / 2)
+                (1..=1000)
+                    .find(is_period)
+                    .map_or(0, |period| period as u32 / 2)
             }
         }
     }
@@ -194,8 +241,9 @@ impl Modulated {
         let place = place.ok_or_else(|| unsupported(format!("{site}: no such atom")))?;
         let position = nuclear.sites[place].position;
         let generators = self.operations.iter().map(|text| Operation::parse(text));
-        let members = close(&generators.collect::<Result<Vec<_>, _>>().map_err(refusal)?);
-        let keepers: Vec<&Member> = members.iter().filter(|m| m.keeps(position)).collect();
+        let generators = generators.collect::<Result<Vec<_>, _>>().map_err(refusal)?;
+        let members = close(&generators, &[self.wave]).map_err(refusal)?;
+        let keepers: Vec<&Member> = members.iter().filter(|m| keeps(m, position)).collect();
         Ok(centres(&keepers, position))
     }
 
@@ -274,129 +322,39 @@ impl Modulated {
     }
 }
 
-/// A point (x, x₄) goes to (`rotation`·x + `translation`, `index`·x + `sign`·x₄ + `shift`).
-#[derive(Clone)]
-struct Member {
-    rotation: [[i32; 3]; 3],
-    translation: [f64; 3],
-    reverses_time: bool,
-    index: [i32; 3],
-    sign: i32,
-    shift: f64,
-}
-
-impl Member {
-    fn after(&self, first: &Self) -> Self {
-        let whole = |row: [i32; 3]| -> [i32; 3] {
-            std::array::from_fn(|j| (0..3).map(|l| row[l] * first.rotation[l][j]).sum())
-        };
-        let index = whole(self.index);
-        Self {
-            rotation: self.rotation.map(whole),
-            translation: moved(&self.rotation, self.translation, first.translation)
-                .map(|t| t - t.round()),
-            reverses_time: self.reverses_time != first.reverses_time,
-            index: std::array::from_fn(|j| index[j] + self.sign * first.index[j]),
-            sign: self.sign * first.sign,
-            shift: along(self.index, first.translation)
-                + f64::from(self.sign) * first.shift
-                + self.shift,
-        }
-    }
-
-    fn is(&self, other: &Self) -> bool {
-        self.rotation == other.rotation
-            && self.reverses_time == other.reverses_time
-            && self.sign == other.sign
-            && from_integer(self.shift - other.shift) < 1.0e-3
-            && (0..3).all(|i| from_integer(self.translation[i] - other.translation[i]) < 1.0e-3)
-    }
-
-    fn keeps(&self, position: [f64; 3]) -> bool {
-        let to = moved(&self.rotation, self.translation, position);
-        cells(to, position).is_some()
-    }
-
-    /// What the operation makes of a wave `cosine` + i `sine` of components at the site it keeps.
-    /// `turn` is without the wave.
-    fn image<const N: usize>(
-        &self,
-        harmonic: usize,
-        position: [f64; 3],
-        given: [Complex64; N],
-        turn: impl Fn(usize, usize) -> f64,
-    ) -> [Complex64; N] {
-        let delay = harmonic as f64 * (along(self.index, position) + self.shift);
-        let phase = Complex64::cis(std::f64::consts::TAU * delay);
-        std::array::from_fn(|i| {
-            let made: Complex64 = (0..N).map(|j| given[j] * turn(i, j)).sum();
-            phase * if self.sign < 0 { made.conj() } else { made }
-        })
-    }
-
-    fn axial(&self) -> f64 {
-        f64::from(determinant(&self.rotation) * if self.reverses_time { -1 } else { 1 })
-    }
+fn keeps(member: &Member, position: [f64; 3]) -> bool {
+    let to = moved(&member.rotation, member.translation, position);
+    cells(to, position).is_some()
 }
 
 fn along(index: [i32; 3], v: [f64; 3]) -> f64 {
     (0..3).map(|i| f64::from(index[i]) * v[i]).sum()
 }
 
-/// `hrpd_magnetic` has accepted the generators, so that they do close.
-fn close(generators: &[Operation]) -> Vec<Member> {
-    let generators: Vec<Member> = (generators.iter())
-        .map(|operation| {
-            let extra = &operation.extra[0];
-            Member {
-                rotation: operation.rotation,
-                translation: operation.translation,
-                reverses_time: operation.reverses_time,
-                index: extra.index,
-                sign: extra.waves[0],
-                shift: extra.translation,
-            }
-        })
-        .collect();
-    let mut members = vec![Member {
-        rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-        translation: [0.0; 3],
-        reverses_time: false,
-        index: [0; 3],
-        sign: 1,
-        shift: 0.0,
-    }];
-    let mut next = 0;
-    while next < members.len() {
-        for generator in &generators {
-            let made = generator.after(&members[next]);
-            if !members.iter().any(|known| known.is(&made)) {
-                members.push(made);
-            }
-        }
-        next += 1;
-    }
-    members
-}
-
-/// The rows that a wave of N components, cosines before sines, has to be orthogonal to.
+/// The rows that the harmonics of an orbit have to be orthogonal to: of each its N components,
+/// cosines before sines. `turn` is what an operation makes of the components, without the wave.
 fn wave_rows<const N: usize>(
+    model: &magnetic::ModulatedModel,
     keepers: &[&Member],
-    harmonic: usize,
+    orbit: &[usize],
     position: [f64; 3],
     turn: impl Fn(&Member, usize, usize) -> f64,
 ) -> Vec<Vec<f64>> {
     let mut rows = Vec::new();
     for member in keepers {
-        let columns: Vec<[Complex64; N]> = (0..2 * N)
-            .map(|c| {
-                let mut unit = [Complex64::ZERO; N];
-                unit[c % N] = [Complex64::ONE, Complex64::I][c / N];
-                let made = member.image(harmonic, position, unit, |i, j| turn(member, i, j));
-                std::array::from_fn(|i| made[i] - unit[i])
-            })
-            .collect();
-        for i in 0..N {
+        let shift = member.delay(position);
+        let column = |c: usize| {
+            let (own, unit) = (c / (2 * N), [Complex64::ONE, Complex64::I][c % (2 * N) / N]);
+            let turned = (0..N).map(|i| unit * turn(member, i, c % N));
+            let (place, image) = member.wave(model, orbit[own], shift, turned);
+            let mut made = vec![Complex64::ZERO; N * orbit.len()];
+            let to = (orbit.iter().position(|n| *n == place)).expect("an orbit is closed");
+            made[N * to..][..N].copy_from_slice(&image);
+            made[N * own + c % N] -= unit;
+            made
+        };
+        let columns: Vec<_> = (0..2 * N * orbit.len()).map(column).collect();
+        for i in 0..N * orbit.len() {
             rows.push(columns.iter().map(|c| c[i].re).collect());
             rows.push(columns.iter().map(|c| c[i].im).collect());
         }
@@ -421,14 +379,49 @@ fn still_rows(
     rows
 }
 
+/// The harmonics of an atom, by place, with those together that the operations keeping it take to
+/// each other.
+fn orbits(
+    model: &magnetic::ModulatedModel,
+    keepers: &[&Member],
+    count: usize,
+    what: &str,
+) -> Result<Vec<Vec<usize>>, EngineError> {
+    let mut all: Vec<Vec<usize>> = Vec::new();
+    for first in 0..count {
+        if all.iter().flatten().any(|own| *own == first) {
+            continue;
+        }
+        let from = model.combination(first);
+        let mut own = vec![first];
+        for member in keepers {
+            let (place, _) = (model.place(member.image(from)))
+                .expect("the list holds the images of its combinations");
+            if place >= count {
+                return Err(unsupported(format!(
+                    "{what}: the symmetry of its site takes harmonic {} to harmonic {}; give both",
+                    first + 1,
+                    place + 1
+                )));
+            }
+            if !own.contains(&place) {
+                own.push(place);
+            }
+        }
+        own.sort_unstable();
+        all.push(own);
+    }
+    Ok(all)
+}
+
 /// Where in 0 to 1 the operations that keep a site let a crenel have its centre; `None`: anywhere.
 fn centres(keepers: &[&Member], position: [f64; 3]) -> Option<Vec<f64>> {
-    let shift = |member: &Member| along(member.index, position) + member.shift;
+    let shift = |member: &Member| member.delay(position)[0];
     let still = |centre: &f64| {
-        let left = |m: &Member| shift(m) + f64::from(m.sign) * centre - centre;
+        let left = |m: &Member| shift(m) + f64::from(m.waves[0][0]) * centre - centre;
         keepers.iter().all(|m| from_integer(left(m)) < 1.0e-3)
     };
-    match keepers.iter().find(|m| m.sign < 0) {
+    match keepers.iter().find(|m| m.waves[0][0] < 0) {
         Some(turned) => {
             let both = [0.0, 0.5].map(|half| (0.5 * shift(turned) + half).rem_euclid(1.0));
             Some(both.into_iter().filter(still).collect())
@@ -443,10 +436,13 @@ pub(crate) struct ModulatedModel {
     pub(crate) own: Vec<Own>,
     /// As given, with an atom for every site of the phase.
     template: magnetic::ModulatedModel,
+    /// Three for each wave.
     wave: Vec<Tied>,
+    numbers: SatelliteNumbers,
     /// Of the coefficients in the order of [`Modulated::values`]; the site is that of the phase.
     raw: Vec<(usize, ModulatedPart, Tied)>,
-    /// By site, −1 operations that keep it: how they count its coordinates in x₄.
+    /// By site, for each harmonic and operation that keeps it: how a move of the site turns the
+    /// harmonic against its image.
     turning: Vec<Vec<[i32; 3]>>,
     /// By site.
     shapes: Vec<Option<Shape>>,
@@ -462,7 +458,8 @@ impl ModulatedModel {
         let generators: Vec<Operation> = (spec.operations.iter())
             .map(|text| Operation::parse(text).map_err(refusal))
             .collect::<Result<_, _>>()?;
-        if !spec.wave.iter().all(|v| v.is_finite()) {
+        let given: Vec<[f64; 3]> = spec.waves().collect();
+        if !given.iter().flatten().all(|v| v.is_finite()) {
             return Err(unsupported("a wave vector without numbers".into()));
         }
         let period = match spec.period {
@@ -474,30 +471,45 @@ impl ModulatedModel {
                 return Err(unsupported("a phase that is not a number".into()));
             }
         };
+        if spec.harmonics.iter().any(|own| own.len() != given.len()) {
+            return Err(unsupported(format!(
+                "a harmonic of a modulated structure needs one number for each of its {} waves",
+                given.len()
+            )));
+        }
+        let unit = |wave: usize| std::array::from_fn(|i| i32::from(i == wave));
+        let harmonics = match (spec.harmonics.is_empty(), given.len()) {
+            (true, 1) => Vec::new(),
+            (true, count) => (0..count).map(unit).collect(),
+            (false, _) => (spec.harmonics.iter())
+                .map(|own| std::array::from_fn(|i| own.get(i).copied().unwrap_or(0)))
+                .collect(),
+        };
         let mut template = magnetic::ModulatedModel {
             cell: nuclear.cell,
             operations: generators,
-            waves: vec![spec.wave],
-            harmonics: Vec::new(),
+            waves: given.clone(),
+            harmonics,
             period,
             atoms: Vec::new(),
         };
         // Refuses what does not close or does not keep the wave.
-        magnetic::ModulatedStructure::new(template.clone()).map_err(refusal)?;
-        let members = close(&template.operations);
+        let bare = magnetic::ModulatedStructure::new(template.clone()).map_err(refusal)?;
+        let members = close(&template.operations, &given).map_err(refusal)?;
         check_group(&members, nuclear)?;
 
         let mut model = Self {
             own: Vec::new(),
             template: template.clone(),
             wave: Vec::new(),
+            numbers: bare.numbers().clone(),
             raw: Vec::new(),
             turning: Vec::new(),
             shapes: vec![None; nuclear.sites.len()],
         };
-        let waves = members.iter().map(|m| (m.rotation, m.sign)).collect();
+        let turns: Vec<_> = members.iter().map(|m| (m.rotation, m.waves)).collect();
         let still = matches!(spec.period, Period::Commensurate { .. });
-        model.wave = wave_ties(&mut model.own, spec.wave, waves, still, "");
+        model.wave = wave_ties(&mut model.own, &given, &turns, still, 0);
 
         template.atoms = (nuclear.sites.iter())
             .map(|site| magnetic::ModulatedAtom {
@@ -535,9 +547,17 @@ impl ModulatedModel {
             ];
             let crenel = atom.crenel.iter();
             let orders = crenel.flat_map(|c| [c.position.len(), c.displacement.len()]);
-            if waves.chain(own).chain(orders).max().unwrap_or(0) > MOST {
+            let most = waves.chain(own).max().unwrap_or(0);
+            if most.max(orders.max().unwrap_or(0)) > MOST {
                 return Err(unsupported(format!(
                     "modulated atom {}: more than {MOST} harmonics",
+                    atom.site
+                )));
+            }
+            let known = template.harmonics.len();
+            if known > 0 && most > known {
+                return Err(unsupported(format!(
+                    "modulated atom {}: {most} harmonics, but the list of them has {known}",
                     atom.site
                 )));
             }
@@ -563,9 +583,8 @@ impl ModulatedModel {
         model.turning = vec![Vec::new(); nuclear.sites.len()];
         for (atom, &site) in spec.atoms.iter().zip(&places) {
             let position = nuclear.sites[site].position;
-            let keepers: Vec<&Member> = members.iter().filter(|m| m.keeps(position)).collect();
-            let turning = keepers.iter().filter(|m| m.sign < 0).map(|m| m.index);
-            model.turning[site] = turning.collect();
+            let keepers: Vec<&Member> = members.iter().filter(|m| keeps(m, position)).collect();
+            model.turning[site] = model.turning(site, &keepers);
             model.add_atom(atom, site, nuclear, &keepers, moments)?;
             if let (true, Some(moment)) = (moments, &atom.moment) {
                 model.shapes[site] = Shape::new(
@@ -581,6 +600,21 @@ impl ModulatedModel {
         Ok(model)
     }
 
+    fn turning(&self, site: usize, keepers: &[&Member]) -> Vec<[i32; 3]> {
+        let mut own = self.template.combinations(&self.template.atoms[site]);
+        if own.is_empty() {
+            // A crenel goes by the wave itself.
+            own.push([1, 0, 0]);
+        }
+        let turned = own.iter().flat_map(|&harmonic| {
+            keepers.iter().map(move |member| {
+                let image = member.image(harmonic);
+                std::array::from_fn(|i| (0..3).map(|w| image[w] * member.index[w][i]).sum())
+            })
+        });
+        turned.filter(|own| *own != [0; 3]).collect()
+    }
+
     /// Ties every coefficient of an atom to what the operations that keep it leave free.
     fn add_atom(
         &mut self,
@@ -590,12 +624,21 @@ impl ModulatedModel {
         keepers: &[&Member],
         moments: bool,
     ) -> Result<(), EngineError> {
-        const TERMS: [(Term, &str); 2] = [(Term::Cosine, "c"), (Term::Sine, "s")];
+        // Every harmonic of an orbit, the cosine before the sine.
+        let each = |orbit: &[usize]| {
+            let terms = [(Term::Cosine, "c"), (Term::Sine, "s")];
+            let parts = |&n: &usize| terms.map(|(term, letter)| (n, term, letter));
+            orbit.iter().flat_map(parts).collect::<Vec<_>>().into_iter()
+        };
+        let coefficients = |waves: &[Harmonic], orbit: &[usize]| -> Vec<f64> {
+            let own = |&n: &usize| [waves[n].cosine, waves[n].sine].concat();
+            orbit.iter().flat_map(own).collect()
+        };
         let position = nuclear.sites[site].position;
         let what = format!("modulated atom {}", atom.site);
         let prefix = atom.site.replace('/', "_");
         let polar = |m: &Member, i: usize, j: usize| f64::from(m.rotation[i][j]);
-        let axial = |m: &Member, i: usize, j: usize| m.axial() * polar(m, i, j);
+        let axial = |m: &Member, i: usize, j: usize| m.moment_sign() * polar(m, i, j);
         if let Some(crenel) = &atom.crenel {
             self.add_window(crenel, site, position, keepers, &prefix)?;
         }
@@ -614,16 +657,19 @@ impl ModulatedModel {
             }
             Ok::<_, EngineError>(())
         };
-        for (harmonic, pair) in atom.occupancy.iter().enumerate() {
-            let parts = TERMS.map(|(term, letter)| {
+        let template = &self.template;
+        let orbits = |count| orbits(template, keepers, count, &what);
+        for orbit in orbits(atom.occupancy.len())? {
+            let parts = each(&orbit).map(|(harmonic, term, letter)| {
                 let name = format!("{prefix}/occ_{letter}{}", harmonic + 1);
                 (ModulatedPart::Filling { harmonic, term }, name)
             });
-            let rows = wave_rows::<1>(keepers, harmonic + 1, position, |_, _, _| 1.0);
-            add(parts.into(), pair, rows, true)?;
+            let given: Vec<f64> = orbit.iter().flat_map(|&n| atom.occupancy[n]).collect();
+            let rows = wave_rows::<1>(template, keepers, &orbit, position, |_, _, _| 1.0);
+            add(parts.collect(), &given, rows, true)?;
         }
-        for (harmonic, wave) in atom.position.iter().enumerate() {
-            let parts = TERMS.into_iter().flat_map(|(term, letter)| {
+        for orbit in orbits(atom.position.len())? {
+            let parts = each(&orbit).flat_map(|(harmonic, term, letter)| {
                 let name = move |axis| format!("{}_{letter}{}", AXES[axis], harmonic + 1);
                 (0..3).map(move |axis| {
                     let part = ModulatedPart::Shift {
@@ -635,8 +681,8 @@ impl ModulatedModel {
                 })
             });
             let parts = parts.map(|(part, name)| (part, format!("{prefix}/{name}")));
-            let rows = wave_rows::<3>(keepers, harmonic + 1, position, polar);
-            let given = [wave.cosine, wave.sine].concat();
+            let rows = wave_rows::<3>(template, keepers, &orbit, position, polar);
+            let given = coefficients(&atom.position, &orbit);
             add(parts.collect(), &given, rows, true)?;
         }
         let names: &[&str] = match nuclear.sites[site].displacement {
@@ -664,14 +710,20 @@ impl ModulatedModel {
             r(i, k) * r(j, l) + other
         };
         let first = |_: &Member, _: usize, _: usize| 1.0;
-        for (harmonic, wave) in atom.displacement.iter().enumerate() {
-            let zeros = vec![0.0; names.len()];
-            let given = [&wave.cosine, &wave.sine].map(|own| match own.is_empty() {
-                true => &zeros,
-                false => own,
-            });
-            given.iter().try_for_each(|own| complete(own))?;
-            let parts = TERMS.into_iter().flat_map(|(term, letter)| {
+        for orbit in orbits(atom.displacement.len())? {
+            let mut given = Vec::new();
+            for &harmonic in &orbit {
+                let wave = &atom.displacement[harmonic];
+                for own in [&wave.cosine, &wave.sine] {
+                    if own.is_empty() {
+                        given.resize(given.len() + names.len(), 0.0);
+                    } else {
+                        complete(own)?;
+                        given.extend(own);
+                    }
+                }
+            }
+            let parts = each(&orbit).flat_map(|(harmonic, term, letter)| {
                 let prefix = &prefix;
                 (names.iter().enumerate()).map(move |(component, name)| {
                     let part = ModulatedPart::Vibration {
@@ -683,19 +735,15 @@ impl ModulatedModel {
                 })
             });
             let rows = match names.len() {
-                1 => wave_rows::<1>(keepers, harmonic + 1, position, first),
-                _ => wave_rows::<6>(keepers, harmonic + 1, position, tensor),
+                1 => wave_rows::<1>(template, keepers, &orbit, position, first),
+                _ => wave_rows::<6>(template, keepers, &orbit, position, tensor),
             };
-            add(
-                parts.collect(),
-                &given.map(|v| v.as_slice()).concat(),
-                rows,
-                true,
-            )?;
+            add(parts.collect(), &given, rows, true)?;
         }
         if let Some(crenel) = &atom.crenel {
             // Order n of the polynomials goes with (−1)ⁿ where x₄ is turned round.
-            let sign = |m: &Member, order: usize| match m.sign < 0 && order.is_multiple_of(2) {
+            let sign = |m: &Member, order: usize| match m.waves[0][0] < 0 && order.is_multiple_of(2)
+            {
                 true => -1.0,
                 false => 1.0,
             };
@@ -729,8 +777,8 @@ impl ModulatedModel {
         });
         let rows = still_rows(keepers, 3, axial);
         add(parts.collect(), &moment.mean, rows, moments)?;
-        for (harmonic, wave) in moment.waves.iter().enumerate() {
-            let parts = TERMS.into_iter().flat_map(|(term, letter)| {
+        for orbit in orbits(moment.waves.len())? {
+            let parts = each(&orbit).flat_map(|(harmonic, term, letter)| {
                 let name = move |axis| format!("m{}_{letter}{}", AXES[axis], harmonic + 1);
                 (0..3).map(move |axis| {
                     let part = ModulatedPart::Moment {
@@ -742,8 +790,8 @@ impl ModulatedModel {
                 })
             });
             let parts = parts.map(|(part, name)| (part, format!("{prefix}/{name}")));
-            let rows = wave_rows::<3>(keepers, harmonic + 1, position, axial);
-            let given = [wave.cosine, wave.sine].concat();
+            let rows = wave_rows::<3>(template, keepers, &orbit, position, axial);
+            let given = coefficients(&moment.waves, &orbit);
             add(parts.collect(), &given, rows, moments)?;
         }
         Ok(())
@@ -822,10 +870,24 @@ impl ModulatedModel {
         Ok(())
     }
 
+    pub(crate) fn has(&self, satellite: i32) -> bool {
+        self.numbers.orders(satellite).is_some()
+    }
+
+    /// Itself and what the symmetry takes to it.
+    pub fn equivalent(&self, satellite: i32) -> Vec<i32> {
+        self.numbers.equivalent(satellite)
+    }
+
     /// Whether a move of the site turns the waves that its symmetry allows. The coefficients would
     /// then not keep their directions, so that the coordinate is held.
     pub(crate) fn holds(&self, site: usize, direction: [f64; 3]) -> bool {
         (self.turning[site].iter()).any(|&index| along(index, direction).abs() > 1.0e-9)
+    }
+
+    fn waves_at(&self, own: &[f64]) -> impl Iterator<Item = [f64; 3]> {
+        let three = |tied: &[Tied]| std::array::from_fn(|i| tied[i].at(own));
+        self.wave.chunks(3).map(three)
     }
 
     fn built(
@@ -836,7 +898,7 @@ impl ModulatedModel {
     ) -> Result<magnetic::ModulatedStructure, EngineError> {
         let mut model = self.template.clone();
         model.cell = cell;
-        model.waves = vec![std::array::from_fn(|i| self.wave[i].at(own))];
+        model.waves = self.waves_at(own).collect();
         for (atom, site) in model.atoms.iter_mut().zip(sites) {
             atom.position = site.position;
             atom.occupancy = site.occupancy;
@@ -894,7 +956,7 @@ impl ModulatedModel {
         let targets = (built.parameters().iter())
             .map(|parameter| match *parameter {
                 ModulatedParameter::Cell(i) => vec![(By::Cell(i), 1.0)],
-                ModulatedParameter::Wave { axis, .. } => add(&self.wave[axis]),
+                ModulatedParameter::Wave { wave, axis } => add(&self.wave[3 * wave + axis]),
                 ModulatedParameter::Atom { atom, part } => match part {
                     ModulatedPart::Position(i) => vec![(By::Coordinate(atom, i), 1.0)],
                     ModulatedPart::Occupancy => vec![(By::Occupancy(atom), 1.0)],
@@ -940,7 +1002,9 @@ impl ModulatedModel {
     /// The structure at other values, to be saved. X-rays leave the moments as they were.
     pub(crate) fn refined(&self, spec: &Modulated, labels: &[&str], own: &[f64]) -> Modulated {
         let mut spec = spec.clone();
-        spec.wave = std::array::from_fn(|i| self.wave[i].at(own));
+        let mut waves = self.waves_at(own);
+        spec.wave = waves.next().expect("a modulated structure has a wave");
+        spec.further_waves = waves.collect();
         let sites: Vec<Option<usize>> = (spec.atoms.iter())
             .map(|atom| labels.iter().position(|label| *label == atom.site))
             .collect();
@@ -1075,7 +1139,8 @@ pub(crate) enum Waves {
     Modulated(ModulatedModel),
 }
 
-/// `hkl` + `order`·k of propagation vector `wave`.
+/// `hkl` + `order`·k of propagation vector `wave`; of a modulated structure `wave` is 0 and `order`
+/// the number that [`SatelliteNumbers`] gives.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Satellite {
     pub(crate) hkl: [i32; 3],
@@ -1130,10 +1195,29 @@ impl Waves {
         self.tied().len() / 3
     }
 
+    /// The waves whose sum a satellite has besides its hkl, and how often each is in it.
+    pub(crate) fn orders(&self, satellite: &Satellite) -> impl Iterator<Item = (usize, f64)> {
+        let orders = match self {
+            Self::Magnetic(_) => [satellite.order, 0, 0],
+            Self::Modulated(modulated) => (modulated.numbers.orders(satellite.order))
+                .expect("the number is one of the structure"),
+        };
+        let first = satellite.wave;
+        let orders = orders
+            .into_iter()
+            .enumerate()
+            .filter(|(_, order)| *order != 0);
+        orders.map(move |(wave, order)| (first + wave, f64::from(order)))
+    }
+
     /// What a satellite has besides its hkl.
     pub(crate) fn along(&self, satellite: &Satellite, own: &[f64]) -> [f64; 3] {
-        let wave = &self.tied()[3 * satellite.wave..][..3];
-        std::array::from_fn(|i| f64::from(satellite.order) * wave[i].at(own))
+        let mut along = [0.0; 3];
+        for (wave, order) in self.orders(satellite) {
+            let wave = &self.tied()[3 * wave..][..3];
+            (along.iter_mut().zip(wave)).for_each(|(sum, tied)| *sum += order * tied.at(own));
+        }
+        along
     }
 
     pub(crate) fn is_of_lattice(&self, satellite: &Satellite, own: &[f64]) -> bool {
@@ -1145,6 +1229,16 @@ impl Waves {
         }
     }
 
+    /// Derivative of [`Self::along`] by a parameter.
+    pub(crate) fn along_by(&self, satellite: &Satellite, own: usize) -> [f64; 3] {
+        let mut along = [0.0; 3];
+        for (wave, order) in self.orders(satellite) {
+            let by = self.wave_by(wave, own);
+            (along.iter_mut().zip(by)).for_each(|(sum, by)| *sum += order * by);
+        }
+        along
+    }
+
     /// Derivative of a propagation vector by a parameter.
     pub(crate) fn wave_by(&self, wave: usize, own: usize) -> [f64; 3] {
         let wave = &self.tied()[3 * wave..][..3];
@@ -1154,12 +1248,17 @@ impl Waves {
         })
     }
 
-    /// Largest |order| of a satellite whose place a wave vector can move.
+    /// Largest sum of the |orders| of a satellite whose place a wave vector can move.
     pub(crate) fn highest_order(&self) -> u32 {
         match self {
             Self::Magnetic(_) => 1,
             Self::Modulated(modulated) => match modulated.template.period {
-                magnetic::Period::Incommensurate { order } => order,
+                magnetic::Period::Incommensurate { .. } => {
+                    let numbers = &modulated.numbers;
+                    let orders = (1..=numbers.count() as i32).filter_map(|n| numbers.orders(n));
+                    let sums = orders.map(|own| own.iter().map(|m| m.unsigned_abs()).sum());
+                    sums.max().unwrap_or(0)
+                }
                 magnetic::Period::Commensurate { .. } => 0,
             },
         }

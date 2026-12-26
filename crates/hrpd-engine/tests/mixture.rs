@@ -256,6 +256,8 @@ fn an_extracted_phase_has_satellites_without_atoms() {
     let modulated = Modulated {
         operations: Vec::new(),
         wave: [0.0, 0.0, 0.31],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 2 },
         atoms: Vec::new(),
     };
@@ -394,6 +396,8 @@ fn equivalent_satellites_share_an_area_unless_a_refined_wave_parts_them() {
     own.modulated = Some(Modulated {
         operations: vec!["-x1,-x2,-x3,-x4".into()],
         wave: [0.5, 0.0, 0.5],
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     });
@@ -422,6 +426,8 @@ fn x_rays_extract_the_satellites_of_a_wave_without_moments() {
     modulated.modulated = Some(Modulated {
         operations: Vec::new(),
         wave,
+        further_waves: Vec::new(),
+        harmonics: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     });

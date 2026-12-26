@@ -3,7 +3,7 @@ use crate::factor::PAIRS;
 use crate::operation::{Rotation, is_whole, rotate, snap, turn_moment};
 use crate::structure::{SAME_SITE, fits};
 use crate::superspace::{Along, Indices, Member, close};
-use crate::{Displacement, Error, FormFactor, Operation};
+use crate::{Displacement, Error, FormFactor, Operation, SatelliteNumbers};
 use num_complex::Complex64;
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
@@ -189,6 +189,7 @@ pub struct ModulatedStructure {
     pub(crate) shares: Vec<f64>,
     pub(crate) section: Option<Section>,
     parameters: Vec<ModulatedParameter>,
+    numbers: SatelliteNumbers,
 }
 
 /// The values of x₄ that atoms of a commensurate structure have.
@@ -228,7 +229,13 @@ impl ModulatedStructure {
             .map(|(number, atom)| share(number, atom, &model, &members, &cell))
             .collect();
         let parameters = parameters(&model);
+        let order = match model.period {
+            Period::Incommensurate { order } => order,
+            Period::Commensurate { .. } => 0,
+        };
+        let numbers = SatelliteNumbers::new(&model.operations, model.waves.len(), order);
         Ok(Self {
+            numbers,
             shares: shares?,
             model,
             cell,
@@ -241,6 +248,10 @@ impl ModulatedStructure {
     /// With the exact fractions of a commensurate wave vector.
     pub fn model(&self) -> &ModulatedModel {
         &self.model
+    }
+
+    pub fn numbers(&self) -> &SatelliteNumbers {
+        &self.numbers
     }
 
     /// In the order of every list of derivatives.
@@ -389,8 +400,8 @@ impl ModulatedStructure {
 }
 
 impl ModulatedModel {
-    /// Of harmonic `place` + 1.
-    pub(crate) fn combination(&self, place: usize) -> [i32; MOST_WAVES] {
+    /// h₁, h₂ and h₃ of harmonic `place` + 1.
+    pub fn combination(&self, place: usize) -> [i32; MOST_WAVES] {
         match self.harmonics.is_empty() {
             true => [place as i32 + 1, 0, 0],
             false => self.harmonics[place],
@@ -398,7 +409,7 @@ impl ModulatedModel {
     }
 
     /// The place of a combination, and whether its opposite stands there.
-    pub(crate) fn place(&self, combination: [i32; MOST_WAVES]) -> Option<(usize, bool)> {
+    pub fn place(&self, combination: [i32; MOST_WAVES]) -> Option<(usize, bool)> {
         if self.harmonics.is_empty() {
             let place = combination[0].unsigned_abs().checked_sub(1)?;
             return Some((place as usize, combination[0] < 0));
@@ -413,7 +424,7 @@ impl ModulatedModel {
     }
 
     /// Of all harmonics of an atom.
-    pub(crate) fn combinations(&self, atom: &ModulatedAtom) -> Vec<[i32; MOST_WAVES]> {
+    pub fn combinations(&self, atom: &ModulatedAtom) -> Vec<[i32; MOST_WAVES]> {
         (0..atom.harmonics())
             .map(|place| self.combination(place))
             .collect()
@@ -466,7 +477,7 @@ impl ModulatedAtom {
 
 /// The orders of `count` waves whose absolute values add up to at most `most`, one of each and its
 /// opposite, from the lowest sum on.
-fn half(most: i32, count: usize) -> Vec<[i32; MOST_WAVES]> {
+pub(crate) fn half(most: i32, count: usize) -> Vec<[i32; MOST_WAVES]> {
     let end = |wave: usize| if wave < count { most } else { 0 };
     let mut all = Vec::new();
     for a in 0..=end(0) {
@@ -712,7 +723,7 @@ type Turning<'a> = dyn Fn(&Member, &[Complex64]) -> Vec<Complex64> + 'a;
 impl Member {
     /// The place of harmonic `place` + 1 at an image whose x₄, x₅ and x₆ are moved by `shift`, and
     /// its amplitude there, where `turned` is the one before with its components turned.
-    pub(crate) fn wave(
+    pub fn wave(
         &self,
         model: &ModulatedModel,
         place: usize,

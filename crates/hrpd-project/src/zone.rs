@@ -39,7 +39,7 @@ impl Zone {
         };
         let magnetic = own.magnetic.iter().flat_map(|own| own.waves.clone());
         let mut all: Vec<[f64; 3]> = Vec::new();
-        for k in (magnetic.chain(own.modulated.iter().map(|own| own.wave)))
+        for k in (magnetic.chain(own.modulated.iter().flat_map(|own| own.waves())))
             .chain(vectors.iter().copied())
         {
             let same = |other: &[f64; 3]| (0..3).all(|i| (other[i] - k[i]).abs() < 1.0e-6);

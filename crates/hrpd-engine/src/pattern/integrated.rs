@@ -9,7 +9,7 @@ use crate::list::{Component, ListKind};
 use crate::model::Params;
 use crate::modulated::{Satellite, Waves};
 use crate::terms::{Effect, Widths};
-use crate::{EngineError, Period, unsupported};
+use crate::{EngineError, unsupported};
 
 /// A [`Component`], with what the phase has for it.
 #[derive(Clone, Debug)]
@@ -200,9 +200,7 @@ impl Model<'_> {
             Some(Waves::Modulated(_)) => {
                 let own = self.setup.phases[p].modulated.as_ref();
                 let own = own.expect("the waves are its");
-                let is_known = matches!(own.period, Period::Commensurate { .. })
-                    || 2 * number.unsigned_abs() as usize <= own.harmonics();
-                is_known.then(|| of(hkl, 2 * number))
+                own.twice(number).map(|twice| of(hkl, twice))
             }
             Some(waves @ Waves::Magnetic(_)) => {
                 let along = |n: i32| {
@@ -334,6 +332,9 @@ impl Model<'_> {
                 return refuse("the phase has neither propagation vectors nor a modulation".into());
             }
             None => (true, Vec::new()),
+            Some(Waves::Modulated(own)) if !own.has(number) => {
+                return refuse("the phase has no satellite with this number".into());
+            }
             Some(Waves::Modulated(_)) => (false, vec![(0, number)]),
             Some(waves @ Waves::Magnetic(_)) => {
                 let still = |wave: &usize| {
@@ -412,12 +413,18 @@ impl Model<'_> {
             keys.push((0, (hkl, 0, 0, own as u32, partial, 0)));
         }
         for (wave, order) in satellites {
-            let along = vector(wave, order);
+            let orders = match waves {
+                Some(Waves::Modulated(own)) => own.equivalent(order),
+                _ => vec![order],
+            };
+            let along: Vec<_> = orders.iter().map(|&m| (m, vector(wave, m))).collect();
             let whole = |q: [f64; 3]| {
-                let rest = std::array::from_fn::<f64, 3, _>(|i| q[i] - along[i]);
-                let near = rest.map(f64::round);
-                let is_whole = (0..3).all(|i| (rest[i] - near[i]).abs() < 1.0e-6);
-                is_whole.then(|| near.map(|c| c as i32))
+                along.iter().find_map(|(order, along)| {
+                    let rest = std::array::from_fn::<f64, 3, _>(|i| q[i] - along[i]);
+                    let near = rest.map(f64::round);
+                    let is_whole = (0..3).all(|i| (rest[i] - near[i]).abs() < 1.0e-6);
+                    is_whole.then(|| (near.map(|c| c as i32), *order))
+                })
             };
             // Opposite ones are equal, and one of them is always hkl + order·k.
             let mut others = BTreeSet::new();
@@ -434,7 +441,7 @@ impl Model<'_> {
             }
             // Where both of a pair are in, the set has each of them.
             let count = same / others.len() as u32;
-            let own = |hkl| each(key(hkl, (wave, order), count));
+            let own = |(hkl, order)| each(key(hkl, (wave, order), count));
             keys.extend(others.into_iter().flat_map(own));
         }
         Ok(keys)
@@ -612,7 +619,9 @@ pub(super) mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use super::super::tests::{check_params, directional, magnetic, modulated, setup};
+    use super::super::tests::{
+        check_params, directional, magnetic, modulated, modulated_twice, setup,
+    };
     use crate::model::{Phase, Setup};
     use crate::pattern::Intensities;
     use crate::terms::TermSpec;
@@ -1024,6 +1033,9 @@ pub(super) mod tests {
                 let components = some(&[0, 1, -1, -2]).into_iter().map(|c| vec![c]).collect();
                 check(&list(modulated(radiation), kind, components), &[]);
             }
+            let components = some(&[0, 1, -2, 3, -4]).into_iter().map(|c| vec![c]);
+            let twice = modulated_twice(Radiation::Neutron);
+            check(&list(twice, kind, components.collect()), &[]);
         }
     }
 
@@ -1884,6 +1896,7 @@ pub(super) mod tests {
         }
         set.push(modulated(Radiation::Neutron));
         set.push(modulated(X_RAYS));
+        set.push(modulated_twice(Radiation::Neutron));
         for mut pattern in set {
             (pattern.axial, pattern.radius_mm) = (None, None);
             pattern.lines = vec![Line::sharp(1.3)];
@@ -1959,7 +1972,7 @@ pub(super) mod tests {
         let mut own = modulated(Radiation::Neutron);
         let structure = own.phases[0].modulated.as_mut().unwrap();
         structure.wave = [0.0, 0.0, 0.5];
-        structure.period = Period::Commensurate { phase: 0.1 };
+        structure.period = crate::Period::Commensurate { phase: 0.1 };
         let by_order = |order: i32| {
             let of_all = some(&[1]).into_iter().map(|component| {
                 let [h, k, l] = component.hkl;

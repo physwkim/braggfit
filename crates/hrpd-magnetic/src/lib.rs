@@ -36,6 +36,7 @@ mod images;
 mod legendre;
 mod mode;
 mod modulated;
+mod number;
 mod operation;
 mod polarization;
 mod reflection;
@@ -44,7 +45,7 @@ mod satellite;
 mod spherical;
 mod star;
 mod structure;
-mod superspace;
+pub mod superspace;
 mod table;
 
 pub use basis::{Amplitudes, Quantity};
@@ -58,6 +59,7 @@ pub use modulated::{
     ModulatedStructure, Period, Satellite, Term, Vibration, Window,
 };
 pub use num_complex::Complex64;
+pub use number::SatelliteNumbers;
 pub use operation::{Fourth, Operation};
 pub use polarization::{helix, sine_wave};
 pub use reflection::{Reflection, Strength};
