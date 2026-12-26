@@ -1,14 +1,16 @@
 //! What is asked of a search for a structure, and what its solutions look like.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, State};
+use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, Quantity, State};
+use hrpd_mcp::restraints;
 use hrpd_mcp::search::positions;
 use hrpd_mcp::valence;
-use hrpd_project::search::{Candidate, SearchMoments};
+use hrpd_project::search::{Beside, Candidate, SearchMoments, moment_names};
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved, guarded};
-use hrpd_search::{Around, Contact, Options, Overlap, Scale, Weights};
+use hrpd_search::{Around, Contact, Cost, HeldSum, Options, Overlap, Scale, Start, Weights};
 
 use crate::cells::{parse_value, parse_whole};
 use crate::model::region;
@@ -372,15 +374,217 @@ fn around(own: Option<Around>) -> [String; 2] {
     [distance.unwrap_or_default(), angle.to_string()]
 }
 
+/// What each run does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Run {
+    /// Anneals from values at random.
+    Anywhere,
+    /// Anneals from the present values.
+    Present,
+    /// Draws structures at random and refines the best.
+    Trials,
+}
+
+impl Run {
+    fn of(options: &Options) -> Self {
+        match options.start {
+            _ if options.trials > 0 => Self::Trials,
+            Start::Anywhere => Self::Anywhere,
+            Start::Present => Self::Present,
+        }
+    }
+}
+
+/// How many structures a run draws at random where nobody has said it.
+const TRIALS: usize = 5000;
+
+fn trials(options: &Options) -> String {
+    match options.trials {
+        0 => TRIALS.to_string(),
+        own => own.to_string(),
+    }
+}
+
+/// A sum of parameters that a search holds, as it is typed.
+#[derive(Clone, Debug, Default)]
+pub struct Sum {
+    /// As in a restraint, "1 A/x + 2 A/y".
+    pub terms: String,
+    pub value: String,
+    pub sigma: String,
+}
+
+impl From<HeldSum> for Sum {
+    fn from(own: HeldSum) -> Self {
+        let terms = own.sum.into_iter().map(|(name, factor)| (factor, name));
+        Self {
+            terms: Quantity::Sum(terms.collect()).to_string(),
+            value: own.value.to_string(),
+            sigma: own.sigma.to_string(),
+        }
+    }
+}
+
+impl Sum {
+    fn read(&self) -> Result<HeldSum, String> {
+        let wrong = || {
+            let terms = &self.terms;
+            format!("held sum: “{terms}” is not of the form 1 A/O1/x + -2 A/O2/x")
+        };
+        let number = |text: &str| parse_value(text).map_err(|reason| format!("held sum: {reason}"));
+        let read = restraints::parse(&format!("sum: {} = 0 ± 1", self.terms));
+        let Quantity::Sum(terms) = read.map_err(|_| wrong())?.quantity else {
+            return Err(wrong());
+        };
+        let mut sum = BTreeMap::new();
+        for (factor, name) in terms {
+            *sum.entry(name).or_insert(0.0) += factor;
+        }
+        Ok(HeldSum {
+            sum,
+            value: number(&self.value)?,
+            sigma: number(&self.sigma)?,
+        })
+    }
+}
+
+/// What the structures are compared with in one pattern, as it is typed.
+#[derive(Clone, Debug)]
+pub struct Target {
+    /// In place of the intensities of the pattern.
+    pub list: Option<PathBuf>,
+    /// The points of a profile over `list`.
+    pub points: Option<PathBuf>,
+    pub overlap_within: String,
+    pub overlap_error: String,
+    /// Every intensity counts alike, whatever its esd.
+    pub equal: bool,
+    /// How many intensities count, from the start of the list; empty for all.
+    pub first: String,
+    pub cost: Option<Cost>,
+    /// Every point of the pattern in place of the intensities.
+    pub profile: bool,
+    pub scale: Option<Scale>,
+}
+
+impl Default for Target {
+    fn default() -> Self {
+        Self::of(Beside::new(""))
+    }
+}
+
+impl Target {
+    fn of(own: Beside) -> Self {
+        let overlap = own.overlap;
+        Self {
+            list: own.intensities,
+            points: own.points,
+            overlap_within: overlap.within.to_string(),
+            overlap_error: overlap.error.to_string(),
+            equal: overlap.equal,
+            first: overlap.first.map(|own| own.to_string()).unwrap_or_default(),
+            cost: own.cost,
+            profile: own.profile,
+            scale: own.scale,
+        }
+    }
+
+    /// Whether there is a list whose reflections the points of a profile can be of, where the
+    /// pattern itself is one or not.
+    #[must_use]
+    pub fn has_list(&self, is_list: bool, sought: Sought) -> bool {
+        match sought.moments() {
+            true => is_list,
+            false => self.list.is_some(),
+        }
+    }
+
+    /// Whether the intensities are compared one by one, and not the points of a profile.
+    #[must_use]
+    pub fn counts(&self, is_list: bool, sought: Sought) -> bool {
+        !self.profile && !(self.points.is_some() && self.has_list(is_list, sought))
+    }
+
+    fn read(&self, pattern: &str, is_list: bool, sought: Sought) -> Result<Beside, String> {
+        Ok(Beside {
+            intensities: self.list.clone().filter(|_| !sought.moments()),
+            points: (self.points.clone()).filter(|_| self.has_list(is_list, sought)),
+            overlap: match self.profile {
+                true => Overlap::default(),
+                false => Overlap {
+                    within: positive("overlap", &self.overlap_within)?,
+                    error: positive("added error", &self.overlap_error)?,
+                    equal: self.equal,
+                    first: match self.first.trim() {
+                        text if text.is_empty() || !self.counts(is_list, sought) => None,
+                        text => NonZeroUsize::new(whole("first intensities", text, 1)?),
+                    },
+                },
+            },
+            cost: self.cost.filter(|_| !self.profile),
+            profile: self.profile,
+            scale: self.scale,
+            ..Beside::new(pattern)
+        })
+    }
+}
+
+/// A pattern that is searched together with the first one.
+#[derive(Clone, Debug)]
+pub struct Another {
+    pub pattern: String,
+    pub weight: String,
+    pub target: Target,
+}
+
+impl Another {
+    pub fn new(pattern: &str) -> Self {
+        Self::from(Beside::new(pattern))
+    }
+}
+
+impl From<Beside> for Another {
+    fn from(own: Beside) -> Self {
+        Self {
+            pattern: own.pattern.clone(),
+            weight: own.weight.to_string(),
+            target: Target::of(own),
+        }
+    }
+}
+
+/// Whether the pattern is itself a list of intensities.
+pub fn is_list(experiment: &Experiment, pattern: &str) -> bool {
+    let mut patterns = experiment.patterns.iter();
+    let member = patterns.find(|member| member.name == pattern);
+    member.is_some_and(|member| IntensityList::of(&member.setup).is_some())
+}
+
+fn whole(what: &str, text: &str, least: usize) -> Result<usize, String> {
+    match parse_whole(text) {
+        Ok(number) if number >= least => Ok(number),
+        _ => Err(format!(
+            "{what}: “{text}” is not a whole number from {least}"
+        )),
+    }
+}
+
+fn positive(what: &str, text: &str) -> Result<f64, String> {
+    let value = parse_value(text).map_err(|reason| format!("{what}: {reason}"))?;
+    match value >= 0.0 {
+        true => Ok(value),
+        false => Err(format!("{what}: {text} is below 0")),
+    }
+}
+
 /// The search as it is typed.
 #[derive(Clone, Debug)]
 pub struct Form {
     pub phase: String,
     pub pattern: String,
-    /// In place of the intensities of the pattern.
-    pub list: Option<PathBuf>,
-    /// The points of a profile over `list`.
-    pub points: Option<PathBuf>,
+    /// Of `pattern`.
+    pub target: Target,
+    pub beside: Vec<Another>,
     pub runs: String,
     pub cycles: String,
     pub seed: String,
@@ -392,13 +596,17 @@ pub struct Form {
     pub weights: [String; 7],
     /// Empty for the one that the search finds.
     pub first_temperature: String,
+    pub run: Run,
+    /// For [`Run::Trials`].
+    pub trials: String,
+    /// The largest first move of single parameters.
+    pub steps: Vec<[String; 2]>,
+    pub fixed_steps: bool,
+    pub last_step: String,
+    pub least_accepted: String,
+    pub settling: String,
+    pub sums: Vec<Sum>,
     pub same_within: String,
-    pub overlap_within: String,
-    pub overlap_error: String,
-    /// Every intensity counts alike, whatever its esd.
-    pub equal: bool,
-    /// Every point of the pattern in place of the intensities.
-    pub profile: bool,
     /// Those of the input, in place of the rigid bodies of the model.
     pub bodies: Option<Vec<Body>>,
     /// Bodies of the model whose atoms are searched one by one.
@@ -414,7 +622,8 @@ pub struct Form {
     pub sought: Sought,
     /// μB, for a moment parameter without limits.
     pub largest: String,
-    pub scale: Option<Scale>,
+    /// Whether the shares of the magnetic domains move too.
+    pub shares: bool,
     /// Pairs of moment parameters of which one at a time is not 0.
     pub either: Vec<[String; 2]>,
 }
@@ -458,12 +667,12 @@ impl Sought {
 
 impl Default for Form {
     fn default() -> Self {
-        let (options, overlap) = (Options::default(), Overlap::default());
+        let options = Options::default();
         Self {
             phase: String::new(),
             pattern: String::new(),
-            list: None,
-            points: None,
+            target: Target::default(),
+            beside: Vec::new(),
             runs: options.runs.to_string(),
             cycles: options.cycles.to_string(),
             seed: options.seed.to_string(),
@@ -473,11 +682,15 @@ impl Default for Form {
             contact_weight: options.contact_weight.to_string(),
             weights: typed(options.weights),
             first_temperature: first_temperature(&options),
+            run: Run::of(&options),
+            trials: trials(&options),
+            steps: Vec::new(),
+            fixed_steps: options.fixed_steps,
+            last_step: options.last_step.to_string(),
+            least_accepted: options.least_accepted.to_string(),
+            settling: options.settling.to_string(),
+            sums: Vec::new(),
             same_within: options.same_within.to_string(),
-            overlap_within: overlap.within.to_string(),
-            overlap_error: overlap.error.to_string(),
-            equal: overlap.equal,
-            profile: false,
             bodies: None,
             apart: BTreeSet::new(),
             limits: BTreeMap::new(),
@@ -487,7 +700,7 @@ impl Default for Form {
             contacts: Vec::new(),
             sought: Sought::Atoms,
             largest: SearchMoments::default().largest.to_string(),
-            scale: None,
+            shares: false,
             either: Vec::new(),
         }
     }
@@ -497,7 +710,7 @@ impl Form {
     /// `search` as if it had been typed, and what it names that is not in the model.
     pub fn of(search: Search, snapshot: &Snapshot) -> (Self, Vec<String>) {
         let experiment = &snapshot.experiment;
-        let (options, overlap) = (search.options, search.overlap);
+        let options = search.options;
         let sought = match &search.moments {
             None => Sought::Atoms,
             Some(own) if own.atoms => Sought::Both,
@@ -514,8 +727,16 @@ impl Form {
         let mut form = Self {
             phase: search.phase.clone().unwrap_or_default(),
             pattern: pattern.unwrap_or_default(),
-            list: search.intensities,
-            points: search.points,
+            target: Target::of(Beside {
+                intensities: search.intensities,
+                points: search.points,
+                overlap: search.overlap,
+                cost: search.cost,
+                profile: search.profile,
+                scale: moments.scale.or(search.scale),
+                ..Beside::new("")
+            }),
+            beside: search.beside.into_iter().map(Another::from).collect(),
             runs: options.runs.to_string(),
             cycles: options.cycles.to_string(),
             seed: options.seed.to_string(),
@@ -525,11 +746,17 @@ impl Form {
             contact_weight: options.contact_weight.to_string(),
             weights: typed(options.weights),
             first_temperature: first_temperature(&options),
+            run: Run::of(&options),
+            trials: trials(&options),
+            steps: (options.steps.into_iter())
+                .map(|(name, step)| [name, step.to_string()])
+                .collect(),
+            fixed_steps: options.fixed_steps,
+            last_step: options.last_step.to_string(),
+            least_accepted: options.least_accepted.to_string(),
+            settling: options.settling.to_string(),
+            sums: options.sums.into_iter().map(Sum::from).collect(),
             same_within: options.same_within.to_string(),
-            overlap_within: overlap.within.to_string(),
-            overlap_error: overlap.error.to_string(),
-            equal: overlap.equal,
-            profile: search.profile,
             bodies: search.bodies,
             apart: BTreeSet::new(),
             limits: (search.limits.into_iter())
@@ -541,9 +768,10 @@ impl Form {
             contacts: search.contacts.into_iter().map(Near::from).collect(),
             sought,
             largest: moments.largest.to_string(),
-            scale: moments.scale,
+            shares: moments.shares,
             either: moments.either,
         };
+        let together: Vec<_> = form.beside.iter().map(|own| own.pattern.clone()).collect();
         form.follow(experiment);
         let asked = [
             ("pattern", search.pattern, &form.pattern),
@@ -553,6 +781,14 @@ impl Form {
         for (what, asked, taken) in asked {
             if let Some(asked) = asked.filter(|asked| asked != taken) {
                 notes.push(format!("[search]: no {what} is named {asked}"));
+            }
+        }
+        for name in together {
+            if !form.beside.iter().any(|own| own.pattern == name) {
+                let phase = &form.phase;
+                notes.push(format!(
+                    "[search]: {name} is no other pattern that has the phase {phase}"
+                ));
             }
         }
         match form.positions(snapshot) {
@@ -583,6 +819,43 @@ impl Form {
             let first = phases.first().map(|phase| phase.name.clone());
             self.phase = first.unwrap_or_default();
         }
+        let others = self.others(experiment);
+        self.beside.retain(|own| others.contains(&own.pattern));
+    }
+
+    /// The patterns that can be searched together with the one that is chosen.
+    #[must_use]
+    pub fn others(&self, experiment: &Experiment) -> Vec<String> {
+        let has = |member: &&Member| {
+            let mut phases = member.setup.phases.iter();
+            member.name != self.pattern && phases.any(|phase| phase.name == self.phase)
+        };
+        let others = experiment.patterns.iter().filter(has);
+        others.map(|member| member.name.clone()).collect()
+    }
+
+    /// Of the pattern of this name, or of the first one.
+    pub fn target_of(&mut self, pattern: Option<&str>) -> Option<&mut Target> {
+        let Some(pattern) = pattern else {
+            return Some(&mut self.target);
+        };
+        let own = self.beside.iter_mut().find(|own| own.pattern == pattern);
+        own.map(|own| &mut own.target)
+    }
+
+    /// The moments of the phase, in the first of the patterns searched that sees them.
+    #[must_use]
+    pub fn moments(&self, experiment: &Experiment) -> Vec<String> {
+        let beside = self.beside.iter().map(|own| &own.pattern);
+        let of = |pattern: &String| {
+            let mut patterns = experiment.patterns.iter();
+            let member = patterns.find(|member| member.name == *pattern)?;
+            let mut phases = member.setup.phases.iter();
+            let names = moment_names(phases.find(|phase| phase.name == self.phase)?);
+            (!names.is_empty()).then_some(names)
+        };
+        let mut all = std::iter::once(&self.pattern).chain(beside);
+        all.find_map(of).unwrap_or_default()
     }
 
     pub fn phase<'a>(&self, experiment: &'a Experiment) -> Option<&'a Phase> {
@@ -592,20 +865,18 @@ impl Form {
         phases.find(|phase| phase.name == self.phase)
     }
 
-    /// Whether the pattern is itself a list of intensities.
-    pub fn of_list(&self, experiment: &Experiment) -> bool {
-        let mut patterns = experiment.patterns.iter();
-        let member = patterns.find(|member| member.name == self.pattern);
-        member.is_some_and(|member| IntensityList::of(&member.setup).is_some())
-    }
-
-    /// Whether there is a list whose reflections the points of a profile can be of.
+    /// Whether the phase has magnetic domains in the pattern.
     #[must_use]
-    pub fn has_list(&self, experiment: &Experiment) -> bool {
-        match self.sought.moments() {
-            true => self.of_list(experiment),
-            false => self.list.is_some(),
-        }
+    pub fn has_domains(&self, snapshot: &Snapshot) -> bool {
+        let beside = self.beside.iter().map(|own| &own.pattern);
+        let patterns = std::iter::once(&self.pattern).chain(beside);
+        let mut owners = patterns
+            .map(|name| format!("{name}/"))
+            .chain([String::new()]);
+        owners.any(|owner| {
+            let share = format!("{owner}{}/domain2", self.phase);
+            snapshot.params.contains_key(&share)
+        })
     }
 
     fn bodies(&self, experiment: &Experiment) -> Vec<Body> {
@@ -625,6 +896,9 @@ impl Form {
         let search = Search {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
+            beside: (self.beside.iter())
+                .map(|own| Beside::new(own.pattern.clone()))
+                .collect(),
             bodies: self.changed_bodies(&snapshot.experiment),
             around: self.near()?,
             moments: self.asked(Vec::new())?,
@@ -646,8 +920,9 @@ impl Form {
         };
         Ok(Some(SearchMoments {
             atoms: self.sought.atoms(),
+            shares: self.shares,
             largest,
-            scale: self.scale,
+            scale: self.target.scale,
             either,
         }))
     }
@@ -736,24 +1011,24 @@ impl Form {
                 .map_err(|_| format!("{name}: “{text}” is not a range such as 0 to 0.5"))?;
             Ok((name.clone(), limits))
         });
-        let whole = |what: &str, text: &str, least: usize| match parse_whole(text) {
-            Ok(number) if number >= least => Ok(number),
-            _ => Err(format!(
-                "{what}: “{text}” is not a whole number from {least}"
-            )),
+        let sought = self.sought;
+        let target = |pattern: &str, target: &Target| {
+            target.read(pattern, is_list(experiment, pattern), sought)
         };
-        let number = |what: &str, text: &str| {
-            let value = parse_value(text).map_err(|reason| format!("{what}: {reason}"))?;
-            match value >= 0.0 {
-                true => Ok(value),
-                false => Err(format!("{what}: {text} is below 0")),
-            }
-        };
+        let beside = self.beside.iter().map(|own| {
+            let of = |reason| format!("{}: {reason}", own.pattern);
+            let read = target(&own.pattern, &own.target).map_err(of)?;
+            let weight = positive("weight", &own.weight).map_err(of)?;
+            Ok(Beside { weight, ..read })
+        });
+        let beside = beside.collect::<Result<_, String>>()?;
+        let first = target(&self.pattern, &self.target)?;
         Ok(Search {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
-            intensities: self.list.clone().filter(|_| !self.sought.moments()),
-            points: self.points.clone().filter(|_| self.has_list(experiment)),
+            beside,
+            intensities: first.intensities,
+            points: first.points,
             bodies: self.changed_bodies(experiment),
             limits: limits.collect::<Result<_, String>>()?,
             around: self.near()?,
@@ -769,30 +1044,45 @@ impl Form {
             contacts: (self.contacts.iter().filter(|_| self.sought.atoms()))
                 .map(|near| near.read(phase))
                 .collect::<Result<_, _>>()?,
-            overlap: match self.profile {
-                true => Overlap::default(),
-                false => Overlap {
-                    within: number("overlap", &self.overlap_within)?,
-                    error: number("added error", &self.overlap_error)?,
-                    equal: self.equal,
-                },
-            },
-            profile: self.profile,
+            overlap: first.overlap,
+            cost: first.cost,
+            scale: first.scale.filter(|_| !sought.moments()),
+            profile: first.profile,
             moments: self.asked(self.either.clone())?,
             options: Options {
                 seed: whole("random numbers", &self.seed, 0)? as u64,
                 runs: whole("runs", &self.runs, 1)?,
                 threads: whole("threads", &self.threads, 0)?,
                 cycles: whole("cycles", &self.cycles, 1)?,
-                cooling: number("cooling", &self.cooling)?,
+                cooling: positive("cooling", &self.cooling)?,
                 temperatures: whole("temperatures", &self.temperatures, 1)?,
-                contact_weight: number("weight of geometry", &self.contact_weight)?,
+                contact_weight: positive("weight of geometry", &self.contact_weight)?,
                 weights: self.weights()?,
                 first_temperature: match self.first_temperature.trim() {
                     "" => None,
-                    text => Some(number("first temperature", text)?),
+                    text => Some(positive("first temperature", text)?),
                 },
-                same_within: number("one structure within", &self.same_within)?,
+                start: match self.run {
+                    Run::Present => Start::Present,
+                    Run::Anywhere | Run::Trials => Start::Anywhere,
+                },
+                trials: match self.run {
+                    Run::Trials => whole("structures", &self.trials, 1)?,
+                    Run::Anywhere | Run::Present => 0,
+                },
+                steps: (self.steps.iter())
+                    .map(|[name, step]| {
+                        let step = parse_value(step);
+                        let step = step.map_err(|reason| format!("first step of {name}: {reason}"));
+                        Ok((name.clone(), step?))
+                    })
+                    .collect::<Result<_, String>>()?,
+                fixed_steps: self.fixed_steps,
+                last_step: positive("last step", &self.last_step)?,
+                least_accepted: positive("least taken", &self.least_accepted)?,
+                settling: whole("settling cycles", &self.settling, 0)?,
+                sums: self.sums.iter().map(Sum::read).collect::<Result<_, _>>()?,
+                same_within: positive("one structure within", &self.same_within)?,
             },
         })
     }
@@ -1092,6 +1382,7 @@ mod tests {
         let search = Search {
             phase: Some("sulfate".into()),
             pattern: Some("pattern".into()),
+            beside: Vec::new(),
             intensities: Some("a list.int".into()),
             points: Some("a list.spr".into()),
             bodies: Some(vec![Body {
@@ -1150,7 +1441,10 @@ mod tests {
                 within: 0.6,
                 error: 0.04,
                 equal: true,
+                first: None,
             },
+            cost: Some(Cost::Absolute),
+            scale: Some(Scale::Kept),
             profile: false,
             options: Options {
                 seed: 7,
@@ -1165,6 +1459,22 @@ mod tests {
                     ..Weights::default()
                 },
                 first_temperature: Some(0.3),
+                start: Start::Present,
+                trials: 0,
+                steps: [("sulfate/Pb/z".to_owned(), 0.02)].into(),
+                fixed_steps: true,
+                last_step: 0.002,
+                least_accepted: 0.05,
+                settling: 4,
+                sums: vec![HeldSum {
+                    sum: [
+                        ("sulfate/Pb/x".to_owned(), 1.0),
+                        ("sulfate/Pb/z".to_owned(), -0.5),
+                    ]
+                    .into(),
+                    value: 0.1,
+                    sigma: 0.01,
+                }],
                 same_within: 0.4,
             },
             moments: None,
@@ -1174,11 +1484,35 @@ mod tests {
         assert_eq!(notes, Vec::<String>::new());
         let whole = Search {
             overlap: Overlap::default(),
+            cost: None,
             profile: true,
             ..search.clone()
         };
         let (form, _) = Form::of(whole.clone(), &snapshot);
         assert_eq!(form.read(&snapshot).unwrap(), whole);
+        let drawn = Search {
+            points: None,
+            overlap: Overlap {
+                first: NonZeroUsize::new(12),
+                ..Overlap::default()
+            },
+            options: Options {
+                trials: 300,
+                ..Options::default()
+            },
+            ..search.clone()
+        };
+        let (mut form, _) = Form::of(drawn.clone(), &snapshot);
+        assert_eq!(form.read(&snapshot).unwrap(), drawn);
+        form.sums.push(Sum {
+            terms: "sulfate/Pb/x".into(),
+            ..Sum::default()
+        });
+        let refused = form.read(&snapshot).unwrap_err();
+        assert!(
+            refused.starts_with("held sum: “sulfate/Pb/x” is not"),
+            "{refused}"
+        );
 
         let other = Search {
             phase: Some("sulphate".into()),
@@ -1186,6 +1520,62 @@ mod tests {
         };
         let (_, notes) = Form::of(other, &snapshot);
         assert_eq!(notes, ["[search]: no phase is named sulphate"]);
+    }
+
+    #[test]
+    fn patterns_searched_together_fill_the_form_and_are_asked_for_again() {
+        let mut snapshot = Snapshot::clone(&example());
+        let experiment = std::sync::Arc::make_mut(&mut snapshot.experiment);
+        experiment.patterns[0].name = "first".into();
+        let mut other = experiment.patterns[0].clone();
+        other.name = "other".into();
+        experiment.patterns.push(other);
+        snapshot.params = hrpd_engine::parameters(&*snapshot.experiment).unwrap();
+        let search = Search {
+            phase: Some("sulfate".into()),
+            pattern: Some("first".into()),
+            beside: vec![Beside {
+                weight: 0.4,
+                intensities: Some("a list.int".into()),
+                points: Some("a list.spr".into()),
+                overlap: Overlap {
+                    within: 0.7,
+                    error: 0.02,
+                    equal: true,
+                    first: None,
+                },
+                cost: Some(Cost::Absolute),
+                scale: Some(Scale::Kept),
+                ..Beside::new("other")
+            }],
+            ..Search::default()
+        };
+        let (mut form, notes) = Form::of(search.clone(), &snapshot);
+        assert_eq!(notes, Vec::<String>::new());
+        assert_eq!(form.read(&snapshot).unwrap(), search);
+        form.beside[0].target = Target {
+            first: "9".into(),
+            ..Target::default()
+        };
+        let read = form.read(&snapshot).unwrap();
+        assert_eq!(read.beside[0].overlap.first, NonZeroUsize::new(9));
+        assert_eq!(read.overlap.first, None);
+        form.beside[0].weight = "much".into();
+        let refused = form.read(&snapshot).unwrap_err();
+        assert!(refused.starts_with("other: weight: "), "{refused}");
+
+        // The pattern that becomes the first one is not searched twice.
+        form.pattern = "other".into();
+        form.follow(&snapshot.experiment);
+        assert!(form.beside.is_empty());
+        assert_eq!(form.others(&snapshot.experiment), ["first"]);
+        let unknown = Search {
+            beside: vec![Beside::new("third")],
+            ..search
+        };
+        let (form, notes) = Form::of(unknown, &snapshot);
+        assert!(form.beside.is_empty());
+        assert!(notes[0].contains("third is no other pattern"), "{notes:?}");
     }
 
     #[test]
@@ -1201,6 +1591,7 @@ mod tests {
             profile: true,
             moments: Some(SearchMoments {
                 atoms: false,
+                shares: false,
                 largest: 4.0,
                 scale: Some(Scale::Kept),
                 either: vec![["A/one/my".into(), "A/one/iy".into()]],
@@ -1214,7 +1605,7 @@ mod tests {
         // What was typed for the positions has no part in it.
         form.around = ["0.4".into(), "30".into()];
         form.contacts.push(Near::apart());
-        form.list = Some("a.int".into());
+        form.target.list = Some("a.int".into());
         let asked = form.read(&snapshot).unwrap();
         assert_eq!(
             asked,

@@ -54,7 +54,7 @@ impl Tried {
             return Err(format!("{pattern} has no points"));
         };
         let range = [from.min(*to), from.max(*to)];
-        let places = Places::of(setup, &snapshot.params, pattern)?;
+        let places = Places::of(&snapshot.experiment, &snapshot.params, pattern)?;
         let mut marks = generated(&places, &group.space_group, cell, range)?;
         marks.sort_by(|a, b| a.two_theta.total_cmp(&b.two_theta));
         let at: Vec<f64> = marks.iter().map(|own| own.two_theta).collect();

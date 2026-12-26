@@ -2210,7 +2210,7 @@ fn a_second_line_is_absorbed_where_the_first_is_not() {
         let mut setup = blank_setup(RIETVELD.cif);
         (TWO_ABSORPTIONS.prepare)(&mut setup);
         let all = std::mem::take(&mut setup.lines);
-        setup.lines = lines.iter().map(|&i| all[i].clone()).collect();
+        setup.lines = lines.iter().map(|&i| all[i]).collect();
         for (line, weight) in setup.lines.iter_mut().zip([1.0, 0.6]) {
             line.weight = weight;
         }

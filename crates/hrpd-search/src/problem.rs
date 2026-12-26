@@ -15,7 +15,8 @@ use crate::geometry::{
 use crate::random::Random;
 use crate::same::Same;
 use crate::scattering::{Complex, Scattering};
-use crate::target::Target;
+use crate::target::{Cost, Target};
+use crate::walk::folded;
 use crate::{Contact, Observed, SearchError, input, upstream};
 
 /// As the engine: an atom this near to a symmetry element is on it.
@@ -190,6 +191,8 @@ pub struct Problem {
     positions: Vec<Position>,
     /// Names of the scalars.
     scalars: Vec<String>,
+    /// The values of the parameters that move.
+    present: BTreeMap<String, f64>,
     labels: Vec<String>,
     phase: String,
 }
@@ -427,6 +430,25 @@ fn period(slopes: &[(Role, f64)]) -> Option<f64> {
         })
 }
 
+/// `value`, from which a search is to start.
+pub(crate) fn started(
+    name: &str,
+    value: f64,
+    limits: [f64; 2],
+    repeats: bool,
+) -> Result<f64, SearchError> {
+    let [low, high] = limits;
+    if repeats {
+        return Ok(folded(limits, true, value));
+    }
+    match (low..=high).contains(&value) {
+        true => Ok(value),
+        false => Err(input(format!(
+            "{name} is {value}, from which no search can start within {low} and {high}"
+        ))),
+    }
+}
+
 impl Problem {
     /// Searches the free ones among the position parameters in `params`, within their limits;
     /// tied ones follow and the others stay. What `params` lacks is taken from the phase and the
@@ -468,6 +490,23 @@ impl Problem {
         let target = Target::of_profile(squares)?;
         let observed = (&*single, &*unresolved);
         Self::with(setup, phase, bodies, params, observed, target, contacts)
+    }
+
+    /// Compares the intensities by `cost`.
+    pub fn costing(mut self, cost: Cost) -> Result<Self, SearchError> {
+        self.target = self.target.costing(cost)?;
+        Ok(self)
+    }
+
+    /// With the scale kept at `scale` in place of the best one.
+    pub fn scaled(mut self, scale: f64) -> Result<Self, SearchError> {
+        if !(scale > 0.0 && scale.is_finite()) {
+            return Err(input(format!(
+                "a scale of {scale} cannot be kept: set it to that of a fit, or fit it"
+            )));
+        }
+        self.target = self.target.scaled(scale);
+        Ok(self)
     }
 
     /// With the two limits of these parameters as one place: a move beyond the one goes on from the
@@ -517,6 +556,10 @@ impl Problem {
                 state: State::Fixed,
             });
         }
+        let present = (all.iter())
+            .filter(|(_, own)| matches!(own.state, State::Free { .. }))
+            .map(|(name, own)| (name.clone(), own.value))
+            .collect();
         let ranges = follow(phase, &mut list, all)?;
         let sites = phase.sites();
         let mut variables = Vec::new();
@@ -630,6 +673,7 @@ impl Problem {
             scalars: ranges.into_iter().map(|(name, _)| name).collect(),
             labels: sites.iter().map(|site| site.label.clone()).collect(),
             phase: phase.name.clone(),
+            present,
         };
         problem.images = problem.general_images(phase)?;
         let order = problem.cell.operations.len() as f64;
@@ -686,6 +730,43 @@ impl Problem {
             }
         }
         point
+    }
+
+    /// Where the parameters are now, which has to be within their limits.
+    pub(crate) fn present(&self) -> Result<Point, SearchError> {
+        let mut point = self.point(&self.present)?;
+        for moving in &self.variables {
+            if let Variable::Scalar {
+                at,
+                low,
+                high,
+                repeats,
+            } = moving.variable
+            {
+                point.scalars[at] =
+                    started(&self.scalars[at], point.scalars[at], [low, high], repeats)?;
+            }
+        }
+        Ok(point)
+    }
+
+    pub(crate) fn place_of(&self, name: &str) -> Option<usize> {
+        self.scalars.iter().position(|own| own == name)
+    }
+
+    pub(crate) fn ranges(&self) -> Vec<Vec<(String, f64)>> {
+        let own = self.variables.iter().map(|moving| match moving.variable {
+            Variable::Scalar { at, low, high, .. } => {
+                vec![(self.scalars[at].clone(), high - low)]
+            }
+            Variable::Turn { body } => match self.units[body].kind {
+                Kind::Body { turning, .. } => (self.positions[turning..turning + 3].iter())
+                    .map(|own| (own.name.clone(), 360.0))
+                    .collect(),
+                Kind::Atom { .. } => Vec::new(),
+            },
+        });
+        own.collect()
     }
 
     fn value(&self, at: usize, scalars: &[f64]) -> f64 {

@@ -685,9 +685,6 @@ impl Model {
             (Part::OtherData, Axis::Distance) => "the G(r) in use is replaced in the step Data",
             (Part::OtherData, Axis::Time) => "the times in use are replaced in the step Data",
             (Part::OtherData, Axis::Energy) => "the energies in use are replaced in the step Data",
-            (Part::Magnetic, _) if member.setup.radiation != Radiation::Neutron => {
-                "for neutrons only: the radiation is in the step Data"
-            }
             _ => "",
         };
         if !none.is_empty() {
@@ -713,8 +710,17 @@ impl Model {
             Part::Own => self.own(ui, desk, member, requests),
             Part::Scattering => scattering_of(ui, desk, member),
             Part::Magnetic => {
+                let neutrons = member.setup.radiation == Radiation::Neutron;
+                if !neutrons {
+                    let words = "moments for neutrons only: the radiation is in the step Data";
+                    ui.label(colored(words, desk.colors.muted));
+                }
                 for phase in phases {
+                    if !neutrons || phase.modulated.is_some() {
+                        self.magnetic.displacements(ui, desk, phase, requests);
+                    }
                     match phase.modulated {
+                        _ if !neutrons => {}
                         None => self.magnetic.show(ui, desk, phase, unfold, requests),
                         Some(_) => drop(ui.label(colored(MOMENTS, desk.colors.muted))),
                     }

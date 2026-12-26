@@ -1,17 +1,20 @@
 //! Files for drawing programs against structures whose atoms and moments are worked out by hand.
 
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Component, Coordination, Crenel, FourierMoment, Harmonic, IntensityList, Line, ListKind,
-    Magnetic, MagneticAtom, MagneticDomain, MagneticFormFactor, Modulated, ModulatedAtom, Moments,
-    Period, Phase, RadialTerm, Radiation, Sampling, Setup, TermSpec, Weighting,
+    Component, Coordination, Crenel, Formula, FourierMoment, Harmonic, IntensityList, Line,
+    ListKind, Magnetic, MagneticAtom, MagneticDomain, MagneticFormFactor, Modulated, ModulatedAtom,
+    Moments, Period, Phase, RadialTerm, Radiation, Sampling, Setup, State, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Arrows, Look, drawing};
-use hrpd_project::Project;
+use hrpd_mcp::magnetic::{Own, Quantity, choices};
+use hrpd_mcp::structure::{Basis, Choice, Mode, Pointer, amplitudes, drawn as in_3d};
+use hrpd_project::{Command, Project};
 
 fn phase(group: &str, cell: [f64; 6], sites: &str) -> Phase {
     let [a, b, c, alpha, beta, gamma] = cell;
@@ -836,5 +839,197 @@ fn vesta_opens_a_map_of_the_same_cell_with_the_structure() {
     ] {
         let refused = make(&look(name, cells), file).unwrap_err();
         assert!(refused.contains(says), "{refused}");
+    }
+}
+
+fn arrows(length: f64) -> Choice {
+    Choice {
+        displacements: true,
+        displacement_length: Some(length),
+        ..Choice::default()
+    }
+}
+
+fn same(one: [f64; 3], other: [f64; 3]) -> bool {
+    near(&one, &other)
+}
+
+fn along(own: &Pointer) -> [f64; 3] {
+    std::array::from_fn(|i| own.to[i] - own.from[i])
+}
+
+/// An atom of P -1 whose x follows Q1 and whose z follows Q2.
+fn distorted() -> Project {
+    let own = phase(
+        "P -1",
+        [4.0, 5.0, 6.0, 90.0, 90.0, 90.0],
+        "M Mn 0.2 0.3 0.4 1 0.004\n",
+    );
+    let mut setup = project(own).snapshot().experiment.patterns[0].setup.clone();
+    let names = vec!["Q1".into(), "Q2".into()];
+    let term = hrpd_engine::TermSpec::ModeAmplitudes { phase: 0, names };
+    setup.terms.push(term.build(&setup.phases).unwrap());
+    let project = Project::new(setup).unwrap();
+    for (name, tie) in [
+        ("t/M/x", "0.2 + 0.05 * {t/amplitude_Q1}"),
+        ("t/M/z", "0.4 + 0.10 * {t/amplitude_Q2}"),
+    ] {
+        let state = State::Tied(Formula::parse(tie).unwrap());
+        let name = name.into();
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    project
+}
+
+#[test]
+fn one_mode_alone_moves_the_atoms_from_where_all_amplitudes_are_zero() {
+    let project = distorted();
+    let set = |name: &str, value| {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    };
+    set("t/amplitude_Q1", 0.5);
+    let snapshot = project.snapshot();
+    assert_eq!(amplitudes(&snapshot, "t"), ["Q1", "Q2"]);
+    let of = |names: &[&str]| {
+        let names = names.iter().map(|name| (*name).to_owned()).collect();
+        let mode = Mode::Amplitudes(names);
+        in_3d(&snapshot, &BTreeMap::new(), None, Some(&mode), &arrows(1.0))
+    };
+    // 4 Å · 0.05 · 0.5 of its own value, and 6 Å · 0.1 · 1 in the place of 0; the centre turns it.
+    for (names, by) in [
+        (&["Q1"][..], [0.1, 0.0, 0.0]),
+        (&["Q2"], [0.0, 0.0, 0.6]),
+        (&["Q1", "Q2"], [0.1, 0.0, 0.6]),
+    ] {
+        let found = of(names).unwrap();
+        assert_eq!((found.balls.len(), found.pointers.len()), (2, 2));
+        for ball in &found.balls {
+            let first = same(ball.position, [0.2, 0.3, 0.4]);
+            assert!(first || same(ball.position, [0.8, 0.7, 0.6]), "{ball:?}");
+            let mut own = found.pointers.iter();
+            let own = own.find(|own| same(own.from, ball.place)).unwrap();
+            let sign = if first { 1.0 } else { -1.0 };
+            assert!(same(along(own), by.map(|x| sign * x)), "{own:?}");
+        }
+    }
+    assert!(of(&["Q3"]).unwrap_err().contains("it has Q1, Q2"));
+    assert!(of(&[]).is_err());
+
+    let look = |mode, bonds| Look {
+        mode: Some(mode),
+        bonds,
+        ..Look::default()
+    };
+    let one = || Mode::Amplitudes(vec!["Q1".into()]);
+    let path = Path::new("a.vesta");
+    let written = drawing(&project, None, None, &look(one(), None), path).unwrap();
+    assert!(written.about.contains("displacement"), "{}", written.about);
+    assert!(written.text.contains("VECTR"));
+    let bonds = Coordination {
+        centre: None,
+        corners: Vec::new(),
+        reach: 3.0,
+    };
+    let refused = drawing(&project, None, None, &look(one(), Some(bonds)), path);
+    assert!(refused.unwrap_err().contains("not of one mode"));
+}
+
+#[test]
+fn one_representation_alone_moves_the_atoms_as_its_basis_vectors_say() {
+    let sites = "M Mn 0.2 0.3 0.4 1 0.004\nO O 0.7 0.3 0.4 1 0.004\n";
+    let own = phase("P -1", [4.0, 5.0, 6.0, 90.0, 90.0, 90.0], sites);
+    let snapshot = project(own.clone()).snapshot();
+    let of = |wave, number, atoms: &[&str], vectors: &[usize]| {
+        let mode = Mode::Representation(Basis {
+            wave,
+            number,
+            atoms: atoms.iter().map(|atom| (*atom).to_owned()).collect(),
+            vectors: vectors.to_vec(),
+            own: Own::default(),
+        });
+        in_3d(&snapshot, &BTreeMap::new(), None, Some(&mode), &arrows(1.0))
+    };
+    // With k = (0 0 1/2) the next cell along c moves the other way, and the centre either turns a
+    // displacement round or leaves it.
+    let k = [0.0, 0.0, 0.5];
+    let mut signs = Vec::new();
+    for number in [1, 2] {
+        let found = of(k, number, &["M"], &[1]).unwrap();
+        assert_eq!(found.cells(), Some([1, 1, 2]));
+        let moved: Vec<_> = (found.pointers.iter())
+            .map(|own| (own.from, along(own)))
+            .collect();
+        assert_eq!(moved.len(), 4, "{moved:?}");
+        let at = |x: f64, z: f64| {
+            let place = |own: &[f64; 3]| (own[0] - 4.0 * x).abs() + (own[2] - 6.0 * z).abs();
+            let mut all = moved.iter();
+            all.find(|(from, _)| place(from) < 1.0e-6).unwrap().1
+        };
+        let (one, next) = (at(0.2, 0.4), at(0.2, 1.4));
+        assert!(same(one, next.map(|x| -x)), "{one:?} {next:?}");
+        let other = at(0.8, 0.6);
+        let sign = if same(one, other) { 1 } else { -1 };
+        assert!(same(one, other.map(|x| f64::from(sign) * x)));
+        signs.push(sign);
+    }
+    signs.sort_unstable();
+    assert_eq!(signs, [-1, 1]);
+    // Every atom, the first basis vector of each.
+    assert_eq!(of(k, 1, &[], &[]).unwrap().pointers.len(), 8);
+    for (refused, about) in [
+        (of(k, 3, &["M"], &[]), "has 2"),
+        (of(k, 0, &["M"], &[]), "no representation 0"),
+        (of(k, 1, &[], &[1]), "name one atom"),
+        (of(k, 1, &["Fe"], &[]), "Fe"),
+        (of(k, 1, &["M"], &[9]), "9"),
+    ] {
+        let refused = refused.unwrap_err();
+        assert!(refused.contains(about), "{refused}");
+    }
+
+    // As the wave of a modulated phase, which the tool tells for each basis vector.
+    let k = [1.0 / 3.0, 0.0, 0.0];
+    let own = phase("P 1", own.cell(), sites);
+    let at = own.sites()[0].xyz;
+    let found = choices(&own, at, k, Quantity::Displacement, &Own::default()).unwrap();
+    let told = serde_json::to_value(hrpd_mcp::magnetic::shown(&found)).unwrap();
+    let told = &told["representations"][0]["vectors"];
+    for number in 1..=3 {
+        let wave = told[number - 1]["position"][0].clone();
+        let wave: Harmonic = serde_json::from_value(wave).unwrap();
+        let mut waving = own.clone();
+        waving.modulated = Some(Modulated {
+            operations: Vec::new(),
+            wave: k,
+            period: Period::Commensurate { phase: 0.0 },
+            atoms: vec![ModulatedAtom {
+                site: "M".into(),
+                occupancy: Vec::new(),
+                position: vec![wave],
+                displacement: Vec::new(),
+                crenel: None,
+                moment: None,
+            }],
+        });
+        let known = hrpd_mcp::structure::structure(&waving, &arrows(1.0)).unwrap();
+        let snapshot = project(own.clone()).snapshot();
+        let mode = Mode::Representation(Basis {
+            wave: k,
+            number: 1,
+            atoms: vec!["M".into()],
+            vectors: vec![number],
+            own: Own::default(),
+        });
+        let found = in_3d(&snapshot, &BTreeMap::new(), None, Some(&mode), &arrows(1.0)).unwrap();
+        let moving: Vec<_> = (known.pointers.iter())
+            .filter(|own| along(own).iter().any(|by| by.abs() > 1.0e-9))
+            .collect();
+        assert!(moving.len() >= 2);
+        for own in moving {
+            let mut all = found.pointers.iter();
+            let found_it = all.any(|two| same(two.from, own.from) && same(along(two), along(own)));
+            assert!(found_it, "{own:?} {:?}", found.pointers);
+        }
     }
 }

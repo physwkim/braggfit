@@ -189,7 +189,7 @@ impl<'a> Instrument<'a> {
         }
         let is_file = |term: &TermSpec| matches!(term, TermSpec::ResolutionFile { .. });
         let files = terms.filter(|term| term.spec().is_some_and(|spec| is_file(&spec)));
-        let owner = mirror::owner(snapshot, pattern);
+        let owner = mirror::owner(&snapshot.experiment, pattern);
         let params = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params);
         let params = params.map_err(|error| error.to_string())?;
         let of = |name: &str| {

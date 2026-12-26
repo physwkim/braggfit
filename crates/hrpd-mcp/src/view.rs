@@ -1179,6 +1179,7 @@ pub fn mark_rows(
         let Some(member) = member.filter(|_| name == pattern) else {
             continue;
         };
+        let places = Places::of(&snapshot.experiment, params, pattern)?;
         for phase in &phases {
             let own = phase.magnetic.as_ref();
             for scattering in [
@@ -1195,7 +1196,7 @@ pub fn mark_rows(
                     rows.push(MarkRow {
                         phase: phase.name.clone(),
                         scattering,
-                        marks: marks(&member.setup, params, pattern, phase, scattering, range)?,
+                        marks: marks(&member.setup, params, &places, phase, scattering, range)?,
                     });
                 }
             }
