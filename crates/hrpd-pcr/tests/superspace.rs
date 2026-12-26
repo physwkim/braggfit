@@ -237,7 +237,10 @@ fn the_harmonics_have_widths_of_their_own_in_each_pattern() {
     some.size_model.item = 0;
     some.broadening.clear();
     let refused = Pcr::parse(&pcr.to_string()).unwrap_err().to_string();
-    assert!(refused.contains("8 in some patterns only"), "{refused}");
+    assert!(
+        refused.contains("model of the last pattern for all"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -429,13 +432,6 @@ fn what_has_no_counterpart_is_refused() {
         let reason = phase.refusal();
         assert!(reason.contains(what), "{reason}");
     };
-    refused(
-        Phase {
-            limit: 0.2,
-            ..Phase::default()
-        },
-        "sintl_lim",
-    );
     refused(
         Phase {
             generators: "generators -y,x-y,z,+1\n",
@@ -814,6 +810,21 @@ fn orders_that_are_left_out_have_no_satellites() {
     assert!(modulated(&project).get("satellites").is_none());
 }
 
+#[test]
+fn satellites_end_at_the_limit_of_their_vector() {
+    let of = |limit| {
+        let phase = Phase {
+            limit,
+            ..Phase::default()
+        };
+        let project = phase.project();
+        let least = project["data"].get("smallest_satellite_d");
+        least.map(|own| own["Moments"].as_float().unwrap())
+    };
+    assert_eq!(of(0.2), Some(2.5));
+    assert_eq!(of(1.0), None);
+}
+
 /// The threefold axis takes (1, 0) to (0, -1) and that to (-1, 1).
 #[test]
 fn wave_vectors_that_an_axis_exchanges() {
@@ -870,4 +881,32 @@ fn operators_need_a_coordinate_for_every_wave_vector() {
     };
     let reason = phase.refusal();
     assert!(reason.contains("generators"), "{reason}");
+}
+
+/// The program reads the line and fits as without it.
+#[test]
+fn a_restraint_of_a_modulated_moment_is_left_out() {
+    let phase = Phase {
+        atoms: atom([0.0; 3], "1.5 41.0", &[TURNING[0]]),
+        ..Phase::default()
+    };
+    let text = phase.text();
+    let more = "7 1\n 0 0 0 0 1 0 1.0 0.0 0.0 0.0 1 0 0 0\n";
+    let at = text.find(" 7 0\nP3(0,0,g)t").unwrap();
+    let text = format!("{} {more}{}", &text[..at], &text[at + 5..]);
+    let at = text.find(" 0.0 0.0 31.0\n").unwrap() + 14;
+    let text = format!("{} Fe 2.0 0.01\n{}", &text[..at], &text[at..]);
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let input = Input {
+        magnetic_form_factors: Some(TABLE.to_owned()),
+        ..Input::default()
+    };
+    let made = convert_with(&pcr, &[input], &Options::default())
+        .unwrap_or_else(|issues| panic!("{}", issues[0]));
+    assert!(!made.files[0].1.contains("[[restraint]]"));
+    let notes: Vec<_> = made.notes.iter().map(ToString::to_string).collect();
+    let said = notes
+        .iter()
+        .any(|note| note.contains("not used by the program in a superspace"));
+    assert!(said, "{notes:?}");
 }

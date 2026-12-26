@@ -1046,6 +1046,36 @@ fn a_filtered_background_keeps_its_least_value() {
 }
 
 #[test]
+fn a_filter_takes_no_less_than_a_sixth_of_the_points() {
+    let points = 601;
+    let of = |line: &str| {
+        let own = |f: &dyn Fn(usize) -> f64| (0..points).map(f).collect::<Vec<f64>>();
+        let input = Input {
+            data: Some(Data {
+                two_theta: own(&|i| 20.0 + 0.1 * i as f64),
+                intensity: own(&|_| 100.0),
+                ..Data::default()
+            }),
+            background: Some(Data {
+                two_theta: vec![20.0, 100.0],
+                intensity: vec![5.0, 9.0],
+                ..Data::default()
+            }),
+            ..Input::default()
+        };
+        let text = with_background("-2", line);
+        let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+        let filter = p.toml["background"]["filter"].as_integer().unwrap();
+        (filter, p.notes())
+    };
+    assert_eq!(of("    101.00  1\n").0, 101);
+    let (filter, told) = of("    100\n");
+    assert_eq!(filter, 101);
+    assert!(told.contains("no less than a sixth"), "{told}");
+    assert!(!told.contains("win_cyc") && of("    300 2\n").1.contains("win_cyc"));
+}
+
+#[test]
 fn a_measured_background_needs_its_file() {
     let text = with_background("1", "  1.2 7.0 0.01 0.5\n  271.0 0 0 0\n");
     assert!(refusal(&text).contains("background"));
@@ -2603,7 +2633,9 @@ fn linear_restraints_in_the_units_of_a_project() {
     let biso = &restraint(&p, 1)["sum"][1];
     assert_eq!(biso[1].as_str(), Some("Hexagonal/Zn/uiso"));
     near(biso[0].as_float().unwrap(), 2.0 / B_TO_U);
-    assert!(p.notes().contains("divide sigma by √χ²"), "{}", p.notes());
+    let by_chi2 = |p: &Project| p.toml["model"]["restraints_by_chi2"].as_bool();
+    assert_eq!(by_chi2(&p), Some(true));
+    assert!(!p.notes().contains("of the cell away"), "{}", p.notes());
 
     let row = "Shift 1 1000012 0.004\n 2.0 13\n";
     let follows = project(&with_sums(SINGLE, row));

@@ -436,7 +436,8 @@ fn a_panic_ends_what_it_happened_in_and_nothing_else() {
     let client = place.client();
     let history = || client.raw("list_snapshots", json!({})).unwrap();
     let before = history();
-    let change = json!({ "base_revision": 0, "max_iterations": 7, "weight": 3.0 });
+    let change = json!({ "base_revision": 0, "max_iterations": 7, "weight": 3.0,
+        "restraints_by_chi2": true });
 
     defect.switch(true);
     let reason = client.call("set_model", change.clone()).unwrap_err();
@@ -453,6 +454,11 @@ fn a_panic_ends_what_it_happened_in_and_nothing_else() {
     defect.switch(false);
     let done = client.call("set_model", change).unwrap();
     let base = done["revision"].as_u64().unwrap();
+    let project = client.call("list_models", json!({})).unwrap();
+    assert!(
+        project.to_string().contains("\"restraints_by_chi2\":true"),
+        "{project}"
+    );
     let free = json!([{ "name": "g/scale", "refine": true }]);
     let (_, status) = client.refine(client.set(base, free).unwrap());
     assert_ne!(status["state"], "failed", "{status}");
@@ -3231,6 +3237,7 @@ fn structures_are_surveyed_without_a_project_of_their_own() {
     let empty = Project::new(Experiment {
         patterns: Vec::new(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     });
     let shared = empty.unwrap();

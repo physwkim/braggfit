@@ -175,7 +175,7 @@ fn a_plane_becomes_the_lattice_vector_across_it() {
 }
 
 #[test]
-fn rules_must_be_disjoint_and_hold_for_equivalent_reflections() {
+fn rules_that_overlap_or_split_equivalent_reflections_are_asked_in_order() {
     let rules = |lines: &'static str| {
         converted(&Terms {
             size: ("0", -2),
@@ -187,10 +187,26 @@ fn rules_must_be_disjoint_and_hold_for_equivalent_reflections() {
     assert_eq!(phase["size"]["extra"].as_array().unwrap().len(), 2);
     check(&p, "size_rule1", 40.0);
     check(&p, "size_rule2", 60.0);
-    let (_, _, dropped) = rules("0 0 0 0 0 1 2 0 40 0\n0 0 0 0 0 1 4 2 60 0\n");
-    assert!(dropped.contains("the first counts"), "{dropped}");
-    let (_, _, dropped) = rules("0 0 0 0 0 1 3 1 40 0\n0 0 0 0 0 0 0 0 0 0\n");
-    assert!(dropped.contains("equivalent reflections"), "{dropped}");
+    assert!(phase["size"]["extra"][0].get("rule").is_some());
+    // The first keeps its reflections from the second though it widens none.
+    let (phase, p, dropped) = rules("0 0 0 0 0 1 2 0 0 0\n0 0 0 0 0 1 4 2 60 0\n");
+    assert_eq!(dropped, "");
+    let extra = phase["size"]["extra"].as_array().unwrap();
+    assert!(extra.len() == 2 && extra.iter().all(|rule| rule.get("listed").is_some()));
+    check(&p, "size_rule1", 0.0);
+    check(&p, "size_rule2", 60.0);
+    let (phase, p, dropped) = rules("0 0 0 0 0 1 3 1 40 0\n0 0 0 0 0 0 0 0 0 0\n");
+    assert_eq!(dropped, "");
+    let extra = phase["size"]["extra"].as_array().unwrap();
+    assert!(extra.len() == 1 && extra[0]["listed"]["remainder"].as_integer() == Some(1));
+    check(&p, "size_rule1", 40.0);
+    // Signs that no reflection has, then those of the reflections 0 0 l.
+    let (phase, p, dropped) = rules("1 1 0 0 0 1 2 1 40 0\n0 0 0 0 0 1 4 2 60 0\n");
+    assert_eq!(dropped, "");
+    assert_eq!(phase["size"]["extra"].as_array().unwrap().len(), 1);
+    check(&p, "size_rule1", 60.0);
+    let (_, _, dropped) = rules("0 0 3 0 0 1 2 1 40 0\n0 0 0 0 0 1 4 2 60 0\n");
+    assert!(dropped.contains("signs of the indices"), "{dropped}");
 }
 
 #[test]
@@ -293,19 +309,31 @@ fn shifts() {
     let p = toml["parameters"].as_table().unwrap();
     check(p, "shift_rule1", 0.3);
     check(p, "shift_rule2", 0.2);
-    // Reflections with l = 0 belong to the rule but stay where they are.
-    let (toml, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 0 0.3 161\n0 0 1 2 1 0.2 0\n");
+    // Of ten numbers the first seven are read.
+    let ten = "0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0 9 9 9\n0 0 1 4 2 0.2 0 9 9 9\n";
+    let (toml, dropped) = sol(ten);
     assert_eq!(dropped, "");
-    let rules = toml["phase"][1]["shifts"].as_array().unwrap();
-    assert_eq!(rules.len(), 3);
-    assert_eq!(rules[2]["rule"]["modulus"].as_integer(), Some(0));
     let p = toml["parameters"].as_table().unwrap();
     check(p, "shift_rule1", 0.3);
     check(p, "shift_rule2", 0.2);
-    check(p, "shift_rule3", -0.3);
-    assert!(p["Hexagonal/shift_rule3"].get("tie").is_some());
-    let (_, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 6 3 0.2 0\n");
-    assert!(dropped.contains("two rules for the same"), "{dropped}");
+    // Reflections with l = 0 belong to the rule but stay where they are.
+    let (toml, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 0 0.3 161\n0 0 1 2 1 0 0\n");
+    assert_eq!(dropped, "");
+    let rules = toml["phase"][1]["shifts"].as_array().unwrap();
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[1]["rule"]["modulus"].as_integer(), Some(0));
+    let p = toml["parameters"].as_table().unwrap();
+    check(p, "shift_rule1", 0.3);
+    check(p, "shift_rule2", -0.3);
+    assert!(p["Hexagonal/shift_rule2"].get("tie").is_some());
+    // Several are asked in their order.
+    let (toml, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 6 3 0.2 0\n");
+    assert_eq!(dropped, "");
+    let rules = toml["phase"][1]["shifts"].as_array().unwrap();
+    assert!(rules.len() == 2 && rules.iter().all(|rule| rule.get("listed").is_some()));
+    let p = toml["parameters"].as_table().unwrap();
+    check(p, "shift_rule1", 0.3);
+    check(p, "shift_rule2", 0.2);
 }
 
 #[test]

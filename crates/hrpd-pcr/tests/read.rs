@@ -227,3 +227,26 @@ fn numbers_beyond_the_last_item_are_told_unless_zero() {
     };
     assert_eq!(remark.reason, "0.0 7.5 is left out: the line has 6 items");
 }
+
+#[test]
+fn each_pattern_names_its_points_after_its_own_line() {
+    let line = "   0   0   0   0   0   0   1   0   0   0   0\n";
+    let named = "  -2   0   0   0   0   0   1   0   0   0   0\nsecond.spr\n";
+    let pcr = Pcr::parse(&with(MULTI, line, named)).unwrap().pcr;
+    let points = |pcr: &Pcr| {
+        let of = |p: &hrpd_pcr::Pattern| p.points.as_ref().map(|name| name.item.clone());
+        pcr.patterns.iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(points(&pcr), [None, Some("second.spr".to_owned())]);
+
+    let first = "   0   0   0   0   0   0   1  10   0   0   0\n";
+    let both = with(
+        &with(MULTI, line, named),
+        first,
+        &named.replace("second", "first"),
+    );
+    let pcr = Pcr::parse(&both).unwrap().pcr;
+    let again = Pcr::parse(&pcr.to_string()).unwrap().pcr;
+    let expected = ["first.spr", "second.spr"].map(|name| Some(name.to_owned()));
+    assert_eq!(points(&again), expected);
+}

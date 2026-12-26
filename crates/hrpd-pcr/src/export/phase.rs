@@ -192,7 +192,7 @@ fn phase(
         space.dress(seeing.unwrap_or(first_plan), &mut atoms, kinds, codes)?;
         let limits = there().map(|plan| largest_s(plan, codes));
         superspace = Some(space.header(limits.fold(0.0, f64::max)));
-        waves.push(space.wave(codes));
+        waves.extend(space.waves(codes));
     }
     let mut commands = Vec::new();
     if let Some((axis, count)) = layer {
@@ -258,7 +258,11 @@ fn phase(
             } else {
                 -i32::from(known.symmetry.is_some())
             },
-            nvk: i32::from(space.is_some()),
+            nvk: if space.is_some() {
+                waves.len() as i32
+            } else {
+                0
+            },
             ..PhaseControl::default()
         }),
         atz: number(atz),

@@ -365,6 +365,8 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         Command::LowerSymmetry(change) => format!("{} in a subgroup", change.phase),
         Command::StackLayers(change) => format!("{} as a stack of layers", change.phase),
         Command::AddCell(add) => format!("phase {} from its cell", add.name),
+        Command::SetRestraintsByChi2(true) => "restraints weighted by χ²".into(),
+        Command::SetRestraintsByChi2(false) => "restraints weighted by their σ alone".into(),
         Command::SetRestraints(restraints) => match restraints.len() {
             0 => "no restraints".into(),
             1 => format!("restraint {}", hrpd_mcp::restraints::text(&restraints[0])),
@@ -590,6 +592,13 @@ pub fn differences(from: &Snapshot, to: &Snapshot, notation: Notation) -> Vec<Di
             name: "restraints".into(),
             before: some(before.restraints.join("; ")),
             after: some(after.restraints.join("; ")),
+        });
+    }
+    if before.restraints_by_chi2 != after.restraints_by_chi2 {
+        all.push(Difference {
+            name: "restraints by χ²".into(),
+            before: before.restraints_by_chi2.to_string(),
+            after: after.restraints_by_chi2.to_string(),
         });
     }
     if before.bodies != Together::of(&present).bodies {

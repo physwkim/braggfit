@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Experiment, Formula, IntensityFormat, ListFile, Member, Outcome, State, Status, Weighting,
+    Experiment, Formula, IntensityFormat, ListFile, Member, Outcome, Quantity, Restraint, State,
+    Status, Weighting,
 };
 use hrpd_project::notes::sorted;
 use hrpd_project::{Command, End, Method, Project, RWP_FACTOR, Sequence, Start};
@@ -56,6 +57,7 @@ fn both(test: &str) -> Project {
     let experiment = Experiment {
         patterns: vec![member("crystal"), member("angles")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     let project = Project::new(experiment).unwrap();
@@ -121,6 +123,26 @@ fn a_list_beside_a_pattern_is_left_out() {
                 intensities from";
     assert!(notes.contains(&told.into()), "{notes:?}");
     assert_eq!(wrong, sorted(&alone.warnings, &after.experiment).0);
+}
+
+#[test]
+fn sums_of_what_has_lines_hold_and_keep_their_names() {
+    let project = both("held");
+    let sum = |name: &str, target| Restraint {
+        quantity: Quantity::Sum(vec![(1.0, name.into())]),
+        target,
+        sigma: 1.0e-9,
+    };
+    let zero = sum("angles/zero", 0.02);
+    let all = vec![sum("crystal/g/scale", 5.0), zero.clone()];
+    project.execute(Command::SetRestraints(all)).unwrap();
+    let outcome = fitted(&project);
+    let [held] = outcome.restraints.as_slice() else {
+        panic!("{:?}", outcome.restraints);
+    };
+    assert_eq!(held.restraint, zero);
+    let found = project.snapshot().params["angles/zero"].value;
+    assert!((found - 0.02).abs() < 1.0e-4, "{found}");
 }
 
 #[test]

@@ -19,10 +19,10 @@ use hrpd_engine::{
     PhaseLineWidths, PhaseShift, PhaseZero, Pitschke, Plate, PlateLine, Points, PoleDensity,
     PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
     Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape,
-    SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Sphere, Spherical,
-    SphericalAxes, Stacked, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
-    TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength,
-    Weighting,
+    SmallestMagneticSpacing, SmallestSatelliteSpacing, SmallestSpacing, SpecimenShape,
+    SpectrumCurve, Sphere, Spherical, SphericalAxes, Stacked, State, Strain, StrainComponent, Term,
+    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
+    VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -254,6 +254,10 @@ struct RestraintEntry {
     difference: Option<[[String; 2]; 2]>,
     /// Name of a magnetic atom.
     moment: Option<String>,
+    /// Name of a magnetic atom.
+    real_part: Option<String>,
+    /// Of `real_part`, from 1, which it is without.
+    wave: Option<usize>,
     sum: Option<Vec<(f64, String)>>,
     target: f64,
     sigma: f64,
@@ -290,6 +294,9 @@ pub fn restraint(restraint: &Restraint) -> String {
             format!("phase = {phase:?}\ndifference = {pairs:?}")
         }
         Quantity::Moment { phase, atom } => format!("phase = {phase:?}\nmoment = {atom:?}"),
+        Quantity::RealPart { phase, atom, wave } => {
+            format!("phase = {phase:?}\nreal_part = {atom:?}\nwave = {wave}")
+        }
         Quantity::Sum(terms) => {
             let terms = terms
                 .iter()
@@ -302,6 +309,9 @@ pub fn restraint(restraint: &Restraint) -> String {
 
 /// Where the nearest image of an atom is looked for (Å).
 const NEAREST: f64 = 5.0;
+
+const KINDS: &str = "a restraint is of one of distance, angle, torsion, difference, moment, \
+                     real_part and sum";
 
 impl RestraintEntry {
     fn read(&self, phases: &[PhaseFile], project: &Project) -> Result<Restraint, Error> {
@@ -319,7 +329,18 @@ impl RestraintEntry {
             &self.moment,
             &self.sum,
         );
+        if self.wave.is_some() && self.real_part.is_none() {
+            return Err("wave says of which wave a real_part is".into());
+        }
         let quantity = match given {
+            (None, None, None, None, None, None) if self.real_part.is_some() => {
+                Quantity::RealPart {
+                    phase: phase()?,
+                    atom: self.real_part.clone().unwrap_or_default(),
+                    wave: self.wave.unwrap_or(1),
+                }
+            }
+            _ if self.real_part.is_some() => return Err(KINDS.into()),
             (Some([from, to]), None, None, None, None, None) => {
                 let phase = phase()?;
                 let [to] = images(project, &phase, from, [to])?;
@@ -372,10 +393,7 @@ impl RestraintEntry {
             },
             (None, None, None, None, None, Some(terms)) => Quantity::Sum(terms.clone()),
             _ => {
-                return Err(
-                    "a restraint is of one of distance, angle, torsion, difference, moment and sum"
-                        .into(),
-                );
+                return Err(KINDS.into());
             }
         };
         Ok(Restraint {
@@ -460,6 +478,9 @@ struct PatternFile {
     shapes: BTreeMap<String, PeakShape>,
     /// By phase, in place of those of the phase.
     #[serde(default)]
+    broadening: BTreeMap<String, Broadening>,
+    /// By phase, in place of those of the phase.
+    #[serde(default)]
     intensities: BTreeMap<String, IntensitiesEntry>,
 }
 
@@ -480,6 +501,7 @@ struct Own<'a> {
     form_factors: Option<&'a BTreeMap<String, BTreeMap<String, FormFactor>>>,
     lengths: Option<&'a BTreeMap<String, BTreeMap<String, ScatteringLength>>>,
     shapes: Option<&'a BTreeMap<String, PeakShape>>,
+    broadening: Option<&'a BTreeMap<String, Broadening>>,
     intensities: Option<&'a BTreeMap<String, IntensitiesEntry>>,
 }
 
@@ -524,6 +546,8 @@ struct Data {
     smallest_d: Option<SmallestD>,
     /// The same for what the moments scatter, while the nuclei keep all of their reflections.
     smallest_magnetic_d: Option<SmallestD>,
+    /// The same for the satellites of a modulated phase.
+    smallest_satellite_d: Option<SmallestD>,
     /// Of its profile on measured points, 0 to 1, for a reflection to be in the R values of the
     /// phases and in the lists of reflections.
     least_measured: Option<f64>,
@@ -1364,6 +1388,7 @@ impl Instrument {
 struct Model {
     background_terms: usize,
     max_iterations: usize,
+    restraints_by_chi2: bool,
 }
 
 impl Default for Model {
@@ -1371,6 +1396,7 @@ impl Default for Model {
         Self {
             background_terms: 6,
             max_iterations: 100,
+            restraints_by_chi2: false,
         }
     }
 }
@@ -1564,6 +1590,28 @@ impl IntensitiesEntry {
             amount: self.amount,
             reflections: listed.map_err(|error| named(&error))?,
         })
+    }
+}
+
+/// What a phase has of its own in a pattern. One of the strains takes the place of all of them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Broadening {
+    strain: Option<StrainEntry>,
+    correlated_strain: Option<CorrelatedStrainEntry>,
+    directed_strain: Option<DirectedStrainEntry>,
+    harmonic_strain: Option<HarmonicStrainEntry>,
+    size: Option<SizeEntry>,
+    #[serde(default)]
+    shifts: Vec<HklShift>,
+}
+
+impl Broadening {
+    fn has_strain(&self) -> bool {
+        self.strain.is_some()
+            || self.correlated_strain.is_some()
+            || self.directed_strain.is_some()
+            || self.harmonic_strain.is_some()
     }
 }
 
@@ -2202,6 +2250,7 @@ impl Input {
             weighting: Some(Weighting::Unit),
             smallest_d: None,
             smallest_magnetic_d: None,
+            smallest_satellite_d: None,
             least_measured: None,
             reflection_factors: BTreeMap::new(),
             absent: true,
@@ -2353,20 +2402,42 @@ impl Input {
                 phase.particle_um = None;
                 phase.shape = None;
             }
-            let strain = entry.strain.as_ref().filter(|_| has_lines);
+            let of_pattern = own.broadening.and_then(|given| given.get(&entry.name));
+            let of_strain = of_pattern.filter(|own| own.has_strain());
+            let (strain, correlated, directed, harmonic) = match of_strain {
+                Some(own) => (
+                    &own.strain,
+                    &own.correlated_strain,
+                    &own.directed_strain,
+                    &own.harmonic_strain,
+                ),
+                None => (
+                    &entry.strain,
+                    &entry.correlated_strain,
+                    &entry.directed_strain,
+                    &entry.harmonic_strain,
+                ),
+            };
+            let size = of_pattern.and_then(|own| own.size.as_ref());
+            let size = size.or(entry.size.as_ref());
+            let shifts = of_pattern.map(|own| &own.shifts);
+            let shifts = shifts
+                .filter(|own| !own.is_empty())
+                .unwrap_or(&entry.shifts);
+            let strain = strain.as_ref().filter(|_| has_lines);
             if let Some(&StrainEntry { start, mixing }) = strain {
                 terms.push(Arc::new(Strain::new(index, phase, start, mixing)?));
             }
-            let strain = entry.correlated_strain.as_ref().filter(|_| has_lines);
+            let strain = correlated.as_ref().filter(|_| has_lines);
             if let Some(CorrelatedStrainEntry { components, mixing }) = strain {
                 let strain = CorrelatedStrain::new(index, phase, components, *mixing)?;
                 terms.push(Arc::new(strain));
             }
-            let strain = entry.directed_strain.as_ref().filter(|_| has_lines);
+            let strain = directed.as_ref().filter(|_| has_lines);
             if let Some(DirectedStrainEntry { parts, mixing }) = strain {
                 terms.push(Arc::new(DirectedStrain::new(index, phase, parts, *mixing)?));
             }
-            let strain = entry.harmonic_strain.as_ref().filter(|_| has_lines);
+            let strain = harmonic.as_ref().filter(|_| has_lines);
             if let Some(&HarmonicStrainEntry {
                 start,
                 order,
@@ -2376,7 +2447,7 @@ impl Input {
                 let strain = HarmonicStrain::new(index, phase, start, order, mixing)?;
                 terms.push(Arc::new(strain));
             }
-            if let Some(size) = entry.size.as_ref().filter(|_| has_lines) {
+            if let Some(size) = size.filter(|_| has_lines) {
                 let SizeEntry {
                     diameter,
                     mixing,
@@ -2386,8 +2457,8 @@ impl Input {
                 let size = Size::new(index, phase, *diameter, *mixing, *shape, extra)?;
                 terms.push(Arc::new(size));
             }
-            if has_lines && !entry.shifts.is_empty() {
-                terms.push(Arc::new(HklShifts::new(index, phase, &entry.shifts)?));
+            if has_lines && !shifts.is_empty() {
+                terms.push(Arc::new(HklShifts::new(index, phase, shifts)?));
             }
             if has_lines && !entry.single.is_empty() {
                 let mut single = Single::new(index, phase, &entry.single)?;
@@ -2531,6 +2602,13 @@ impl Input {
             if let Some(d) = least {
                 terms.push(Arc::new(SmallestMagneticSpacing::new(index, phase, d)?));
             }
+            let least = match &own.data.smallest_satellite_d {
+                Some(SmallestD::All(_)) if phase.modulated.is_none() => None,
+                given => given.as_ref().and_then(|given| given.of(&entry.name)),
+            };
+            if let Some(d) = least {
+                terms.push(Arc::new(SmallestSatelliteSpacing::new(index, phase, d)?));
+            }
         }
         if let Some(iterations) = own.background.as_ref().and_then(|own| own.held) {
             terms.push(Arc::new(HeldBackground::new(iterations)?));
@@ -2544,6 +2622,7 @@ impl Input {
         for (field, given) in [
             ("smallest_d", &own.data.smallest_d),
             ("smallest_magnetic_d", &own.data.smallest_magnetic_d),
+            ("smallest_satellite_d", &own.data.smallest_satellite_d),
         ] {
             let Some(given) = given else { continue };
             if list.is_some() {
@@ -2590,6 +2669,11 @@ impl Input {
         for name in own.shapes.into_iter().flat_map(BTreeMap::keys) {
             if !phases.iter().any(|phase| phase.name == *name) {
                 return Err(format!("shapes: no phase is named {name}").into());
+            }
+        }
+        for name in own.broadening.into_iter().flat_map(BTreeMap::keys) {
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("broadening: no phase is named {name}").into());
             }
         }
         for name in own.intensities.into_iter().flat_map(BTreeMap::keys) {
@@ -2716,6 +2800,7 @@ impl Input {
                 form_factors: None,
                 lengths: None,
                 shapes: None,
+                broadening: None,
                 intensities: None,
             };
             return Ok(Experiment {
@@ -2746,6 +2831,7 @@ impl Input {
                 form_factors: Some(&pattern.form_factors),
                 lengths: Some(&pattern.lengths),
                 shapes: Some(&pattern.shapes),
+                broadening: Some(&pattern.broadening),
                 intensities: Some(&pattern.intensities),
             };
             let setup = self.setup(&own, &phases, directory);
@@ -2758,6 +2844,7 @@ impl Input {
         Ok(Experiment {
             patterns: members.collect::<Result<_, Error>>()?,
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies,
         })
     }
@@ -2964,6 +3051,9 @@ impl Input {
         }
         if !restraints.is_empty() {
             project.execute(Command::SetRestraints(restraints))?;
+        }
+        if self.model.restraints_by_chi2 {
+            project.execute(Command::SetRestraintsByChi2(true))?;
         }
         project.begin();
         Ok(project)
@@ -3349,6 +3439,22 @@ mod tests {
         }
         let written: Written = toml::from_str(&restraint(&held)).unwrap();
         assert_eq!(written.restraint[0].read(&[], &given).unwrap(), held);
+        let held = Restraint {
+            quantity: Quantity::RealPart {
+                phase: "g".into(),
+                atom: "Fe1".into(),
+                wave: 2,
+            },
+            ..held
+        };
+        let written: Written = toml::from_str(&restraint(&held)).unwrap();
+        assert_eq!(written.restraint[0].read(&[], &given).unwrap(), held);
+        for wrong in [
+            "moment = \"Fe1\"\nwave = 1",
+            "moment = \"Fe1\"\nreal_part = \"Fe1\"",
+        ] {
+            assert!(project(wrong).is_err(), "{wrong}");
+        }
         let refused = project("moment = \"Fe1\"").err().unwrap().to_string();
         assert!(refused.contains("no magnetic structure"), "{refused}");
 
@@ -3794,6 +3900,31 @@ mod tests {
             let told = given(entry, "").unwrap_err().to_string();
             assert!(told.contains(wanted), "{told}");
         }
+    }
+
+    #[test]
+    fn satellites_have_a_smallest_d_of_their_own() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let modulated = "[phase.modulated]\nwave = [0.31, 0, 0]\noperations = [\
+                         \"-x+1/2,-y,z+1/2,-x4\", \"-x,y+1/2,-z+1/2,-x4\"]\n\
+                         period = { incommensurate = { order = 1 } }";
+        let given = |entry: &str, phase: &str| {
+            let entry = format!("[data]\nsmallest_satellite_d = {entry}");
+            let text = text.replacen("[data]", &entry, 1);
+            let input: Input = toml::from_str(&format!("{text}\n{phase}"))?;
+            let snapshot = input.project(&directory)?.snapshot();
+            let terms = &snapshot.experiment.patterns[0].setup.terms;
+            let least = TermSpec::SmallestSatelliteSpacing { phase: 0, d: 1.5 };
+            let mut own = terms.iter().filter_map(|term| term.spec());
+            Ok::<_, Error>(own.any(|own| own == least))
+        };
+        for entry in ["1.5", "{ g = 1.5 }"] {
+            assert!(given(entry, modulated).unwrap(), "{entry}");
+        }
+        assert!(!given("1.5", "").unwrap());
+        let told = given("{ g = 1.5 }", "").unwrap_err().to_string();
+        assert!(told.contains("not modulated"), "{told}");
     }
 
     #[test]
@@ -4939,6 +5070,47 @@ mod tests {
             let error = alone(phase).err().unwrap().to_string();
             assert!(error.starts_with(message), "{error}");
         }
+    }
+
+    #[test]
+    fn a_pattern_has_a_strain_and_a_size_of_its_own() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let made = |own: &str| {
+            let own = format!("background_terms = 4\n{own}");
+            let text = TWO.replace("background_terms = 4", &own);
+            let of_phase =
+                "strain = { start = 1e-3, mixing = 0.5 }\nsize = { diameter = 500, mixing = 1 }";
+            let input: Input = toml::from_str(&format!("{text}\n{of_phase}")).unwrap();
+            input.project(&directory)
+        };
+        let params = |own: &str| made(own).unwrap().snapshot().params.clone();
+        let strains = |own: &str| {
+            let params = params(own);
+            ["n/g/s400", "n/g/strain_0_0", "x/g/s400", "x/g/strain_0_0"]
+                .map(|name| params.contains_key(name))
+        };
+        assert_eq!(strains(""), [true, false, true, false]);
+        let harmonics = "broadening.g.harmonic_strain = { start = 1e-3, order = 2, mixing = 0 }";
+        assert_eq!(strains(harmonics), [false, true, true, false]);
+        let small = "broadening.g.size = { diameter = 90, mixing = 1 }";
+        assert_eq!(strains(small), [true, false, true, false]);
+        let differing = |own: &str| {
+            let params = params(own);
+            let sizes = params
+                .iter()
+                .filter(|(name, _)| name.starts_with("n/g/size_"));
+            let other = |name: &str| params[&name.replacen('n', "x", 1)].value;
+            sizes.filter(|(name, own)| own.value != other(name)).count()
+        };
+        assert_eq!(differing(harmonics), 0);
+        assert_eq!(differing(small), 1);
+        let error = made("broadening.other.size = { diameter = 90, mixing = 1 }")
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("no phase is named other"),
+            "{error}"
+        );
     }
 
     #[test]

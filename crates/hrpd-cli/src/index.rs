@@ -428,6 +428,7 @@ fn listed(args: &Args, kind: PlaceKind) -> Result<ExitCode, Error> {
     }
     let project = Project::new(Experiment {
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
         patterns: Vec::new(),
     })?;

@@ -47,6 +47,7 @@ pub fn corrections() -> Vec<Value> {
         json!({ "held_background": { "iterations": 3 } }),
         json!({ "least_measured": { "share": 0.95 } }),
         json!({ "smallest_magnetic_spacing": { "phase": 0, "d": 1.0 } }),
+        json!({ "smallest_satellite_spacing": { "phase": 0, "d": 1.0 } }),
         json!({ "line_widths": { "line": 1 } }),
         json!({ "phase_line_widths": { "phase": 0, "line": 1 } }),
         json!({ "line_ratio": { "line": 1 } }),
@@ -109,6 +110,7 @@ pub fn corrections() -> Vec<Value> {
                 { "listed": {
                     "coefficients": [1, 0, 0], "modulus": 2, "remainder": 1, "signs": [1, 0, -1],
                 } },
+                "satellites",
             ],
         } }),
         json!({ "hkl_shifts": { "phase": 0, "shifts": [

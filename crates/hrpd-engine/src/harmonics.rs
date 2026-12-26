@@ -447,6 +447,34 @@ impl Basis {
         means
     }
 
+    /// The coefficients of a function of one degree, which `of` gives along the normal of the
+    /// planes hkl; `None` where these do not make it.
+    pub fn expand(
+        &self,
+        cell: [f64; 6],
+        degree: usize,
+        of: impl Fn([f64; 3]) -> f64,
+    ) -> Option<Vec<f64>> {
+        const APART: f64 = 0.02;
+        let to_indices = inverse(&self.frame.to_frame(cell));
+        let of = |n: [f64; 3]| of(to_indices.map(|row| dot(row, n)));
+        let means = self.means(degree, |n| vec![of(n)]);
+        let coefficients: Vec<f64> = means.into_iter().map(|mean| mean[0]).collect();
+        let count = 8 * (2 * degree + 1);
+        let mut along = (0..count).map(|i| {
+            let z = 1.0 - (2 * i + 1) as f64 / count as f64;
+            let across = (1.0 - z * z).sqrt();
+            let (sin, cos) = (i as f64 * PI * (3.0 - 5.0_f64.sqrt())).sin_cos();
+            [across * cos, across * sin, z]
+        });
+        let is_made = along.all(|n| {
+            let own = self.evaluate(n, |_, y| y.value);
+            let sum: f64 = own.iter().zip(&coefficients).map(|(y, c)| y * c).sum();
+            (sum - of(n)).abs() < APART
+        });
+        is_made.then_some(coefficients)
+    }
+
     /// Calls `each` with every function, its degree and its value and gradient.
     fn evaluate<T>(&self, unit: [f64; 3], each: impl Fn(usize, Value) -> T) -> Vec<T> {
         let mut degree = None;

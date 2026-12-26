@@ -278,6 +278,7 @@ pub fn pattern<'a>(
             | TermSpec::TextureMixture { .. }
             | TermSpec::SmallestSpacing { .. }
             | TermSpec::SmallestMagneticSpacing { .. }
+            | TermSpec::SmallestSatelliteSpacing { .. }
             | TermSpec::OverallDisplacement { .. }
             | TermSpec::Strain { .. }
             | TermSpec::CorrelatedStrain { .. }

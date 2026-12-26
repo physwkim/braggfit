@@ -210,6 +210,7 @@ fn every_pattern_gets_its_scale_but_for_a_tied_one() {
     let project = Project::new(Experiment {
         patterns: vec![member("a", 1.0), member("b", 3.0), member("c", 1.0)],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -948,6 +949,7 @@ fn a_list_beside_a_pattern_is_searched_and_the_pattern_is_not() {
     let project = Project::new(Experiment {
         patterns: vec![member("angles"), member("crystal")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -975,6 +977,7 @@ fn a_powder_and_a_crystal_are_searched_for_one_structure() {
     let project = Project::new(Experiment {
         patterns: vec![member("angles"), member("crystal"), member("again")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -1044,6 +1047,7 @@ fn a_powder_and_a_crystal_are_searched_for_one_structure() {
     let two = Project::new(Experiment {
         patterns: vec![member("angles"), member("crystal")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -1069,6 +1073,7 @@ fn patterns_that_say_nothing_of_the_structure_are_refused() {
     let project = Project::new(Experiment {
         patterns: vec![member("one"), member("two")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -1252,6 +1257,7 @@ fn a_history_has_data_throughout_or_nowhere() {
     let empty = Project::new(Experiment {
         patterns: Vec::new(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     });
     for into in [empty.unwrap(), full] {
@@ -1463,6 +1469,7 @@ fn a_coordinate_that_a_pattern_has_of_its_own_is_refused() {
     let project = Project::new(Experiment {
         patterns: vec![member("one"), member("two")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();

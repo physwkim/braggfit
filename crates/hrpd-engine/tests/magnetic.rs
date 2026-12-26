@@ -676,6 +676,23 @@ fn the_size_of_a_moment_with_waves_is_the_root_mean_square_over_the_cells() {
                 found.value
             );
             slopes_match(&size_of(&atom.name), &phases, &params);
+            for (w, own) in atom.moments.iter().enumerate() {
+                let part = |wave| Quantity::RealPart {
+                    phase: "g".into(),
+                    atom: atom.name.clone(),
+                    wave,
+                };
+                let along: [f64; 3] = std::array::from_fn(|i| {
+                    (0..3).map(|j| axes[i][j] * own.real[j] / OBLIQUE[j]).sum()
+                });
+                let length = along.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let found = part(w + 1).measure(&phases, &params).unwrap().value;
+                assert!((found - length).abs() < 1e-9, "{found} {length}");
+                slopes_match(&part(w + 1), &phases, &params);
+                for none in [0, 5] {
+                    assert!(part(none).measure(&phases, &params).is_err());
+                }
+            }
         }
     }
 }
@@ -769,6 +786,7 @@ fn a_smallest_spacing_is_for_one_pattern_and_for_satellites_too() {
     let experiment = Experiment {
         patterns: vec![member("all", setup(phase.clone())), member("short", short)],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     let mut params = initial_parameters(&experiment).unwrap();

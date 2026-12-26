@@ -27,7 +27,7 @@ use crate::{EngineError, unsupported};
 pub(crate) struct Known<'a> {
     /// Empty if there is nothing to know of them.
     phases: Vec<Phase>,
-    pub restraints: &'a [Restraint],
+    pub restraints: Vec<&'a Restraint>,
     bodies: &'a [Body],
     /// Of the bodies.
     pub parameters: Vec<Parameter>,
@@ -80,7 +80,7 @@ impl<'a> Known<'a> {
     pub fn new(patterns: &Patterns<'a>) -> Result<Self, EngineError> {
         let mut known = Self {
             phases: Vec::new(),
-            restraints: patterns.restraints,
+            restraints: patterns.restraints.iter().collect(),
             bodies: patterns.bodies,
             parameters: Vec::new(),
             members: Vec::new(),
@@ -88,7 +88,7 @@ impl<'a> Known<'a> {
         if !known.is_empty() {
             known.include_phases(patterns);
         }
-        known.restraints.iter().try_for_each(Restraint::check)?;
+        (known.restraints.iter()).try_for_each(|restraint| restraint.check())?;
         let mut names = BTreeSet::new();
         for body in known.bodies {
             let own = body.parameters(&known.phases)?;
@@ -100,10 +100,15 @@ impl<'a> Known<'a> {
         Ok(known)
     }
 
-    /// For an extraction, in which the atoms take no part. The parameters keep their names.
-    pub fn without_atoms(mut self) -> Self {
-        (self.restraints, self.bodies) = (&[], &[]);
-        self
+    /// For an extraction, in which the atoms take no part, and no parameter that is `idle` there.
+    /// The parameters keep their names.
+    pub fn without_atoms(&mut self, idle: impl Fn(&str) -> bool) {
+        self.bodies = &[];
+        self.restraints
+            .retain(|restraint| match &restraint.quantity {
+                Quantity::Sum(terms) => !terms.iter().any(|(_, name)| idle(name)),
+                _ => false,
+            });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -273,7 +278,8 @@ impl<'a> Known<'a> {
             | Quantity::Angle { .. }
             | Quantity::Torsion { .. }
             | Quantity::Difference { .. }
-            | Quantity::Moment { .. } => &*shared.params,
+            | Quantity::Moment { .. }
+            | Quantity::RealPart { .. } => &*shared.params,
         };
         let estimate = quantity.at(&self.phases, params)?;
         let slopes = now.gradient(&shared.original(estimate.by))?;
@@ -287,7 +293,7 @@ impl<'a> Known<'a> {
             .map(|restraint| {
                 let (value, slopes) = self.measure(&restraint.quantity, now, &shared)?;
                 let value = restraint.beside_target(value);
-                let restraint = restraint.clone();
+                let restraint = Restraint::clone(restraint);
                 Ok((Restrained { restraint, value }, slopes))
             })
             .collect()

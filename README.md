@@ -213,19 +213,20 @@ measured points and, where a phase needs one, its list of reflections. Powder pa
 are written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le
 Bail, patterns over energies whose phases are all Le Bail phases (FullProf has no intensities of a structure there), and
 lists of integrated intensities of crystals and powders with their domains, also in a white beam, and flipping ratios of
-a crystal. Modulated phases are written with their generators, waves and crenels, up to twelve harmonics of an
-incommensurate wave, and turbostratic layers of nuclei with `LAYER_A`, `LAYER_B` or `LAYER_C`. Moments are written with
-matrices or basis functions under the operators they obey, and otherwise atom by atom; a phase with nuclei and moments
-becomes two phases of one cell and scale, in a list one phase of both. The form factors, f′ and f″ and the scattering
-lengths are ours, so the curve is ours too. FullProf joins the points of a table of form factors by straight lines;
-where these miss our curve by more than 0.1 % it is said. For flipping ratios FullProf takes the ⟨j⟩ integrals from a
-table of its own; ours are written to `pbso4_form_factors.txt`, which the converter takes with
-`--magnetic-form-factors`. FullProf turns a density by the operators of the group in the axes of the density itself, so
-orbitals and multipoles are written along the axes of the crystal. What the file cannot say is printed. Where the curve
-could differ by it, the file is read back, and the largest difference of the two curves is told in % of the highest
-point, with Rwp of both. Up to 0.1 % the file is written with that note, above it only with `--anyway`: a thin or
-transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together,
-displacement modes, sizes and strains without a counterpart there.
+a crystal. Modulated phases are written with their generators, waves and crenels, for one to three incommensurate wave
+vectors, all their satellites or a chosen set (a crenel only beside a single wave vector; at most four harmonics on an
+atom with waves of its nucleus, six on one with moments alone), and turbostratic layers of nuclei with `LAYER_A`,
+`LAYER_B` or `LAYER_C`. Moments are written with matrices or basis functions under the operators they obey, and
+otherwise atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale, in a list one phase of
+both. The form factors, f′ and f″ and the scattering lengths are ours, so the curve is ours too. FullProf joins the
+points of a table of form factors by straight lines; where these miss our curve by more than 0.1 % it is said. For
+flipping ratios FullProf takes the ⟨j⟩ integrals from a table of its own; ours are written to `pbso4_form_factors.txt`,
+which the converter takes with `--magnetic-form-factors`. FullProf turns a density by the operators of the group in the
+axes of the density itself, so orbitals and multipoles are written along the axes of the crystal. What the file cannot
+say is printed. Where the curve could differ by it, the file is read back, and the largest difference of the two curves
+is told in % of the highest point, with Rwp of both. Up to 0.1 % the file is written with that note, above it only with
+`--anyway`: a thin or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and
+moments together, displacement modes, sizes and strains without a counterpart there.
 
 FullProf has the height of a peak at each point and not the mean over a bin, so W (Sig-1 over times) of the file holds
 the width of the bins as well, as a W refined in FullProf does. For peaks of Gaussian and Voigt form this holds to 0.1 %
@@ -262,10 +263,11 @@ One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts, sizes and strains that
-depend on the direction (quadratic, platelet, needle, by rules, harmonics; quartic, along an axis, harmonics), satellites of
+depend on the direction (quadratic, platelet, needle, by rules with the sets of planes, axes and satellites, harmonics; quartic, along an axis, harmonics, another law in each pattern where the file says so), satellites of
 up to three wave vectors with the operators of a superspace group, of one also with its symbol (`Pnma(0,0,g)0s0`), magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
-Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are, single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
-of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Of the harmonics
+Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are (magnetic and nuclear satellites too, where an operation reverses time and shifts the waves alone), single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
+of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Components of wave vectors that
+the superspace group ties to each other move together, where the program moves each by itself. Of the harmonics
 of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the starting
 cell, and the first three of cubic ones; elsewhere only the constant. Those of a strain are converted except for classes
 where the program does not widen by them (hexagonal, cubic) or by ones without the symmetry of the crystal; it refines
@@ -469,10 +471,13 @@ times these multiples of h², k², l², kl, hl and hk (`<phase>/shift_form1`), d
 that holds is the only one that counts, and one whose sum is 0 ends the search. `extra` takes rules of that kind too,
 `{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }`: the first that holds counts alone, even if its
 `<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. With `signs = [1, 0, -1]` in it, h, k and l of that reflection
-must have these signs as well, 0 for an index of 0. They are refused where the choice of
+must have these signs as well, 0 for an index of 0. `"satellites"` among them stands for every
+satellite of a modulated phase. They are refused where the choice of
 FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
 manual gives its rules for h k l alone and says nothing of satellites. `texture_order` also works over times of
-flight and energies, at the one angle of the bank or detector; FullProf stops there. A fit with it prints the texture index and the lowest density of the
+flight and energies, at the one angle of the bank or detector; FullProf stops there. With several patterns the strains, `size` and `shifts` can be those of one alone, in place of those of the phase:
+`broadening.<phase> = { harmonic_strain = { start = 1e-3, order = 4, mixing = 0 } }` under `[[pattern]]`, where one strain replaces all
+that the phase has. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
 
@@ -547,7 +552,8 @@ the bank may then be left out; in a project
 `[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
 `background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for
 the Debye scattering of an amorphous part (over times of flight and energies too, with Q from the calibration of the bank as it is refined; over angles Q follows the zero shift and a refined wavelength, but not a displacement of the specimen), `file` for a measured one, and `filter = 400`, which takes from what the
-fit leaves all waves longer than that many points. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
+fit leaves all waves longer than that many points. A converted `.pcr` has no less than a sixth of the points of the pattern there,
+as in fp2k. `peaks = [{ position = 40, area = 500, fwhm = 8, eta = 0.5 }]` adds broad
 pseudo-Voigt peaks, with `[low, high]` for a FWHM or η that differs between the sides; their parameters are
 `pattern/background/position1`, `area1`, `fwhm1` and `eta1` (`fwhm_left1`, `fwhm_right1`, …), and so on for each peak.
 `inverse = { at = 10, terms = 3 }` adds b₁ (10/2θ) + b₂ (10/2θ)² + b₃ (10/2θ)³ for a background that rises towards the beam;
@@ -690,8 +696,10 @@ a moment that goes round: the real part has the length `size`, the imaginary par
 angles in the refinement. `theta` and `phi` are the angles of the axis across both, `chi` turns both about it; a negative
 `isize` goes round the other way. Tie `isize` to `size` for a circular helix. There `chi` is only the phase of the wave: with
 one atom, or the same one for all, keep it fixed. A moment whose parts are not at right angles is refused, and so is a
-site whose operations leave neither all six components nor one plane for both parts. The search for moments
-(`hrpd search`) takes components or sizes and angles, not a helix.
+site whose operations leave neither all six components nor one plane for both parts. Beside a helix, a wave that is its
+own opposite, as `[0, 0, 0]`, has the size, `theta` and `phi` of its one part: tied to the axis of the helix, they make a
+cone. A cone of a `.pcr` file (`Jbt` 5) becomes that where its axis is refined; FullProf takes the same codewords, but its
+steps did not reach a known axis in our trials. The search for moments (`hrpd search`) takes components or sizes and angles, not a helix.
 
 By components, the parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with `_2` for the
 second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`, `modes` takes
@@ -703,7 +711,8 @@ coefficients of the form factor and the name of its ion, not the table. `magneti
 phase, one for each k or for each harmonic, which broadens the satellites alone.
 In the window and in `set_model` these are the corrections `magnetic_lines` and `satellite_size`.
 `smallest_magnetic_d`, under `[data]` like `smallest_d`, leaves out only what the moments scatter below it, with
-`[phase.magnetic]`; its correction is `smallest_magnetic_spacing`.
+`[phase.magnetic]`; its correction is `smallest_magnetic_spacing`. With `[phase.modulated]`, `smallest_satellite_d` (the
+correction `smallest_satellite_spacing`) leaves out only the satellites below it: 1/(2 s) for a limit s of sin θ/λ.
 
 A magnetic refinement starts from a nuclear one whose scale, cell and widths have converged. The scale stays free: the
 moment is measured against it. No table of magnetic form factors is shipped, because its licence is not settled;
@@ -1222,9 +1231,15 @@ sigma = 0.001
 With more than one phase, `phase = "A"` says whose atoms they are. `moment = "Fe1"`, the name of a magnetic
 atom, in place of a distance holds the size of its moment (μ_B). With a propagation
 vector other than zeros and halves the size may change from cell to cell, and the root of its mean square over the cells is held: the
-moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there. With basis vectors it is the size at the first image. The R
-factors leave restraints out; the report prints each with its own χ². They need weights with a scale, so not
-`weighting = "unit"`, and a Le Bail fit ignores them.
+moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there, which
+`real_part = "Fe1"` does, with `wave = 2` in the second wave. With basis vectors it is the size at the first image.
+Of a modulated moment it is the root of the mean square over x₄, for a crenel over the part where the atom is, and in a
+commensurate structure over the cells for the atom where the list has it; FullProf reads such a restraint and does not use it. The R
+factors leave restraints out; the report prints each with its own χ². A Le Bail fit follows sums alone,
+of the cell, the widths and what else it can refine. `restraints_by_chi2 = true` in `[model]` multiplies the weight of all
+restraints by the reduced χ² of the patterns, as FullProf does and a converted `.pcr` asks for: in a fit with χ² = 9 they
+hold three times as tightly. The fit is repeated until χ² and that weight agree. Without it they need weights with a scale, so
+not `weighting = "unit"`.
 `hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit; over MCP it is `export` of `cif`, in
 the window Export. A phase that differs between the patterns needs `--pattern`. The file has the number of the space group, the volume
 of the cell, the radiation, the wavelength and the R factors, with a block of its own for each of several patterns; Z and

@@ -248,6 +248,7 @@ fn a_pattern_of_several_becomes_one_of_times_and_leaves_the_others() {
     let experiment = Experiment {
         patterns: vec![member("first"), member("second")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     let project = Project::new(experiment).unwrap();

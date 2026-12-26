@@ -128,6 +128,7 @@ pub fn two_patterns(points: usize) -> Project {
             member("second", second),
         ],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap()

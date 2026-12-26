@@ -82,6 +82,14 @@ fn the_size_of_a_moment_is_restrained() {
     let of = |phase: &str, atom: &str| phase == "g" && atom == "Pb1";
     assert!(matches!(&held.quantity, Quantity::Moment { phase, atom } if of(phase, atom)));
     assert_eq!((held.target, held.sigma), (4.0, 0.1));
+    let line = "g: real part of wave 1 of Pb1 = 3 ± 0.1";
+    enters(&mut screen, "add restraint", line);
+    let snapshot = screen.session().view().snapshot.clone();
+    let part = &snapshot.experiment.restraints[1].quantity;
+    assert!(
+        matches!(part, Quantity::RealPart { phase, atom, wave: 1 } if of(phase, atom)),
+        "{part:?}"
+    );
     pictured(&mut screen, "add restraint", "settings-moment");
 }
 
@@ -232,6 +240,7 @@ fn rules_of_a_size_come_and_go_one_by_one() {
     let add = "Add part first: correction 1";
     chooses(&mut screen, add, "rule of hkl as FullProf lists it");
     chooses(&mut screen, add, "needles");
+    chooses(&mut screen, add, "all satellites");
     let place = "first: correction 1/size/extra/0/listed";
     enters(
         &mut screen,
@@ -241,12 +250,21 @@ fn rules_of_a_size_come_and_go_one_by_one() {
     enters(&mut screen, &format!("n4 {place}/modulus"), "3");
     enters(&mut screen, &format!("n5 {place}/remainder"), "2");
     let needles = ExtraSize::Needle([0, 0, 1]);
-    assert_eq!(extra(&screen), [listed(None), needles]);
+    assert_eq!(
+        extra(&screen),
+        [listed(None), needles, ExtraSize::Satellites]
+    );
     let signs = format!("signs {place}/signs");
     enters(&mut screen, &signs, "1 0 -1");
-    assert_eq!(extra(&screen), [listed(Some([1, 0, -1])), needles]);
+    assert_eq!(
+        extra(&screen),
+        [listed(Some([1, 0, -1])), needles, ExtraSize::Satellites]
+    );
     enters(&mut screen, &signs, "");
-    assert_eq!(extra(&screen), [listed(None), needles]);
+    assert_eq!(
+        extra(&screen),
+        [listed(None), needles, ExtraSize::Satellites]
+    );
     let params = &screen.session().view().snapshot.params;
     assert!(
         params.contains_key("first/g/size_rule1"),

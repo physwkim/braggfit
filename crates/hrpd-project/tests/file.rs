@@ -160,6 +160,7 @@ fn everything() -> Project {
                     ListedSize::new(HklRule::new([1, 0, 0], 2, 1).unwrap(), Some([1, 0, -1]))
                         .unwrap(),
                 ),
+                ExtraSize::Satellites,
             ],
         },
         TermSpec::HklShifts {
@@ -273,6 +274,7 @@ fn everything() -> Project {
     let project = Project::new(hrpd_engine::Experiment {
         patterns,
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();
@@ -891,6 +893,7 @@ fn restraints_and_what_a_fit_says_of_them_survive() {
     let path = directory("restraints").join("p.json");
     let project = project(50);
     project.execute(sqrt()).unwrap();
+    project.execute(Command::SetRestraintsByChi2(true)).unwrap();
     let free = Command::SetState {
         name: "g/O1/occ".into(),
         state: State::Free {
@@ -936,6 +939,7 @@ fn restraints_and_what_a_fit_says_of_them_survive() {
     assert_eq!(opened.snapshot().fit, fitted.fit);
     let restraints = |project: &Project| project.snapshot().experiment.restraints.clone();
     assert_eq!(restraints(&opened), restraints(&project));
+    assert!(opened.snapshot().experiment.restraints_by_chi2);
     assert_eq!(geometry(&opened, None), found);
 
     // Another value has no esd; the fitted one gets its own back.
@@ -1356,6 +1360,7 @@ fn a_killed_save_leaves(path: &Path) {
 fn an_empty_project_waits_for_its_model() {
     let project = Project::new(hrpd_engine::Experiment {
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
         patterns: Vec::new(),
     })

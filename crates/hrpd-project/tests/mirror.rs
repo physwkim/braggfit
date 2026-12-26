@@ -548,6 +548,7 @@ fn a_refined_body_on_a_special_position_is_given_back_as_it_was_read() {
             setup: own,
         }],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: vec![body],
     };
     let mut truth = hrpd_engine::initial_parameters(&experiment).unwrap();
@@ -612,6 +613,7 @@ fn every_pattern_has_its_own() {
     let project = Project::new(Experiment {
         patterns: vec![member("one"), member("two")],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();

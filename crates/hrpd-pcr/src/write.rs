@@ -105,9 +105,9 @@ impl Display for Pcr {
                 Layout::Single => row(f, LINE_7, |name| own(name).or_else(|| common(name)))?,
                 Layout::Multi => row(f, PatternOutput::LABELS, own)?,
             }
-        }
-        for name in patterns.iter().filter_map(|p| p.points.as_ref()) {
-            writeln!(f, "{}", name.item)?;
+            if let Some(name) = &p.points {
+                writeln!(f, "{}", name.item)?;
+            }
         }
         for p in patterns.iter().filter(|p| !p.is_list) {
             let own = |name: &str| string(p.optics.item.get(name));

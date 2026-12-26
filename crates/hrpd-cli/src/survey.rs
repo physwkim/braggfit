@@ -80,6 +80,7 @@ pub fn run(args: &Survey) -> Result<ExitCode, Error> {
     let project = Project::new(Experiment {
         patterns: Vec::new(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })?;
     let Reply::Started(job) = project.execute(Command::Survey(Box::new(wanted)))? else {

@@ -73,8 +73,8 @@ use specimen::Specimen;
 use spline::Corners;
 pub(crate) use spline::Spline;
 pub(crate) use superspace::{
-    Keepers, average, axial, fixed, group as group_of, in_space, members, polar,
-    repeats as repeats_of, scalar, standard, tensor, wave_directions,
+    Harmonic, Keepers, Matrix as WaveMatrix, average, axial, group as group_of, in_space, members,
+    names_of, polar, repeats as repeats_of, scalar, standard, tensor, wave_directions,
 };
 use superspace::{Site, superspace};
 pub(crate) use symmetry::written;
@@ -142,6 +142,8 @@ pub struct Input {
     pub sample_widths: BTreeMap<usize, SampleWidths>,
     /// Added to the background, for a program that has them.
     pub background_peaks: Vec<BackgroundPeak>,
+    /// Chebyshev coefficients of the background after the 24 of the control file.
+    pub further_background: Vec<Coded>,
     /// The background is kept at this height or above, for a program that has that.
     pub least_background: Option<f64>,
     /// For how many iterations the background stays as it is, for a program that has that.
@@ -188,6 +190,21 @@ pub struct SizeShare {
     pub gaussian: f64,
     /// The limits between which it is refined.
     pub refined: Option<[f64; 2]>,
+    /// The generalised size beside a strain that leaves the control file no lines for it.
+    pub form: Option<[Coded; 6]>,
+    /// The place of the rule that stands for all satellites, for which the control file has none.
+    pub satellites: Option<usize>,
+    /// The strain by direction of this pattern, where another has one of another kind.
+    pub strain: Option<OwnStrain>,
+}
+
+/// A strain by direction with its own `Str` and strain model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnStrain {
+    pub str: i32,
+    pub model: i32,
+    pub terms: [Coded; 15],
+    pub lorentzian: Coded,
 }
 
 /// What crystallites alike in all directions add to the widths of a phase.
@@ -740,9 +757,11 @@ fn files(
             (settings.iter()).partition(|setting| setting.pattern.is_list);
         for alike in [lists, others] {
             let scopes: Vec<String> = alike.iter().filter_map(|s| s.scope.clone()).collect();
-            for entry in &entries {
+            for entry in &mut entries {
                 let own = scopes.iter().filter(|scope| entry.patterns.contains(scope));
-                links.neutral(&own.cloned().collect::<Vec<_>>(), &entry.name);
+                let own: Vec<String> = own.cloned().collect();
+                let apart = entry.settle(&own, &mut toml);
+                links.neutral(&own, &entry.name, &apart);
             }
         }
     }
@@ -775,6 +794,13 @@ fn files(
     }
     toml.push_str(&tables);
     toml.push_str(&sums::restraints(&settings, &links, log));
+    if toml.contains("\n[[restraint]]\n") {
+        const BY_CHI2: &str = "restraints_by_chi2 = true\n";
+        match toml.find("\n[model]\n") {
+            Some(at) => toml.insert_str(at + "\n[model]\n".len(), BY_CHI2),
+            None => write!(toml, "\n[model]\n{BY_CHI2}").ok()?,
+        }
+    }
     toml.push_str(&search::search(pcr, &settings, &mut files, &links, log));
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
@@ -799,9 +825,76 @@ struct Entry {
     cell: Vec<Param>,
     /// Tables of rigid bodies and restraints.
     tables: Vec<String>,
+    /// By pattern, the keys of strain, size and shifts by direction.
+    broadening: Vec<(String, Vec<String>)>,
+}
+
+/// Keys that one pattern can have in place of those of the phase, and the labels of the parameters
+/// that belong to them.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Broadening {
+    Strain,
+    Size,
+    Shifts,
+}
+
+impl Broadening {
+    fn of_key(line: &str) -> Option<Self> {
+        match line.split(" = ").next()? {
+            "strain" | "correlated_strain" | "directed_strain" | "harmonic_strain" => {
+                Some(Self::Strain)
+            }
+            "size" => Some(Self::Size),
+            "shifts" => Some(Self::Shifts),
+            _ => None,
+        }
+    }
+
+    fn has(self, label: &str) -> bool {
+        match self {
+            Self::Strain => {
+                let of_form = label.strip_prefix('s');
+                label.starts_with("strain")
+                    || of_form.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            }
+            Self::Size => label.starts_with("size_"),
+            // Those of single reflections and of the whole phase have more than one part.
+            Self::Shifts => (label.strip_prefix("shift_")).is_some_and(|rest| !rest.contains('_')),
+        }
+    }
 }
 
 impl Entry {
+    /// Gives the phase the strain, the size and the shifts that are the same in all of `scopes`,
+    /// and the `[[pattern]]` of `toml` the others, which are returned.
+    fn settle(&mut self, scopes: &[String], toml: &mut String) -> Vec<Broadening> {
+        let all = std::mem::take(&mut self.broadening);
+        let (own, others): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|(scope, _)| scopes.contains(scope));
+        self.broadening = others;
+        let mut apart = Vec::new();
+        for family in [Broadening::Strain, Broadening::Size, Broadening::Shifts] {
+            let is_of = |key: &&String| Broadening::of_key(key) == Some(family);
+            let of = |keys: &[String]| keys.iter().filter(is_of).cloned().collect::<Vec<_>>();
+            let given: Vec<Vec<String>> = own.iter().map(|(_, keys)| of(keys)).collect();
+            if given.windows(2).all(|two| two[0] == two[1]) {
+                self.keys
+                    .extend(given.into_iter().next().unwrap_or_default());
+                continue;
+            }
+            apart.push(family);
+            for ((scope, _), keys) in own.iter().zip(given) {
+                let head = format!("[[pattern]]\nname = \"{scope}\"\n");
+                let at = toml.find(&head).map_or(toml.len(), |at| at + head.len());
+                for key in keys {
+                    toml.insert_str(at, &format!("broadening.{}.{key}\n", self.name));
+                }
+            }
+        }
+        apart
+    }
+
     /// Add what another pattern gives the phase.
     fn join(&mut self, keys: Vec<String>, line: usize, log: &mut Log) {
         // The start of a texture stands also in `[parameters]`, for each pattern.
@@ -950,7 +1043,12 @@ fn pattern_tables(
             let extinction = flight::extinction(member, converted.intensity, links, log);
             keys.extend(extinction.map(str::to_owned));
         }
-        if setting.scope.is_some() {
+        let mut broadening = Vec::new();
+        if let Some(scope) = &setting.scope {
+            if !setting.pattern.is_list {
+                let is_own = |key: &mut String| Broadening::of_key(key).is_some();
+                broadening.push((scope.clone(), keys.extract_if(.., is_own).collect()));
+            }
             // What the pattern can hold need not agree with the others.
             for own in ["anomalous", "form_factors", "intensities", "lengths"] {
                 let is_own = |key: &mut String| key.split(" = ").next() == Some(own);
@@ -1006,6 +1104,7 @@ fn pattern_tables(
             Some(place) => {
                 entries[place].patterns.extend(setting.scope.clone());
                 entries[place].join(keys, line, log);
+                entries[place].broadening.extend(broadening);
             }
             None => {
                 entries.push(Entry {
@@ -1013,6 +1112,7 @@ fn pattern_tables(
                     patterns: setting.scope.iter().cloned().collect(),
                     magnetic: converted.magnetic,
                     tables: converted.tables,
+                    broadening,
                     keys,
                     cell,
                 });
@@ -1096,6 +1196,13 @@ fn curve(
         if !least.is_empty() {
             writeln!(tables, "{key} = {{ {} }}", least.join(", ")).ok()?;
         }
+    }
+    let satellites = (setting.phases.iter())
+        .filter_map(|member| Some((&member.name, superspace::least_satellite(setting, member)?)));
+    let satellites: Vec<String> = satellites.map(|(p, d)| format!("{p} = {d:?}")).collect();
+    if !satellites.is_empty() {
+        let least = satellites.join(", ");
+        writeln!(tables, "smallest_satellite_d = {{ {least} }}").ok()?;
     }
     if setting.pcr.control.item.dum == 3 {
         let limit = setting.pattern.optics.item.wdt.get();
@@ -1869,8 +1976,13 @@ fn background(
     links: &mut Links,
     log: &mut Log,
 ) -> String {
-    let given = &setting.pattern.background;
+    let mut given = setting.pattern.background.clone();
     let line = given.line();
+    if let Background::Chebyshev(all) = &mut given {
+        let further = setting.input.further_background.iter();
+        all.extend(further.map(|&item| At { line, item }));
+    }
+    let given = &given;
     let two_theta = &data.kept.two_theta;
     let range = [two_theta[0], two_theta[two_theta.len() - 1]];
     match given {
@@ -1883,7 +1995,7 @@ fn background(
             if setting.input.background.is_none() {
                 log.fatal(line, "background", "its file (.bac) is missing");
             }
-            return from_file(setting, given, links, log);
+            return from_file(setting, given, data.whole.two_theta.len(), links, log);
         }
         _ => {}
     }
@@ -2220,7 +2332,13 @@ fn through_corners(
     )
 }
 
-fn from_file(setting: &Setting, given: &Background, links: &mut Links, log: &mut Log) -> String {
+fn from_file(
+    setting: &Setting,
+    given: &Background,
+    points: usize,
+    links: &mut Links,
+    log: &mut Log,
+) -> String {
     let mut keys = format!("file = \"{}\"\n", setting.file(BACKGROUND));
     match given {
         Background::File(parameters) => {
@@ -2237,12 +2355,29 @@ fn from_file(setting: &Setting, given: &Background, links: &mut Links, log: &mut
                 links.refine(name, param, Unit::scale(1.0), log);
             }
         }
-        Background::Filter(window) => match window.item.first().copied().map(usize::try_from) {
-            Some(Ok(window)) if window > 0 => {
-                writeln!(keys, "filter = {window}").expect("a String takes all");
+        Background::Filter(At { line, item: given }) => {
+            match given.first().copied().map(usize::try_from) {
+                Some(Ok(mut window)) if window > 0 => {
+                    if 6 * window < points {
+                        // By runs of the program.
+                        let least = (points as f64 / 6.0).round() as usize + 1;
+                        let reason = format!(
+                            "{window} of {points} points; the program takes no less than a sixth \
+                             of them, and {least} here"
+                        );
+                        log.note(*line, "FWINDOW", reason);
+                        window = least;
+                    }
+                    if given.get(1).is_some_and(|cycles| *cycles > 1) {
+                        let reason = "left out: it says in which cycles the program renews the \
+                                  background, and here peaks and background are found together";
+                        log.note(*line, "win_cyc", reason);
+                    }
+                    writeln!(keys, "filter = {window}").expect("a String takes all");
+                }
+                _ => log.fatal(*line, "FWINDOW", "is not positive"),
             }
-            _ => log.fatal(window.line, "FWINDOW", "is not positive"),
-        },
+        }
         _ => {}
     }
     keys
@@ -2612,7 +2747,7 @@ struct Structure {
     known: Option<Known>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    sizes: Vec<Result<f64, &'static str>>,
+    sizes: Vec<Result<magnetic::Held, &'static str>>,
 }
 
 fn structure(
@@ -2800,8 +2935,8 @@ fn structure(
             toml.push('\n');
         }
     } else if !contribution.anisotropic.is_empty() {
-        let reason = "special reflections of integrated intensities";
-        log.drop(contribution.control.line, "Nsp_Ref", reason);
+        let reason = "special reflections of integrated intensities: without effect in the program";
+        log.note(contribution.control.line, "Nsp_Ref", reason);
     }
 
     let mut cif = format!("data_{name}\n");
@@ -2897,13 +3032,7 @@ fn structure(
         known: reflections::known(setting.input, member, group, log),
         sizes,
     };
-    let first = phase.restraints.first().or(phase.sizes.first());
     if !lebail {
-        if let Some(first) = first {
-            let reason = "hold less tightly here than in the program when χ² is above 1, since \
-                          it multiplies their weight by χ²; to hold as there, divide sigma by √χ²";
-            log.note(first.line, "restraints", reason);
-        }
         let own = restraints(phase, name, group, &structure, log);
         structure.tables.extend(own);
         let own = restraints_of_moments(setting, phase, name, &structure, log);
@@ -3140,7 +3269,7 @@ struct Sites {
     tables: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
-    sizes: Vec<Result<f64, &'static str>>,
+    sizes: Vec<Result<magnetic::Held, &'static str>>,
 }
 
 /// The sites, into the CIF and as parameters.
@@ -3384,10 +3513,6 @@ fn atoms(
 
         let tensor = place.and_then(|place| place.tensor);
         if let Some(tensor) = tensor {
-            if is_active(site.biso) {
-                let reason = "a displacement next to the TLS of a body";
-                log.drop(site.biso.line, "Biso", reason);
-            }
             tensor_loop.push((label.clone(), tensor));
         }
         let edges: [f64; 3] = std::array::from_fn(|i| reciprocal[i][i].sqrt());

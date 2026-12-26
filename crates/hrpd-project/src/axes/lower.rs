@@ -977,6 +977,12 @@ impl LowerSymmetry {
                         atom.clone_from(&parts[0][0]);
                     }
                 }
+                Quantity::RealPart { phase, .. } if *phase == self.phase => {
+                    return refuse(format!(
+                        "{} is of the present waves and origin: take the restraint away first",
+                        own.quantity
+                    ));
+                }
                 Quantity::Sum(terms) => {
                     for (_, name) in terms {
                         if let Some(new) = names.get(name) {

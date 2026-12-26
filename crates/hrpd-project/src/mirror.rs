@@ -348,6 +348,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         | TermSpec::LineWavelength { .. }
         | TermSpec::SmallestSpacing { .. }
         | TermSpec::SmallestMagneticSpacing { .. }
+        | TermSpec::SmallestSatelliteSpacing { .. }
         | TermSpec::LineWidths { .. }
         | TermSpec::PhaseLineWidths { .. }
         | TermSpec::LineRatio { .. }

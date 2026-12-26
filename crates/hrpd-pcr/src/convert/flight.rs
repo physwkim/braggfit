@@ -375,27 +375,19 @@ fn absorption(
         }
         2..=5 => {}
         1 => {
-            // (1 − exp(−2x))/2x with x = ABS1·λ + ABS2 is the factor of a plate in back
-            // scattering whose way in and out is 2x.
-            let cosine = flight.two_theta.item.get().to_radians().cos();
-            if cosine > -1.0e-3 {
-                let reason = "1: a plate in back scattering, for a bank that is not";
-                log.drop(flight.iabscor.line, IABSCOR, reason);
-                return Some(());
-            }
-            let gain = 2.0 / (1.0 - cosine.recip());
             let [constant, slope] = [("muT", ABS2), ("muT_per_A", ABS1)]
-                .map(|(name, parts)| Term { name, parts, gain }.place(setting, links, log));
+                .map(|(name, parts)| term(name, parts).place(setting, links, log));
             writeln!(
                 toml,
-                "absorption = {{ plate = {{ mu_t = {constant:?}, per_angstrom = {slope:?} }} }}"
+                "absorption = {{ plate_backwards = {{ mu_t = {constant:?}, per_angstrom = \
+                 {slope:?} }} }}"
             )
             .ok()?;
         }
-        _ => log.drop(
+        _ => log.note(
             flight.iabscor.line,
             IABSCOR,
-            format!("{kind}: an absorption the engine does not have"),
+            format!("{kind}: without effect in the program"),
         ),
     }
     Some(())

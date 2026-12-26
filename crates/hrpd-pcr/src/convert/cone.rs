@@ -4,10 +4,10 @@
 use std::fmt::Write;
 
 use hrpd_engine::space_group;
-use hrpd_magnetic::{Spherical, SphericalAxes};
+use hrpd_magnetic::{Helix, Spherical, SphericalAxes};
 
 use super::links::{Links, Unit};
-use super::magnetic::{Magnetic, form_factor, moves, refine_wave, waves};
+use super::magnetic::{Magnetic, effective, form_factor, moves, refine_wave, waves};
 use super::{Log, Member, Setting};
 use crate::model::{Moment, Param};
 
@@ -16,14 +16,17 @@ struct Cone<'a> {
     label: &'a str,
     line: usize,
     given: [Param; 3],
+    /// What `EFF_MOMENT` multiplies the moment with.
+    effect: f64,
 }
 
 impl<'a> Cone<'a> {
-    fn new(label: &'a str, moment: &Moment) -> Self {
+    fn new(label: &'a str, moment: &Moment, effect: f64) -> Self {
         Self {
             label,
             line: moment.numbers.line,
             given: std::array::from_fn(|i| moment.values[i]),
+            effect,
         }
     }
 
@@ -35,7 +38,13 @@ impl<'a> Cone<'a> {
     fn sizes(&self) -> [f64; 2] {
         let [size, angle, _] = self.values();
         let (sin, cos) = angle.to_radians().sin_cos();
-        [size * cos, size * sin].map(|v| if v.abs() < 1.0e-9 { 0.0 } else { v })
+        [size * cos, size * sin].map(|v| {
+            if v.abs() < 1.0e-9 {
+                0.0
+            } else {
+                v * self.effect
+            }
+        })
     }
 
     /// What moves size and angle: number and multiplier.
@@ -112,11 +121,12 @@ pub fn cones(
             return None;
         }
     };
-    if count != 1 {
-        let reason = "a conical phase has no operators; write all atoms of the cell";
-        log.fatal(control, "Nsym", reason);
-        return None;
+    if count > 1 {
+        let reason = "the program uses no operators in a conical phase, and none are used here: \
+                      the moments are those of the atoms written, so write all of the cell";
+        log.note(control, "Nsym", reason);
     }
+    let effect = effective(phase).unwrap_or(1.0);
     let (own, _) = waves(phase, &[[0.0; 3]]);
     let wave = match own.as_slice() {
         [wave] if wave.is_pair => wave,
@@ -135,17 +145,16 @@ pub fn cones(
     for (atom, label) in phase.atoms.iter().zip(labels) {
         let moment = atom.moment.as_ref()?;
         axis.get_or_insert([moment.values[3], moment.values[4]]);
-        all.push(Cone::new(label, moment));
+        all.push(Cone::new(label, moment, effect));
     }
     let axis = axis?;
-    for (param, item) in axis.into_iter().zip(["Phi", "Theta"]) {
-        if links.can_move(param) {
-            let reason = "refined, which the axis of a cone cannot be; it stays fixed";
-            log.drop(param.line, item, reason);
-        }
-    }
+    let axis_moves = axis.iter().any(|param| links.can_move(*param));
     let [phi, theta] = axis.map(|p| p.item.value.get());
     let frame = Frame::new(phi, theta);
+    // Directions by angles of their own do not turn about an axis elsewhere.
+    let is_helix = axis_moves
+        || frame.upright.is_none() && all.iter().any(|cone| links.can_move(cone.given[2]));
+    let mut follow_axis = [Vec::new(), Vec::new()];
     let vector = wave.k.map(|v| v.item.value.get());
     // With Irf -1 the program has the satellites alone.
     let has_mean = member.contribution.control.item.irf != -1;
@@ -158,7 +167,9 @@ pub fn cones(
     let mut toml = String::new();
     let mut done: Vec<&Cone> = Vec::new();
     for (index, cone) in all.iter().enumerate() {
-        let Cone { label, line, given } = cone;
+        let Cone {
+            label, line, given, ..
+        } = cone;
         let [size, half_angle, turn] = *given;
         let [along, across] = cone.sizes();
         if size.item.value.get() == 0.0 && !links.can_move(size) {
@@ -234,6 +245,53 @@ pub fn cones(
             log.note(*line, "Phase", reason);
         }
         let turned = start + TURN * (turn.item.value.get() + after);
+        if is_helix {
+            let mut moments = Vec::new();
+            let mut follow = |suffix: &str, turn: f64, own: [f64; 2]| {
+                let gains = [(1.0, phi), (turn, theta)];
+                for (n, (last, (gain, given))) in ["phi", "theta"].iter().zip(gains).enumerate() {
+                    let name = parameter(&format!("{last}{suffix}"));
+                    links.set(&name, own[n]);
+                    follow_axis[n].push((name, Unit::meeting(gain, given, own[n])));
+                }
+            };
+            if has_mean {
+                let (turn, own) = match along < 0.0 {
+                    true => (-1.0, [phi + 180.0, 180.0 - theta]),
+                    false => (1.0, [phi, theta]),
+                };
+                follow("", turn, own);
+                let real = axes.components(Spherical {
+                    size: along.abs(),
+                    theta: own[1],
+                    phi: own[0],
+                });
+                moments.push(format!("{{ real = {real:?} }}"));
+            }
+            follow(suffix, 1.0, [phi, theta]);
+            let chi = turned - 360.0 * (turned / 360.0).round();
+            let name = parameter(&format!("chi{suffix}"));
+            links.set(&name, chi);
+            if links.can_move(turn) {
+                let unit = Unit::meeting(TURN, turn.item.value.get(), chi);
+                links.refine(name, turn, unit, log);
+            }
+            let [real, imaginary] = axes.helix_components(Helix {
+                sizes: [across.abs(); 2],
+                theta,
+                phi,
+                chi,
+            });
+            moments.push(format!("{{ real = {real:?}, imaginary = {imaginary:?} }}"));
+            let moments = moments.join(", ");
+            write!(
+                toml,
+                "\n[[phase.magnetic.moments.atoms]]\nname = {label:?}\nsite = {label:?}\n\
+                 image = \"x,y,z\"\nform_factor = {form}\nform = \"helix\"\nmoments = [{moments}]\n"
+            )
+            .ok()?;
+            continue;
+        }
         let [real, imaginary] = [0.0, QUARTER].map(|quarter| frame.at(turned + quarter));
         let mean = if along < 0.0 {
             [180.0 - theta, phi + 180.0]
@@ -249,15 +307,11 @@ pub fn cones(
             links.set(parameter(&format!("{letter}phi{suffix}")), phi);
         }
         if links.can_move(turn) {
-            if let Some(up) = frame.upright {
-                let of = |[_, phi]: [f64; 2]| Unit::meeting(up * TURN, turn.item.value.get(), phi);
-                let names = [("phi", real), ("iphi", imaginary)];
-                let names = names.map(|(n, at)| (parameter(&format!("{n}{suffix}")), of(at)));
-                links.refine_together(names.into(), turn, log);
-            } else {
-                let reason = "refined about an axis that is not along c; it stays fixed";
-                log.drop(turn.line, "Phase", reason);
-            }
+            let up = frame.upright?;
+            let of = |[_, phi]: [f64; 2]| Unit::meeting(up * TURN, turn.item.value.get(), phi);
+            let names = [("phi", real), ("iphi", imaginary)];
+            let names = names.map(|(n, at)| (parameter(&format!("{n}{suffix}")), of(at)));
+            links.refine_together(names.into(), turn, log);
         }
 
         let of = |size: f64, [theta, phi]: [f64; 2]| {
@@ -287,6 +341,11 @@ pub fn cones(
     if toml.is_empty() {
         log.fatal(control, "atoms", "no atom of the phase has a moment");
         return None;
+    }
+    for (names, param) in follow_axis.into_iter().zip(axis) {
+        if links.can_move(param) {
+            links.refine_together(names, param, log);
+        }
     }
     refine_wave(name, vectors.len() - 1, wave, false, links, log);
     let head =

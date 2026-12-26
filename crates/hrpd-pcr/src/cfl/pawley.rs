@@ -12,9 +12,9 @@ use phasesmith_io::{space_group_by_hall_symbol, space_group_by_number};
 use super::{Block, Item, Statement, parse, statements, symmetry, value};
 use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
-    BackgroundPeak, Crystal, Folded, MagneticOperations, RefinedWidth, SampleWidth, SampleWidths,
-    SizeShare, asked_for, average, constants, in_space, listed_image, members, quartic_terms,
-    space_group, standard, wave_directions,
+    BackgroundPeak, Crystal, Folded, MagneticOperations, OwnStrain, RefinedWidth, SampleWidth,
+    SampleWidths, SizeShare, asked_for, average, constants, in_space, listed_image, members,
+    quartic_terms, space_group, standard, wave_directions,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -42,6 +42,8 @@ pub struct Rewritten {
     pub sample_widths: BTreeMap<(usize, usize), SampleWidths>,
     /// Broad peaks of the background of each pattern.
     pub background_peaks: Vec<Vec<BackgroundPeak>>,
+    /// Chebyshev coefficients of the background of each pattern after the 24 of the control file.
+    pub further_background: Vec<Vec<Coded>>,
     /// Below which no background may fall.
     pub least_background: Option<f64>,
     /// For how many iterations the background stays as it is.
@@ -241,6 +243,17 @@ enum Law {
     Axial([f64; 3]),
 }
 
+impl Law {
+    /// `Str` of the control file.
+    fn kind(self) -> i32 {
+        match self {
+            Self::Quartic => 1,
+            Self::Harmonics => 4,
+            Self::Axial(_) => 0,
+        }
+    }
+}
+
 /// A strain that depends on the direction.
 #[derive(Clone, Copy)]
 struct Strain {
@@ -257,8 +270,14 @@ enum Shape {
     Quadratic,
     Platelet([f64; 3]),
     Needle([f64; 3]),
-    /// n₁h + n₂k + n₃l = n₄n + n₅, one size for each.
-    Rules(Vec<[f64; 5]>),
+    /// n₁h + n₂k + n₃l = n₄n + n₅, with the number of its size; those without one keep their
+    /// reflections from the rules behind them. That at `satellites` stands for all satellites.
+    Rules {
+        own: Vec<([f64; 5], Option<usize>)>,
+        satellites: Option<usize>,
+    },
+    /// One size of all satellites.
+    Satellites,
     /// By the size model of the control file.
     Harmonics(i32),
 }
@@ -274,12 +293,24 @@ impl Size {
         matches!(self.shape, Shape::Quadratic)
     }
 
+    fn has_satellites(&self) -> bool {
+        matches!(
+            self.shape,
+            Shape::Satellites
+                | Shape::Rules {
+                    satellites: Some(_),
+                    ..
+                }
+        )
+    }
+
     fn model(&self) -> i32 {
         match &self.shape {
             Shape::Quadratic => 0,
             Shape::Platelet(_) => 1,
             Shape::Needle(_) => -1,
-            Shape::Rules(rules) => -(rules.len() as i32),
+            Shape::Rules { own, .. } => -(own.len() as i32),
+            Shape::Satellites => 8,
             Shape::Harmonics(model) => *model,
         }
     }
@@ -294,12 +325,14 @@ struct Special {
 struct Waves {
     /// How often each wave vector is in its satellites, without the opposite ones.
     satellites: Vec<Vec<i32>>,
+    /// Which of the reflections `Reflections` and `Pawley_Only` leave to be fitted.
+    only: Option<Part>,
     /// With their lines, separated by commas.
     generators: Vec<At<String>>,
-    /// By component of one vector after the other: whether the group leaves it to itself.
-    is_free: Vec<bool>,
-    /// Whether the group holds it.
+    /// By component of one vector after the other: whether the group holds it.
     is_still: Vec<bool>,
+    /// Whether it moves another one with it.
+    is_tied: Vec<bool>,
 }
 
 struct Phase<'a> {
@@ -322,44 +355,37 @@ struct Phase<'a> {
 impl Phase<'_> {
     /// `Str` of the control file, which all patterns of the phase share.
     fn generalised(&self) -> i32 {
+        if self.has_several_laws() {
+            return 0;
+        }
         let mut sizes = self.sizes.values();
         let has_form = sizes.any(Size::is_quadratic);
         match (has_form, self.strains.values().next().map(|own| own.law)) {
-            (false, None | Some(Law::Axial(_))) => 0,
+            (false, None) | (_, Some(Law::Axial(_))) => 0,
             (_, Some(Law::Harmonics)) => 4,
             (false, Some(Law::Quartic)) => 1,
             (true, None) => 2,
-            (true, Some(_)) => -1,
+            (true, Some(Law::Quartic)) => -1,
         }
     }
 
     /// With `Str` for the quartic strain of one pattern, every other has the lines too.
     fn strain_of(&self, p: usize) -> Option<Strain> {
+        if self.has_several_laws() {
+            let own = self.strains.get(&p).copied();
+            return own.filter(|own| matches!(own.law, Law::Axial(_)));
+        }
         let others = self.strains.values().find(|own| own.law == Law::Quartic);
         self.strains.get(&p).or(others).copied()
     }
 
-    /// `Str` is one for all patterns of the phase.
-    fn has_one_law(&self) -> Result<(), Issue> {
-        let mut own = self.strains.values();
-        let Some(first) = own.next() else {
-            return Ok(());
-        };
-        let refuse = |line, reason| Err(Issue::new(line, "Aniso_STRAIN", reason));
-        let kind = |law: Law| std::mem::discriminant(&law);
-        if let Some(other) = own.find(|own| kind(own.law) != kind(first.law)) {
-            return refuse(
-                other.line,
-                "another model than in the pattern before; a control file has one for a phase",
-            );
-        }
-        if first.law != Law::Quartic && self.sizes.values().any(Size::is_quadratic) {
-            return refuse(
-                first.line,
-                "beside a size by Quadratic_Form only the strain by Quartic_Form is converted",
-            );
-        }
-        Ok(())
+    /// `Str` is one for all patterns of the phase: strains of several kinds go beside the control
+    /// file, but for those along an axis.
+    fn has_several_laws(&self) -> bool {
+        let mut kinds = self.strains.values().map(|own| own.law.kind());
+        kinds
+            .next()
+            .is_some_and(|first| kinds.any(|kind| kind != first))
     }
 }
 
@@ -482,7 +508,9 @@ impl<'a> Maker<'a> {
             return Err(kind.refuse("neither neutrons nor X-rays"));
         }
         if is_timed && !is_neutron {
-            return Err(kind.refuse("X-rays over times of flight are not converted"));
+            return Err(kind.refuse(
+                "the program takes X-rays over times of flight for those of one wavelength",
+            ));
         }
         let named = block
             .line("PROFILE_FUNCTION")
@@ -758,20 +786,14 @@ impl<'a> Maker<'a> {
                 | "FIXED_INTENSITIES" => {}
                 "REFLECTIONS" => {
                     let kind = line.word(0, "which reflections")?.to_uppercase();
-                    let has_wave = phase.waves.is_some();
-                    match self.made.magnetic_operations.get(&(index + 1)) {
-                        None if kind == "MAGNETIC" && has_wave => {
-                            let reason = "magnetic reflections alone are not converted";
+                    let has_wave = phase.waves.is_some() && kind == "MAGNETIC";
+                    let own = self.made.magnetic_operations.get(&(index + 1));
+                    if has_wave || own.is_some_and(|own| own.cause == Cause::Magnetic) {
+                        let is_neutron = |p: &usize| self.patterns[*p].is_neutron;
+                        if !phase.patterns.iter().all(is_neutron) {
+                            let reason = "magnetic reflections alone are for neutrons";
                             return Err(line.refuse(reason));
                         }
-                        Some(own) if own.cause == Cause::Magnetic => {
-                            let is_neutron = |p: &usize| self.patterns[*p].is_neutron;
-                            if !phase.patterns.iter().all(is_neutron) {
-                                let reason = "magnetic reflections alone are for neutrons";
-                                return Err(line.refuse(reason));
-                            }
-                        }
-                        _ => {}
                     }
                 }
                 // Next to the symbol of a space group the program does without them.
@@ -907,6 +929,9 @@ impl<'a> Maker<'a> {
             } else {
                 let crystal = Crystal::new(&phase.group, phase.cell);
                 let (size, gaussian, values) = directed(line, &crystal)?;
+                if size.has_satellites() && phase.waves.is_none() {
+                    return Err(line.refuse("SATEL: the phase has no satellites"));
+                }
                 for (i, value) in values.into_iter().enumerate() {
                     let key = (place, format!("SIZ{}", i + 1));
                     self.model.values.insert(key, value);
@@ -1052,25 +1077,19 @@ impl<'a> Maker<'a> {
                 });
             }
             let phase = &self.phases[index];
-            let of_times = |p: &usize| self.patterns[*p].profile.is_timed();
             let block = phase.block;
             let at = Place::Cell(index);
+            own.only = phase.waves.as_ref().and_then(|waves| waves.only);
             let waves = (phase.waves.as_ref()).map(|own| {
-                let vectors = WAVES[..own.is_free.len() / 3].iter();
+                let vectors = WAVES[..own.is_still.len() / 3].iter();
                 vectors
                     .map(|names| names.map(|name| self.model.value(at, name)))
                     .collect::<Vec<_>>()
             });
             let cause = (self.made.magnetic_operations.get(&(index + 1)))
                 .map_or(Cause::Nuclear, |own| own.cause);
-            let is_mixed =
-                phase.patterns.iter().any(of_times) && !phase.patterns.iter().all(of_times);
             for line in block.lines() {
                 match line.keyword.as_str() {
-                    "PAWLEY_REGION" if is_mixed => {
-                        let reason = "one region for angles and times is not converted";
-                        self.unsupported(line, reason);
-                    }
                     "PAWLEY_REGION" => own.region = Some(line.numbers(0, "xmin xmax")?),
                     "PAWLEY_ONLY" => {
                         let kind = line.word(0, "which reflections")?.to_uppercase();
@@ -1084,10 +1103,8 @@ impl<'a> Maker<'a> {
                                 own.only = Some(Part::Magnetic);
                             }
                             ("SATELLITES", Some(_)) => own.only = Some(Part::Satellites),
-                            ("NUCLEAR", Some(_)) => {
-                                let reason = "which of the satellites are nuclear is not known";
-                                return Err(line.refuse(reason));
-                            }
+                            // See `of_kind`.
+                            ("NUCLEAR" | "MAGNETIC", Some(_)) => {}
                             _ => return Err(line.refuse("this phase has none of them")),
                         }
                     }
@@ -1341,6 +1358,7 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
         limits: Vec::new(),
     };
     let all = members(&group)?;
+    let (satellites, only) = of_kind(block, satellites, &all)?;
     let (triclinic, own) = average(&group, "the operators")?;
     let (average, symbol, operators) = match standard(&own.group) {
         Some(info) => (info.space_group, info.hm_symbol, None),
@@ -1372,21 +1390,89 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     }
     let free = wave_directions(&all, waves);
     let moves = |direction: &[f64], i: usize| direction[i].abs() > 1.0e-9;
-    let is_free = |i: usize| {
-        let of_it = |(_, own): &&(usize, Vec<f64>)| moves(own, i);
-        let mut own = free.iter().filter(of_it);
-        let alone = |(_, own): &(usize, Vec<f64>)| (0..own.len()).all(|j| j == i || !moves(own, j));
-        own.next().is_some_and(alone) && own.next().is_none()
-    };
     let waves = Waves {
         satellites,
+        only,
         generators: group.generators,
-        is_free: (0..3 * waves).map(is_free).collect(),
         is_still: (0..3 * waves)
             .map(|i| !free.iter().any(|(_, own)| moves(own, i)))
             .collect(),
+        is_tied: (0..3 * waves)
+            .map(|i| {
+                let others = |own: &[f64]| (0..own.len()).any(|j| j != i && moves(own, j));
+                (free.iter()).any(|(_, own)| moves(own, i) && others(own))
+            })
+            .collect(),
     };
     Ok(Some((average, symbol, operators, Some((waves, vectors)))))
+}
+
+/// The satellites that `Reflections` and `Pawley_Only` leave, and the part of the reflections that is
+/// fitted. An operation that reverses time and shifts the waves alone, by half a period, leaves
+/// moments the satellites of an odd order and the nuclei all others.
+fn of_kind(
+    block: &Block,
+    mut satellites: Vec<Vec<i32>>,
+    all: &[Operation],
+) -> Result<(Vec<Vec<i32>>, Option<Part>), Issue> {
+    let is_whole = |shift: f64| (shift - shift.round()).abs() < 1.0e-6;
+    let stays = |o: &Operation| o.translation.iter().all(|t| is_whole(*t));
+    let halving = all.iter().find(|o| {
+        let is_same = (0..3).all(|i| (0..3).all(|j| o.rotation[i][j] == i32::from(i == j)));
+        let is_wave = |(w, own): (usize, &hrpd_magnetic::Fourth)| {
+            own.index == [0; 3]
+                && (own.waves.iter().enumerate()).all(|(v, n)| *n == i32::from(v == w))
+        };
+        o.reverses_time && is_same && stays(o) && o.extra.iter().enumerate().all(is_wave)
+    });
+    let mut only = None;
+    for line in block.lines() {
+        let is_fit = line.keyword == "PAWLEY_ONLY";
+        if !is_fit && line.keyword != "REFLECTIONS" {
+            continue;
+        }
+        let kind = line.word(0, "which reflections")?.to_uppercase();
+        let wants_moments = match kind.as_str() {
+            "MAGNETIC" => true,
+            "NUCLEAR" => false,
+            _ => continue,
+        };
+        let Some(halving) = halving else {
+            let is_plain = all.iter().all(|o| !o.reverses_time && stays(o));
+            if !is_plain {
+                let reason = "nuclear and magnetic reflections are told apart where an operation \
+                              reverses time and shifts the waves alone";
+                return Err(line.refuse(reason));
+            }
+            if is_fit && wants_moments {
+                return Err(line.refuse("this phase has none of them"));
+            }
+            continue;
+        };
+        let is_wanted = |orders: &Vec<i32>| {
+            let shifts = orders.iter().zip(&halving.extra);
+            let shift: f64 = shifts.map(|(n, own)| f64::from(*n) * own.translation).sum();
+            is_whole(shift) != wants_moments
+        };
+        if wants_moments && !satellites.iter().any(is_wanted) {
+            return Err(line.refuse("this phase has none of them"));
+        }
+        if wants_moments {
+            only = Some(Part::Satellites);
+        }
+        if is_fit && block.line("FIXED_INTENSITIES").is_some() {
+            let wanted = satellites.iter().filter(|own| is_wanted(own)).count();
+            if wanted == 0 {
+                only = Some(Part::Main);
+            } else if wanted < satellites.len() || !wants_moments {
+                let reason = "beside fixed intensities the satellites need to be of one kind";
+                return Err(line.refuse(reason));
+            }
+        } else {
+            satellites.retain(is_wanted);
+        }
+    }
+    Ok((satellites, only))
 }
 
 /// Those of the lines `Q_COEFF`, or all up to `SATELLITES` times each wave vector; of a satellite and
@@ -1514,6 +1600,79 @@ const SETS: [(&str, [f64; 5]); 4] = [
     ("00L", [1.0, 100.0, 0.0, 0.0, 0.0]),
 ];
 
+/// Planes without the two rows of `SETS` along their axes.
+const PLANES: [(&str, [usize; 2], [f64; 5]); 3] = [
+    ("HK0", [1, 2], [0.0, 0.0, 1.0, 0.0, 0.0]),
+    ("H0L", [1, 3], [0.0, 1.0, 0.0, 0.0, 0.0]),
+    ("0KL", [2, 3], [1.0, 0.0, 0.0, 0.0, 0.0]),
+];
+
+fn holds([n1, n2, n3, modulus, remainder]: [f64; 5], [h, k, l]: [f64; 3]) -> bool {
+    let rest = n1 * h + n2 * k + n3 * l - remainder;
+    rest == 0.0 || (modulus != 0.0 && rest % modulus == 0.0)
+}
+
+/// The rules in the order of their numbers, with those that a plane needs before it.
+fn in_order(line: &Statement, own: &[Set], crystal: &Crystal) -> Result<Shape, Issue> {
+    // 0 = 1, which never holds.
+    const NEVER: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 1.0];
+    let mut satellites = None;
+    let mut rules: Vec<([f64; 5], Option<usize>)> = Vec::new();
+    for (i, set) in own.iter().enumerate() {
+        match *set {
+            Set::Satellites if satellites.is_some() => return Err(line.refuse("SATEL twice")),
+            Set::Satellites => {
+                satellites = Some(rules.len());
+                rules.push((NEVER, Some(i + 1)));
+            }
+            Set::Rule(rule) => rules.push((rule, Some(i + 1))),
+            Set::Plane(rows, rule) => {
+                for row in rows {
+                    let (name, along) = SETS[row];
+                    let is_met = |n: i32| {
+                        let hkl = std::array::from_fn(|e| f64::from(n * i32::from(e == row - 1)));
+                        own[i + 1..].iter().any(|set| match *set {
+                            Set::Rule(rule) => holds(rule, hkl),
+                            Set::Plane(..) => false,
+                            Set::Satellites => true,
+                        })
+                    };
+                    if (1..=60).any(|n| is_met(n) || is_met(-n)) {
+                        let reason = format!("{name} by a rule behind that of a plane with it");
+                        return Err(line.refuse(reason));
+                    }
+                    rules.push((along, None));
+                }
+                rules.push((rule, Some(i + 1)));
+            }
+        }
+    }
+    let is_split = rules.iter().any(|rule| crystal.is_split_by(rule.0));
+    if is_split && !crystal.is_listed_alike() {
+        let reason = "a rule for some of the equivalent reflections: the program asks it of \
+                      another one of them than the refinement program in this Laue class";
+        return Err(line.refuse(reason));
+    }
+    if rules.len() == 1 {
+        // One rule alone has no number in the control file.
+        rules.push((NEVER, None));
+    }
+    if own.is_empty() {
+        return Err(line.refuse("a rule with its size is missing"));
+    }
+    Ok(Shape::Rules {
+        own: rules,
+        satellites,
+    })
+}
+
+enum Set {
+    Rule([f64; 5]),
+    /// Places in `SETS`, and the plane.
+    Plane([usize; 2], [f64; 5]),
+    Satellites,
+}
+
 const ACROSS: &str = "the program measures these harmonics from an axis across that of the \
                       crystal, so that reflections alike by symmetry differ; only the first is \
                       converted";
@@ -1540,15 +1699,22 @@ fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, f64, Vec<f64>)
             "LAUE" => return Err(line.refuse("the Laue class is that of the group")),
             name if is_ruled => {
                 let own = SETS.iter().find(|set| set.0 == name);
-                let rule = match own {
-                    Some(set) => set.1,
-                    None if name.parse::<f64>().is_ok() => line.numbers(next, "a rule")?,
+                let own = own.map(|set| Set::Rule(set.1)).or_else(|| {
+                    let plane = PLANES.iter().find(|plane| plane.0 == name);
+                    plane.map(|plane| Set::Plane(plane.1, plane.2))
+                });
+                let own = own.or_else(|| (name == "SATEL").then_some(Set::Satellites));
+                let (rule, words) = match own {
+                    Some(set) => (set, 1),
+                    None if name.parse::<f64>().is_ok() => {
+                        (Set::Rule(line.numbers(next, "a rule")?), 5)
+                    }
                     None => {
-                        let reason = format!("{name}: these reflections have no counterpart");
+                        let reason = format!("{name}: the program knows no such reflections");
                         return Err(line.refuse(reason));
                     }
                 };
-                next += if own.is_some() { 1 } else { 5 };
+                next += words;
                 rules.push(rule);
                 values.push(line.number(next, "the size of a rule")?);
                 next += 1;
@@ -1568,14 +1734,12 @@ fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, f64, Vec<f64>)
         "PLATELET" => (Shape::Platelet(axis()?), 1),
         "NEEDLE" => (Shape::Needle(axis()?), 1),
         "CONDIT_HKL" | "HKL" => {
-            if rules.len() == 1 {
-                // One rule alone has no number in the control file. This one, 0 = 1, never holds.
-                rules.push([0.0, 0.0, 0.0, 0.0, 1.0]);
-            }
-            if !(2..=9).contains(&rules.len()) {
-                return Err(line.refuse("1 to 9 rules are read"));
-            }
-            (Shape::Rules(rules), 9)
+            // The widths of the satellites alone have no Gaussian share.
+            let shape = match rules[..] {
+                [Set::Satellites] if gaussian == 0.0 => Shape::Satellites,
+                _ => in_order(line, &rules, crystal)?,
+            };
+            (shape, 15)
         }
         "SPHERICAL_HARMONICS" => {
             let mut own = [15, 17, 18, 22].into_iter();
@@ -1988,13 +2152,14 @@ impl<'a> Maker<'a> {
                 return Err(line.refuse(format!("{name}: {reason}")));
             }
         };
-        let named = (0..waves.is_free.len()).filter(|i| named.contains(&(i % 3)));
+        let named = (0..waves.is_still.len()).filter(|i| named.contains(&(i % 3)));
         // The program leaves alone what the group holds.
         let named = named.filter(|&i| !waves.is_still[i]);
         let named: Vec<usize> = named.collect();
-        if named.iter().any(|&i| !waves.is_free[i]) {
-            let reason = "components that the group ties to each other are not converted";
-            return Err(line.refuse(reason));
+        if line.keyword == "VARY" && named.iter().any(|&i| waves.is_tied[i]) {
+            let reason = "components of the wave vectors that the group ties to each other move \
+                          together here, and each by itself in the program";
+            self.made.notes.push(line.refuse(reason));
         }
         for key in named
             .iter()
@@ -2165,7 +2330,6 @@ impl Maker<'_> {
     }
 
     fn harmonics_of_strain(&mut self, index: usize) -> Result<(), Issue> {
-        self.phases[index].has_one_law()?;
         for (p, strain) in self.phases[index].strains.clone() {
             if strain.law != Law::Harmonics {
                 continue;
@@ -2354,7 +2518,7 @@ impl Maker<'_> {
     /// file takes.
     fn directed_shares(&mut self) {
         for index in 0..self.phases.len() {
-            if self.phases[index].generalised() == -1 {
+            if self.phases[index].generalised() == -1 || self.phases[index].has_several_laws() {
                 for &p in &self.phases[index].patterns {
                     (self.made.sizes).insert((index + 1, p), SizeShare::default());
                 }
@@ -2365,6 +2529,12 @@ impl Maker<'_> {
                 let mut share = SizeShare {
                     gaussian: self.model.values[&key],
                     refined: None,
+                    form: None,
+                    strain: None,
+                    satellites: match size.shape {
+                        Shape::Rules { satellites, .. } => satellites,
+                        _ => None,
+                    },
                 };
                 let ends = self.model.limits.iter().rev().find(|limit| limit.1 == key);
                 let [low, high] = ends.map_or([0.0, 1.0], |limit| limit.2);
@@ -2606,6 +2776,7 @@ impl Maker<'_> {
         for p in 0..count {
             heads.push(self.head(p)?);
         }
+        self.made.further_background = heads.iter().map(|head| head.further.clone()).collect();
         for head in &heads {
             self.push(head.line, &head.control);
         }
@@ -2750,7 +2921,7 @@ impl Maker<'_> {
             },
         );
         let strain = self.phases[index].generalised();
-        let waves = (self.phases[index].waves.as_ref()).map_or(0, |own| own.is_free.len() / 3);
+        let waves = (self.phases[index].waves.as_ref()).map_or(0, |own| own.is_still.len() / 3);
         let (isy, nvk) = (if waves > 0 { 2 } else { 0 }, waves);
         self.push(line, format!("0 0 0 2 {isy} {strain} 0 0.0 {nvk} 0"));
         let own = self.phases[index].patterns.clone();
@@ -2796,6 +2967,14 @@ impl Maker<'_> {
             self.push(line, Row::joined(&row.values));
             self.push(line, Row::joined(&row.codes[..3]));
         }
+        let more = (self.phases[index].waves.as_ref()).map_or(0, |own| own.satellites.len());
+        for p in self.phases[index].patterns.clone() {
+            let size = self.phases[index].sizes.get(&p);
+            if more > 1 && size.is_some_and(|size| matches!(size.shape, Shape::Satellites)) {
+                let row = self.row(Place::Both(index, p), &vec!["SIZ1"; more - 1]);
+                self.rows(line, &row);
+            }
+        }
         Ok(())
     }
 
@@ -2832,7 +3011,7 @@ impl Maker<'_> {
             }
         };
         let size_model = self.phases[index].sizes.get(&p).map_or(0, Size::model);
-        let is_axial = matches!(size_model, 1 | -1);
+        let has_one_size = matches!(size_model, 1 | -1 | 8);
         if profile.is_timed() {
             let mut scale = Row::default();
             scale.fixed(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
@@ -2856,7 +3035,7 @@ impl Maker<'_> {
             };
             let mut widths = self.row(place, &gaussian);
             widths.fixed(&[0.0; 4]);
-            if is_axial {
+            if has_one_size {
                 widths.values[6] = self.model.value(place, "SIZ1");
                 widths.codes[6] = self.code(place, "SIZ1");
             }
@@ -2899,7 +3078,7 @@ impl Maker<'_> {
                 _ => ["U", "V", "W", "X", "Y", "G", ""],
             };
             let mut widths = self.row(place, &names);
-            if is_axial {
+            if has_one_size {
                 widths.values[6] = self.model.value(place, "SIZ1");
                 widths.codes[6] = self.code(place, "SIZ1");
             }
@@ -2993,9 +3172,10 @@ impl Maker<'_> {
             Some((line, Shape::Platelet(axis) | Shape::Needle(axis))) => {
                 self.push(line, Row::joined(axis));
             }
-            Some((line, Shape::Rules(rules))) => {
-                for (i, rule) in rules.iter().enumerate() {
-                    let size = self.row(place, &[&format!("SIZ{}", i + 1)]);
+            Some((line, Shape::Rules { own, .. })) => {
+                for (rule, number) in own {
+                    let name = number.map_or(String::new(), |i| format!("SIZ{i}"));
+                    let size = self.row(place, &[&name]);
                     let rule = Row::joined(rule);
                     self.push(line, format!("{rule} {}", size.pairs()));
                 }
@@ -3008,7 +3188,7 @@ impl Maker<'_> {
                 };
                 coded(self, line, "SIZ", counts);
             }
-            Some((_, Shape::Quadratic)) | None => {}
+            Some((_, Shape::Quadratic | Shape::Satellites)) | None => {}
         }
         if has_form {
             match size.filter(Size::is_quadratic) {
@@ -3018,6 +3198,17 @@ impl Maker<'_> {
                     none.fixed(&[0.0; 6]);
                     self.rows(line, &none);
                 }
+            }
+        } else if size.is_some_and(|size| size.is_quadratic()) {
+            let form = std::array::from_fn(|i| {
+                let name = format!("SIZ{}", i + 1);
+                Coded {
+                    value: Number::new(self.model.value(place, &name)).unwrap_or_default(),
+                    code: Number::new(self.code(place, &name)).unwrap_or_default(),
+                }
+            });
+            if let Some(share) = self.made.sizes.get_mut(&(index + 1, p)) {
+                share.form = Some(form);
             }
         }
         if let Some(strain) = own_strain {
@@ -3036,6 +3227,24 @@ impl Maker<'_> {
             }
             let share = self.row(place, &[DIRECTED_STRAIN_SHARE]);
             self.push(line, share.pairs());
+        } else if let Some(&strain) = self.phases[index].strains.get(&p) {
+            let coded = |name: &str| Coded {
+                value: Number::new(self.model.value(place, name)).unwrap_or_default(),
+                code: Number::new(self.code(place, name)).unwrap_or_default(),
+            };
+            let mut terms = [Coded::default(); 15];
+            for (i, term) in terms.iter_mut().enumerate().take(strain.count) {
+                *term = coded(&format!("STR{}", i + 1));
+            }
+            let own = OwnStrain {
+                str: strain.law.kind(),
+                model: strain.model,
+                terms,
+                lorentzian: coded(DIRECTED_STRAIN_SHARE),
+            };
+            if let Some(share) = self.made.sizes.get_mut(&(index + 1, p)) {
+                share.strain = Some(own);
+            }
         }
     }
 
@@ -3177,6 +3386,7 @@ impl Maker<'_> {
             points: Vec::new(),
             excluded,
             background: Vec::new(),
+            further: Vec::new(),
             free: 0,
         };
         let kind = self.ground(p, &mut head)?;
@@ -3233,25 +3443,22 @@ impl Maker<'_> {
                 let count = count as usize;
                 match line.keyword.as_str() {
                     "CHEBYCHEV" | "CHEBYSHEV" => {
-                        if count + 1 > 24 {
-                            return Err(line.refuse("more than 24 coefficients are not converted"));
-                        }
                         found = Some((line, true, more(count + 1)?));
                     }
                     "LINEAR_INTERPOLATION" => {
-                        if count < 2 {
-                            return Err(line.refuse("fewer than two points are not converted"));
+                        let mut own = more(2 * count)?;
+                        match count {
+                            0 => return Err(line.refuse("no point")),
+                            // The program holds it over the whole range.
+                            1 => found = Some((line, true, own.split_off(1))),
+                            _ => found = Some((line, false, own)),
                         }
-                        found = Some((line, false, more(2 * count)?));
                     }
                     "POLYNOMIAL" => {
                         if self.is_background_fixed {
                             let reason = "with fixed coefficients: the guide does not say what \
                                           they multiply, and the program finds no pattern";
                             return Err(line.refuse(reason));
-                        }
-                        if count + 1 > 24 {
-                            return Err(line.refuse("more than 24 coefficients are not converted"));
                         }
                         let mut own = more(count + 1)?;
                         own.iter_mut().for_each(|(_, value)| *value = 0.0);
@@ -3292,6 +3499,13 @@ impl Maker<'_> {
                 }
                 head.background.push((line, row));
             }
+            let further = values.iter().enumerate().skip(24);
+            head.further = further
+                .map(|(i, (_, value))| Coded {
+                    value: Number::new(*value).unwrap_or_default(),
+                    code: Number::new(code(i)).unwrap_or_default(),
+                })
+                .collect();
             head.free = if is_free { values.len() } else { 0 };
             self.grounds += head.free;
             return Ok(-5);
@@ -3316,6 +3530,7 @@ struct Head {
     points: Vec<(usize, String)>,
     excluded: Vec<(usize, String)>,
     background: Vec<(usize, Row)>,
+    further: Vec<Coded>,
     free: usize,
 }
 

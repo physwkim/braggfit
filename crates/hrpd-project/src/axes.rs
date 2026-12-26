@@ -551,6 +551,7 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
                 match own {
                     ExtraSize::Platelet(v) | ExtraSize::Needle(v) => *v = along(*v)?,
                     ExtraSize::Rule(own) => *own = direction::rule(turn, own)?,
+                    ExtraSize::Satellites => {}
                     ExtraSize::Listed(_) => {
                         return refuse(
                             "a listed size asks the one of the equivalent reflections that \
@@ -1243,6 +1244,7 @@ fn alone(experiment: &Experiment, at: usize) -> Result<Params, EngineError> {
     let own = Experiment {
         patterns: vec![experiment.patterns[at].clone()],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     hrpd_engine::parameters(&own)
@@ -1598,6 +1600,12 @@ impl ChangeAxes {
                 }
                 Quantity::Difference { phase, atoms } if *phase == self.phase => {
                     atoms.iter_mut().flatten().try_for_each(image)?;
+                }
+                Quantity::RealPart { phase, .. } if *phase == self.phase => {
+                    return refuse(format!(
+                        "{} is of the present waves and origin: take the restraint away first",
+                        own.quantity
+                    ));
                 }
                 Quantity::Sum(terms) => {
                     let mut made: Vec<(f64, String)> = Vec::new();

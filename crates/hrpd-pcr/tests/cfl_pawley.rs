@@ -1,5 +1,8 @@
 //! Pawley refinements that a crystal file asks for.
 
+use std::f64::consts::{LN_2, PI};
+
+use hrpd_engine::Part;
 use hrpd_pcr::{Conversion, Input, Options, Pcr, Rewritten, asks_for_pawley, convert_with};
 use hrpd_pcr::{asks_for_search, rewrite_pawley};
 
@@ -69,6 +72,7 @@ fn converted(made: &Rewritten) -> Conversion {
         background_peaks: made.background_peaks[0].clone(),
         folded: made.folded[0],
         split_over_times: made.split_over_times[0],
+        further_background: made.further_background[0].clone(),
         least_background: made.least_background,
         held_background: made.held_background,
         ratio_code: made.ratio_codes[0],
@@ -503,6 +507,22 @@ fn rules_of_a_size_may_be_named_sets() {
 }
 
 #[test]
+fn a_size_has_up_to_fifteen_rules() {
+    let rules = |count| {
+        let own: Vec<String> = (1..=count).map(|i| format!("1 0 0 40 {i} {i}.5")).collect();
+        sized(&format!("Aniso_SIZE Condit_HKL {}", own.join(" ")))
+    };
+    let set = Project::of(&ordered(&rules(15), "", "VARY SIZ12"));
+    for i in 1..=15 {
+        let name = format!("Salt/size_rule{i}");
+        set.is(&name, i as f64 + 0.5);
+        assert_eq!(set.is_free(&name), i == 12, "{name}");
+    }
+    let refused = rewritten(&rules(16)).err().unwrap();
+    assert!(refused.contains("more than the 15"), "{refused}");
+}
+
+#[test]
 fn a_set_with_odd_h_is_one_rule() {
     let text = sized("Aniso_SIZE Condit_HKL HKL_HODD 5.0");
     let set = Project::of(&text);
@@ -512,6 +532,47 @@ fn a_set_with_odd_h_is_one_rule() {
         rule.contains("[1, 0, 0]") && rule.contains("modulus = 2"),
         "{rule}"
     );
+}
+
+#[test]
+fn a_set_of_a_plane_leaves_out_its_axes() {
+    let set = sized("Aniso_SIZE Condit_HKL H0L 5.0 HKL_HODD 7.0");
+    let refused = rewritten(&set).err().unwrap();
+    assert!(refused.contains("H00 by a rule behind"), "{refused}");
+    let set = sized("Aniso_SIZE Condit_HKL H0L 5.0 0K0 7.0");
+    let set = Project::of(&ordered(&set, "", "VARY SIZ1"));
+    let extra = set.phase()["size"]["extra"].as_array().unwrap();
+    assert_eq!(extra.len(), 4);
+    assert!(extra.iter().all(|rule| rule.get("listed").is_some()));
+    for (i, size) in [0.0, 0.0, 5.0, 7.0].into_iter().enumerate() {
+        set.is(&format!("Salt/size_rule{}", i + 1), size);
+        assert_eq!(set.is_free(&format!("Salt/size_rule{}", i + 1)), i == 2);
+    }
+}
+
+#[test]
+fn a_rule_that_splits_equivalent_reflections_needs_the_same_list() {
+    let line = "  Spgr F m -3 m\n";
+    let rule = "  Aniso_SIZE Condit_HKL 1 0 0 2 1 5.0\n";
+    let cubic = Project::of(&with(FILE, line, &format!("{line}{rule}")));
+    cubic.is("Salt/size_rule1", 5.0);
+    let lower = format!("  Spgr P m -3\n{rule}");
+    let refused = rewritten(&with(FILE, line, &lower)).err().unwrap();
+    assert!(refused.contains("equivalent reflections"), "{refused}");
+}
+
+#[test]
+fn the_size_of_the_satellites_is_one_number() {
+    let line = "  Aniso_SIZE Condit_HKL SATEL 5.0\n";
+    let file = modulated(line).replace("Q_COEFF 1", "Q_COEFF 1\n  Q_COEFF 2");
+    let project = Project::of(&ordered(&file, "", "VARY ANIS_SIZE"));
+    project.is("Salt/satellite_size1", 5.0);
+    project.is("Salt/satellite_size2", 5.0);
+    let free = project.is_free("Salt/satellite_size1");
+    assert!(free != project.is_free("Salt/satellite_size2"));
+    let plain = sized("Aniso_SIZE Condit_HKL SATEL 5.0");
+    let refused = rewritten(&plain).err().unwrap();
+    assert!(refused.contains("no satellites"), "{refused}");
 }
 
 #[test]
@@ -712,7 +773,6 @@ fn harmonics_of_a_strain_without_a_counterpart_are_told() {
             .is_none()
     );
 
-    let quadratic = "Spherical_Harmonics 30\n  Aniso_SIZE Quadratic_Form 0.4 0.1 0.2";
     for (cell, group, own, reason) in [
         (
             HEXAGONAL,
@@ -746,15 +806,101 @@ fn harmonics_of_a_strain_without_a_counterpart_are_told() {
         };
         assert!(told.contains(reason), "{told}");
     }
-    for (text, reason) in [
-        (strained(ORTHORHOMBIC, "P m m m", quadratic), "Quartic_Form"),
-        (
-            strained("5.6 5.6 5.6 90 90 90", "F m -3 m", "Spherical_Harmonics 30"),
-            "of a cubic crystal",
-        ),
+    let cubic = strained("5.6 5.6 5.6 90 90 90", "F m -3 m", "Spherical_Harmonics 30");
+    let told = rewritten(&cubic).err().unwrap();
+    assert!(told.contains("of a cubic crystal"), "{told}");
+}
+
+#[test]
+fn a_quadratic_size_acts_beside_every_strain_by_direction() {
+    let size = "Aniso_SIZE Quadratic_Form 0.4 0.1 0.2";
+    for (strain, key) in [
+        ("Spherical_Harmonics 30 10", "harmonic_strain"),
+        ("Uniaxial_Strain Axis 0 0 1 12.0", "directed_strain"),
     ] {
-        let told = rewritten(&text).err().unwrap();
-        assert!(told.contains(reason), "{told}");
+        let text = strained(ORTHORHOMBIC, "P m m m", &format!("{strain}\n  {size}"));
+        let project = Project::of(&ordered(&text, "", "VARY SIZ2 STR1"));
+        project.is("Salt/size_200", 0.4);
+        project.is("Salt/size_020", 0.1);
+        project.is("Salt/size_002", 0.2);
+        assert!(project.is_free("Salt/size_020") && !project.is_free("Salt/size_200"));
+        let phase = project.phase();
+        assert_eq!(phase["size"]["shape"].as_str(), Some("quadratic"));
+        let beside = strained(ORTHORHOMBIC, "P m m m", strain);
+        assert_eq!(
+            phase.get(key),
+            Project::of(&beside).phase().get(key),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn every_pattern_has_a_strain_model_of_its_own() {
+    let start = FILE.find("PATTERN_One 1").unwrap();
+    let end = FILE.find("PHASE_Salt").unwrap();
+    let second = FILE[start..end]
+        .replace("_One", "_Two")
+        .replace("Two 1", "Two 2");
+    let harmonics: &[_] = &[("strain_0_0", 15.0), ("strain_2_0", 5.0_f64.sqrt())];
+    let laws = [
+        ("Spherical_Harmonics Lorentz_Fract 0.3 30 10", harmonics),
+        (
+            "Uniaxial_Strain Axis 0 0 1 Lorentz_Fract 0.3 12.0",
+            &[("strain1", 12.0)],
+        ),
+        (
+            "Quartic_Form Lorentz_Fract 0.3 0.5 0.7 0.9",
+            &[("s400", 0.5), ("s040", 0.7), ("s004", 0.9)],
+        ),
+    ];
+    for (i, j) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
+        let own = |p: usize, i: usize| {
+            let law = laws[i].0;
+            format!("  PH_PATTERN {p}\n    Aniso_STRAIN {law}\n  END_PH_PATTERN\n")
+        };
+        let [first, other] = [own(1, i), own(2, j)];
+        let of_phase = format!("  Spgr P m m m\n  Contributes_to_patterns 1 2\n{first}{other}");
+        let text = with(FILE, "5.6 5.6 5.6 90 90 90", ORTHORHOMBIC);
+        let text = with(&text, "  Spgr F m -3 m\n", &of_phase);
+        let both = format!("{second}PHASE_Salt\n  Cell");
+        let text = with(&text, "PHASE_Salt\n  Cell", &both);
+        let made = rewritten(&ordered(&text, "", "VARY STR1")).unwrap();
+        assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
+        let pcr = Pcr::parse(&made.text).unwrap().pcr;
+        let data = "10 0.05 60\n".to_owned() + &"100 101 99 100 98\n".repeat(201);
+        let inputs = [0, 1].map(|p| Input {
+            data: Some(pcr.data(p, &data).unwrap()),
+            size_shares: (made.sizes.iter())
+                .filter(|own| own.0.1 == p)
+                .map(|((phase, _), share)| (*phase, *share))
+                .collect(),
+            ..Input::default()
+        });
+        let made = convert_with(&pcr, &inputs, &Options::default()).unwrap();
+        let file = made.files.iter().find(|file| file.0 == "project.toml");
+        let project = Project(file.unwrap().1.parse().unwrap());
+        for (p, i) in [(1, i), (2, j)] {
+            let owner = format!("p{p}/Salt/");
+            project.is(&format!("{owner}strain_mixing"), 0.3);
+            for (at, (name, value)) in laws[i].1.iter().enumerate() {
+                project.is(&format!("{owner}{name}"), *value);
+                assert_eq!(
+                    project.is_free(&format!("{owner}{name}")),
+                    at == 0,
+                    "{p} {name}"
+                );
+            }
+            let is_strain = |name: &str| {
+                let name = name.strip_prefix(&owner).unwrap_or("");
+                name.starts_with("strain") || name.starts_with('s') && name.len() == 4
+            };
+            let all = project.0["parameters"].as_table().unwrap();
+            let count = (all.iter())
+                .filter(|(name, _)| is_strain(name) && !name.ends_with("mixing"))
+                .count();
+            assert_eq!(count, [2, 1, 6][i], "all of the law, none of the other");
+        }
     }
 }
 
@@ -1080,6 +1226,98 @@ fn the_part_that_is_extracted_is_in_the_project() {
     assert_eq!(own.as_str(), Some("satellites"));
 }
 
+/// Counted by the program itself for the same groups.
+#[test]
+fn half_a_period_with_time_reversal_parts_the_satellites() {
+    let grey = |more: &str| {
+        let more = format!("{more}  GENR x,y,z,t+1/2,-1\n");
+        let text = with(&modulated(&more), "Q_COEFF 1", "Q_COEFF 1\n  Q_COEFF 2");
+        with(&text, "NHARM 1", "NHARM 2")
+    };
+    let of = |text: &str| {
+        let project = Project::of(text);
+        let phase = project.phase();
+        let own = |table: &str, key: &str| Some(phase.get(table)?.get(key)?.clone());
+        let period = own("modulated", "period").map(|p| p["incommensurate"]["order"].clone());
+        let satellites = own("modulated", "satellites").or(period);
+        let only = own("extraction", "only").map(|own| own.as_str().unwrap().to_owned());
+        (satellites.map(|own| own.to_string()), only)
+    };
+    let satellites = Some("satellites".to_owned());
+    for line in ["Reflections", "Pawley_Only"] {
+        let magnetic = grey(&format!("  {line} Magnetic\n"));
+        assert_eq!(of(&magnetic), (Some("1".into()), satellites.clone()));
+        let nuclear = grey(&format!("  {line} Nuclear\n"));
+        assert_eq!(of(&nuclear), (Some("[[2]]".into()), None));
+        let rays = with(&magnetic, "Patt_Type Neutrons", "Patt_Type X-rays");
+        assert_eq!(rewritten(&rays).is_err(), line == "Reflections");
+    }
+    for (kind, only) in [("Magnetic", Part::Satellites), ("Nuclear", Part::Main)] {
+        let known = format!("  Pawley_Only {kind}\n  Fixed_Intensities known.hkl\n");
+        let beside = |_: &str| Some("1 0 2 -1 7.5\n0 0 2 0 3.0\n".to_owned());
+        let told = rewrite_pawley(&grey(&known), &beside).err().unwrap();
+        assert!(told.to_string().contains("one kind"), "{told}");
+        let text = with(&grey(&known), "\n  Q_COEFF 2", "");
+        let made = rewrite_pawley(&with(&text, "NHARM 2", "NHARM 1"), &beside).unwrap();
+        assert_eq!(made.extraction[&1].only, Some(only));
+    }
+    let of_both = |line: &str| rewritten(&modulated(&format!("  {line}\n")));
+    assert!(of_both("Reflections Magnetic").is_ok() && of_both("Pawley_Only Nuclear").is_ok());
+    assert!(
+        of_both("Pawley_Only Magnetic")
+            .unwrap_err()
+            .contains("none of them")
+    );
+    let mixed = of_both("GENR x,y,z+1/2,t,-1\n  Reflections Nuclear");
+    assert!(mixed.unwrap_err().contains("told apart"));
+}
+
+#[test]
+fn components_of_waves_that_the_group_ties_move_together() {
+    let text = with(FILE, "5.6 5.6 5.6 90 90 90", "5.0 5.0 6.0 90 90 90");
+    let wave = "  GENR y,x,-z,t,1\n  GENR -x,-y,-z,-t,1\n  NKVECT 1 1\n  KVECT 0.21 0.21 0.0\n  \
+                Q_COEFF 1\n  NHARM 1\n";
+    let text = with(&text, "  Spgr F m -3 m\n", wave);
+    for command in ["VARY KVECT", "VARY KX", "VARY KY"] {
+        let file = ordered(&text, "", command);
+        let made = rewritten(&file).unwrap();
+        let told = format!("{:?}", made.notes);
+        assert!(told.contains("ties to each other move together"), "{told}");
+        let project = Project::of(&file);
+        assert!(project.is_free("Salt/kx") && project.0["parameters"].get("Salt/ky").is_none());
+    }
+}
+
+#[test]
+fn a_background_has_as_many_coefficients_as_the_file_gives_it() {
+    let terms = |count: usize| {
+        let values: Vec<String> = (0..count).map(|i| format!("{}", 40 - i)).collect();
+        let own = format!("Chebychev {}\n    {}", count - 1, values.join(" "));
+        with(
+            FILE,
+            "Linear_Interpolation 2\n    10.0 100.0\n    60.0 90.0",
+            &own,
+        )
+    };
+    for count in [23, 24, 25, 30, 41] {
+        let project = Project::of(&terms(count));
+        for i in 0..count {
+            let name = format!("pattern/background/{i}");
+            project.is(&name, (40 - i as i32).into());
+            assert!(project.is_free(&name), "{name}");
+        }
+    }
+    let one = "Linear_Interpolation 1\n    30.0 80.0";
+    let one = with(
+        FILE,
+        "Linear_Interpolation 2\n    10.0 100.0\n    60.0 90.0",
+        one,
+    );
+    let project = Project::of(&one);
+    project.is("pattern/background/0", 80.0);
+    assert!(project.is_free("pattern/background/0"));
+}
+
 #[test]
 fn a_wave_that_cannot_be_converted_is_refused() {
     let text = modulated("");
@@ -1198,6 +1436,30 @@ fn timed(sample: &str) -> String {
         "END_PHASE_Salt",
         &format!("  {sample}\nEND_PHASE_Salt"),
     )
+}
+
+/// The program too takes the region on the axis of each pattern.
+#[test]
+fn one_region_is_for_patterns_over_angles_and_times() {
+    let timed = timed("");
+    let (start, end) = ("PATTERN_One 1", "PHASE_Salt");
+    let second = timed[timed.find(start).unwrap()..timed.find(end).unwrap()]
+        .replace("_One", "_Two")
+        .replace("Two 1", "Two 2");
+    let text = with(
+        FILE,
+        "PHASE_Salt\n  Cell",
+        &format!("{second}PHASE_Salt\n  Cell"),
+    );
+    let text = with(
+        &text,
+        "  Spgr F m -3 m\n",
+        "  Spgr F m -3 m\n  Pawley_Region 20 45\n",
+    );
+    let made = rewritten(&text).unwrap();
+    assert!(made.unsupported.is_empty(), "{:?}", made.unsupported);
+    assert_eq!(made.data.len(), 2);
+    assert_eq!(made.extraction[&1].region, Some([20.0, 45.0]));
 }
 
 #[test]
@@ -1576,4 +1838,32 @@ fn a_magnetic_group_that_cannot_be_converted_is_refused() {
     let rays = with(&file, "Patt_Type Neutrons", "Patt_Type X-rays");
     let issue = rewritten(&rays).unwrap_err();
     assert!(issue.contains("for neutrons"), "{issue}");
+}
+
+#[test]
+fn a_size_of_the_satellites_takes_its_place_among_the_rules() {
+    let of = |rules: &str| {
+        let line = format!("  Aniso_SIZE Condit_HKL {rules}\n");
+        ordered(&modulated(&line), "", "VARY SIZ1")
+    };
+    let places = |rules: &str| {
+        let project = Project::of(&of(rules));
+        let extra = project.phase()["size"]["extra"].as_array().unwrap();
+        let place = extra.iter().position(|own| own.as_str().is_some());
+        (place, extra.len(), project)
+    };
+    let (place, count, project) = places("SATEL 20.0 00L 5.0");
+    assert_eq!((place, count), (Some(0), 2));
+    project.is("Salt/size_rule1", 20.0);
+    project.is("Salt/size_rule2", 5.0);
+    assert!(project.is_free("Salt/size_rule1") && !project.is_free("Salt/size_rule2"));
+    let (place, count, _) = places("00L 5.0 SATEL 20.0");
+    assert_eq!((place, count), (Some(1), 2));
+    let (place, count, project) = places("Gauss_Fract 0.4 SATEL 20.0");
+    assert_eq!((place, count), (Some(0), 1));
+    // The share is one of the widths at half height, ours one of the breadths.
+    let (lorentzian, gaussian) = (0.6 * PI / 2.0, 0.4 * (PI / (4.0 * LN_2)).sqrt());
+    project.is("Salt/size_mixing", lorentzian / (lorentzian + gaussian));
+    let refused = rewritten(&of("HK0 5.0 SATEL 20.0")).err().unwrap();
+    assert!(refused.contains("behind that of a plane"), "{refused}");
 }

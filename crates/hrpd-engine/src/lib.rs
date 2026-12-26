@@ -152,7 +152,7 @@ pub use shapes::{
     Asymmetry, AxisWidths, Folded, HalfWidths, InstrumentWidths, Numerical, PeakShape, Split,
     Symmetric, Triple, Voigt, VoigtWidths,
 };
-pub use shell::{Cloud, Shell};
+pub use shell::{Cloud, Shell, ShellFunctions};
 pub use single::{MagneticLines, Single};
 pub use size::{
     ExtraSize, HklRule, HklShift, HklShifts, ListedSize, SatelliteSize, Size, SizeShape,
@@ -175,8 +175,8 @@ pub use symmetry::{
 pub use tails::{back_to_back, erfc, pulsed};
 pub use terms::{
     Condition, Depth, Effect, HeldBackground, LeastMeasured, LineRatio, LineWavelength, LineWidths,
-    Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSpacing, Tails,
-    Term, TermSpec, Wavelength, Widths,
+    Parameter, PhaseLineWidths, Ray, RayKind, SmallestMagneticSpacing, SmallestSatelliteSpacing,
+    SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, Resolved, check_ties};

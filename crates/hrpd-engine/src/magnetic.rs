@@ -140,7 +140,8 @@ pub enum MomentForm {
     Spherical,
     /// `real` and `imaginary` stay at right angles: `size` and `isize`, the angles `theta` and
     /// `phi` of the axis across both, and `chi`, by which both are turned about it. From k·R = 0
-    /// on the moment goes from `real` to `imaginary`.
+    /// on the moment goes from `real` to `imaginary`. A wave to which the symmetry leaves no
+    /// `imaginary`, as to one that is its own opposite, takes `size`, `theta` and `phi` of `real`.
     Helix,
 }
 
@@ -1570,7 +1571,7 @@ impl MagneticModel {
         Ok(())
     }
 
-    /// The same for two parts at right angles.
+    /// The same for two parts at right angles, or for the one there is.
     fn add_helix(
         &mut self,
         what: &str,
@@ -1579,6 +1580,10 @@ impl MagneticModel {
         directions: &[(usize, Vec<f64>)],
         [atom, wave]: [&str; 2],
     ) -> Result<(), EngineError> {
+        let is_real = |(_, v): &(usize, Vec<f64>)| v[3..].iter().all(|x| x.abs() <= 1.0e-7);
+        if directions.iter().all(is_real) {
+            return self.add_turned(what, names, given, directions, [atom, wave]);
+        }
         kept_by(what, &names, given, directions)?;
         let refuse = |reason: &str| Err(unsupported(format!("{what}: no helix, as {reason}")));
         let axes = SphericalAxes::new(self.cell).map_err(refusal)?;
@@ -2183,16 +2188,20 @@ impl MagneticModel {
     }
 
     /// Size of the moment of an atom in μ_B, with its slopes by the parameters and by the cell: the
-    /// root of the mean square over the cells.
+    /// root of the mean square over the cells. With a wave from 1 the size of its real part.
     pub(crate) fn size(
         &self,
         spec: &Magnetic,
         atom: &str,
+        wave: Option<usize>,
         cell: [f64; 6],
         own: &[f64],
     ) -> Result<(f64, Vec<f64>, [f64; 6]), EngineError> {
         let missing = || unsupported(format!("no magnetic atom {atom}"));
         let waves: Vec<[f64; 3]> = (0..self.wave_count()).map(|w| self.wave(w, own)).collect();
+        if let Some(wave) = wave.filter(|wave| !(1..=waves.len()).contains(wave)) {
+            return Err(unsupported(format!("the moments have no wave {wave}")));
+        }
         // For the real and the imaginary part of each wave, the components as sums of `raw`.
         let mut parts: Vec<Vec<(usize, [f64; 3])>> = vec![Vec::new(); 2 * waves.len()];
         match &spec.moments {
@@ -2219,10 +2228,11 @@ impl MagneticModel {
         let vectors = self.vectors(cell, own)?;
         let raw = self.raw_at(&vectors, own);
         let cosines = [3, 4, 5].map(|i| cell[i].to_radians().cos());
-        let share = |n: usize| match (self_opposite(waves[n / 2]), n % 2) {
-            (true, 0) => 1.0,
-            (true, _) => 0.0,
-            (false, _) => 0.5,
+        let share = |n: usize| match (wave, self_opposite(waves[n / 2]), n % 2) {
+            (Some(wave), ..) => f64::from(u8::from(n == 2 * (wave - 1))),
+            (None, true, 0) => 1.0,
+            (None, true, _) => 0.0,
+            (None, false, _) => 0.5,
         };
         let of_parts: Vec<_> = (parts.into_iter().enumerate())
             .map(|(n, weights)| {
@@ -2728,6 +2738,8 @@ mod tests {
         assert!(has(&["Fe/size", "Fe/isize", "Fe/chi"]), "{seen:?}");
         let all = ["Fe/size", "Fe/isize", "Fe/theta", "Fe/phi", "Fe/chi"];
         assert!(has(&all), "{seen:?}");
+        // Waves that are their own opposite.
+        assert!(has(&["Fe/size", "Fe/theta", "Fe/phi"]), "{seen:?}");
     }
 
     /// The names of the parameters of the cases that take this form.
@@ -2778,7 +2790,8 @@ mod tests {
                 }
             };
             let now = names(&spec, &nuclear);
-            let less = usize::from(form == MomentForm::Helix);
+            let has_two = now.iter().any(|name| name == "Fe/isize");
+            let less = usize::from(form == MomentForm::Helix && has_two);
             assert_eq!(now.len(), count - less, "case {n}: {now:?}");
             seen.push(now);
             let own: Vec<f64> = model.own.iter().map(|own| own.default).collect();

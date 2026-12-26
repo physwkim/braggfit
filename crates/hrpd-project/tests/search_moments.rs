@@ -195,6 +195,7 @@ fn moments_alone_are_as_large_as_the_scale_of_the_project_makes_them() {
     let project = unsolved(hrpd_engine::Experiment {
         patterns: patterns.to_vec(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     });
     set(&project, "n/A/scale", SCALE);
@@ -346,6 +347,7 @@ fn joint_with_extinction(spherical: bool) {
     let project = unsolved(hrpd_engine::Experiment {
         patterns: patterns.to_vec(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     });
     for name in ["A/Mn1/x", "A/Mn1/y", "A/O1/x", "A/O1/z"] {
@@ -411,6 +413,7 @@ fn shares_of_domains_are_found_and_taken() {
         let project = unsolved(hrpd_engine::Experiment {
             patterns: patterns.to_vec(),
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies: Vec::new(),
         });
         let mut search = joint(6);
@@ -589,6 +592,7 @@ fn what_a_pattern_has_of_its_own_comes_before_what_is_shared() {
         let project = unsolved(hrpd_engine::Experiment {
             patterns: patterns.to_vec(),
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies: Vec::new(),
         });
         set(&project, &format!("{name}/A/O1/uiso"), 10.0 * shared);
@@ -633,6 +637,7 @@ fn two_crystals() -> hrpd_engine::Experiment {
     hrpd_engine::Experiment {
         patterns: vec![of("x", 0.05, false), of("n", 0.4, true)],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     }
 }
@@ -734,6 +739,7 @@ fn planes_and_x_rays() -> hrpd_engine::Experiment {
             member("wall", of(&|[h, _, _]| *h == 0, true, 0.7 * SCALE)),
         ],
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     }
 }

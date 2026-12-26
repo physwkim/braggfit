@@ -286,6 +286,11 @@ const GROUPS: [Group; 8] = [
                 "Only what the moments scatter there; the nuclei scatter as before",
             ),
             (
+                "smallest_satellite_spacing",
+                "Leave out small d of the satellites",
+                "Of a modulated phase, whose main reflections stay",
+            ),
+            (
                 "least_measured",
                 "Leave out reflections measured in part",
                 "Those beside an excluded region or an end of the data do not count in the R values \
@@ -359,18 +364,27 @@ pub fn list(kind: &str) -> Option<(&'static str, &'static str)> {
     LISTS.into_iter().find(|(place, _)| of(place))
 }
 
-/// Which entry of such a list a field belongs to, and where in the entry it is.
+pub fn is_list(pointer: &str) -> bool {
+    LISTS.iter().any(|(place, _)| *place == pointer)
+}
+
+/// Which entry of such a list a field belongs to, and where in the entry it is: nowhere for an
+/// entry that is a mere name.
 pub fn entry(pointer: &str) -> Option<(usize, &str)> {
     let mut within = LISTS
         .iter()
         .filter_map(|(place, _)| pointer.strip_prefix(place));
-    let (index, place) = within.next()?.strip_prefix('/')?.split_once('/')?;
+    let index = within.next()?.strip_prefix('/')?;
+    let (index, place) = index.split_once('/').unwrap_or((index, ""));
     Some((index.parse().ok()?, place))
 }
 
 /// What an entry does, where a list takes several kinds.
 pub fn entry_kind(entry: &Value) -> Option<&'static str> {
     let own = entry.get("law").unwrap_or(entry);
+    if own == "satellites" {
+        return Some("all satellites");
+    }
     if own.is_string() {
         return Some("law of hkl");
     }
@@ -508,7 +522,9 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
         ("size", "diameter") => ("starts at (Å)", "The same in all directions"),
         ("phase_shift", "cos_2theta") => ("also by cos 2θ", "true or false"),
         ("overall_displacement", "b") => ("starts at B (Å²)", ""),
-        ("smallest_spacing" | "smallest_magnetic_spacing", "d") => ("least d (Å)", ""),
+        ("smallest_spacing" | "smallest_magnetic_spacing" | "smallest_satellite_spacing", "d") => {
+            ("least d (Å)", "")
+        }
         ("held_background", "iterations") => ("iterations", "With the background held"),
         ("least_measured", "share") => (
             "least share",
@@ -600,7 +616,7 @@ mod tests {
             let entries = example.pointer(place).and_then(Value::as_array).unwrap();
             for entry in entries {
                 let is_law = entry.get("law").is_some();
-                let is_of_kinds = is_law || entry.as_object().unwrap().len() == 1;
+                let is_of_kinds = is_law || entry.as_object().is_none_or(|own| own.len() == 1);
                 assert_eq!(entry_kind(entry).is_some(), is_of_kinds, "{entry}");
             }
         }

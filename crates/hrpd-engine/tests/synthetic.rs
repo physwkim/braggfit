@@ -2467,10 +2467,6 @@ fn restraints_narrow_what_they_hold() {
     alone.restraints.clear();
     let fit = |experiment: &Experiment| rietveld(experiment, &start, &Control::default()).unwrap();
     let (held, alone) = (fit(&held), fit(&alone));
-    let esd = |outcome: &Outcome, name: &str| {
-        let value = outcome.values.iter().find(|value| value.name == name);
-        value.unwrap().esd.unwrap()
-    };
     for name in ["g/O1/x", "g/O1/y", "g/O1/z", "g/O1/occ"] {
         let [held, alone] = [&held, &alone].map(|fit| esd(fit, name));
         println!("{name} {held} {alone}");
@@ -2602,6 +2598,83 @@ fn a_restraint_reaches_through_ties_and_is_checked() {
     experiment.patterns[0].setup.weighting = Some(Weighting::Unit);
     let error = fit(&experiment).unwrap_err().to_string();
     assert!(error.contains("unit weights"), "{error}");
+}
+
+/// The σ of the data are a quarter of their scatter.
+#[test]
+fn restraints_by_chi2_count_as_the_scatter_of_the_data_says() {
+    let (mut experiment, start) = at_the_truth(&RIETVELD);
+    let mut normal = normals(7);
+    let noisy = structural_truth(&experiment, &start).into_iter();
+    let noisy: Vec<f64> = noisy.map(|y| y + 8.0 * normal()).collect();
+    data(&mut experiment).sigma = Some(vec![2.0; noisy.len()]);
+    data(&mut experiment).intensity = noisy;
+    let mut start = start;
+    for name in ["g/scale", "g/S1/x", "g/O1/x"] {
+        start.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let fit = |experiment: &Experiment| rietveld(experiment, &start, &Control::default());
+    let free = fit(&experiment).unwrap();
+    let scatter = esd(&free, "g/O1/x");
+    let target = fitted(&free, "g/O1/x") + 10.0 * scatter;
+    let held = |sigma| {
+        vec![Restraint {
+            quantity: Quantity::Sum(vec![(1.0, "g/O1/x".into())]),
+            target,
+            sigma,
+        }]
+    };
+    let mut by_chi2 = experiment.clone();
+    by_chi2.restraints = held(4.0 * scatter);
+    let plain = fit(&by_chi2).unwrap();
+    by_chi2.restraints_by_chi2 = true;
+    let found = fit(&by_chi2).unwrap();
+    assert_eq!(found.status, Status::Converged);
+    let chi2 = found.factors.chi2;
+    assert!((14.0..18.0).contains(&chi2), "{chi2}");
+    let moved = |outcome: &Outcome| (fitted(outcome, "g/O1/x") - fitted(&free, "g/O1/x")) / scatter;
+    assert!(moved(&plain) < 0.8 && moved(&found) > 4.0);
+
+    experiment.restraints = held(4.0 * scatter / chi2.sqrt());
+    let by_hand = fit(&experiment).unwrap();
+    let apart = moved(&found) - moved(&by_hand);
+    assert!(apart.abs() < 1.0e-2, "{apart}");
+
+    data(&mut by_chi2).sigma = None;
+    by_chi2.patterns[0].setup.weighting = Some(Weighting::Unit);
+    let unit = fit(&by_chi2).unwrap();
+    let apart = moved(&found) - moved(&unit);
+    assert!(apart.abs() < 1.0e-2, "{apart}");
+    // The data say 1 esd of 4 scatters, the restraint 1 of its own.
+    let expected = scatter * 4.0 * (1.0 + 1.0_f64).sqrt().recip();
+    let ratio = esd(&unit, "g/O1/x") / expected;
+    assert!((ratio - 1.0).abs() < 0.1, "{ratio}");
+}
+
+#[test]
+fn a_le_bail_fit_follows_the_sums_it_can_refine() {
+    let (mut experiment, mut start) = at_the_truth(&RIETVELD);
+    data(&mut experiment).intensity = structural_truth(&experiment, &start);
+    let a = start["g/a"].value;
+    start.get_mut("g/a").unwrap().state = State::Free {
+        min: None,
+        max: None,
+    };
+    let sum = |name: &str, target| Restraint {
+        quantity: Quantity::Sum(vec![(1.0, name.into())]),
+        target,
+        sigma: 1.0e-7,
+    };
+    experiment.restraints = vec![sum("g/O1/x", 0.9), sum("g/a", a + 0.001)];
+    let outcome = lebail(&experiment, &start, &Control::default()).unwrap();
+    assert!((fitted(&outcome, "g/a") - a - 0.001).abs() < 1.0e-5);
+    let [held] = outcome.restraints.as_slice() else {
+        panic!("{:?}", outcome.restraints);
+    };
+    assert_eq!(held.restraint.target, a + 0.001);
 }
 
 #[test]
@@ -2933,6 +3006,11 @@ fn emission_lines_add_up() {
     for ((a, c), sum) in alone.iter().zip(&companion).zip(&both) {
         assert!((a + 0.5 * c - sum).abs() <= left_out, "{a} {c} {sum}");
     }
+}
+
+fn esd(outcome: &Outcome, name: &str) -> f64 {
+    let value = outcome.values.iter().find(|value| value.name == name);
+    value.unwrap().esd.unwrap()
 }
 
 fn fitted(outcome: &Outcome, name: &str) -> f64 {

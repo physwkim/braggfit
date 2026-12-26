@@ -434,6 +434,11 @@ const PIECES: &[Entry] = &[
         "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"",
     ),
     (
+        "broadening.<phase> = { harmonic_strain = { start = 1e-3, order = 4, mixing = 0 } }",
+        &[("<phase>", "PbSO4")],
+        "[[pattern]]\nname = \"n\"\n@\n[pattern.data]\nfile = \"neutrons.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.9\nradiation = \"neutron\"",
+    ),
+    (
         "form_factors.<phase> = { … }",
         &[
             ("<phase>", "PbSO4"),
@@ -925,6 +930,17 @@ const PIECES: &[Entry] = &[
         "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\ndomain_scales = true\n\
          twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]]\n\
          [[phase]]\nname = \"g\"\n[parameters]\n@",
+    ),
+    ("restraints_by_chi2 = true", &[], "[model]\n@"),
+    (
+        "real_part = \"Fe1\"",
+        &[("Fe1", "Mn")],
+        "FACTOR\n[[restraint]]\n@\ntarget = 3.0\nsigma = 0.1",
+    ),
+    (
+        "wave = 2",
+        &[("2", "1")],
+        "FACTOR\n[[restraint]]\nreal_part = \"Mn\"\n@\ntarget = 3.0\nsigma = 0.1",
     ),
     (
         "moment = \"Fe1\"",

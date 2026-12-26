@@ -49,12 +49,20 @@ pub fn bank(pcr: &Pcr, index: usize, input: &Input) -> Option<Result<(usize, Ban
     Some(read())
 }
 
+/// The lists with rates that the program passes over beside Npr 7.
+const RATES: [&str; 2] = ["LISTALFBET", "LIST_SIG_GAM_ALF_BET"];
+
 /// The file as the project has it: a pulse without a rise and a decay takes no rates.
 pub fn written(npr: i32, text: &str) -> String {
     if npr != THOMPSON_COX_HASTINGS {
         return text.to_owned();
     }
-    let is_kept = |line: &&str| line.split_whitespace().next() != Some("ALFBE");
+    let mut is_in_rates = false;
+    let is_kept = |line: &&str| {
+        let first = line.split_whitespace().next().unwrap_or_default();
+        is_in_rates = RATES.contains(&first) || is_in_rates && first.parse::<f64>().is_ok();
+        first != "ALFBE" && !is_in_rates
+    };
     text.split_inclusive('\n').filter(is_kept).collect()
 }
 
@@ -68,7 +76,13 @@ fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) 
     let (control, flight) = (pattern.control, pattern.flight.as_mut()?);
     let line = control.line;
     let (res, npr) = (control.item.res, control.item.npr);
-    if let Some(reason) = refusal(res, npr, file) {
+    let has = |keyword| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with(keyword))
+    };
+    let by_d = !file.rise_and_decay_by_d.is_empty()
+        && (npr != THOMPSON_COX_HASTINGS || has("LIST_SIG_GAM_ALF_BET_SHIFT"));
+    if let Some(reason) = refusal(res, npr, file, by_d) {
         log.fatal(line, "Res", reason);
         return None;
     }
@@ -79,6 +93,9 @@ fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) 
         .collect();
     for keyword in keywords {
         let reason = match keyword {
+            keyword if npr == THOMPSON_COX_HASTINGS && RATES.contains(&keyword) => {
+                "left out, as the program does with Npr 7"
+            }
             "LIST_SHIFT" | "LIST_SIG_GAM_ALF_BET" => {
                 "without effect in the program, acts here as its guide says"
             }
@@ -165,8 +182,7 @@ fn add_bank(pcr: &mut Pcr, index: usize, own: &Bank, text: &str, log: &mut Log) 
 }
 
 /// Why the engine or the program has no such pulse.
-fn refusal(res: i32, npr: i32, file: &TimeOfFlight) -> Option<String> {
-    let by_d = !file.rise_and_decay_by_d.is_empty();
+fn refusal(res: i32, npr: i32, file: &TimeOfFlight, by_d: bool) -> Option<String> {
     if (res == 6) != (npr == TWO_SPECTRA) {
         return Some(format!(
             "{res} with Npr {npr}: 5 is for Npr 7, 9 and 13, 6 for Npr 10"

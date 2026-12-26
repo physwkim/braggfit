@@ -1128,6 +1128,7 @@ fn several_patterns_take_their_files_together() {
     let mut experiment = Experiment {
         patterns,
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     };
     let mut truth = hrpd_engine::initial_parameters(&experiment).unwrap();

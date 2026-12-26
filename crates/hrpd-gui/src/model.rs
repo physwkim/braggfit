@@ -532,6 +532,7 @@ pub fn composed(command: &Command) -> bool {
             | Command::SetAnomalous { .. }
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
+            | Command::SetRestraintsByChi2(_)
             | Command::SetBodies(_)
             | Command::TakeSolution(_)
     )
@@ -595,7 +596,7 @@ pub fn measured(found: &Found) -> String {
     let unit = match found.quantity {
         Quantity::Distance { .. } | Quantity::Difference { .. } => " Å",
         Quantity::Angle { .. } | Quantity::Torsion { .. } => " degrees",
-        Quantity::Moment { .. } => " μ_B",
+        Quantity::Moment { .. } | Quantity::RealPart { .. } => " μ_B",
         Quantity::Sum(_) => "",
     };
     let value = crate::cells::value(found.value, found.esd);

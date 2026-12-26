@@ -722,6 +722,7 @@ mod tests {
         let mut both = Experiment {
             patterns: vec![member("bragg", powder), member("pairs", curve)],
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies: Vec::new(),
         };
         let start = initial_parameters(&both).unwrap();

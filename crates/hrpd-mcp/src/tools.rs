@@ -660,7 +660,8 @@ struct SetModel {
     /// such steps, 2 for FullProf's.
     /// `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
-    /// its moments scatter there. `least_measured` leaves the reflections with less than a `share` of
+    /// its moments scatter there, `smallest_satellite_spacing` only the satellites of a modulated
+    /// one. `least_measured` leaves the reflections with less than a `share` of
     /// their profile on measured points, beside an excluded region or an end of the data, out of the
     /// R values of the phases and the list of reflections, not out of the fit. `held_background` keeps
     /// the refined parameters of the background as they are for the first `iterations`, or until
@@ -815,6 +816,9 @@ struct SetModel {
     /// "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01" for parameters. An atom takes a symmetry
     /// operation, as the tool geometry writes them.
     restraints: Option<Vec<String>>,
+    /// Whether the restraints count by the reduced χ² of the patterns, as in FullProf, so that they
+    /// hold as tightly against data whose misfit is larger than their σ says.
+    restraints_by_chi2: Option<bool>,
     /// Replaces all rigid bodies of the project, each as list_models shows it. With `along` and
     /// `beside` the body is made from its atoms where they stand now. One given back unchanged
     /// keeps its parameters; those of a new or changed one start from its numbers.
@@ -3632,6 +3636,7 @@ impl Server {
                 let read = texts.iter().map(|text| restraints::parse(text));
                 commands.push(Command::SetRestraints(read.collect::<Result<_, _>>()?));
             }
+            commands.extend(asked.restraints_by_chi2.map(Command::SetRestraintsByChi2));
             if let Some(asked) = asked.bodies {
                 commands.push(Command::SetBodies(bodies(&snapshot, asked)?));
             }

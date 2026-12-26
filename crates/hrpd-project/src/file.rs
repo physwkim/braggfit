@@ -2,7 +2,7 @@
 //! snapshots share are kept once. It is either JSON or an HDF5 file, which has the results of the
 //! current snapshot for other programs beside it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
@@ -46,6 +46,9 @@ struct Saved {
     /// By position in [`Self::experiments`]. Since version 7.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     restraints: BTreeMap<usize, Vec<Restraint>>,
+    /// The experiments whose restraints count by χ².
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    restraints_by_chi2: BTreeSet<usize>,
     /// As the restraints. Since version 7.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     bodies: BTreeMap<usize, Vec<Body>>,
@@ -313,6 +316,9 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         .filter(|(_, experiment)| !experiment.restraints.is_empty())
         .map(|(index, experiment)| (index, experiment.restraints.clone()));
     let restraints = restraints.collect();
+    let by_chi2 = experiments.iter().enumerate();
+    let by_chi2 = by_chi2.filter(|(_, experiment)| experiment.restraints_by_chi2);
+    let restraints_by_chi2 = by_chi2.map(|(index, _)| index).collect();
     let bodies = (experiments.iter().enumerate())
         .filter(|(_, experiment)| !experiment.bodies.is_empty())
         .map(|(index, experiment)| (index, experiment.bodies.clone()));
@@ -340,6 +346,7 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         cifs: cifs.iter().map(|text| text.to_string()).collect(),
         experiments,
         restraints,
+        restraints_by_chi2,
         bodies,
         peaks,
         history,
@@ -476,6 +483,7 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
         let mut experiment = Experiment {
             patterns: members.collect::<Result<_, _>>()?,
             restraints: saved.restraints.remove(&index).unwrap_or_default(),
+            restraints_by_chi2: saved.restraints_by_chi2.remove(&index),
             bodies: saved.bodies.remove(&index).unwrap_or_default(),
         };
         let mut cuts = Cuts::default();
@@ -491,7 +499,8 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
             needed.map_err(|error| error.to_string())?,
         ));
     }
-    let mut left = saved.restraints.keys().chain(saved.bodies.keys());
+    let left = saved.restraints.keys().chain(saved.bodies.keys());
+    let mut left = left.chain(&saved.restraints_by_chi2);
     if let Some(index) = left.next() {
         return Err(format!("experiment {index} is missing"));
     }

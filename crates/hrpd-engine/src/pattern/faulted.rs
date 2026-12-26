@@ -60,7 +60,8 @@ fn by_reflection(term: &TermSpec) -> Option<(usize, &'static str)> {
             Some((*phase, "widths of single reflections"))
         }
         TermSpec::SmallestSpacing { phase, .. }
-        | TermSpec::SmallestMagneticSpacing { phase, .. } => {
+        | TermSpec::SmallestMagneticSpacing { phase, .. }
+        | TermSpec::SmallestSatelliteSpacing { phase, .. } => {
             Some((*phase, "a smallest spacing of its own"))
         }
         TermSpec::SatelliteSize { phase } => Some((*phase, "a size of satellites")),

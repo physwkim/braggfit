@@ -814,6 +814,7 @@ mod tests {
         Experiment {
             patterns: Vec::new(),
             restraints: Vec::new(),
+            restraints_by_chi2: false,
             bodies: Vec::new(),
         }
     }

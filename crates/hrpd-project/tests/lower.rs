@@ -371,6 +371,7 @@ fn patterns_share_the_parts() {
     let own = Project::new(Experiment {
         patterns: patterns.to_vec(),
         restraints: Vec::new(),
+        restraints_by_chi2: false,
         bodies: Vec::new(),
     })
     .unwrap();

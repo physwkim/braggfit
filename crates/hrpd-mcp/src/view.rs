@@ -336,6 +336,8 @@ pub fn model(snapshot: &Snapshot) -> Value {
 pub struct Together {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub restraints: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub restraints_by_chi2: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bodies: Vec<Body>,
 }
@@ -345,6 +347,7 @@ impl Together {
         let experiment = &snapshot.experiment;
         Self {
             restraints: experiment.restraints.iter().map(restraints::text).collect(),
+            restraints_by_chi2: experiment.restraints_by_chi2,
             bodies: experiment.bodies.clone(),
         }
     }
@@ -507,6 +510,7 @@ pub fn example_restraints() -> Vec<&'static str> {
         "A: O - Si - O x,-y,z = 109.5 ± 1",
         "A: O - Si - O x,-y,z - Al = 180 ± 5",
         "A: moment Fe1 = 4 ± 0.1",
+        "A: real part of wave 1 of Fe1 = 3 ± 0.1",
         "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01",
     ]
 }
