@@ -97,6 +97,13 @@ fn intensities_match_finite_differences() {
             vec![0.2, 0.3],
         ),
         (
+            Some(BeamAbsorption::PlateBackwards {
+                mu_t: 0.2,
+                per_angstrom: 0.3,
+            }),
+            vec![0.2, 0.3],
+        ),
+        (
             Some(BeamAbsorption::Exponential { coefficient: 0.1 }),
             vec![0.1],
         ),
@@ -272,6 +279,29 @@ fn a_plate_transmits_the_mean_over_its_depth() {
                 (own - mean).abs() < 1.0e-6,
                 "{two_theta} {mu_t}: {own} {mean}"
             );
+        }
+    }
+}
+
+/// The mean of exp(-2x) down to the depth μt, in front of any bank.
+#[test]
+fn a_plate_passed_backwards_does_not_know_the_angle() {
+    let kind = BeamAbsorption::PlateBackwards {
+        mu_t: 0.2,
+        per_angstrom: 0.3,
+    };
+    for two_theta in [30.0, 90.0, 150.0] {
+        let bank = Bank::new(&TimeOfFlight {
+            absorption: Some(kind),
+            ..TimeOfFlight::new(two_theta, 5000.0, PulseShape::BackToBack)
+        })
+        .unwrap();
+        let mut values = vec![0.0; bank.first_of_absorption];
+        values.extend([0.2, 0.3]);
+        for wavelength in [0.5, 1.0, 3.0] {
+            let x: f64 = 0.2 + 0.3 * wavelength;
+            let own = bank.absorption(kind, wavelength, &values).value;
+            assert!((own - (1.0 - (-2.0 * x).exp()) / (2.0 * x)).abs() < 1.0e-12);
         }
     }
 }

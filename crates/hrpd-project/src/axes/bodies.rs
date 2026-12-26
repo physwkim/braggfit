@@ -79,6 +79,7 @@ impl Move<'_> {
             t: symmetric(own.t),
             l: symmetric(own.l),
             s: std::array::from_fn(|k| s[k / 3][k % 3]),
+            uiso: own.uiso.clone(),
         }
     }
 
@@ -122,7 +123,7 @@ impl Move<'_> {
 }
 
 fn numbers<'a>(body: &Body, names: &'a [&'a str]) -> Vec<(&'a str, f64)> {
-    let tls = body.tls.unwrap_or_default();
+    let tls = body.tls.clone().unwrap_or_default();
     let all = [&body.centre[..], &tls.t, &tls.l, &tls.s];
     let own = [&PLACE[..], &T, &L, &S].into_iter().zip(all);
     let own = own.flat_map(|(names, values)| names.iter().zip(values));

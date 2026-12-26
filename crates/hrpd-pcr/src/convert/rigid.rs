@@ -9,7 +9,10 @@ use phasesmith_crystallography::SpaceGroup;
 use phasesmith_workflows::SiteCoordinateModel;
 
 use super::links::{Links, Unit};
-use super::{COMPONENTS, INDICES, Log, TOLERANCE, directions, plain_name, refine_site};
+use super::{
+    COMPONENTS, DISPLACEMENT, INDICES, Log, TOLERANCE, directions, is_active, plain_name,
+    refine_site,
+};
 use crate::model::{BodyHead, Internal, Param, Phase};
 use crate::read::body_of;
 
@@ -552,8 +555,9 @@ impl Builder<'_, '_> {
         let given = placement.satellite.item.value.get();
         let numbers = [given.trunc(), (100.0 * given.fract()).round()];
         let member = |number: f64| {
-            let atom = *main.members.get((number as usize).checked_sub(1)?)?;
-            shape.labels.iter().position(|l| *l == self.labels[atom])
+            // Counted over the phase, not over the body.
+            let atom = main.members.iter().find(|i| **i + 1 == number as usize)?;
+            shape.labels.iter().position(|l| *l == self.labels[*atom])
         };
         let ends = match numbers {
             [_, 0.0] => (member(numbers[0]), Some(0)),
@@ -739,14 +743,14 @@ pub fn bodies(
         }
     }
     let is_moving = |(i, _): &&(usize, Vec<usize>)| groups[*i].option().trunc() == 5.0;
-    let moving = mains.iter().filter(is_moving).count();
-    if moving > 1 {
-        let line = phase.control.line;
-        log.fatal(line, "P6", "more than one body with the same TLS");
-        return None;
+    let mut moving = mains.iter().filter(is_moving).map(|(i, _)| *i);
+    let of_tls = moving.next();
+    for i in moving {
+        let reason = "without effect: the program gives the TLS to the first body that asks for it";
+        log.note(groups[i].line(), "P6", reason);
     }
     let tls = Tls::read(phase, log);
-    if moving == 0 {
+    if of_tls.is_none() {
         for (name, param) in &phase.user {
             log.drop(param.line, name, "TLS without a body that has them");
         }
@@ -820,10 +824,30 @@ pub fn bodies(
         let angles = angles.map(|p| main.angle(p.item.value.get()));
         writeln!(toml, "angles = {angles:?}").ok()?;
         toml.push_str(&shape.toml());
-        let has_tls = main.option().trunc() == 5.0;
+        let has_tls = of_tls == Some(*i);
         if has_tls {
             let (t, l, s) = tls.values();
-            writeln!(toml, "tls = {{ t = {t:?}, l = {l:?}, s = {s:?} }}").ok()?;
+            let mut alone = Vec::new();
+            for (i, label) in labels.iter().enumerate() {
+                let biso = phase.atoms[i].site.biso;
+                if !(shape.labels.contains(label) && is_active(biso)) {
+                    continue;
+                }
+                let own = format!("{name}/{body}/{label}/uiso");
+                if !links.can_move(biso) {
+                    links.rest([own.clone()]);
+                }
+                links.refine(own, biso, Unit::scale(DISPLACEMENT), log);
+                alone.push(format!(
+                    "{label} = {:?}",
+                    biso.item.value.get() * DISPLACEMENT
+                ));
+            }
+            let alone = match alone.is_empty() {
+                true => String::new(),
+                false => format!(", uiso = {{ {} }}", alone.join(", ")),
+            };
+            writeln!(toml, "tls = {{ t = {t:?}, l = {l:?}, s = {s:?}{alone} }}").ok()?;
             let (symmetric, screw) = free(group, origin, (&to, &back));
             for (letter, params, unit) in [("t", tls.t, 1.0), ("l", tls.l, LIBRATION * LIBRATION)] {
                 let names = COMPONENTS.map(|c| format!("{name}/{body}/{}", c.replace('u', letter)));
@@ -848,7 +872,11 @@ pub fn bodies(
             let atom = labels.iter().position(|l| l == label)?;
             let lengths = back.map(|row| dot(row, row).sqrt());
             let tensor = has_tls.then(|| {
-                let u = tls.at(*arm);
+                let mut u = tls.at(*arm);
+                let own = phase.atoms[atom].site.biso.item.value.get() * DISPLACEMENT;
+                for (k, row) in u.iter_mut().enumerate() {
+                    row[k] += own;
+                }
                 INDICES.map(|(i, j)| dot(back[i], apply(&u, back[j])) / (lengths[i] * lengths[j]))
             });
             found.places[atom] = Some(Place {

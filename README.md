@@ -213,19 +213,20 @@ measured points and, where a phase needs one, its list of reflections. Powder pa
 are written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le
 Bail, patterns over energies whose phases are all Le Bail phases (FullProf has no intensities of a structure there), and
 lists of integrated intensities of crystals and powders with their domains, also in a white beam, and flipping ratios of
-a crystal. Modulated phases are written with their generators, waves and crenels, up to twelve harmonics of an
-incommensurate wave, and turbostratic layers of nuclei with `LAYER_A`, `LAYER_B` or `LAYER_C`. Moments are written with
-matrices or basis functions under the operators they obey, and otherwise atom by atom; a phase with nuclei and moments
-becomes two phases of one cell and scale, in a list one phase of both. The form factors, f′ and f″ and the scattering
-lengths are ours, so the curve is ours too. FullProf joins the points of a table of form factors by straight lines;
-where these miss our curve by more than 0.1 % it is said. For flipping ratios FullProf takes the ⟨j⟩ integrals from a
-table of its own; ours are written to `pbso4_form_factors.txt`, which the converter takes with
-`--magnetic-form-factors`. FullProf turns a density by the operators of the group in the axes of the density itself, so
-orbitals and multipoles are written along the axes of the crystal. What the file cannot say is printed. Where the curve
-could differ by it, the file is read back, and the largest difference of the two curves is told in % of the highest
-point, with Rwp of both. Up to 0.1 % the file is written with that note, above it only with `--anyway`: a thin or
-transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together,
-displacement modes, sizes and strains without a counterpart there.
+a crystal. Modulated phases are written with their generators, waves and crenels, for one to three incommensurate wave
+vectors, all their satellites or a chosen set (a crenel only beside a single wave vector; at most four harmonics on an
+atom with waves of its nucleus, six on one with moments alone), and turbostratic layers of nuclei with `LAYER_A`,
+`LAYER_B` or `LAYER_C`. Moments are written with matrices or basis functions under the operators they obey, and
+otherwise atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale, in a list one phase of
+both. The form factors, f′ and f″ and the scattering lengths are ours, so the curve is ours too. FullProf joins the
+points of a table of form factors by straight lines; where these miss our curve by more than 0.1 % it is said. For
+flipping ratios FullProf takes the ⟨j⟩ integrals from a table of its own; ours are written to `pbso4_form_factors.txt`,
+which the converter takes with `--magnetic-form-factors`. FullProf turns a density by the operators of the group in the
+axes of the density itself, so orbitals and multipoles are written along the axes of the crystal. What the file cannot
+say is printed. Where the curve could differ by it, the file is read back, and the largest difference of the two curves
+is told in % of the highest point, with Rwp of both. Up to 0.1 % the file is written with that note, above it only with
+`--anyway`: a thin or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and
+moments together, displacement modes, sizes and strains without a counterpart there.
 
 FullProf has the height of a peak at each point and not the mean over a bin, so W (Sig-1 over times) of the file holds
 the width of the bins as well, as a W refined in FullProf does. For peaks of Gaussian and Voigt form this holds to 0.1 %
@@ -431,7 +432,7 @@ directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }], m
 harmonic_strain = { start = 1e-3, order = 4, mixing = 0 }   # PbSO4/strain_0_0, …
 size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/size_…, PbSO4/size_mixing
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
-texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
+texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…], or { order = 6, axis = "scattering_vector" }
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 becker_coppens = { part = "type_1", mosaic = 500, path = 1.5 }   # in its place: PbSO4/extinction_mosaic
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
@@ -469,11 +470,12 @@ form of that degree in h k l. FullProf asks its rules of one of the equivalent r
 times these multiples of h², k², l², kl, hl and hk (`<phase>/shift_form1`), do the same. Of several `listed` ones the first
 that holds is the only one that counts, and one whose sum is 0 ends the search. `extra` takes rules of that kind too,
 `{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }`: the first that holds counts alone, even if its
-`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. `"satellites"` among them stands for every
+`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. With `signs = [1, 0, -1]` in it, h, k and l of that reflection
+must have these signs as well, 0 for an index of 0. `"satellites"` among them stands for every
 satellite of a modulated phase. They are refused where the choice of
 FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
-manual gives its rules for h k l alone and says nothing of satellites.
-With several patterns the strains, `size` and `shifts` can be those of one alone, in place of those of the phase:
+manual gives its rules for h k l alone and says nothing of satellites. `texture_order` also works over times of
+flight and energies, at the one angle of the bank or detector; FullProf stops there. With several patterns the strains, `size` and `shifts` can be those of one alone, in place of those of the phase:
 `broadening.<phase> = { harmonic_strain = { start = 1e-3, order = 4, mixing = 0 } }` under `[[pattern]]`, where one strain replaces all
 that the phase has. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
@@ -856,7 +858,9 @@ only for x₄ from `centre` − `width`/2 to `centre` + `width`/2, in periods, a
 crenel's `position` and `displacement` is multiplied by the Legendre polynomial P_n(t), where t goes from −1 to 1 across the
 crenel (Petříček, van der Lee and Evain, Acta Cryst. A51 (1995) 529). Its parameters are `crenel_centre`, `crenel_width`,
 `x_l1`, `uiso_l1` and so on. In a commensurate structure centre and width are no parameters, as cells enter and leave the
-crenel in steps, and where symmetry reverses x₄ at the atom it leaves only a few places for the centre.
+crenel in steps. Where the symmetry of the site moves the crenel, the site is the mean over the operations that keep it: with x₄
+reversed about 0 and a centre of 0.2 that is one atom of half the occupancy at 0.2 and one at −0.2, and where the two overlap they add
+up. On the few centres that the symmetry leaves in place there is one crenel, and `crenel_centre` is no parameter.
 
 Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
 
@@ -1179,6 +1183,9 @@ beside = "O2"                   # x > 0 in the xz plane
 form = "z_matrix"               # or "spherical", "cartesian"
 tls = { t = [0.01, 0.01, 0.01, 0, 0, 0] }   # with l and s; needs no form
 ```
+
+`tls` also takes `uiso = { O1 = 0.005 }`, an isotropic U (Å²) that single atoms have beside the motion of the body; it is added
+to their U and is the parameter `<phase>/<body>/<atom>/uiso`. With one for every atom, the diagonal of T is not free beside them.
 
 In place of `along` and `beside`, `cartesian`, `spherical` or `z_matrix = [{}, { distance = 1.5 }, { distance = 1.5,
 angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 1, 2] }]` and `angles = [θ, φ, χ]` place the
@@ -1512,7 +1519,8 @@ as = "fullprof:14,2"               # the second bank; or "gsas-times:2", "column
 In a project it is `as` of `load_data` and "read as" beside "Load data…". The same goes for energies and for G(r).
 
 `absorption` is also `{ exponential = { coefficient } }` for exp(−Aλ²), `{ exponential_linear = { coefficient } }` for
-exp(−Aλ), A being `pattern/absorption`, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
+exp(−Aλ), A being `pattern/absorption`, `{ plate_backwards = { mu_t, per_angstrom } }` for (1 − exp(−2μt))/2μt at any angle
+of the bank, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
 radius is `inner` times the outer one R of μR. `pattern/inner` can be refined where the drawing of the holder is not to be
 trusted; the absorption and the displacement parameters imitate it, so fix those first. `cylinder` takes a
 fixed `smallest = 0.01`, the transmission wherever it would be less. `annulus` takes the walls of its

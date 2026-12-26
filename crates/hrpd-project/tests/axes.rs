@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Average, Body, CellAxis, Component, DirectedPart, Experiment, ExtraSize, FourierMoment,
-    HklRule, HklShift, IntensityList, Internal, Line, Link, ListKind, Magnetic, MagneticAtom,
-    MagneticDomain, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
-    Setup, SizeShape, StackCount, StackLayer, StackSpread, StackTransition, Stacked, State,
-    StrainComponent, StrainLaw, TermSpec, TextureAxis, Tls,
+    HklRule, HklShift, IntensityList, Internal, Line, Link, ListKind, ListedSize, Magnetic,
+    MagneticAtom, MagneticDomain, MagneticFormFactor, Member, Moments, Phase, RadialTerm,
+    Radiation, Sampling, Setup, SizeShape, StackCount, StackLayer, StackSpread, StackTransition,
+    Stacked, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, Tls,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
@@ -759,7 +759,7 @@ fn a_listed_shift_or_size_stays_on_its_axes() {
         diameter: 400.0,
         mixing: 0.8,
         shape: SizeShape::Harmonics(0),
-        extra: vec![ExtraSize::Listed(rule)],
+        extra: vec![ExtraSize::Listed(ListedSize::new(rule, None).unwrap())],
     };
     refused(&with_terms(MONOCLINIC, vec![size]), TO_C, "a listed size");
 }
@@ -1047,6 +1047,7 @@ fn general() -> Body {
         t: [0.011, 0.014, 0.017, 0.002, -0.001, 0.003],
         l: [9.0, 14.0, 5.0, 1.0, 2.0, -1.5],
         s: [0.02, 0.01, -0.03, 0.04, 0.01, 0.02, -0.01, 0.03, -0.03],
+        uiso: [("O1".into(), 0.004)].into(),
     };
     body(
         &["S1", "O1", "O2"],

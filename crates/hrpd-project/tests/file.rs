@@ -13,13 +13,13 @@ use hrpd_engine::{
     EnergyDispersive, ExtinctionModel, ExtinctionPart, ExtraSize, Flipping, Formula, FourierMoment,
     Harmonic, HklFactor, HklRule, HklShift, HolderWall, Hump, Image, IncidentSpectrum,
     IntensityFormat, IntensityList, Internal, Interpolation, Least, Line, Link, ListFile, Listed,
-    Listing, LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member,
-    Modulated, ModulatedAtom, ModulatedMoment, MomentForm, Moments, MosaicSpread, Multipole,
-    OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
-    PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, Sides,
-    SizeShape, SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount,
-    StackLayer, StackSpread, StackTexture, StackTransition, Stacked, State, StrainComponent,
-    StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    ListedSize, Listing, LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
+    Member, Modulated, ModulatedAtom, ModulatedMoment, MomentForm, Moments, MosaicSpread,
+    Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare,
+    Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell,
+    Sides, SizeShape, SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve,
+    StackCount, StackLayer, StackSpread, StackTexture, StackTransition, Stacked, State,
+    StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -156,7 +156,10 @@ fn everything() -> Project {
             extra: vec![
                 ExtraSize::Platelet([0, 0, 1]),
                 ExtraSize::Rule(HklRule::new([1, 1, 0], 2, 1).unwrap()),
-                ExtraSize::Listed(HklRule::new([1, 0, 0], 2, 1).unwrap()),
+                ExtraSize::Listed(
+                    ListedSize::new(HklRule::new([1, 0, 0], 2, 1).unwrap(), Some([1, 0, -1]))
+                        .unwrap(),
+                ),
                 ExtraSize::Satellites,
             ],
         },
@@ -777,6 +780,7 @@ fn rigid() -> Command {
     let mut first = body("so", bond, Internal::ZMatrix(links), [0.4, 0.1, 0.7]);
     first.tls = Some(Tls {
         t: [0.01, 0.01, 0.02, 0.0, 0.0, 0.0],
+        uiso: [("O1".into(), 0.1 + 0.2)].into(),
         ..Tls::default()
     });
     let places = vec![[0.0; 3], [1.0, 1.0, 0.0]];

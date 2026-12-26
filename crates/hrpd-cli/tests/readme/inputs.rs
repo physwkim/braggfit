@@ -560,6 +560,11 @@ const PIECES: &[Entry] = &[
         &[],
         SIZE,
     ),
+    (
+        "signs = [1, 0, -1]",
+        &[],
+        "[[phase]]\nsize = { diameter = 500, mixing = 1.0, extra = [{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1, @ } }] }",
+    ),
     ("form = 2", &[], "[[phase]]\nshifts = [{ @ }]"),
     (
         "{ listed = { coefficients = [0, 1, 0], modulus = 3, remainder = 1 } }",
@@ -881,6 +886,11 @@ const PIECES: &[Entry] = &[
         "[[body]]\nname = \"so4\"\natoms = [\"S\", \"O1\", \"O2\", \"O3\"]\ncentre = \"S\"\n@",
     ),
     (
+        "uiso = { O1 = 0.005 }",
+        &[],
+        "[[phase]]\ncif = \"alone.cif\"\n[[body]]\nname = \"so4\"\natoms = [\"S\", \"O1\"]\ncentre = \"S\"\ncartesian = [[0, 0, 0], [0, 0, 1.5]]\ntls = { t = [0.01, 0.01, 0.01, 0, 0, 0], @ }",
+    ),
+    (
         "angles = [θ, φ, χ]",
         &[("θ, φ, χ", "10, 20, 30")],
         "[[phase]]\ncif = \"alone.cif\"\n[[body]]\nname = \"so4\"\natoms = [\"S\", \"O1\"]\ncentre = \"S\"\ncartesian = [[0, 0, 0], [0, 0, 1.5]]\n@",
@@ -961,6 +971,11 @@ const PIECES: &[Entry] = &[
     (
         "{ exponential_linear = { coefficient } }",
         &[("coefficient", "coefficient = 0.1")],
+        FLIGHT,
+    ),
+    (
+        "{ plate_backwards = { mu_t, per_angstrom } }",
+        &[("mu_t, per_angstrom", "mu_t = 0.1, per_angstrom = 0.1")],
         FLIGHT,
     ),
     (

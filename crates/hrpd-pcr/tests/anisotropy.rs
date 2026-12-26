@@ -200,6 +200,13 @@ fn rules_that_overlap_or_split_equivalent_reflections_are_asked_in_order() {
     let extra = phase["size"]["extra"].as_array().unwrap();
     assert!(extra.len() == 1 && extra[0]["listed"]["remainder"].as_integer() == Some(1));
     check(&p, "size_rule1", 40.0);
+    // Signs that no reflection has, then those of the reflections 0 0 l.
+    let (phase, p, dropped) = rules("1 1 0 0 0 1 2 1 40 0\n0 0 0 0 0 1 4 2 60 0\n");
+    assert_eq!(dropped, "");
+    assert_eq!(phase["size"]["extra"].as_array().unwrap().len(), 1);
+    check(&p, "size_rule1", 60.0);
+    let (_, _, dropped) = rules("0 0 3 0 0 1 2 1 40 0\n0 0 0 0 0 1 4 2 60 0\n");
+    assert!(dropped.contains("signs of the indices"), "{dropped}");
 }
 
 #[test]
@@ -298,6 +305,13 @@ fn shifts() {
     check(p, "shift_200", 0.1);
     check(p, "shift_202", 0.03);
     let (toml, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 4 2 0.2 0\n");
+    assert_eq!(dropped, "");
+    let p = toml["parameters"].as_table().unwrap();
+    check(p, "shift_rule1", 0.3);
+    check(p, "shift_rule2", 0.2);
+    // Of ten numbers the first seven are read.
+    let ten = "0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0 9 9 9\n0 0 1 4 2 0.2 0 9 9 9\n";
+    let (toml, dropped) = sol(ten);
     assert_eq!(dropped, "");
     let p = toml["parameters"].as_table().unwrap();
     check(p, "shift_rule1", 0.3);

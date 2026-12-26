@@ -431,6 +431,10 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
         ),
         ("size" | "hkl_shifts", "modulus") => ("n4", "Of n1 h + n2 k + n3 l = n4 n + n5"),
         ("size" | "hkl_shifts", "remainder") => ("n5", "Of n1 h + n2 k + n3 l = n4 n + n5"),
+        ("size", "signs") => (
+            "signs",
+            "Of h, k and l as FullProf lists the reflection, 1, 0 or -1 each; empty for any",
+        ),
         ("size", "platelet") => ("direction uvw", "Lattice vector normal to the plates"),
         ("size", "needle") => ("direction uvw", "Lattice vector along the needles"),
         ("hkl_shifts", "cosine" | "sine") | ("directed_strain", "cosine" | "stretch") => {

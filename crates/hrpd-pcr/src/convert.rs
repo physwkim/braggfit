@@ -73,8 +73,8 @@ use specimen::Specimen;
 use spline::Corners;
 pub(crate) use spline::Spline;
 pub(crate) use superspace::{
-    Keepers, average, axial, fixed, group as group_of, in_space, members, polar,
-    repeats as repeats_of, scalar, standard, tensor, wave_directions,
+    Harmonic, Keepers, Matrix as WaveMatrix, average, axial, group as group_of, in_space, members,
+    names_of, polar, repeats as repeats_of, scalar, standard, tensor, wave_directions,
 };
 use superspace::{Site, superspace};
 pub(crate) use symmetry::written;
@@ -2946,8 +2946,8 @@ fn structure(
             toml.push('\n');
         }
     } else if !contribution.anisotropic.is_empty() {
-        let reason = "special reflections of integrated intensities";
-        log.drop(contribution.control.line, "Nsp_Ref", reason);
+        let reason = "special reflections of integrated intensities: without effect in the program";
+        log.note(contribution.control.line, "Nsp_Ref", reason);
     }
 
     let mut cif = format!("data_{name}\n");
@@ -3524,10 +3524,6 @@ fn atoms(
 
         let tensor = place.and_then(|place| place.tensor);
         if let Some(tensor) = tensor {
-            if is_active(site.biso) {
-                let reason = "a displacement next to the TLS of a body";
-                log.drop(site.biso.line, "Biso", reason);
-            }
             tensor_loop.push((label.clone(), tensor));
         }
         let edges: [f64; 3] = std::array::from_fn(|i| reciprocal[i][i].sqrt());

@@ -107,6 +107,9 @@ pub fn corrections() -> Vec<Value> {
             "extra": [
                 { "needle": [0, 0, 1] },
                 { "listed": { "coefficients": [0, 0, 1], "modulus": 2, "remainder": 1 } },
+                { "listed": {
+                    "coefficients": [1, 0, 0], "modulus": 2, "remainder": 1, "signs": [1, 0, -1],
+                } },
                 "satellites",
             ],
         } }),
@@ -148,6 +151,11 @@ pub fn corrections() -> Vec<Value> {
                 "coefficients": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             } },
             "absorption": { "exponential": { "coefficient": 0.01 } },
+        } }),
+        json!({ "time_of_flight": {
+            "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
+            "spectrum": null,
+            "absorption": { "plate_backwards": { "mu_t": 0.1, "per_angstrom": 0.1 } },
         } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,

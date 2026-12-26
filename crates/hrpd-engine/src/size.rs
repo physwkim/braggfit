@@ -82,6 +82,62 @@ impl HklRule {
     }
 }
 
+/// A rule for the one of the equivalent reflections that FullProf lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "WrittenListedSize")]
+pub struct ListedSize {
+    #[serde(flatten)]
+    rule: HklRule,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signs: Option<[i32; 3]>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenListedSize {
+    coefficients: [i32; 3],
+    #[serde(default)]
+    modulus: i32,
+    #[serde(default)]
+    remainder: i32,
+    #[serde(default)]
+    signs: Option<[i32; 3]>,
+}
+
+impl TryFrom<WrittenListedSize> for ListedSize {
+    type Error = &'static str;
+
+    fn try_from(written: WrittenListedSize) -> Result<Self, Self::Error> {
+        let WrittenListedSize {
+            coefficients,
+            modulus,
+            remainder,
+            signs,
+        } = written;
+        let rule = WrittenRule {
+            coefficients,
+            modulus,
+            remainder,
+        };
+        Self::new(rule.try_into()?, signs).ok_or("the signs of a rule are 1, 0 or -1 each")
+    }
+}
+
+impl ListedSize {
+    /// With `signs` the indices also have to have these, 0 for an index of 0. `None` if one is
+    /// not 1, 0 or −1.
+    #[must_use]
+    pub fn new(rule: HklRule, signs: Option<[i32; 3]>) -> Option<Self> {
+        let is_sign = |sign: &i32| (-1..=1).contains(sign);
+        (signs.iter().flatten().all(is_sign)).then_some(Self { rule, signs })
+    }
+
+    fn holds(&self, hkl: [i32; 3]) -> bool {
+        // Not of the opposite reflection too: only one of the two is listed.
+        (self.signs).is_none_or(|signs| hkl.map(i32::signum) == signs) && self.rule.holds(hkl)
+    }
+}
+
 /// A value and its derivatives by a, b, c, α, β, γ.
 pub(crate) type Sloped = (f64, [f64; 6]);
 
@@ -170,7 +226,7 @@ pub enum ExtraSize {
     /// Like [`Self::Rule`] and counted with those, but asked of the one of the equivalent
     /// reflections that FullProf lists, and in the order of the list: the first that holds is the
     /// only one that counts, also with a parameter of 0. By calculations with the program.
-    Listed(HklRule),
+    Listed(ListedSize),
     /// All satellites, in the order of the rules of [`Self::Listed`] and counted with them. By
     /// calculations with the Pawley program of the FullProf suite.
     Satellites,
@@ -179,7 +235,7 @@ pub enum ExtraSize {
 #[derive(Debug)]
 enum ExtraPart {
     Of(Selector),
-    Listed(HklRule),
+    Listed(ListedSize),
     Satellites,
 }
 
@@ -912,7 +968,9 @@ mod tests {
     #[test]
     fn satellites_take_their_place_among_the_listed_rules() {
         let phase = phase("general.cif");
-        let odd = ExtraSize::Listed(HklRule::new([0, 0, 1], 2, 1).unwrap());
+        let odd = ExtraSize::Listed(
+            ListedSize::new(HklRule::new([0, 0, 1], 2, 1).unwrap(), None).unwrap(),
+        );
         for (extra, of_odd, of_even) in [
             ([ExtraSize::Satellites, odd], 1, 1),
             ([odd, ExtraSize::Satellites], 1, 2),
@@ -1097,7 +1155,9 @@ mod tests {
     #[test]
     fn the_first_listed_size_that_holds_counts() {
         let phase = phase("general.cif");
-        let listed = |n, m, r| ExtraSize::Listed(HklRule::new(n, m, r).unwrap());
+        let listed = |n, m, r| {
+            ExtraSize::Listed(ListedSize::new(HklRule::new(n, m, r).unwrap(), None).unwrap())
+        };
         let extra = [
             listed([1, 0, -1], 3, 1),
             ExtraSize::Rule(HklRule::new([0, 0, 1], 0, 0).unwrap()),
@@ -1138,6 +1198,49 @@ mod tests {
         let refused = Size::new(0, &other, 100.0, 1.0, SizeShape::Harmonics(0), &own);
         let reason = refused.unwrap_err().to_string();
         assert!(reason.contains("a listed size"), "{reason}");
+    }
+
+    #[test]
+    fn a_listed_size_asks_the_signs_of_the_indices() {
+        // Of the class -1, where l of the listed reflection is 0 or more.
+        let phase = phase("oblique.cif");
+        let rule = |signs| ListedSize::new(HklRule::new([1, 0, 1], 2, 0).unwrap(), signs);
+        let by = |signs, hkl: [i32; 3]| {
+            let extra = [ExtraSize::Listed(rule(signs).unwrap())];
+            let size = Size::new(0, &phase, 100.0, 1.0, SizeShape::Harmonics(0), &extra).unwrap();
+            let ray = Ray {
+                hkl: hkl.map(f64::from),
+                cell: phase.cell(),
+                two_theta: 60.0,
+                ..RAY
+            };
+            let widths = size.widths(&ray, &[0.0, 0.0, 1.0]).unwrap();
+            widths.lorentzian.by_parameters[1] > 0.0
+        };
+        let signs = Some([-1, 0, 1]);
+        for (hkl, plain, own) in [
+            ([-1, 0, 1], true, true),
+            ([1, 0, -1], true, true),
+            ([-3, 0, 1], true, true),
+            // The sum does not hold.
+            ([-2, 0, 1], false, false),
+            // The signs do not.
+            ([1, 0, 1], true, false),
+            ([-1, 1, 1], true, false),
+            ([-2, 0, 0], true, false),
+        ] {
+            assert_eq!([by(None, hkl), by(signs, hkl)], [plain, own], "{hkl:?}");
+        }
+        assert_eq!(rule(Some([2, 0, 1])), None);
+        let read = |text| serde_json::from_str::<ListedSize>(text);
+        let text = r#"{"coefficients":[1,0,1],"modulus":2,"remainder":0,"signs":[-1,0,1]}"#;
+        assert_eq!(read(text).unwrap(), rule(signs).unwrap());
+        assert_eq!(serde_json::to_string(&rule(signs)).unwrap(), text);
+        assert_eq!(
+            read(r#"{"coefficients":[1,0,1],"modulus":2}"#).unwrap(),
+            rule(None).unwrap()
+        );
+        assert!(read(&text.replace("-1", "-2")).is_err());
     }
 
     #[test]

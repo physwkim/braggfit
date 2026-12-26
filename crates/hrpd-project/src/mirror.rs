@@ -295,7 +295,10 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
                 }) => {
                     vec![("muR", mu_r), ("muR_per_A", per_angstrom), ("inner", inner)]
                 }
-                Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
+                Some(
+                    BeamAbsorption::Plate { mu_t, per_angstrom }
+                    | BeamAbsorption::PlateBackwards { mu_t, per_angstrom },
+                ) => {
                     vec![("muT", mu_t), ("muT_per_A", per_angstrom)]
                 }
                 Some(
@@ -410,6 +413,10 @@ fn of_body(body: &mut Body) -> Vec<Slot<'_>> {
             .zip(&mut tls.t)
             .chain(l.into_iter().zip(&mut tls.l));
         all.extend(slots(&own, tensors.chain(s.into_iter().zip(&mut tls.s))));
+        for (label, value) in &mut tls.uiso {
+            let atom = format!("{own}/{}", label.replace('/', "_"));
+            all.extend(slots(&atom, [("uiso", value)]));
+        }
     }
     all
 }

@@ -11,6 +11,7 @@ fn with(text: &str, old: &str, new: &str) -> String {
 struct Project {
     toml: toml::Table,
     cif: String,
+    notes: String,
 }
 
 fn attempt(text: &str) -> Result<Project, String> {
@@ -28,7 +29,8 @@ fn attempt(text: &str) -> Result<Project, String> {
     };
     let toml = file("project.toml").parse().unwrap();
     let cif = file(".cif");
-    Ok(Project { toml, cif })
+    let notes = conversion.notes.iter().map(|n| format!("{n}\n")).collect();
+    Ok(Project { toml, cif, notes })
 }
 
 fn refusal(text: &str) -> String {
@@ -133,6 +135,35 @@ fn a_satellite_turns_about_the_line_to_its_centre() {
     near(p.angle("Ma1", "Ma2", "Hc1"), 180.0 - 1.1_f64.to_degrees());
 }
 
+/// The atoms of the axis have their numbers in the phase.
+#[test]
+fn an_atom_before_the_body_moves_the_numbers_of_its_axis() {
+    let free = "S       S       0.95000  0.62000  0.05000  0.90000  1.00000    0   0   0    0
+                  0.00   161.00     0.00     0.00     0.00\n";
+    let text = with(BODIES, free, "").replacen("Ma1 ", &format!("{free}Ma1 "), 1);
+    let refused = attempt(&text).err().unwrap();
+    assert!(
+        refused.contains("P16: a satellite needs two places"),
+        "{refused}"
+    );
+    let text = with(&text, "15.00000  3.02000", "15.00000  4.03000");
+    let text = with(&text, "0.00000  2.00000    0", "0.00000  3.00000    0");
+    let p = attempt(&text).unwrap();
+    near(p.distance("Ma3", "Hs1"), 1.0);
+    near(p.angle("Ma2", "Ma3", "Hs1"), 120.0);
+    near(p.distance("Ma2", "Hc1"), 0.9);
+}
+
+#[test]
+fn a_second_body_does_not_move_with_the_first() {
+    let given = "1.00000  1.00000 30.00000 50.00000";
+    let p = attempt(&with(BODIES, given, "1.00000  5.00000 30.00000 50.00000")).unwrap();
+    let bodies = p.toml["body"].as_array().unwrap();
+    let moving = bodies.iter().filter(|body| body.get("tls").is_some());
+    assert_eq!(moving.count(), 1);
+    assert!(p.notes.contains("gives the TLS to the first"));
+}
+
 #[test]
 fn torsion_of_a_z_matrix() {
     let p = attempt(BODIES).unwrap();
@@ -198,6 +229,29 @@ fn tensors_of_a_body_are_in_degrees_and_the_order_of_the_engine() {
     let tensor = p.numbers("Ma1", 1);
     near(tensor[1], 0.025);
     near(tensor[2], 0.03);
+}
+
+#[test]
+fn a_displacement_beside_the_tensors_is_added_to_them() {
+    let atom = |name: &str, b: &str| {
+        format!("{name}     O       0.00000  0.00000  0.00000  {b}  1.00000    0   0   0    0\n")
+    };
+    let codes = "                  0.00     0.00     0.00     0.00     0.00\n";
+    let refined = codes.replacen("0.00     0.00\n", "171.00     0.00\n", 1);
+    let text = with(
+        BODIES,
+        &(atom("Ma2", "0.00000") + codes),
+        &(atom("Ma2", "0.80000") + &refined),
+    );
+    let (plain, p) = (attempt(BODIES).unwrap(), attempt(&text).unwrap());
+    let u = 0.8 / (8.0 * std::f64::consts::PI.powi(2));
+    let alone = p.toml["body"][0]["tls"]["uiso"].as_table().unwrap();
+    assert_eq!(alone.len(), 1);
+    near(alone["Ma2"].as_float().unwrap(), u);
+    let entry = p.entry("Ma/Ma2/uiso");
+    assert!(entry.get("tie").is_some() || entry.get("refine").is_some());
+    let (before, after) = (plain.numbers("Ma2", 1), p.numbers("Ma2", 1));
+    near(after[1] - before[1], u);
 }
 
 #[test]

@@ -1,8 +1,8 @@
 //! What a model can be given besides its parameters, set as a person does it.
 
 use hrpd_engine::{
-    BackgroundSpec, ExtraSize, HklRule, HklShift, Part, Phase, PulseShape, Quantity, Setup,
-    TermSpec, TimeOfFlight, Weighting,
+    BackgroundSpec, ExtraSize, HklRule, HklShift, ListedSize, Part, Phase, PulseShape, Quantity,
+    Setup, TermSpec, TimeOfFlight, Weighting,
 };
 use hrpd_project::Command;
 use serde_json::json;
@@ -225,8 +225,9 @@ fn rules_of_a_size_come_and_go_one_by_one() {
         Some(TermSpec::Size { extra, .. }) => extra,
         other => panic!("{other:?}"),
     };
-    let listed = |coefficients, modulus, remainder| {
-        ExtraSize::Listed(HklRule::new(coefficients, modulus, remainder).unwrap())
+    let listed = |signs| {
+        let rule = HklRule::new([0, 1, 0], 3, 2).unwrap();
+        ExtraSize::Listed(ListedSize::new(rule, signs).unwrap())
     };
     for _ in 0..extra(&screen).len() {
         let remove = "Remove part 1 first: correction 1";
@@ -249,8 +250,21 @@ fn rules_of_a_size_come_and_go_one_by_one() {
     enters(&mut screen, &format!("n4 {place}/modulus"), "3");
     enters(&mut screen, &format!("n5 {place}/remainder"), "2");
     let needles = ExtraSize::Needle([0, 0, 1]);
-    let own = [listed([0, 1, 0], 3, 2), needles, ExtraSize::Satellites];
-    assert_eq!(extra(&screen), own);
+    assert_eq!(
+        extra(&screen),
+        [listed(None), needles, ExtraSize::Satellites]
+    );
+    let signs = format!("signs {place}/signs");
+    enters(&mut screen, &signs, "1 0 -1");
+    assert_eq!(
+        extra(&screen),
+        [listed(Some([1, 0, -1])), needles, ExtraSize::Satellites]
+    );
+    enters(&mut screen, &signs, "");
+    assert_eq!(
+        extra(&screen),
+        [listed(None), needles, ExtraSize::Satellites]
+    );
     let params = &screen.session().view().snapshot.params;
     assert!(
         params.contains_key("first/g/size_rule1"),

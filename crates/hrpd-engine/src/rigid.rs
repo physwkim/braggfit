@@ -67,11 +67,14 @@ pub enum Link {
 /// the body, U = T + A L Aᵀ + A S + Sᵀ Aᵀ: Schomaker & Trueblood, Acta Cryst. B24 (1968) 63.
 /// Axes: x along a, z along c*. T and L in the order 11, 22, 33, 23, 13, 12; S by rows, the first
 /// index being that of the libration. No displacement depends on the trace of S; it is 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tls {
     pub t: [f64; 6],
     pub l: [f64; 6],
     pub s: [f64; 9],
+    /// What atoms move beside the body, isotropic and added to its U (Å²), by label.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uiso: BTreeMap<String, f64>,
 }
 
 /// The atom at X in the axes of the body is at `centre` + X turned by Rz(φ) Ry(θ) Rz(χ), in axes
@@ -79,7 +82,8 @@ pub struct Tls {
 /// the two has to stay fixed there.
 ///
 /// Its parameters are `<phase>/<name>/x|y|z|theta|phi|chi`, `<phase>/<name>/<atom>/<coordinate>`
-/// and, as far as the symmetry of the centre leaves them free, `<phase>/<name>/t11…s32`.
+/// and, as far as the symmetry of the centre leaves them free, `<phase>/<name>/t11…s32`,
+/// with `<phase>/<name>/<atom>/uiso` for those of [`Tls::uiso`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Body {
     pub name: String,
@@ -652,6 +656,14 @@ impl Body {
         {
             return Err(self.refuse("a coordinate is not a number"));
         }
+        for (label, own) in self.tls.iter().flat_map(|tls| &tls.uiso) {
+            if !self.atoms.iter().flatten().any(|atom| atom == label) {
+                return Err(self.refuse(&format!("{label}, given a U of its own, is not in it")));
+            }
+            if !own.is_finite() {
+                return Err(self.refuse(&format!("the U of {label} is not a number")));
+            }
+        }
         Ok(())
     }
 
@@ -737,6 +749,9 @@ impl Body {
             for (k, _) in &centre.s {
                 list.push(one(SCREW[*k], tls.s[*k]));
             }
+            for (label, own) in &tls.uiso {
+                list.push(one(&format!("{}/uiso", label.replace('/', "_")), *own));
+            }
         }
         Ok(list)
     }
@@ -779,6 +794,7 @@ impl Body {
             tls.t = followed(&centre.t, tls.t, &mut next);
             tls.l = followed(&centre.t, tls.l, &mut next);
             tls.s = followed(&centre.s, tls.s, &mut next);
+            tls.uiso.values_mut().for_each(|own| *own = next());
         }
         Ok(moved)
     }
@@ -835,7 +851,7 @@ impl Body {
             .map(|line| line.names.iter().map(|_| take()).collect())
             .collect();
         let points = self.internal.points(&lines, &constant(0.0))?;
-        let tls = self.tls.map(|_| {
+        let tls = self.tls.as_ref().map(|tls| {
             let mut full = |basis: &[(usize, [f64; 6])], unit: f64| {
                 let own: Vec<_> = basis.iter().map(|_| take().times(unit)).collect();
                 let tensor: [Dual; 6] = std::array::from_fn(|i| {
@@ -858,7 +874,10 @@ impl Body {
                     })
                 })
             });
-            [t, l, s]
+            let alone: BTreeMap<&str, Dual> = (tls.uiso.keys())
+                .map(|label| (label.as_str(), take()))
+                .collect();
+            ([t, l, s], alone)
         });
 
         let mut found = Found {
@@ -916,8 +935,15 @@ impl Body {
             for (axis, _) in &free {
                 found.add(format!("{prefix}/{}", ["x", "y", "z"][*axis]), &xyz[*axis]);
             }
-            let Some([t, l, s]) = &tls else { continue };
-            let u = moved(t, l, s, &arm);
+            let Some(([t, l, s], alone)) = &tls else {
+                continue;
+            };
+            let mut u = moved(t, l, s, &arm);
+            if let Some(own) = alone.get(label.as_str()) {
+                for (i, row) in u.iter_mut().enumerate() {
+                    row[i] = row[i].clone() + own.clone();
+                }
+            }
             if site.anisotropic_displacement.is_none() {
                 let mean = sum((0..3).map(|i| u[i][i].clone())).times(1.0 / 3.0);
                 found.add(format!("{prefix}/uiso"), &mean);
@@ -1244,6 +1270,7 @@ mod tests {
         t: [0.020, 0.030, 0.025, 0.004, -0.003, 0.002],
         l: [9.0, 14.0, 6.0, 1.5, -2.0, 0.7],
         s: [0.05, 0.03, -0.02, 0.04, -0.08, 0.06, -0.01, 0.02, 0.03],
+        uiso: BTreeMap::new(),
     };
 
     #[test]
@@ -1257,6 +1284,47 @@ mod tests {
             for form in forms(&start) {
                 check_derivatives(&phase, &form);
             }
+        }
+    }
+
+    #[test]
+    fn an_atom_moves_by_its_own_beside_the_body() {
+        for tensors in [false, true] {
+            let phase = molecule(tensors);
+            let of = |uiso| Body {
+                tls: Some(Tls { uiso, ..TLS }),
+                ..body(&phase)
+            };
+            let bare = of(BTreeMap::new());
+            let label = bare.atoms.iter().flatten().last().unwrap().clone();
+            let own = of(BTreeMap::from([(label.clone(), 0.012)]));
+            let at = |body| place(&phase, body, &params(&phase, body)).unwrap().atoms;
+            let (before, after) = (at(&bare), at(&own));
+            // An isotropic U in the reciprocal axes: U_ij = U cos of the angle between i and j.
+            let axes = phase.structure.cell.geometry().unwrap().reciprocal_basis;
+            for (name, estimate) in &after {
+                let step = estimate.value - before[name].value;
+                let component = name.strip_prefix(&format!("p/{label}/")).unwrap_or("");
+                let expected = match COMPONENTS.iter().position(|own| *own == component) {
+                    _ if component == "uiso" => 0.012,
+                    Some(k) => {
+                        let (i, j) = INDICES[k];
+                        let [a, b] = [i, j].map(|i| axes.map(|row| row[i]));
+                        0.012 * inner(a, b) / (size(a) * size(b))
+                    }
+                    None => 0.0,
+                };
+                assert!((step - expected).abs() < 1.0e-14, "{name}: {step}");
+            }
+            check_derivatives(&phase, &own);
+            let phases = std::slice::from_ref(&phase);
+            let mut moved = params(&phase, &own);
+            let name = format!("p/{}/{label}/uiso", own.name);
+            moved.get_mut(&name).unwrap().value = 0.02;
+            let there = own.with_values(phases, &moved).unwrap();
+            assert_eq!(there.tls.unwrap().uiso[&label], 0.02);
+            let foreign = of(BTreeMap::from([("Zz9".to_owned(), 0.01)]));
+            assert!(foreign.parameters(phases).is_err());
         }
     }
 
@@ -1295,6 +1363,7 @@ mod tests {
             t: INDICES.map(|(i, j)| t[i][j]),
             l: INDICES.map(|(i, j)| l[i][j] * degree * degree),
             s: std::array::from_fn(|k| s[k / 3][k % 3] * degree),
+            ..Tls::default()
         };
         let body = Body {
             tls: Some(tls),
@@ -1358,8 +1427,9 @@ mod tests {
             t: [0.01, 0.01, 0.02, 0.0, 0.0, 0.0],
             l: [20.0, 20.0, 50.0, 0.0, 0.0, 0.0],
             s: [0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, -0.2],
+            ..Tls::default()
         };
-        let (phase, body) = carbonate(Some(tls), 90.0);
+        let (phase, body) = carbonate(Some(tls.clone()), 90.0);
         let names: Vec<_> = (body
             .parameters(std::slice::from_ref(&phase))
             .unwrap()
@@ -1406,7 +1476,7 @@ mod tests {
             moved.get_mut(&format!("p/co3/{name}")).unwrap().value = value;
         }
         let there = body.with_values(phases, &moved).unwrap();
-        let tls = there.tls.unwrap();
+        let tls = there.tls.clone().unwrap();
         let near = |own: &[f64], wanted: &[f64]| {
             let off = own.iter().zip(wanted).map(|(a, b)| (a - b).abs());
             assert!(off.fold(0.0, f64::max) < 1.0e-12, "{own:?}");
@@ -1427,7 +1497,7 @@ mod tests {
         for tls in [
             Tls {
                 l: [20.0, 10.0, 50.0, 0.0, 0.0, 0.0],
-                ..tls
+                ..tls.clone()
             },
             Tls {
                 s: [0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1],

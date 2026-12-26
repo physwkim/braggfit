@@ -154,7 +154,9 @@ pub use shapes::{
 };
 pub use shell::{Cloud, Shell, ShellFunctions};
 pub use single::{MagneticLines, Single};
-pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
+pub use size::{
+    ExtraSize, HklRule, HklShift, HklShifts, ListedSize, SatelliteSize, Size, SizeShape,
+};
 pub use solid::Solid;
 pub use squares::{AreaSquares, area_squares};
 pub use stacked::{

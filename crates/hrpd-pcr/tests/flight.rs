@@ -168,11 +168,9 @@ fn absorption_depends_on_the_wavelength() {
     let p = project(BANKS);
     let patterns = p.toml["pattern"].as_array().unwrap();
     let bank = |i: usize| &patterns[i]["instrument"]["time_of_flight"]["absorption"];
-    assert!(bank(0).get("plate").is_some());
-    // The way through a plate at 150° is 1 + 1/|cos 150°| times its thickness.
-    let part = 2.0 / (1.0 + 2.0 / 3.0f64.sqrt());
-    p.is("p1/muT", 0.02 * part);
-    p.is("p1/muT_per_A", 0.05 * part);
+    assert!(bank(0).get("plate_backwards").is_some());
+    p.is("p1/muT", 0.02);
+    p.is("p1/muT_per_A", 0.05);
     assert!(p.is_free("p1/muT_per_A") && !p.is_free("p1/muT"));
     assert_eq!(bank(1)["cylinder"]["per_angstrom"].as_float(), Some(0.06));
     p.is("p2/muR_per_A", 0.06);
@@ -396,24 +394,18 @@ fn the_pulse_and_the_variance_have_their_later_terms() {
 }
 
 #[test]
+fn an_absorption_the_program_does_not_have_is_noted() {
+    let p = project(&with(BANKS, "40.00     1\n", "40.00     6\n"));
+    assert!(p.notes().contains("6: without effect"));
+    let bank = &p.toml["pattern"][0]["instrument"]["time_of_flight"];
+    assert!(bank.get("absorption").is_none());
+}
+
+#[test]
 fn terms_without_a_counterpart_are_left_out_on_request() {
-    for (old, new, item) in [
-        (
-            "   50.000        0.0000",
-            "   50.000       -3.0000",
-            "Extinc",
-        ),
-        ("40.00     1\n", "40.00     6\n", "Iabscor"),
-        (
-            "0.250   0.00   150.000",
-            "0.250   0.00    60.000",
-            "Iabscor",
-        ),
-    ] {
-        let text = with(BANKS, old, new);
-        assert!(refusal(&text).contains(item), "{item}");
-        assert!(dropping(&text).notes().contains(item), "{item}");
-    }
+    let text = with(BANKS, "   50.000        0.0000", "   50.000       -3.0000");
+    assert!(refusal(&text).contains("Extinc"));
+    assert!(dropping(&text).notes().contains("Extinc"));
 }
 
 #[test]
@@ -883,9 +875,17 @@ fn rates_of_a_resolution_file_are_left_out_of_a_symmetric_peak() {
     let written = &written.unwrap().1;
     assert!(!written.contains("ALFBE") && written.contains("SIGMA 1 2 3 4"));
     assert!(p.notes().contains("ALFBE of the resolution file"));
-    let list = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nEND\n";
-    let refused = with_file(&symmetric(&naming("one.irf", "two.irf")), list).err();
-    assert!(refused.unwrap().contains("list of rates"));
+    let list = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nSIGMA 1 2 3 4\nEND\nTWOTH 90\nEND\n";
+    let p = with_file(&symmetric(&naming("one.irf", "one.irf")), list).unwrap();
+    let written = &p.conversion.files.iter().find(|f| f.0.ends_with(".irf"));
+    assert_eq!(
+        written.unwrap().1,
+        "Made up\nTWOTH 150\nSIGMA 1 2 3 4\nEND\nTWOTH 90\nEND\n"
+    );
+    assert!(
+        p.notes()
+            .contains("LISTALFBET of the resolution file: left out")
+    );
 }
 
 #[test]

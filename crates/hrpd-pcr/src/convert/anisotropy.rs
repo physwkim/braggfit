@@ -319,9 +319,23 @@ impl Rules {
         are_shifts: bool,
         satellites: Option<usize>,
     ) -> Result<Option<Self>, &'static str> {
-        let end = lines.iter().rposition(|line| is_active(Rule::size(line)));
+        let mut lines: Vec<_> = (lines.into_iter())
+            .map(|line| (line.line, Rule::split(&line.item, are_shifts)))
+            .collect();
+        // The sign of h, twice that of k and three times that of l; other numbers hold for none.
+        let is_met = |signs: &[Number]| {
+            let mut signs = signs.iter().zip(1..);
+            signs.all(|(n, index)| n.get() == 0.0 || n.get().abs() == f64::from(index))
+        };
+        lines.retain(|(_, (signs, _))| is_met(signs));
+        let end = (lines.iter()).rposition(|(line, (_, rule))| is_active(Rule::size(*line, rule)));
         let Some(end) = end else { return Ok(None) };
-        let own = lines[..=end].iter().map(|line| Rule::new(line));
+        lines.truncate(end + 1);
+        let is_free = |signs: &[Number]| signs.iter().all(|n| n.get() == 0.0);
+        if !lines.iter().all(|(_, (signs, _))| is_free(signs)) {
+            return Err("a rule for some signs of the indices");
+        }
+        let own = lines.iter().map(|(line, (_, rule))| Rule::new(*line, rule));
         let mut own = own.collect::<Result<Vec<_>, _>>()?;
         let of_satellites = satellites.and_then(|i| own.get_mut(i));
         let has_satellites = of_satellites.is_some();
@@ -358,19 +372,27 @@ impl Rules {
 }
 
 impl Rule {
-    fn size(line: &At<Vec<Number>>) -> Param {
-        let [.., value, code] = line.item[..] else {
+    /// The signs of the indices, if the line has any, and the seven numbers of the rule. The
+    /// program reads signs for a size alone: of ten numbers for a shift the first seven count.
+    fn split(items: &[Number], is_shift: bool) -> (&[Number], &[Number]) {
+        match is_shift {
+            true => (&[], &items[..7]),
+            false => items.split_at(items.len() - 7),
+        }
+    }
+
+    fn size(line: usize, rule: &[Number]) -> Param {
+        let [.., value, code] = *rule else {
             unreachable!("seven items")
         };
         At {
-            line: line.line,
+            line,
             item: Coded { value, code },
         }
     }
 
-    fn new(line: &At<Vec<Number>>) -> Result<Self, &'static str> {
-        let items = &line.item;
-        let [n1, n2, n3, n4, n5, _, _] = items[items.len() - 7..] else {
+    fn new(line: usize, rule: &[Number]) -> Result<Self, &'static str> {
+        let [n1, n2, n3, n4, n5, _, _] = *rule else {
             unreachable!("seven items")
         };
         let whole = |n: Number| match n.get() {
@@ -381,7 +403,7 @@ impl Rule {
             coefficients: [whole(n1)?, whole(n2)?, whole(n3)?],
             modulus: whole(n4)?.abs(),
             remainder: whole(n5)?,
-            size: Self::size(line),
+            size: Self::size(line, rule),
             is_of_satellites: false,
         })
     }
