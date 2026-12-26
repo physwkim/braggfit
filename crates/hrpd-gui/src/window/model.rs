@@ -1369,7 +1369,8 @@ impl Model {
             let edit = egui::TextEdit::singleline(&mut self.phase_name).desired_width(110.0);
             let response = ui.add(edit);
             name(ui.ctx(), response.id, "name of the new phase");
-            if ui.button("Add from CIF…").clicked() {
+            let add = ui.button("Add from CIF…");
+            if add.on_hover_text(super::STRUCTURES_ARE).clicked() {
                 let name = self.phase_name.trim().to_owned();
                 requests.push(Request::Files(Purpose::Phase { name }));
             }

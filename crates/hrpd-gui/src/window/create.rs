@@ -645,7 +645,8 @@ impl Form {
                 drop(self.structures.remove(index));
             }
             ui.horizontal(|ui| {
-                if ui.button("Choose CIF files…").clicked() {
+                let choose = ui.button("Choose CIF files…");
+                if choose.on_hover_text(super::STRUCTURES_ARE).clicked() {
                     *wanted = Some(Wanted::Files(Purpose::NewStructures));
                 }
                 if self.structures.is_empty() && !self.is_pairs() {

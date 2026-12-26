@@ -315,6 +315,8 @@ const KEYS: [Key; 7] = [
 const STRUCTURES: &[&str] = &[
     "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL", "cel", "CEL",
 ];
+const STRUCTURES_ARE: &str =
+    "CIF or magnetic CIF, SHELX (.ins, .res), FullProf .cfl or PowderCell .cel";
 /// What is done sooner needs no word.
 const AT_ONCE: Duration = Duration::from_millis(400);
 const PLOT_HEIGHT: f32 = 330.0;
@@ -1236,6 +1238,7 @@ impl App {
                 }
                 if ui
                     .add_enabled(some, Button::new("CIF as a phase…"))
+                    .on_hover_text(STRUCTURES_ARE)
                     .clicked()
                 {
                     self.ask(
