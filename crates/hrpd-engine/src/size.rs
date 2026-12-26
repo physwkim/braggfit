@@ -1,5 +1,6 @@
 //! Broadening by the size of the crystallites and shifts by faults, by reflection indices.
 
+use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_2_PI, PI};
 
 use phasesmith_crystallography::CellGeometry;
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::harmonics::{Basis, HIGHEST, Metric};
 use crate::model::{Phase, unit_cell};
+use crate::representative::listed_image;
 use crate::strain::{Invariant, Rotation, directions, geometry, image, invariants};
 use crate::terms::{
     Breadths, Condition, Effect, Parameter, Ray, Sample, Term, TermSpec, Widths, whole,
@@ -57,18 +59,26 @@ impl HklRule {
         })
     }
 
+    fn sum(&self, hkl: [i32; 3]) -> i128 {
+        (self.coefficients.iter().zip(hkl))
+            .map(|(&n, i)| i128::from(n) * i128::from(i))
+            .sum()
+    }
+
+    /// n₄n of the sum, if it is that for a whole n.
+    fn rest(&self, sum: i128) -> Option<i128> {
+        let rest = sum - i128::from(self.remainder);
+        let is_multiple = match self.modulus {
+            0 => rest == 0,
+            n => rest % i128::from(n) == 0,
+        };
+        is_multiple.then_some(rest)
+    }
+
     #[must_use]
     pub fn holds(&self, hkl: [i32; 3]) -> bool {
-        let sum: i128 = (self.coefficients.iter().zip(hkl))
-            .map(|(&n, i)| i128::from(n) * i128::from(i))
-            .sum();
-        [sum, -sum].iter().any(|sum| {
-            let rest = sum - i128::from(self.remainder);
-            match self.modulus {
-                0 => rest == 0,
-                n => rest % i128::from(n) == 0,
-            }
-        })
+        let sum = self.sum(hkl);
+        [sum, -sum].iter().any(|&sum| self.rest(sum).is_some())
     }
 }
 
@@ -493,6 +503,14 @@ pub enum HklShift {
     /// The same for all, with p = Σ D_HKL h^H k^K l^L of this degree, 2 or 4, as far as the
     /// symmetry allows it: `<phase>/shift_HKL`.
     Form(u8),
+    /// Like [`Self::Rule`] and counted with those, but asked of the one of the equivalent
+    /// reflections that FullProf lists, and in the order of the list: the first that holds is the
+    /// only one that counts, and one whose sum n₁h + n₂k + n₃l is 0 ends the search without a
+    /// shift. The sum must not be below n₅. By calculations with the program.
+    Listed(HklRule),
+    /// p times the form with these coefficients of h², k², l², kl, hl and hk, of the one of the
+    /// equivalent reflections that FullProf lists: `<phase>/shift_form1`, …
+    ListedForm([i32; 6]),
 }
 
 #[derive(Debug)]
@@ -500,6 +518,8 @@ enum ShiftPart {
     Angle(Selector),
     Spacing(Selector),
     Form(Invariant),
+    Listed(HklRule),
+    ListedForm([i32; 6]),
 }
 
 /// Peak shifts by reflection indices. The mean over the equivalent reflections stands for them
@@ -510,6 +530,8 @@ pub struct HklShifts {
     phase: usize,
     names: Vec<String>,
     rotations: Vec<Rotation>,
+    /// Those of the Laue class.
+    laue: Vec<Rotation>,
     parts: Vec<ShiftPart>,
 }
 
@@ -518,10 +540,22 @@ impl HklShifts {
     pub fn new(index: usize, phase: &Phase, shifts: &[HklShift]) -> Result<Self, EngineError> {
         unit_cell(phase.cell()).geometry().map_err(upstream)?;
         let rotations = phase.structure.space_group.rotations().to_vec();
+        let opposite = rotations.iter().map(|own| own.map(|row| row.map(|v| -v)));
+        let laue: BTreeSet<Rotation> = opposite.chain(rotations.iter().copied()).collect();
+        let laue: Vec<Rotation> = laue.into_iter().collect();
         let mut names = Vec::new();
         let mut parts = Vec::new();
         let mut rules = 0;
+        let mut forms = 0;
         for shift in shifts {
+            let is_listed = matches!(shift, HklShift::Listed(_) | HklShift::ListedForm(_));
+            if is_listed && listed_image([1, 2, 4], &laue).is_none() {
+                return Err(EngineError::Unsupported(format!(
+                    "{}: which of the equivalent reflections FullProf lists is not known for this \
+                     setting of the axes, so a listed shift has no meaning",
+                    phase.name
+                )));
+            }
             let mut add = |label: &str, part| {
                 names.push(format!("{}/shift_{label}", phase.name));
                 parts.push(part);
@@ -538,6 +572,20 @@ impl HklShifts {
                     for form in invariants(&rotations, degree) {
                         add(&form.label(), ShiftPart::Form(form));
                     }
+                }
+                HklShift::Listed(rule) => {
+                    rules += 1;
+                    add(&format!("rule{rules}"), ShiftPart::Listed(rule));
+                }
+                HklShift::ListedForm([0, 0, 0, 0, 0, 0]) => {
+                    return Err(EngineError::Unsupported(format!(
+                        "{}: the coefficients of a listed form cannot be all 0",
+                        phase.name
+                    )));
+                }
+                HklShift::ListedForm(form) => {
+                    forms += 1;
+                    add(&format!("form{forms}"), ShiftPart::ListedForm(form));
                 }
                 HklShift::Form(degree) => {
                     return Err(EngineError::Unsupported(format!(
@@ -560,8 +608,31 @@ impl HklShifts {
             phase: index,
             names,
             rotations,
+            laue,
             parts,
         })
+    }
+
+    /// The indices FullProf lists the reflection by, or its main reflection.
+    fn listed(&self, ray: &Ray) -> Option<[i32; 3]> {
+        listed_image(ray.kind.main.or_else(|| whole(ray.hkl))?, &self.laue)
+    }
+
+    /// The only one of the listed rules that shifts the reflection.
+    fn first_listed(&self, hkl: [i32; 3]) -> Option<usize> {
+        for (i, part) in self.parts.iter().enumerate() {
+            let ShiftPart::Listed(rule) = part else {
+                continue;
+            };
+            let sum = rule.sum(hkl);
+            if sum == 0 {
+                return None;
+            }
+            if rule.rest(sum).is_some_and(|rest| rest >= 0) {
+                return Some(i);
+            }
+        }
+        None
     }
 
     /// The shift by one kind of parts.
@@ -578,6 +649,11 @@ impl HklShifts {
         let per_d2 = 0.02 / q;
         let by_angle = 0.5 * 1.0_f64.to_radians() / theta.cos().powi(2);
         let selected = |s: &Selector| s.value(ray, &metric, &self.rotations);
+        let is_listed = |part| matches!(part, &ShiftPart::Listed(_) | &ShiftPart::ListedForm(_));
+        let listed = (self.parts.iter().any(is_listed))
+            .then(|| self.listed(ray))
+            .flatten();
+        let first = listed.and_then(|hkl| self.first_listed(hkl));
         // `unit` d² tan θ
         let spaced = |unit: f64| {
             let f = per_d2 * unit;
@@ -595,6 +671,14 @@ impl HklShifts {
                 }
                 ShiftPart::Spacing(selector) => spaced(selected(selector).0),
                 ShiftPart::Form(form) => spaced(form.value(ray.hkl)),
+                ShiftPart::Listed(_) => spaced(f64::from(u8::from(first == Some(i)))),
+                ShiftPart::ListedForm(form) => spaced(listed.map_or(0.0, |hkl| {
+                    let [h, k, l] = hkl.map(f64::from);
+                    let products = [h * h, k * k, l * l, k * l, h * l, h * k];
+                    (form.iter().zip(products))
+                        .map(|(&n, product)| f64::from(n) * product)
+                        .sum()
+                })),
             };
             effect.value += p * factor;
             effect.by_two_theta += p * slope;
@@ -854,6 +938,8 @@ mod tests {
             HklShift::Rule(FAULT),
             HklShift::Form(2),
             HklShift::Form(4),
+            HklShift::Listed(HklRule::new([1, 0, 0], 1, 1).unwrap()),
+            HklShift::ListedForm([1, 1, 1, 2, 1, -1]),
         ];
         let shifts = HklShifts::new(0, &phase("general.cif"), &kinds).unwrap();
         let values: Vec<f64> = (0..shifts.names.len())
@@ -871,6 +957,60 @@ mod tests {
             assert_eq!(none.value, 0.0);
             assert!(part(&shifts, &other, &values).is_none());
         }
+    }
+
+    #[test]
+    fn the_first_listed_rule_that_holds_counts() {
+        // Of the class mmm, where h, k and l of the listed reflection are 0 or more.
+        let phase = phase("general.cif");
+        let rule = |n, m, r| HklShift::Listed(HklRule::new(n, m, r).unwrap());
+        let kinds = [
+            rule([1, 0, -1], 3, 1),
+            rule([0, 1, 0], 2, 1),
+            HklShift::ListedForm([1, 0, 0, 0, -1, 0]),
+        ];
+        let shifts = HklShifts::new(0, &phase, &kinds).unwrap();
+        let names = ["g/shift_rule1", "g/shift_rule2", "g/shift_form1"];
+        assert_eq!(shifts.names, names);
+        for (hkl, first, form) in [
+            ([1, 0, 0], Some(0), 1.0),
+            ([5, 2, 1], Some(0), 20.0),
+            // Both hold.
+            ([2, 1, 1], Some(0), 2.0),
+            ([3, 1, 1], Some(1), 6.0),
+            // The sum of the opposite one is 1.
+            ([0, 1, 1], Some(1), 0.0),
+            ([0, 0, 1], None, 0.0),
+            // A sum of 0 ends the search.
+            ([1, 1, 1], None, 0.0),
+        ] {
+            let [h, k, l] = hkl;
+            for image in [hkl, [-h, k, l], [h, -k, l], [-h, -k, -l]] {
+                let ray = Ray {
+                    hkl: image.map(f64::from),
+                    cell: phase.cell(),
+                    two_theta: 60.0,
+                    ..RAY
+                };
+                let q = Metric::new(ray.cell).q_squared(ray.hkl).0;
+                let unit = 0.02 / q * 30.0_f64.to_radians().tan();
+                let expected = [0, 1].map(|i| if first == Some(i) { unit } else { 0.0 });
+                let found = shifts.shift(&ray, &[1.0; 3]).unwrap().by_parameters;
+                assert_eq!(found[..2], expected, "{image:?}");
+                assert!((found[2] - unit * form).abs() < 1e-15, "{image:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_listed_shift_needs_a_known_setting() {
+        let known = phase("corundum.cif");
+        let listed = [HklShift::ListedForm([1, 1, 1, 0, 0, 0])];
+        assert!(HklShifts::new(0, &known, &listed).is_ok());
+        assert!(HklShifts::new(0, &known, &[HklShift::ListedForm([0; 6])]).is_err());
+        let other = phase("rhombohedral.cif");
+        let reason = HklShifts::new(0, &other, &listed).unwrap_err().to_string();
+        assert!(reason.contains("setting of the axes"), "{reason}");
     }
 
     /// The shift of a form that is a change of the lattice is the shift of the new lattice.

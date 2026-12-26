@@ -199,7 +199,7 @@ const GROUPS: [Group; 8] = [
                 "hkl_shifts",
                 "Shifts by direction or rule",
                 "For stacking faults and stress: by the angle to a direction, by a rule of the \
-                 indices or by a form of them",
+                 indices or by a form of them, also of the one equivalent FullProf lists",
             ),
             (
                 "single",

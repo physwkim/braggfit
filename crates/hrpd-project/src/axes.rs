@@ -526,6 +526,12 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
                     HklShift::Cosine(v) | HklShift::Sine(v) => *v = along(*v)?,
                     HklShift::Rule(own) => *own = direction::rule(turn, own)?,
                     HklShift::Form(_) => {}
+                    HklShift::Listed(_) | HklShift::ListedForm(_) => {
+                        return refuse(
+                            "a listed shift asks the one of the equivalent reflections that \
+                             belongs to the old axes",
+                        );
+                    }
                 }
             }
         }
