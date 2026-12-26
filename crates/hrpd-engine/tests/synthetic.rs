@@ -2205,6 +2205,41 @@ fn an_absorption_by_line_recovers_the_truth() {
 }
 
 #[test]
+fn a_second_line_is_absorbed_where_the_first_is_not() {
+    fn of(lines: &[usize], terms: Vec<Arc<dyn Term>>) -> Vec<f64> {
+        let mut setup = blank_setup(RIETVELD.cif);
+        (TWO_ABSORPTIONS.prepare)(&mut setup);
+        let weights = [1.0, 0.6];
+        for (i, line) in setup.lines.iter_mut().enumerate() {
+            line.weight = if lines.contains(&i) { weights[i] } else { 0.0 };
+        }
+        setup.terms = terms;
+        let experiment = Experiment::from(setup);
+        let mut params = initial_parameters(&experiment).unwrap();
+        for name in ["pattern/background/0", "pattern/background/1"] {
+            if let Some(own) = params.get_mut(name) {
+                own.value = 0.0;
+            }
+        }
+        (RIETVELD.pattern)(&experiment, &params)
+    }
+    let both = of(
+        &[0, 1],
+        vec![
+            Arc::new(Capillary::new(0.0)),
+            Arc::new(LineAbsorption::new(1, 2.0)),
+        ],
+    );
+    let first = of(&[0], Vec::new());
+    let second = of(&[1], vec![Arc::new(Capillary::new(2.0))]);
+    let largest = both.iter().copied().fold(0.0, f64::max);
+    assert!(largest > 0.0);
+    for ((both, first), second) in both.iter().zip(first).zip(second) {
+        assert!((both - first - second).abs() < 1e-9 * largest);
+    }
+}
+
+#[test]
 fn thickness_by_line_recovers_the_truth() {
     recovers_the_truth(&TWO_THICKNESSES);
     // As thick as for the first line, the plate is the one without a second thickness.
