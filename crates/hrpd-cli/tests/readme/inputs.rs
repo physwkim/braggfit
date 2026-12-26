@@ -959,6 +959,11 @@ const PIECES: &[Entry] = &[
         FLIGHT,
     ),
     (
+        "{ plate_backwards = { mu_t, per_angstrom } }",
+        &[("mu_t, per_angstrom", "mu_t = 0.1, per_angstrom = 0.1")],
+        FLIGHT,
+    ),
+    (
         "{ annulus = { mu_r, per_angstrom, inner } }",
         &[(
             "mu_r, per_angstrom, inner",

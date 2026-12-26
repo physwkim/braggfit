@@ -76,6 +76,9 @@ pub enum BeamAbsorption {
     },
     /// Plate perpendicular to the beam with μt = muT + muT_per_A λ.
     Plate { mu_t: f64, per_angstrom: f64 },
+    /// As the plate with the way out back along the beam, whatever the angle of the bank:
+    /// (1 - exp(-2μt)) / 2μt.
+    PlateBackwards { mu_t: f64, per_angstrom: f64 },
     /// exp(-absorption λ²)
     Exponential { coefficient: f64 },
     /// exp(-absorption λ)
@@ -1028,6 +1031,9 @@ impl Bank {
             BeamAbsorption::Plate { .. } => {
                 through_plate(own[0] + own[1] * wavelength, self.spec.two_theta)
             }
+            BeamAbsorption::PlateBackwards { .. } => {
+                through_plate(own[0] + own[1] * wavelength, 180.0)
+            }
             BeamAbsorption::Exponential { .. } => {
                 let square = wavelength * wavelength;
                 effect.value = (-own[0] * square).exp();
@@ -1224,7 +1230,10 @@ fn of_pattern(spec: &TimeOfFlight) -> Vec<Parameter> {
                 });
             }
         }
-        Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
+        Some(
+            BeamAbsorption::Plate { mu_t, per_angstrom }
+            | BeamAbsorption::PlateBackwards { mu_t, per_angstrom },
+        ) => {
             absorbing("muT", mu_t);
             absorbing("muT_per_A", per_angstrom);
         }
@@ -1454,7 +1463,8 @@ impl Term for Bank {
             Some(
                 BeamAbsorption::Cylinder { .. }
                 | BeamAbsorption::Annulus { .. }
-                | BeamAbsorption::Plate { .. },
+                | BeamAbsorption::Plate { .. }
+                | BeamAbsorption::PlateBackwards { .. },
             ) => {
                 for d in [low, high] {
                     let factors = [1.0, self.wavelength(d)];

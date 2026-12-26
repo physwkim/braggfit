@@ -855,6 +855,12 @@ enum AbsorptionEntry {
         #[serde(default)]
         per_angstrom: f64,
     },
+    PlateBackwards {
+        #[serde(default)]
+        mu_t: f64,
+        #[serde(default)]
+        per_angstrom: f64,
+    },
     Exponential {
         coefficient: f64,
     },
@@ -917,6 +923,9 @@ impl BankEntry {
             },
             AbsorptionEntry::Plate { mu_t, per_angstrom } => {
                 BeamAbsorption::Plate { mu_t, per_angstrom }
+            }
+            AbsorptionEntry::PlateBackwards { mu_t, per_angstrom } => {
+                BeamAbsorption::PlateBackwards { mu_t, per_angstrom }
             }
             AbsorptionEntry::Exponential { coefficient } => {
                 BeamAbsorption::Exponential { coefficient }
