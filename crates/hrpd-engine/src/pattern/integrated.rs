@@ -321,14 +321,16 @@ impl Model<'_> {
                 false => (hkl, wave, order, count, [0; 2], 0),
             }
         };
+        // One after the other, in this order.
+        let domains = self.terms.domains(p).len();
+        let each = |own: ([i32; 3], usize, i32, u32, [u64; 2], usize)| {
+            (0..domains).map(move |domain| (1, (own.0, own.1, own.2, own.3, own.4, domain)))
+        };
         if let Some(count) = (component.multiplicity).or((kind == ListKind::Crystal).then_some(1)) {
             let main = is_main.then_some((0, (hkl, 0, 0, count, partial, 0)));
-            let domains = self.terms.domains(p).len();
-            let others = satellites.iter().flat_map(|&own| {
-                let own = key(hkl, own, count);
-                // One after the other, in this order.
-                (0..domains).map(move |domain| (1, (own.0, own.1, own.2, own.3, own.4, domain)))
-            });
+            let others = satellites
+                .iter()
+                .flat_map(|&own| each(key(hkl, own, count)));
             return Ok(main.into_iter().chain(others).collect());
         }
         let images = |q: [f64; 3]| {
@@ -374,8 +376,9 @@ impl Model<'_> {
                 }
             }
             // Where both of a pair are in, the set has each of them.
-            let each = same / others.len() as u32;
-            keys.extend((others.into_iter()).map(|hkl| (1, key(hkl, (wave, order), each))));
+            let count = same / others.len() as u32;
+            let own = |hkl| each(key(hkl, (wave, order), count));
+            keys.extend(others.into_iter().flat_map(own));
         }
         Ok(keys)
     }
@@ -975,6 +978,7 @@ pub(super) mod tests {
             field: [1.0, -2.0, 1.0],
             polarization: 0.93,
             flipper: 0.96,
+            listed_nuclei: false,
         });
         let given = TermSpec::Intensities(given);
         own.terms[0] = given.build(&own.phases).unwrap();
@@ -1097,6 +1101,36 @@ pub(super) mod tests {
             let largest = expected.iter().copied().fold(0.0, f64::max);
             let is_off = |(a, b): (&f64, &f64)| (a - b).abs() > 1.0e-3 * largest;
             assert!(found.iter().zip(&same_one).any(is_off));
+        }
+    }
+
+    #[test]
+    fn the_domains_of_a_powder_line_add_up() {
+        for multiplicity in [None, Some(4)] {
+            for waves in WAVES {
+                let mut all = some(&[0, 1]);
+                all.iter_mut()
+                    .for_each(|own| own.multiplicity = multiplicity);
+                let all = all.into_iter().map(|own| vec![own]).collect();
+                let own = list(directional(waves, true), ListKind::Powder, all);
+                let own = with_extinction(own, 0.02);
+                let set = [("g/extinction", 0.02)];
+                let first = 1.0 - SHARES.iter().map(|own| own.1).sum::<f64>();
+                let same_one = calculated(&own, &set);
+                let mut expected: Vec<f64> = same_one.iter().map(|one| first * one).collect();
+                for (domain, (_, share)) in DOMAINS.iter().zip(SHARES) {
+                    let each = calculated(&turned(&own, domain), &set);
+                    (expected.iter_mut().zip(each)).for_each(|(sum, one)| *sum += share * one);
+                }
+                let own = with_domains(own, &DOMAINS);
+                let set = [&set[..], &SHARES].concat();
+                let found = calculated(&own, &set);
+                same(&found, &expected);
+                let largest = expected.iter().copied().fold(0.0, f64::max);
+                let is_off = |(a, b): (&f64, &f64)| (a - b).abs() > 1.0e-3 * largest;
+                assert!(found.iter().zip(&same_one).any(is_off));
+                check(&own, &set);
+            }
         }
     }
 
@@ -1322,7 +1356,7 @@ pub(super) mod tests {
     fn magnetic_domains_that_cannot_be_are_refused() {
         let all: Vec<_> = some(&[0]).into_iter().map(|own| vec![own]).collect();
         let setup = directional(&[[0.0; 3]], true);
-        let own = list(setup.clone(), ListKind::Crystal, all.clone());
+        let own = list(setup.clone(), ListKind::Crystal, all);
         let new = |phase: &Phase, domains: &[MagneticDomain]| {
             let error = MagneticDomains::new(0, phase, domains).unwrap_err();
             error.to_string()
@@ -1337,9 +1371,7 @@ pub(super) mod tests {
         let mut bare = own.phases[0].clone();
         bare.magnetic = None;
         assert!(new(&bare, &DOMAINS).contains("no magnetic structure"));
-        for other in [setup.clone(), list(setup, ListKind::Powder, all)] {
-            assert!(Model::new(&with_domains(other, &DOMAINS)).is_err());
-        }
+        assert!(Model::new(&with_domains(setup, &DOMAINS)).is_err());
         let mut params = initial_parameters(&with_domains(own.clone(), &DOMAINS)).unwrap();
         for (name, _) in SHARES {
             params.get_mut(name).unwrap().value = 0.3;

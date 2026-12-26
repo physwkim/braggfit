@@ -33,6 +33,8 @@ pub struct Listed {
     pub magnetic: bool,
     /// Extracted with a magnetic reflection of the group at the same place, as their sum.
     pub joined: bool,
+    /// [`hrpd_engine::Reflection::mixed`]
+    pub mixed: bool,
     pub d: f64,
     pub position: f64,
     /// FWHM
@@ -72,6 +74,7 @@ impl Listed {
             multiplicity: own.multiplicity,
             magnetic: own.magnetic,
             joined: false,
+            mixed: own.mixed,
             d: own.d,
             position: own.position,
             width: own.width,
@@ -95,6 +98,7 @@ impl Listed {
             multiplicity: own.multiplicity,
             magnetic: own.cause == Cause::Magnetic,
             joined: own.cause == Cause::Both,
+            mixed: false,
             d: spacing(cell, own.hkl),
             position: own.position,
             width: Some(own.width),

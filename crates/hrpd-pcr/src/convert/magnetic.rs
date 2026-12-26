@@ -12,6 +12,7 @@ use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 use super::cone::cones;
 use super::density;
 use super::domains::{self, Domain, domains, functions};
+use super::helix::{self, Follows};
 use super::links::{Links, Unit};
 use super::order::{numbered, numbered_about_a_centre_elsewhere, product};
 use super::symmetry::shub;
@@ -228,7 +229,7 @@ fn dipole(element: &str, charge: u32) -> Option<f64> {
     Some(2.0 / g - 1.0)
 }
 
-fn cis(turns: f64) -> Complex64 {
+pub fn cis(turns: f64) -> Complex64 {
     Complex64::cis(std::f64::consts::TAU * turns)
 }
 
@@ -733,6 +734,12 @@ fn helix(moment: &Moment, links: &Links) -> Option<f64> {
 /// The real and the imaginary part of the moments of a site, by image and wave.
 type ByAngles = Vec<Vec<[Option<Turned>; 2]>>;
 
+/// The moments of the images by angles, for each wave.
+enum Angular {
+    Parts(ByAngles),
+    Helix(Vec<Vec<Option<Follows>>>),
+}
+
 /// The moments by sizes and angles, if the operators and the phase let each part follow one part of
 /// the program's.
 fn by_angles(
@@ -797,6 +804,29 @@ fn by_angles(
         }
     }
     Some(all)
+}
+
+/// The helices of the images, for each wave that the atom has.
+fn helix_images(
+    given: &helix::Given,
+    images: &Images,
+    (moves, set): (&[Move], usize),
+    (waves, vectors): (&[usize], &[[f64; 3]]),
+    axes: &SphericalAxes,
+) -> Result<Vec<Vec<Option<Follows>>>, &'static str> {
+    let of = |image: usize, wave: usize| {
+        if !waves.contains(&wave) {
+            return Ok(None);
+        }
+        if is_self_opposite(vectors[wave]) {
+            return Err("a wave that is its own opposite has no helix");
+        }
+        let amplitudes = |weights: Vector| images.amplitudes(moves, set, wave, &weights)[image];
+        given.follow(axes, amplitudes).map(Some)
+    };
+    (0..images.texts.len())
+        .map(|image| (0..vectors.len()).map(|wave| of(image, wave)).collect())
+        .collect()
 }
 
 /// The moment of an atom as a sum of the parts, with the phase in the weights, or in the
@@ -1154,7 +1184,7 @@ struct Found<'a> {
     belongs: Vec<Belongs>,
     x: [f64; 3],
     images: Images,
-    angles: Option<ByAngles>,
+    angles: Option<Angular>,
 }
 
 struct Site<'a> {
@@ -1166,7 +1196,7 @@ struct Site<'a> {
     x: [f64; 3],
     images: Images,
     modes: Vec<Mode>,
-    angles: Option<ByAngles>,
+    angles: Option<Angular>,
 }
 
 /// The points of the lattice the symbol names.
@@ -1356,6 +1386,41 @@ pub fn magnetic(
     if vectors.is_empty() {
         vectors.push([0.0; 3]);
     }
+    let cell = member.contribution.cell.values();
+    let values = std::array::from_fn(|i| cell[i].item.value.get());
+    let [_, _, _, alpha, beta, _] = values;
+    let axes = match SphericalAxes::new(values) {
+        Ok(axes) => axes,
+        Err(error) => {
+            log.fatal(cell[0].line, "cell", error.to_string());
+            return None;
+        }
+    };
+    if phase.control.item.jbt == 5 {
+        return cones(setting, member, labels, &axes, links, log);
+    }
+    if let Some(moment) = phase.atoms.iter().find_map(|a| a.moment.as_ref())
+        && moment.spherical
+        && (alpha != 90.0 || beta != 90.0)
+    {
+        let reason = "spherical components need c at right angles to a and b";
+        log.fatal(moment.numbers.line, "Jbt", reason);
+        return None;
+    }
+    let of_helix;
+    let (phase, helices) = match phase.extra {
+        Some(extra) if extra.item.hel != 0 => {
+            if functions(phase).is_some() {
+                let reason = "a helix of basis functions; the program knows it by components only";
+                log.fatal(extra.line, "Hel", reason);
+                return None;
+            }
+            let (own, helices) = helix::applied(phase, labels, &axes, links, log)?;
+            of_helix = own;
+            (&of_helix, helices)
+        }
+        _ => (*phase, vec![None; phase.atoms.len()]),
+    };
     let is_pair = |wave: usize| own.get(wave).is_some_and(|w| w.is_pair);
     let whole_lattice = |k: [f64; 3]| {
         is_self_opposite(k) && lattice.iter().all(|t| is_whole(2.0 * dot(k, *t), 1.0e-4))
@@ -1374,21 +1439,8 @@ pub fn magnetic(
         of_doubled = real(phase, links, log);
         &of_doubled
     } else {
-        *phase
+        phase
     };
-    let cell = member.contribution.cell.values();
-    let values = std::array::from_fn(|i| cell[i].item.value.get());
-    let [_, _, _, alpha, beta, _] = values;
-    let axes = match SphericalAxes::new(values) {
-        Ok(axes) => axes,
-        Err(error) => {
-            log.fatal(cell[0].line, "cell", error.to_string());
-            return None;
-        }
-    };
-    if phase.control.item.jbt == 5 {
-        return cones(setting, member, labels, &axes, links, log);
-    }
 
     let of_functions = functions(phase);
     let domains = domains(setting, member, phase, links, log)?;
@@ -1409,11 +1461,6 @@ pub fn magnetic(
             line,
             item: [mag, vek],
         } = moment.numbers;
-        if moment.spherical && (alpha != 90.0 || beta != 90.0) {
-            let reason = "spherical components need c at right angles to a and b";
-            log.fatal(line, "Jbt", reason);
-            continue;
-        }
         let sets = moves[0].parts.len();
         let set = usize::try_from(mag.max(1)).unwrap_or(1) - 1;
         let set = if of_functions.is_some() { 0 } else { set };
@@ -1470,14 +1517,18 @@ pub fn magnetic(
         let own: Vec<usize> = (there.iter().filter(|b| !b.is_opposite))
             .map(|b| b.wave)
             .collect();
-        let angles = by_angles(
-            moment,
-            &images,
-            (&moves, set),
-            (&own, &vectors),
-            &axes,
-            links,
-        );
+        let operators = (&moves[..], set);
+        let waves = (&own[..], &vectors[..]);
+        let angles = match &helices[index] {
+            Some(given) => match helix_images(given, &images, operators, waves, &axes) {
+                Ok(all) => Some(Angular::Helix(all)),
+                Err(reason) => {
+                    log.fatal(given.line, "Hel", format!("{label}: {reason}"));
+                    continue;
+                }
+            },
+            None => by_angles(moment, &images, operators, waves, &axes, links).map(Angular::Parts),
+        };
         found.push(Found {
             atom,
             moment,
@@ -1500,9 +1551,19 @@ pub fn magnetic(
             && (angles.any(|angle| links.can_move(*angle))
                 || links.can_move(phase) && helix(of.moment, links).is_some())
     };
+    let has_helix = |of: &Found| matches!(of.angles, Some(Angular::Helix(_)));
     let is_by_angles = !has_amplitudes
-        && found.iter().any(moves_angle)
+        && found.iter().any(|of| has_helix(of) || moves_angle(of))
         && found.iter().all(|of| of.angles.is_some());
+    if !is_by_angles && let Some(of) = found.iter().find(|of| has_helix(of)) {
+        let reason = format!(
+            "{}: the angles of a helix beside magnetic domains, or beside a moment that the \
+             operators leave no angles",
+            of.label
+        );
+        log.fatal(of.moment.numbers.line, "Hel", reason);
+        return None;
+    }
 
     // The amplitudes a mode has: its own, and one entry for each domain that needs them.
     let in_domains: Vec<&Domain> = (domains.iter().enumerate())
@@ -1676,7 +1737,11 @@ pub fn magnetic(
         let label = site.label;
         let images = &site.images.texts;
         if let Some(angles) = &site.angles {
-            for (i, (image, waves)) in images.iter().zip(angles).enumerate() {
+            let kind = match angles {
+                Angular::Parts(_) => "spherical",
+                Angular::Helix(_) => "helix",
+            };
+            for (i, image) in images.iter().enumerate() {
                 let mut own = label.to_owned();
                 if i > 0 {
                     own = format!("{label}_{}", i + 1);
@@ -1685,10 +1750,25 @@ pub fn magnetic(
                     }
                 }
                 let mut moments = Vec::new();
-                for (wave, parts) in waves.iter().enumerate() {
+                for wave in 0..vectors.len() {
                     let suffix = match wave {
                         0 => String::new(),
                         _ => format!("_{}", wave + 1),
+                    };
+                    let parts = match angles {
+                        Angular::Parts(all) => &all[i][wave],
+                        Angular::Helix(all) => {
+                            let [real, imaginary] = match &all[i][wave] {
+                                Some(of) => {
+                                    let own = format!("{name}/{own}");
+                                    of.write((&own, &suffix), &axes, links, log)
+                                }
+                                None => [[0.0; 3]; 2],
+                            };
+                            moments
+                                .push(format!("{{ real = {real:?}, imaginary = {imaginary:?} }}"));
+                            continue;
+                        }
                     };
                     for (part, letter) in parts.iter().zip(["", "i"]) {
                         let Some(part) = part else { continue };
@@ -1705,7 +1785,7 @@ pub fn magnetic(
                 write!(
                     toml,
                     "\n[[phase.magnetic.moments.atoms]]\nname = {own:?}\nsite = {label:?}\n\
-                     image = {image:?}\nform_factor = {form}\nspherical = true\n\
+                     image = {image:?}\nform_factor = {form}\nform = {kind:?}\n\
                      moments = [{moments}]\n"
                 )
                 .ok()?;

@@ -51,7 +51,8 @@ pub struct Args {
     /// Places to fit another peak at: "20.1,35.45".
     #[arg(long, value_delimiter = ',')]
     add: Vec<f64>,
-    /// Write the list here, with a line for each peak.
+    /// Write the list here, with a line for each peak. The ending .dic, .tre, .ito, .mcm or .cdt makes
+    /// it the input of DICVOL, TREOR, ITO, McMaille or CRYSFIRE, with the peaks that are used.
     #[arg(long)]
     table: Option<PathBuf>,
     /// Size and strain from the breadths of the peaks that are used, with the points in this file of
@@ -210,7 +211,7 @@ pub fn run(args: &Args) -> Result<(), Error> {
         );
     }
     if let Some(path) = &args.table {
-        let text = hrpd_mcp::peaks::text(&snapshot, Some(&pattern))?;
+        let text = hrpd_mcp::peaks::file(&snapshot, Some(&pattern), path)?;
         let failed = |error| format!("{}: {error}", path.display());
         std::fs::write(path, text).map_err(failed)?;
     }

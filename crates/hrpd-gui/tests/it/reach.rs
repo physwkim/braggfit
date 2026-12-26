@@ -506,6 +506,12 @@ fn every_command_has_a_widget() {
     changes(&mut screen, "lower_symmetry", |s| s.click("Write g in it"));
     changes(&mut screen, "undo", |s| s.click("Undo"));
     reached.insert("lower_symmetry".into());
+    screen.tool("Conventional cell");
+    screen.settle();
+    screen.enter("atoms that mark the layers", "Pb");
+    changes(&mut screen, "stack_layers", |s| s.click("Make layers"));
+    changes(&mut screen, "undo", |s| s.click("Undo"));
+    reached.insert("stack_layers".into());
     screen.click("1 Data");
     let symmetry = "symmetry instead g: symmetry";
     enters(&mut screen, symmetry, "x,y,z; -x,y+1/2,-z");
@@ -859,7 +865,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     ] {
         for example in examples {
             let kind = kind(&example);
-            // These come with their data; an anisotropic extinction and magnetic domains need a crystal.
+            // These come with their data; an anisotropic extinction needs a crystal, magnetic domains a list.
             let of_crystal = example["extinction"]["model"] == "anisotropic";
             if matches!(
                 kind,

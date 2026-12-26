@@ -10,7 +10,7 @@ use hrpd_io::Pattern;
 use hrpd_project::compare::Trial;
 use hrpd_project::index::{Lattice, System};
 use hrpd_project::peaks::Search;
-use hrpd_project::waves::{Found, Kind as Vector};
+use hrpd_project::waves::{Found, Kind as Vector, Options};
 use hrpd_project::zone::Zone;
 use hrpd_project::{AddCell, Command, End, Kind, Project, Reply, Waves};
 
@@ -150,6 +150,52 @@ fn peaks_at_fractions_give_the_supercell() {
     );
     let all = refused(&project, up_to([4, 13, 4]));
     assert!(all.contains("1 to 12"), "{all}");
+}
+
+#[test]
+fn a_cell_that_is_a_little_off_is_let_move_with_its_multiple() {
+    let project = measured(&satellites([0.5, 0.0, 0.25]), true);
+    for (name, value) in [("magnet/a", CELL[0] + 0.05), ("magnet/c", CELL[2] - 0.06)] {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    }
+    let up_to = |within: Option<[f64; 6]>| Waves {
+        supercell: Some([4, 4, 4]),
+        cell_within: within,
+        all: true,
+        options: Options {
+            impurities: Some(0),
+            ..Options::default()
+        },
+        ..two_threads()
+    };
+    let fixed = found(&project, up_to(None));
+    let edges = Waves::within(&[0.1]).unwrap();
+    let free = found(&project, up_to(Some(edges)));
+    let best = |found: &Found| found.supercells.as_ref().unwrap()[0].clone();
+    let (fixed, own) = (best(&fixed), best(&free));
+    assert!(own.explained > fixed.explained && own.merit > 3.0 * fixed.merit);
+    let mut both = vec![own.times];
+    both.extend(&own.alike);
+    assert!(both.contains(&[2, 1, 4]), "{both:?}");
+    for ((edge, times), wanted) in own.cell.iter().zip(own.times).zip(CELL) {
+        let one = edge / f64::from(times);
+        assert!((one - wanted).abs() < 0.004, "{:?}", own.cell);
+    }
+    let around = free.around.unwrap();
+    assert_eq!((around.free, around.at_limit), (2, false));
+    let near = Waves::within(&[0.01]).unwrap();
+    let doubts = found(&project, up_to(Some(near))).doubts();
+    assert!(doubts.iter().any(|own| own.contains("at the limit")));
+
+    let vector = Waves {
+        supercell: None,
+        ..up_to(Some(edges))
+    };
+    assert!(refused(&project, vector).contains("only the search for a supercell"));
+    let far = refused(&project, up_to(Some([-0.1, 0.0, 0.0, 0.0, 0.0, 0.0])));
+    assert!(far.contains("0 to 5"), "{far}");
+    assert!(Waves::within(&[0.1; 3]).unwrap_err().contains("or six"));
 }
 
 #[test]

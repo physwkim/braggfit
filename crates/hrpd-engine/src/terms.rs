@@ -1049,7 +1049,8 @@ impl Terms {
                 })
             )
         };
-        let crystal = IntensityList::of(setup).is_some_and(|list| list.kind == ListKind::Crystal);
+        let list = IntensityList::of(setup).map(|list| list.kind);
+        let crystal = list == Some(ListKind::Crystal);
         if !crystal && setup.terms.iter().any(directional) {
             return Err(EngineError::Unsupported(
                 "an extinction that depends on the direction needs the intensities of a crystal"
@@ -1058,9 +1059,9 @@ impl Terms {
         }
         let of_domains =
             |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::MagneticDomains { .. }));
-        if !crystal && setup.terms.iter().any(of_domains) {
+        if list.is_none() && setup.terms.iter().any(of_domains) {
             return Err(EngineError::Unsupported(
-                "magnetic domains need the intensities of a crystal".into(),
+                "magnetic domains need a list of intensities".into(),
             ));
         }
         let mut extinct = Vec::new();

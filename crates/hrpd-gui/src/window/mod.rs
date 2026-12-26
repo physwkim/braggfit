@@ -2847,9 +2847,17 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             "Export the anomalous difference",
             new(&format!("-{pattern}-against-{reference}.txt")),
         ),
-        Purpose::Export(Export::Peaks { pattern }) => {
-            ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
-        }
+        Purpose::Export(Export::Peaks { pattern }) => Question {
+            kinds: vec![
+                ("table", &["txt"]),
+                ("DICVOL", &["dic"]),
+                ("TREOR", &["tre"]),
+                ("ITO", &["ito"]),
+                ("McMaille", &["mcm"]),
+                ("CRYSFIRE", &["cdt"]),
+            ],
+            ..ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
+        },
         Purpose::Export(Export::Pairs { pattern, .. }) => {
             ask("Export the pairs", new(&format!("-{pattern}-pairs.txt")))
         }

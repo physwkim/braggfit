@@ -3175,7 +3175,7 @@ impl<'a> Model<'a> {
         if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
             && self.phases[p].waves.is_some()
         {
-            return self.polarized(p, d, params, flipping.field);
+            return self.polarized(p, d, params, &flipping);
         }
         let nuclear = &d[..self.phases[p].hkl.len()];
         let sets = self.phases[p].anomalous.iter();
@@ -6979,7 +6979,7 @@ mod tests {
                     },
                 })
                 .collect(),
-            spherical: false,
+            form: crate::MomentForm::Components,
         };
         crate::Magnetic {
             nuclear,
@@ -7030,7 +7030,9 @@ mod tests {
         let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
             unreachable!()
         };
-        atoms.iter_mut().for_each(|atom| atom.spherical = true);
+        atoms
+            .iter_mut()
+            .for_each(|atom| atom.form = crate::MomentForm::Spherical);
     }
 
     #[test]

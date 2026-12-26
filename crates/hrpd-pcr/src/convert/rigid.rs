@@ -4,6 +4,7 @@
 use std::f64::consts::PI;
 use std::fmt::Write;
 
+use hrpd_engine::cell_axes;
 use phasesmith_crystallography::SpaceGroup;
 use phasesmith_workflows::SiteCoordinateModel;
 
@@ -226,24 +227,6 @@ fn polar(v: Vector) -> [f64; 2] {
 fn spherical([r, theta, phi]: Vector) -> Vector {
     let ((st, ct), (sp, cp)) = (theta.to_radians().sin_cos(), phi.to_radians().sin_cos());
     [r * st * cp, r * st * sp, r * ct]
-}
-
-/// Fractional coordinates in axes with x along a and z along c*, and back.
-pub fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> (Matrix, Matrix) {
-    let [ca, cb, cg] = [alpha, beta, gamma].map(|v: f64| v.to_radians().cos());
-    let sg = gamma.to_radians().sin();
-    let yz = (ca - cb * cg) / sg;
-    let zz = (1.0 - cb * cb - yz * yz).sqrt();
-    let to = [
-        [a, b * cg, c * cb],
-        [0.0, b * sg, c * yz],
-        [0.0, 0.0, c * zz],
-    ];
-    let columns: Matrix = std::array::from_fn(|j| to.map(|row| row[j]));
-    let volume = dot(columns[0], cross(columns[1], columns[2]));
-    let back =
-        [(1, 2), (2, 0), (0, 1)].map(|(i, j)| times(cross(columns[i], columns[j]), 1.0 / volume));
-    (to, back)
 }
 
 /// The free components of T and L, and of S, which has no trace, at a place of `group`.
@@ -769,7 +752,7 @@ pub fn bodies(
         }
     }
 
-    let (to, back) = axes(cell);
+    let (to, back) = cell_axes(cell);
     let mut found = Bodies {
         places: vec![None; phase.atoms.len()],
         toml: Vec::new(),

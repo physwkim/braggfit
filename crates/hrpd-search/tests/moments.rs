@@ -134,7 +134,7 @@ fn a_moment_by_its_size_and_angles_is_searched_by_components() {
     else {
         unreachable!()
     };
-    atoms[0].spherical = true;
+    atoms[0].form = hrpd_engine::MomentForm::Spherical;
     let values = known(&setup);
     let mut all = moments(&setup, "A", &values).unwrap();
     assert!(off(&truth(&all), &plain) < 1.0e-9);
@@ -392,6 +392,7 @@ fn shares_keep_to_their_limits() {
 #[test]
 fn flipping_ratios_give_the_moments_with_their_sign() {
     let flipping = Flipping {
+        listed_nuclei: false,
         field: [0.3, 1.0, 0.2],
         polarization: 0.93,
         flipper: 0.97,

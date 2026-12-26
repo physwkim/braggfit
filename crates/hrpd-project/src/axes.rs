@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Average, Body, CellAxis, EngineError, Experiment, ExtraSize, Formula, HklShift, Image,
-    IntensityList, Magnetic, Moments, Param, Params, Phase, Quantity, Setup, Site, State,
-    StrainLaw, TermSpec, identity_first, is_scale, parse_operation, read_filled, space_group,
+    IntensityList, Magnetic, MomentForm, Moments, Param, Params, Phase, Quantity, Setup, Site,
+    State, StrainLaw, TermSpec, identity_first, is_scale, parse_operation, read_filled,
+    space_group,
 };
 use hrpd_magnetic::{Fourth, Operation};
 use serde::{Deserialize, Serialize};
@@ -16,9 +17,11 @@ use crate::{Snapshot, renew, specs, structures};
 
 mod bodies;
 mod direction;
+mod layers;
 mod lower;
-mod matrix;
+pub(crate) mod matrix;
 
+pub use layers::StackLayers;
 pub use lower::LowerSymmetry;
 
 use matrix::{
@@ -43,7 +46,8 @@ const PLACE: [&str; 3] = ["x", "y", "z"];
 const TENSOR: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 const MOMENT: [&str; 6] = ["mx", "my", "mz", "ix", "iy", "iz"];
-const SPHERICAL: [&str; 6] = ["size", "theta", "phi", "isize", "itheta", "iphi"];
+/// With those of a helix.
+const SPHERICAL: [&str; 7] = ["size", "theta", "phi", "isize", "itheta", "iphi", "chi"];
 const WAVE: [&str; 3] = ["kx", "ky", "kz"];
 
 /// Of lattice vectors and of coefficients that are zero.
@@ -278,13 +282,15 @@ fn magnetic(turn: &Turn, own: &Magnetic) -> Result<Magnetic, EngineError> {
             sign: 1,
             translation: 0.0,
         };
+        let is_steady = own.waves.iter().flatten().all(|v| v.abs() < TINY);
+        let count = if is_steady { 0 } else { own.waves.len() };
         new.operations
             .extend(turn.centrings().into_iter().map(|own_shift| {
                 magnetic_text(&Operation {
                     rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                     translation: own_shift,
                     reverses_time: false,
-                    extra: vec![extra; own.waves.len()],
+                    extra: vec![extra; count],
                 })
             }));
     }
@@ -663,9 +669,9 @@ impl Part {
         if let Moments::Atoms(atoms) = &magnetic.moments {
             for atom in atoms {
                 let waves = 0..atom.moments.len();
-                all.extend(waves.map(|wave| match atom.spherical {
-                    true => Self::Spherical(atom.name.clone(), wave),
-                    false => Self::Moment(atom.name.clone(), wave),
+                all.extend(waves.map(|wave| match atom.form {
+                    MomentForm::Components => Self::Moment(atom.name.clone(), wave),
+                    _ => Self::Spherical(atom.name.clone(), wave),
                 }));
             }
         }

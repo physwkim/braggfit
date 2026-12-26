@@ -59,16 +59,23 @@ pub struct PropagationVector {
     /// times that a, b and c may be multiplied by, up to 12. `up_to`, `commensurate`, `orders`,
     /// `two` and `points` do not count then.
     pub supercell: Option<[i32; 3]>,
+    /// With `supercell`: by how much the cell may be off, which is then refined on the peaks for
+    /// each multiple. One number for the edges (Å), two for edges and angles (degrees), or six for
+    /// a, b, c, α, β, γ. `cell` of an answer is that of the multiple.
+    pub cell_within: Option<Vec<f64>>,
     /// Processors to use, all if left out.
     pub threads: Option<usize>,
     /// After how many minutes the search ends with what it has, 5 if left out; 0 for no limit.
     pub minutes: Option<f64>,
 }
 
-impl From<PropagationVector> for waves::Waves {
-    fn from(asked: PropagationVector) -> Self {
+impl TryFrom<PropagationVector> for waves::Waves {
+    type Error = String;
+
+    fn try_from(asked: PropagationVector) -> Result<Self, String> {
         let usual = Options::default();
-        Self {
+        let within = asked.cell_within.as_deref().map(Self::within);
+        Ok(Self {
             pattern: asked.pattern,
             phase: asked.phase,
             all: asked.all_peaks.unwrap_or(false),
@@ -82,9 +89,10 @@ impl From<PropagationVector> for waves::Waves {
                 points: asked.points,
             },
             supercell: asked.supercell,
+            cell_within: within.transpose()?,
             threads: asked.threads.unwrap_or(0),
             minutes: asked.minutes,
-        }
+        })
     }
 }
 

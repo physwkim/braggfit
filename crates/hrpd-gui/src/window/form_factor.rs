@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use egui::Ui;
-use hrpd_engine::{MagneticCurve, MagneticFormFactor, Multipole, OrbitalRadial, Orbitals};
-use hrpd_project::Command;
+use hrpd_engine::{MagneticCurve, MagneticFormFactor, Moments, Multipole, OrbitalRadial, Orbitals};
+use hrpd_mcp::magnetic::placed;
+use hrpd_project::magnetic::{Toward, axes_of_orbitals};
+use hrpd_project::{Command, Snapshot};
 
 use super::desk::{Desk, colored, name};
 use crate::cells;
@@ -23,6 +25,16 @@ pub struct Whose<'a> {
 impl Whose<'_> {
     fn key(&self, what: &str) -> String {
         format!("{}/{}: {what}", self.phase, self.atom)
+    }
+
+    fn axes(&self, snapshot: &Snapshot, given: [Toward; 2]) -> Result<[[f64; 3]; 2], String> {
+        let phase = placed(snapshot, self.phase)?.ok_or("the phase has gone")?;
+        let site = match phase.magnetic.as_ref().map(|own| &own.moments) {
+            Some(Moments::Atoms(all)) => all.iter().find(|a| a.name == self.atom).map(|a| &a.site),
+            Some(Moments::Modes(all)) => all.iter().find(|a| a.name == self.atom).map(|a| &a.site),
+            None => None,
+        };
+        axes_of_orbitals(&phase, site.ok_or("the moment has gone")?, given)
     }
 }
 
@@ -116,7 +128,10 @@ pub fn density(
             let shown = axes.unwrap_or_default();
             desk.line(ui, &of.key("axes"), "axes z, x", &shown, |text| {
                 let mut next = Orbitals::clone(own);
-                next.axes = magnetic::read_axes(text)?;
+                next.axes = match magnetic::read_axes(text)? {
+                    Some(axes) => Some(of.axes(&snapshot, axes)?),
+                    None => None,
+                };
                 Ok(vec![changed(curve(next))])
             });
             let names = magnetic::orbital_names(own.degree).iter();
@@ -124,7 +139,8 @@ pub fn density(
             let words = format!(
                 "{} with their coefficients, such as {} 1, {} 0.5; a second number is the \
                  imaginary part. The first sets the scale and the others are parameters. The \
-                 axes are lattice vectors; without them z is along the axis of the site",
+                 axes are lattice vectors, or atoms as O1; O2 for the nearest of them; \
+                 without them z is along the axis of the site",
                 names.join(", "),
                 names[0],
                 names[1]

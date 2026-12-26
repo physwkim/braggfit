@@ -386,6 +386,7 @@ impl ListForm {
                     field: [a, b, c],
                     polarization: share(0)?,
                     flipper: share(1)?,
+                    listed_nuclei: false,
                 })
             }
             _ => return Err("flipping ratios: field; polarization; flipper".into()),
@@ -458,7 +459,11 @@ impl ListForm {
             ),
             ("weakest I/σ", &mut self.weakest, "all"),
             ("twins", &mut self.twins, "none, or 9 numbers; 9 numbers"),
-            ("partial F ×", &mut self.partial, "not taken; 1 or 10"),
+            (
+                "partial F ×",
+                &mut self.partial,
+                "not taken; 1 or 10; in flipping ratios all of the nuclei",
+            ),
             (
                 "flipping ratios",
                 &mut self.flipping,
@@ -2004,6 +2009,7 @@ mod tests {
                 field: [0.0, 0.0, 1.0],
                 polarization,
                 flipper,
+                listed_nuclei: false,
             })
         };
         assert_eq!(beam(" "), Ok(None));

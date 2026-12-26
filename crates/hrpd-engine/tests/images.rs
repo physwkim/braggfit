@@ -60,7 +60,7 @@ fn magnetic(wave: [f64; 3], operations: &[&str], images: &[&str]) -> Magnetic {
         form_factor: form_factor(),
         multipoles: Vec::new(),
         moments: vec![moment],
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     };
     let mut atoms = vec![atom("two".into(), "O1", "x,y,z", moment(1))];
     for (n, image) in images.iter().enumerate() {

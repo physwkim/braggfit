@@ -320,7 +320,7 @@ pub(crate) fn follow(next: &mut Snapshot, before: &Snapshot) {
 }
 
 /// Where the reflections of a pattern stand with the parameters of now.
-pub(crate) fn places(snapshot: &Snapshot, pattern: &str) -> Result<Places, String> {
+pub fn places(snapshot: &Snapshot, pattern: &str) -> Result<Places, String> {
     Places::of(&snapshot.experiment, &snapshot.params, pattern)
 }
 

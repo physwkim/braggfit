@@ -2,13 +2,18 @@
 
 use std::collections::HashMap;
 
+use super::extracted::{mix, place};
 use super::polarized::CHANNELS;
 use super::*;
-use crate::bragg::Reflection;
+use crate::bragg::{Kind, KindFit, Misfit, Reflection};
+use crate::list::IntensityList;
 use crate::model::Weighting;
 
 /// Of the largest calculated intensity: what the symmetry forbids comes out as rounding.
-const NOTHING: f64 = 1.0e-12;
+pub(super) const NOTHING: f64 = 1.0e-12;
+
+/// The spacings and the structures of every phase.
+type ByPhase = (Vec<Vec<f64>>, Vec<Vec<Structure>>);
 
 /// What the observations say of one reflection: Σ w x / Σ w over its measurements x with their
 /// variances.
@@ -62,13 +67,10 @@ impl Model<'_> {
         for (r, q) in indices.iter().enumerate() {
             let is_main = r < phase.hkl.len();
             let rotations = if is_main && !flips { nuclear } else { magnetic };
-            let turned = rotations.iter().flat_map(|rotation| {
-                let q: [f64; 3] =
-                    std::array::from_fn(|j| (0..3).map(|i| q[i] * f64::from(rotation[i][j])).sum());
-                [q, q.map(|c| -c)]
-            });
-            let first = turned.map(|q| q.map(|c| (c * 1.0e5).round() as i64)).max();
-            groups.entry((is_main, first)).or_default().push(r);
+            groups
+                .entry((is_main, place(rotations, *q)))
+                .or_default()
+                .push(r);
         }
         groups.into_values().collect()
     }
@@ -82,12 +84,7 @@ impl Model<'_> {
             Some(list) if list.flipping.is_some() => return Ok(Some(Vec::new())),
             Some(_) => {}
         }
-        let (mut spacings, mut structures) = (Vec::new(), Vec::new());
-        for p in 0..self.phases.len() {
-            let d = self.spacings(p, params)?;
-            structures.push(self.structures(p, &d, params, &[])?);
-            spacings.push(d);
-        }
+        let (spacings, structures) = self.of_list(params)?;
         let peaks = self.contributions(params, &spacings, &structures)?;
         let at = self.values(params)?;
         let data = &self.setup.data;
@@ -108,6 +105,7 @@ impl Model<'_> {
         }
         let mut found = Vec::new();
         for (p, phase) in self.phases.iter().enumerate() {
+            let start = found.len();
             let indices = self.indices(p, params)?;
             let factors = self.factors(p, &spacings[p], params)?;
             let moments = self.magnetic_factors(p, &indices, params)?;
@@ -156,6 +154,7 @@ impl Model<'_> {
                     hkl: indices[r],
                     multiplicity: phase.multiplicity[r],
                     magnetic: self.kind(p, r).magnetic,
+                    mixed: false,
                     d: spacings[p][r],
                     position,
                     width: None,
@@ -176,8 +175,74 @@ impl Model<'_> {
                     measured: 1.0,
                 });
             }
+            mix(&mut found[start..], phase.lattice.space_group().rotations());
         }
         Ok(Some(found))
+    }
+
+    /// Nothing for flipping ratios, where the kinds interfere, and for a list of one kind.
+    pub(super) fn kinds(&self, params: &Params) -> Result<Vec<KindFit>, EngineError> {
+        let is_apart = |list: &IntensityList| list.flipping.is_none();
+        if !self.terms.list().is_some_and(is_apart) {
+            return Ok(Vec::new());
+        }
+        let (spacings, structures) = self.of_list(params)?;
+        let peaks = self.contributions(params, &spacings, &structures)?;
+        let data = &self.setup.data;
+        let mut parts = vec![[0.0; 2]; data.intensity.len()];
+        for ((&point, &(p, r)), intensity) in
+            peaks.point.iter().zip(&peaks.owner).zip(&peaks.intensity)
+        {
+            parts[point][usize::from(self.kind(p, r).magnetic)] += intensity;
+        }
+        let whole = |[nuclear, magnetic]: [f64; 2]| nuclear + magnetic;
+        let least = NOTHING * parts.iter().copied().map(whole).fold(0.0, f64::max);
+        let sigma = self.known_sigma();
+        let mut kinds: BTreeMap<Kind, Vec<usize>> = BTreeMap::new();
+        for (point, own) in parts.iter().enumerate() {
+            let kind = match own.map(|part| part > least) {
+                [true, false] => Kind::Nuclear,
+                [false, true] => Kind::Magnetic,
+                [true, true] => Kind::Mixed,
+                [false, false] => continue,
+            };
+            kinds.entry(kind).or_default().push(point);
+        }
+        if kinds.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let fits = kinds.into_iter().map(|(kind, points)| {
+            let [mut squares, mut amplitudes] = [Misfit::default(); 2];
+            let mut weighted = [0.0; 2];
+            for &point in &points {
+                let pair = [data.intensity[point], whole(parts[point])];
+                squares.add(1.0, pair[0], pair[1]);
+                let [o, c] = pair.map(|intensity| intensity.max(0.0).sqrt());
+                amplitudes.add(1.0, o, c);
+                if let Some(sigma) = &sigma {
+                    weighted[0] += ((pair[0] - pair[1]) / sigma[point]).powi(2);
+                    weighted[1] += (pair[0] / sigma[point]).powi(2);
+                }
+            }
+            KindFit {
+                kind,
+                observations: points.len(),
+                squares: squares.ratio(),
+                weighted: (weighted[1] > 0.0).then(|| (weighted[0] / weighted[1]).sqrt()),
+                amplitudes: amplitudes.ratio(),
+            }
+        });
+        Ok(fits.collect())
+    }
+
+    fn of_list(&self, params: &Params) -> Result<ByPhase, EngineError> {
+        let (mut spacings, mut structures) = (Vec::new(), Vec::new());
+        for p in 0..self.phases.len() {
+            let d = self.spacings(p, params)?;
+            structures.push(self.structures(p, &d, params, &[])?);
+            spacings.push(d);
+        }
+        Ok((spacings, structures))
     }
 
     /// The amplitude, in parts of that of the model, at which the moments of phase `p` give the
@@ -190,12 +255,7 @@ impl Model<'_> {
             unsupported(format!("no density of {name}: {why}"))
         };
         let flipping = flipping.ok_or_else(|| refuse("the data are no flipping ratios"))?;
-        let (mut spacings, mut structures) = (Vec::new(), Vec::new());
-        for other in 0..self.phases.len() {
-            let d = self.spacings(other, params)?;
-            structures.push(self.structures(other, &d, params, &[])?);
-            spacings.push(d);
-        }
+        let (spacings, structures) = self.of_list(params)?;
         let now = self.waves(p, params)?;
         let wave = now.as_ref().and_then(Now::uniform);
         let (Some(now), Some(wave)) = (now, wave) else {

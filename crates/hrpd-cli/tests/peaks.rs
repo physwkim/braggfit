@@ -54,6 +54,16 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
         assert!((at - place).abs() < 0.002 && *used, "{said}");
     }
 
+    let to = ["--keep", "--unused", "2", "--table", "found.dic"];
+    ok(&[&["peaks", "found.h5"][..], &to].concat());
+    let input = std::fs::read_to_string(folder.join("found.dic")).unwrap();
+    let place = |line: &str| line.split(' ').next()?.parse::<f64>().ok();
+    let places: Vec<f64> = input.lines().skip(5).filter_map(place).collect();
+    assert_eq!(places.len(), 3, "{input}");
+    for (at, place) in places.iter().zip([truth[0], truth[2], truth[3]]) {
+        assert!((at - place).abs() < 0.002, "{input}");
+    }
+
     let smooth = |by| {
         let to = ["--smooth", by, "--table", "smooth.txt"];
         hrpd(&folder, &[&["peaks", "a.toml"][..], &to].concat())
