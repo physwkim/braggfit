@@ -1421,24 +1421,29 @@ fn refine_with(
         format!(
             "{name} stays at {}, without an esd: a moment of size 0 has no angles, and one along \
              the axis that theta is from has no phi",
-            refined[&name].value
+            readable(refined[&name].value)
         )
     }));
     warnings.extend(fit.still.iter().map(|&unknown| {
         format!(
             "{} stays at {}, without an esd: the calculated pattern has no slope in it there, as \
              where a symmetry makes a step up and a step down the same",
-            free[unknown], fit.values[unknown]
+            free[unknown],
+            readable(fit.values[unknown])
         )
     }));
     warnings.extend(fit.loose.iter().map(|own| {
-        let others = match named_of(&own.apart_from) {
-            others if others.is_empty() => String::new(),
-            others => format!(" apart from {}", others.join(", ")),
+        let (others, way) = match named_of(&own.apart_from) {
+            others if others.is_empty() => (String::new(), "fix it"),
+            others => (
+                format!(" apart from {}", others.join(", ")),
+                "fix one of them or tie them",
+            ),
         };
         format!(
-            "{} is held at {}, without an esd: the data do not determine it{others}",
-            free[own.unknown], fit.values[own.unknown]
+            "{} is held at {}, without an esd: the data do not determine it{others}; {way}",
+            free[own.unknown],
+            readable(fit.values[own.unknown])
         )
     }));
     warnings.extend(fit.better.map(|(unknown, value)| {
@@ -1511,12 +1516,31 @@ fn refine_with(
     })
 }
 
+/// `value` to six figures.
+fn readable(value: f64) -> String {
+    format!("{value:.5e}")
+        .parse()
+        .map_or_else(|_| value.to_string(), |short: f64| short.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use hrpd_io::Pattern;
 
     use super::*;
     use crate::{Experiment, Line, Member, Radiation, Sampling};
+
+    #[test]
+    fn a_value_in_a_warning_has_six_figures() {
+        for (value, text) in [
+            (0.9562814495089899, "0.956281"),
+            (0.3, "0.3"),
+            (-1234567.8, "-1234570"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(readable(value), text);
+        }
+    }
 
     #[test]
     fn each_background_is_held_for_its_own_iterations() {
