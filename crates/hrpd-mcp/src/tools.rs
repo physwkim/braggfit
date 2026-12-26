@@ -4399,7 +4399,7 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let base = asked.base_revision;
-            answer(&server.start(base, Command::Waves(Box::new(asked.into())))?)
+            answer(&server.start(base, Command::Waves(Box::new(asked.try_into()?)))?)
         })
         .await
     }

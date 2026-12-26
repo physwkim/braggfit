@@ -395,7 +395,7 @@ fn subsets(of: usize, count: usize) -> Vec<Vec<usize>> {
 }
 
 /// The solution of linear equations, each with its right side as the last number.
-fn solved(mut rows: Vec<Vec<f64>>) -> Option<Vec<f64>> {
+pub(crate) fn solved(mut rows: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     let count = rows.len();
     for column in 0..count {
         let size = |row: &usize| rows[*row][column].abs();

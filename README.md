@@ -1620,6 +1620,9 @@ and general vectors have none there.
 With `--supercell 4`, or `--supercell 2,2,6` for each edge, it looks for a multiple of the cell instead: each is judged by R, the sum
 over the peaks of the distance in 1/d to the nearest reflection as a part of 1/d, and by the figure of merit 100/(R · reflections). Only how
 far the first is ahead of the second says something. If no multiple explains the peaks, the vector is no simple fraction.
+A cell that is a little off hides the right multiple. `--cell-within 0.02` lets the edges move by so many Å, `--cell-within 0.02,0.1` the
+angles too, by degrees, and six numbers each constant on its own; what the symmetry ties stays tied. Cells spread over this room are
+tried, and for each multiple the best of them are refined on the peaks, so there must be clearly more peaks than free constants.
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
 the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 

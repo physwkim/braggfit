@@ -488,6 +488,14 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--supercell 4", "hrpd propagation cold.toml @"),
     ("--supercell 2,2,6", "hrpd propagation cold.toml @"),
     (
+        "--cell-within 0.02",
+        "hrpd propagation cold.toml --supercell 2 @",
+    ),
+    (
+        "--cell-within 0.02,0.1",
+        "hrpd propagation cold.toml --supercell 2 @",
+    ),
+    (
         "--origin \"0 0 0.25\"",
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
     ),
