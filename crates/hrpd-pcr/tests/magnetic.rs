@@ -1,6 +1,7 @@
 use std::f64::consts::TAU;
 
 use hrpd_engine::{MagneticCurve, MagneticFormFactor};
+use hrpd_magnetic::{Helix, Spherical, SphericalAxes};
 use hrpd_pcr::{Input, IssueKind, Options, Pcr, convert_with};
 use num_complex::Complex64;
 
@@ -1069,6 +1070,63 @@ fn cones_turn_about_their_axis_from_cell_to_cell() {
     }
 }
 
+/// With a refined axis, or a phase about one that is not along c, a cone goes as a helix.
+#[test]
+fn a_cone_turns_with_its_axis_and_about_it() {
+    let k = [0.0, 0.12, 0.31];
+    let axes = SphericalAxes::new([5.0, 5.0, 5.2, 90.0, 90.0, 120.0]).unwrap();
+    for axis in [[35.0, 70.0], [35.0, 120.0]] {
+        for cone in [[3.0, 40.0, 0.2], [-2.5, 130.0, 0.1], [2.0, 150.0, 0.7]] {
+            let codes = [0.0, 0.0, 61.0];
+            let atoms = [(cone, codes), (cone, [0.0; 3])];
+            let project = project(&conical(axis, [41.0, 51.0], &atoms));
+            let of = |last: &str| project.value(&format!("Moments/Fe/{last}"));
+            let mean = axes.components(Spherical {
+                size: of("size"),
+                theta: of("theta"),
+                phi: of("phi"),
+            });
+            let [real, imaginary] = axes.helix_components(Helix {
+                sizes: [of("size_2"), of("isize_2")],
+                theta: of("theta_2"),
+                phi: of("phi_2"),
+                chi: of("chi_2"),
+            });
+            let [size, beta, phase] = cone;
+            let [phi, theta] = axis;
+            let (sin, cos) = f64::to_radians(beta).sin_cos();
+            for cell in [[0.0; 3], [0.0, 1.0, 0.0], [2.0, 0.0, 1.0]] {
+                let (s, c) = (TAU * dot(k, cell)).sin_cos();
+                let turn = TAU * (phase + dot(k, plus(X, cell)));
+                let along = along_axes([size * cos, phi, theta], 120.0);
+                let first = along_axes([size * sin, phi, theta + 90.0], 120.0);
+                let second = along_axes([size * sin, phi + 90.0, 90.0], 120.0);
+                for i in 0..3 {
+                    let own = mean[i] + c * real[i] + s * imaginary[i];
+                    let program = along[i] + turn.cos() * first[i] + turn.sin() * second[i];
+                    assert!((own - program).abs() < 1.0e-7, "{own} for {program}");
+                }
+            }
+            // One axis for both parts and both atoms.
+            let mut free = 0;
+            for angle in ["theta", "phi"] {
+                for name in ["Fe", "Ho"] {
+                    for suffix in ["", "_2"] {
+                        let entry = project.entry(&format!("Moments/{name}/{angle}{suffix}"));
+                        free += usize::from(entry.get("tie").is_none());
+                        assert!(entry.get("tie").is_some() || entry.get("refine").is_some());
+                    }
+                }
+            }
+            assert_eq!(free, 2);
+            let chi = project.entry("Moments/Fe/chi_2");
+            assert!(chi.get("refine").is_some(), "{chi}");
+            let still = project.entry("Moments/Ho/chi_2");
+            assert!(still.get("refine").is_none() && still.get("tie").is_none());
+        }
+    }
+}
+
 #[test]
 fn codewords_of_a_cone() {
     let size = |codes| conical([0.0; 2], [0.0; 2], &[([4.0, 60.0, 0.2], codes)]);
@@ -1131,18 +1189,6 @@ MSYM u,v,w,0.0
     let cases = [
         (with(&plain, &[(SINGLE, double)]), "Nsym"),
         (one_vector, "Nvk"),
-        (
-            conical([0.0; 2], [41.0, 0.0], &[([4.0, 60.0, 0.2], [0.0; 3])]),
-            "axis of a cone",
-        ),
-        (
-            conical(
-                [0.0, 90.0],
-                [0.0; 2],
-                &[([4.0, 60.0, 0.2], [0.0, 0.0, 41.0])],
-            ),
-            "not along c",
-        ),
     ];
     for (text, reason) in cases {
         let reasons = refusal(&text);

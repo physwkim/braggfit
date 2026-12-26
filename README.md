@@ -690,8 +690,10 @@ a moment that goes round: the real part has the length `size`, the imaginary par
 angles in the refinement. `theta` and `phi` are the angles of the axis across both, `chi` turns both about it; a negative
 `isize` goes round the other way. Tie `isize` to `size` for a circular helix. There `chi` is only the phase of the wave: with
 one atom, or the same one for all, keep it fixed. A moment whose parts are not at right angles is refused, and so is a
-site whose operations leave neither all six components nor one plane for both parts. The search for moments
-(`hrpd search`) takes components or sizes and angles, not a helix.
+site whose operations leave neither all six components nor one plane for both parts. Beside a helix, a wave that is its
+own opposite, as `[0, 0, 0]`, has the size, `theta` and `phi` of its one part: tied to the axis of the helix, they make a
+cone. A cone of a `.pcr` file (`Jbt` 5) becomes that where its axis is refined; FullProf takes the same codewords, but its
+steps did not reach a known axis in our trials. The search for moments (`hrpd search`) takes components or sizes and angles, not a helix.
 
 By components, the parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with `_2` for the
 second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`, `modes` takes
