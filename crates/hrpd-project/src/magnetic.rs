@@ -2,7 +2,7 @@
 
 use hrpd_engine::{
     BasisVector, FourierMoment, Magnetic, MagneticFormFactor, MagneticSite, Moments, Multipole,
-    Phase, RadialTerm, Site,
+    Phase, RadialTerm, Site, cell_axes,
 };
 use hrpd_magnetic::{
     Complex64, Displacement, FormFactor, Mode, ModeModel, ModeStructure, Operation, RadialIntegral,
@@ -50,6 +50,112 @@ pub fn ion_table(path: &Path) -> Result<String, String> {
         "this is no table of magnetic form factors: {error}. A line of one is \
          `ion n A a B b C c D`; magnetic_form_factors.json of neutronpy is read as well"
     )))
+}
+
+/// Where an axis of orbitals points.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Toward {
+    Vector([f64; 3]),
+    /// The label of an atom for the nearest of its images, or with an operation, `O1 x,y,z+1`.
+    Atom(String),
+}
+
+/// The lattice vectors of z and x of the orbitals of an atom.
+pub fn axes_of_orbitals(
+    phase: &Phase,
+    label: &str,
+    [z, x]: [Toward; 2],
+) -> Result<[[f64; 3]; 2], String> {
+    let from = site(phase, label)?.xyz;
+    let z = toward(phase, from, z, None)?;
+    Ok([z, toward(phase, from, x, Some(z))?])
+}
+
+fn toward(
+    phase: &Phase,
+    from: [f64; 3],
+    given: Toward,
+    z: Option<[f64; 3]>,
+) -> Result<[f64; 3], String> {
+    const SAME: f64 = 1.0e-3;
+    let text = match given {
+        Toward::Vector(own) => return Ok(own),
+        Toward::Atom(text) => text,
+    };
+    let (label, operation) = match text.trim().split_once(char::is_whitespace) {
+        Some((label, operation)) => (label, Some(operation)),
+        None => (text.trim(), None),
+    };
+    let xyz = site(phase, label)?.xyz;
+    let to = cell_axes(phase.cell()).0;
+    let turned = |v: [f64; 3]| to.map(|row| (0..3).map(|i| row[i] * v[i]).sum::<f64>());
+    let product = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    let length = |v: [f64; 3]| product(turned(v), turned(v)).sqrt();
+    let near = |v: [f64; 3]| v.map(|v| v - v.round());
+    let less = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|i| a[i] - b[i]);
+    let images = phase.space_group().operations().iter().map(|own| {
+        let (rotation, shift) = (own.rotation(), own.translation());
+        [0, 1, 2].map(|i| {
+            let moved = (0..3).map(|j| f64::from(rotation[i][j]) * xyz[j]);
+            moved.sum::<f64>() + shift[i].numerator() as f64 / shift[i].denominator() as f64
+        })
+    });
+    if let Some(operation) = operation {
+        let own = Operation::parse(operation).map_err(|error| format!("{text}: {error}"))?;
+        let at = [0, 1, 2].map(|i| {
+            let moved = (0..3).map(|j| f64::from(own.rotation[i][j]) * xyz[j]);
+            moved.sum::<f64>() + own.translation[i]
+        });
+        if !images
+            .into_iter()
+            .any(|image| length(near(less(image, at))) < SAME)
+        {
+            return Err(format!("{text}: the operation takes {label} to no atom"));
+        }
+        let off = less(at, from);
+        return match length(off) < SAME {
+            true => Err(format!("{text}: that is the atom of the orbitals itself")),
+            false => Ok(off),
+        };
+    }
+    // So that x does not take the atom across from the one of z.
+    let is_aside = |v: [f64; 3]| {
+        z.is_none_or(|z| {
+            let along = product(turned(v), turned(z)).abs();
+            along < 30.0_f64.to_radians().cos() * length(v) * length(z)
+        })
+    };
+    let mut found: Option<(f64, [f64; 3])> = None;
+    for image in images {
+        let base = near(less(image, from));
+        for cell in 0..125 {
+            let off = [cell / 25, cell / 5 % 5, cell % 5].map(|n| f64::from(n) - 2.0);
+            let off = [0, 1, 2].map(|i| base[i] + off[i]);
+            let far = length(off);
+            let is_nearer = found.is_none_or(|(least, _)| far < least - SAME);
+            if far > SAME && is_nearer && is_aside(off) {
+                found = Some((far, off));
+            }
+        }
+    }
+    let found = found.ok_or_else(|| format!("no atom {label} away from the axis z"));
+    found.map(|(_, off)| off)
+}
+
+/// Puts vectors in the place of atoms in the axes of orbitals, before [`form_factor`] reads them.
+pub fn resolve_axes(given: &mut Value, phase: &Phase, label: &str) -> Result<(), String> {
+    let Some(axes) = given.pointer_mut("/orbitals/axes") else {
+        return Ok(());
+    };
+    let has_atoms = (axes.as_array().into_iter().flatten()).any(Value::is_string);
+    if has_atoms {
+        let read = serde_json::from_value(axes.take());
+        let read = read.map_err(|_| "axes: two of vectors and labels of atoms, z and x");
+        let found = axes_of_orbitals(phase, label, read?);
+        *axes = json!(found.map_err(|error| format!("axes: {error}"))?);
+    }
+    Ok(())
 }
 
 /// A form factor as a user gives it: as [`MagneticFormFactor`] is stored, or as an ion of a table.
@@ -283,6 +389,44 @@ pub fn mode_model(
 mod tests {
     use super::*;
     use hrpd_engine::MagneticCurve;
+
+    /// Mn at the centre of an octahedron that is not regular, in P 2/m.
+    const OCTAHEDRON: &str = "data_a\n_cell_length_a 4\n_cell_length_b 4.4\n\
+        _cell_length_c 5\n_cell_angle_alpha 90\n_cell_angle_beta 95\n_cell_angle_gamma 90\n\
+        _symmetry_space_group_name_H-M 'P 1 2/m 1'\nloop_\n_atom_site_label\n\
+        _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+        Mn1 Mn 0 0 0\nO1 O 0.02 0 0.44\nO2 O 0.47 0 0.03\nO3 O 0 0.5 0\n";
+
+    #[test]
+    fn axes_of_orbitals_point_to_atoms() {
+        let phase = Phase::from_cif_text("a", OCTAHEDRON.into()).unwrap();
+        let of = |z: Value, x: Value| {
+            let mut given = json!({ "orbitals": { "axes": [z, x] } });
+            resolve_axes(&mut given, &phase, "Mn1")?;
+            let axes = given["orbitals"]["axes"].take();
+            Ok::<[[f64; 3]; 2], String>(serde_json::from_value(axes).unwrap())
+        };
+        let near = |found: [f64; 3], wanted: [f64; 3]| {
+            let same = |sign: f64| (0..3).all(|i| (found[i] - sign * wanted[i]).abs() < 1.0e-9);
+            assert!(same(1.0) || same(-1.0), "{found:?} {wanted:?}");
+        };
+        let [z, x] = of(json!("O1"), json!("O2")).unwrap();
+        near(z, [0.02, 0.0, 0.44]);
+        near(x, [0.47, 0.0, 0.03]);
+        // The other O2 lies across from the first, and the next of them a cell further along b.
+        let [z, x] = of(json!("O2"), json!("O2")).unwrap();
+        near(z, [0.47, 0.0, 0.03]);
+        assert_eq!(x[1].abs(), 1.0, "{x:?}");
+        let [z, x] = of(json!([0, 0, 1]), json!("O3 x,y-1,z")).unwrap();
+        assert_eq!((z, x), ([0.0, 0.0, 1.0], [0.0, -0.5, 0.0]));
+        let refusal = |z: Value, x: Value| of(z, x).unwrap_err();
+        assert!(refusal(json!("O9"), json!("O2")).contains("no atom O9; it has Mn1, O1"));
+        assert!(refusal(json!("O1 y,x,z"), json!("O2")).contains("takes O1 to no atom"));
+        assert!(refusal(json!("Mn1 x,y,z"), json!("O2")).contains("itself"));
+        assert!(refusal(json!("O1"), json!(3)).contains("labels of atoms"));
+        let same = of(json!([0, 0, 1]), json!([1, 0, 0])).unwrap();
+        assert_eq!(same, [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]);
+    }
 
     #[test]
     fn a_form_factor_has_one_of_three_forms() {

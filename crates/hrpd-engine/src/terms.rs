@@ -15,6 +15,7 @@ use crate::energy::EnergyDetector;
 use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
+use crate::plate::RoughnessAtIncidence;
 use crate::shapes::{
     Accumulation, Along, Analytic, Drawn, LOCAL, Numbers, PeakShape, Symmetric, Voigt, accumulate,
     asymmetry_factor,
@@ -1033,18 +1034,18 @@ pub(crate) struct Terms {
     paired: Option<Arc<Paired>>,
 }
 
-/// Refuses what a crystal alone has: only its own reflections, one by one, can tell it.
-pub(crate) fn nothing_of_a_crystal(setup: &Setup) -> Result<(), EngineError> {
-    if IntensityList::of(setup).is_some_and(|list| list.kind == ListKind::Crystal) {
-        return Ok(());
-    }
+/// Refuses what only the intensities of a list, or those of a crystal, can tell.
+pub(crate) fn nothing_of_a_list(setup: &Setup) -> Result<(), EngineError> {
+    let list = IntensityList::of(setup).map(|list| list.kind);
     let said = setup.terms.iter().find_map(|term| match term.spec()? {
         TermSpec::Extinction {
             model: ExtinctionModel::Anisotropic,
             ..
-        } => Some("an extinction that depends on the direction needs the intensities of a crystal"),
-        TermSpec::MagneticDomains { .. } => {
-            Some("magnetic domains need the intensities of a crystal")
+        } if list != Some(ListKind::Crystal) => {
+            Some("an extinction that depends on the direction needs the intensities of a crystal")
+        }
+        TermSpec::MagneticDomains { .. } if list.is_none() => {
+            Some("magnetic domains need a list of intensities")
         }
         _ => None,
     });
@@ -1157,8 +1158,19 @@ impl Terms {
             TermSpec::Transmission { incidence, .. } => Some(incidence),
             _ => None,
         });
+        let fixed = specs().find_map(|spec| match spec {
+            TermSpec::FixedIncidence { incidence } => Some(incidence),
+            _ => None,
+        });
         for term in &setup.terms {
             terms.push(match (term.spec(), plate) {
+                (Some(TermSpec::Roughness { p, q }), _) => {
+                    let own = Roughness { p, q };
+                    match fixed {
+                        Some(incidence) => Arc::new(RoughnessAtIncidence { own, incidence }),
+                        None => Arc::new(own),
+                    }
+                }
                 (Some(TermSpec::Capillary { mu_r }), _) if !except.is_empty() => {
                     Arc::new(Capillary::new(mu_r).except(except.clone()))
                 }

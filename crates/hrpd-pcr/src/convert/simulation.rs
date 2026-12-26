@@ -47,8 +47,8 @@ pub fn tables(
             return None;
         }
         let [up, down] = own.polarizations.map(Number::get);
-        if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= up) {
-            let reason = format!("{up} and {down}: only 0 to 1, the second not above");
+        if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= 1.0) {
+            let reason = format!("{up} and {down}: only above 0 and up to 1");
             log.fatal(line, "Polarp", reason);
             return None;
         }
@@ -91,6 +91,7 @@ pub fn tables(
         is_flipping,
         is_simulated: true,
         domains: vec![1; setting.phases.len()],
+        factors_at: None,
     };
     Some((toml, given, intensity))
 }

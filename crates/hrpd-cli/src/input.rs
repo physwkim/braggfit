@@ -28,7 +28,7 @@ use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
 use hrpd_project::background::{self, Find};
 use hrpd_project::create::{Polarization, read_structure};
-use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
+use hrpd_project::magnetic::{form_factor, ion_table, multipoles, resolve_axes};
 use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -1057,6 +1057,7 @@ enum Specimen {
     /// An opaque plate under a beam that is fixed at `incidence` (degrees) to its surface.
     FixedIncidence {
         incidence: f64,
+        roughness: Option<RoughnessEntry>,
         /// As of a capillary.
         #[serde(default)]
         offset: bool,
@@ -1073,7 +1074,10 @@ enum Specimen {
     },
     /// Layers of single phases from the surface down, in symmetric reflection; adds
     /// `<phase>/mu_t`.
-    Film { layers: Vec<LayerEntry> },
+    Film {
+        layers: Vec<LayerEntry>,
+        roughness: Option<RoughnessEntry>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1112,6 +1116,15 @@ impl Specimen {
         }
     }
 
+    fn roughness(&self) -> Option<RoughnessEntry> {
+        match *self {
+            Self::Plate { roughness, .. }
+            | Self::FixedIncidence { roughness, .. }
+            | Self::Film { roughness, .. } => roughness,
+            Self::Capillary { .. } | Self::Transmission { .. } => None,
+        }
+    }
+
     /// `lines` are those with a `mu_per_cm` of their own.
     fn terms(
         &self,
@@ -1137,7 +1150,7 @@ impl Specimen {
             } => {
                 terms.push(Arc::new(Transmission::new(mu_t, incidence)?));
             }
-            Self::Film { ref layers } => {
+            Self::Film { ref layers, .. } => {
                 let read = |own: &LayerEntry| {
                     let phase = phases.iter().position(|phase| phase.name == own.phase);
                     let name = &own.phase;
@@ -1157,8 +1170,8 @@ impl Specimen {
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
-                roughness,
                 mu_r,
+                ..
             } => {
                 if let Some(mu_r) = mu_r {
                     terms.push(Arc::new(Capillary::new(mu_r)));
@@ -1177,15 +1190,13 @@ impl Specimen {
                     }
                     (None, None) => {}
                 }
-                match roughness {
-                    None => {}
-                    Some(RoughnessEntry::Suortti([p, q])) => {
-                        terms.push(Arc::new(Roughness { p, q }));
-                    }
-                    Some(RoughnessEntry::Pitschke(PitschkeEntry { c, tau })) => {
-                        terms.push(Arc::new(Pitschke { c, tau }));
-                    }
-                }
+            }
+        }
+        match self.roughness() {
+            None => {}
+            Some(RoughnessEntry::Suortti([p, q])) => terms.push(Arc::new(Roughness { p, q })),
+            Some(RoughnessEntry::Pitschke(PitschkeEntry { c, tau })) => {
+                terms.push(Arc::new(Pitschke { c, tau }));
             }
         }
         Ok(terms)
@@ -1733,9 +1744,7 @@ impl PhaseFile {
             phase.intensities = Some(entry.read(directory)?);
         }
         if let Some(entry) = &self.magnetic {
-            let magnetic = SphericalAxes::new(phase.cell())
-                .map_err(Error::from)
-                .and_then(|axes| magnetic(entry.clone(), directory, &axes));
+            let magnetic = magnetic(entry.clone(), directory, phase);
             phase.magnetic = Some(magnetic.map_err(|error| {
                 EngineError::Unsupported(format!("{}: magnetic: {error}", self.name))
             })?);
@@ -1748,7 +1757,7 @@ impl PhaseFile {
             })?;
         }
         if let Some(entry) = &self.modulated {
-            let modulated = modulated(entry.clone(), directory);
+            let modulated = modulated(entry.clone(), directory, phase);
             phase.modulated = Some(modulated.map_err(|error| {
                 EngineError::Unsupported(format!("{}: modulated: {error}", self.name))
             })?);
@@ -1793,9 +1802,23 @@ fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
     move |path| ion_table(&directory.join(path))
 }
 
-fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
-    let found = form_factor(serde_json::to_value(&*own)?, read_table(directory))?;
-    *own = toml::Value::try_from(found)?;
+/// The form factor and multipoles of an entry with a moment, with the label of its atom.
+fn read_density(
+    entry: &mut toml::Value,
+    site: Option<toml::Value>,
+    directory: &Path,
+    phase: &Phase,
+) -> Result<(), Error> {
+    if let Some(own) = entry.get_mut("form_factor") {
+        let mut given = serde_json::to_value(&*own)?;
+        let label = site.as_ref().and_then(|site| site.as_str());
+        resolve_axes(&mut given, phase, label.unwrap_or_default())?;
+        *own = toml::Value::try_from(form_factor(given, read_table(directory))?)?;
+    }
+    if let Some(own) = entry.get_mut("multipoles") {
+        let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
+        *own = toml::Value::try_from(found)?;
+    }
     Ok(())
 }
 
@@ -1804,6 +1827,7 @@ fn with_form_factors(
     given: &BTreeMap<String, toml::Value>,
     directory: &Path,
 ) -> Result<(), Error> {
+    let placed = phase.clone();
     let mut own: Vec<(&str, &mut hrpd_engine::MagneticFormFactor)> = Vec::new();
     if let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments) {
         own.extend((atoms.iter_mut()).map(|atom| (&*atom.site, &mut atom.form_factor)));
@@ -1817,7 +1841,9 @@ fn with_form_factors(
         return Err("only for the moments that a magnetic CIF gives by atom".into());
     }
     for (label, value) in given {
-        let found = form_factor(serde_json::to_value(value)?, read_table(directory))?;
+        let mut value = serde_json::to_value(value)?;
+        resolve_axes(&mut value, &placed, label)?;
+        let found = form_factor(value, read_table(directory))?;
         let mut is_known = false;
         for (_, factor) in own.iter_mut().filter(|(site, _)| site == label) {
             **factor = found.clone();
@@ -1830,40 +1856,32 @@ fn with_form_factors(
     Ok(())
 }
 
-fn modulated(mut entry: toml::Table, directory: &Path) -> Result<Modulated, Error> {
+fn modulated(mut entry: toml::Table, directory: &Path, phase: &Phase) -> Result<Modulated, Error> {
     let atoms = entry.get_mut("atoms").and_then(|v| v.as_array_mut());
     for atom in atoms.into_iter().flatten() {
-        let moment = atom.get_mut("moment");
-        if let Some(own) = moment.and_then(|moment| moment.get_mut("form_factor")) {
-            read_form_factor(own, directory)?;
+        let site = atom.get("site").cloned();
+        if let Some(moment) = atom.get_mut("moment") {
+            read_density(moment, site, directory, phase)?;
         }
     }
     Ok(entry.try_into()?)
 }
 
-fn magnetic(
-    mut entry: toml::Table,
-    directory: &Path,
-    axes: &SphericalAxes,
-) -> Result<Magnetic, Error> {
+fn magnetic(mut entry: toml::Table, directory: &Path, phase: &Phase) -> Result<Magnetic, Error> {
+    let axes = SphericalAxes::new(phase.cell())?;
     let moments = entry.get_mut("moments").and_then(|v| v.as_table_mut());
     let atoms = moments.into_iter().flat_map(|kinds| kinds.iter_mut());
     let atoms = atoms
         .filter_map(|(_, atoms)| atoms.as_array_mut())
         .flatten();
     for atom in atoms {
-        if let Some(own) = atom.get_mut("form_factor") {
-            read_form_factor(own, directory)?;
-        }
-        if let Some(own) = atom.get_mut("multipoles") {
-            let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
-            *own = toml::Value::try_from(found)?;
-        }
+        let site = atom.get("site").cloned();
+        read_density(atom, site, directory, phase)?;
     }
     let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
     for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {
         if let Some(atom) = atom.as_table_mut() {
-            to_components(atom, axes)?;
+            to_components(atom, &axes)?;
         }
     }
     Ok(entry.try_into()?)
@@ -1879,10 +1897,40 @@ struct SizeAndAngles {
     phi: f64,
 }
 
-/// An atom with its moments by size and angles is refined by them.
+/// Where the moments are helices, their components.
+fn helices(name: &str, moments: &mut [toml::Value], axes: &SphericalAxes) -> Result<bool, Error> {
+    let is_helix = |moment: &toml::Value| moment.get("size").is_some();
+    if !moments.iter().any(is_helix) {
+        return Ok(false);
+    }
+    if !moments.iter().all(is_helix) {
+        return Err(format!("{name}: give all its moments as a helix or none").into());
+    }
+    for moment in moments {
+        let read = moment.clone().try_into::<hrpd_mcp::magnetic::GivenHelix>();
+        let read = read.map_err(|error| error.to_string());
+        let parts = read.and_then(|helix| helix.components(axes));
+        let [real, imaginary] = parts.map_err(|error| format!("{name}: {error}"))?;
+        let parts = [("real", real), ("imaginary", imaginary)];
+        let parts = parts.map(|(key, part)| Ok((key.to_owned(), toml::Value::try_from(part)?)));
+        *moment = toml::Value::Table(parts.into_iter().collect::<Result<_, Error>>()?);
+    }
+    Ok(true)
+}
+
+/// An atom with its moments by size and angles, or as a helix, is refined by them.
 fn to_components(atom: &mut toml::Table, axes: &SphericalAxes) -> Result<(), Error> {
     let name = atom.get("name").and_then(|v| v.as_str()).unwrap_or("atom");
     let name = name.to_owned();
+    if let Some(form) = atom.remove("spherical") {
+        atom.entry("form").or_insert(form);
+    }
+    if let Some(moments) = atom.get_mut("moments").and_then(|v| v.as_array_mut())
+        && helices(&name, moments, axes)?
+    {
+        atom.insert("form".into(), "helix".into());
+        return Ok(());
+    }
     let moments = atom.get_mut("moments").and_then(|v| v.as_array_mut());
     let parts = moments
         .into_iter()
@@ -1922,7 +1970,7 @@ fn to_components(atom: &mut toml::Table, axes: &SphericalAxes) -> Result<(), Err
         return Err(format!("{name}: give all its moments by components or all by angles").into());
     }
     if by_angles {
-        atom.insert("spherical".into(), true.into());
+        atom.insert("form".into(), "spherical".into());
     }
     Ok(())
 }
@@ -2209,13 +2257,13 @@ impl Input {
         let has_texture = !(is_beside && list.as_ref().is_none_or(|(own, ..)| of_crystal(own)));
         let has_extinction = list.is_some()
             || !is_beside && (self.patterns.iter()).all(|own| own.data.intensities.is_none());
-        // What is beside the list of a crystal does not tell the domains apart, and X-rays see none.
-        let is_crystal = matches!(&list, Some((own, ..)) if of_crystal(own));
+        // The profile beside a list does not tell the domains apart, and X-rays see none.
         let mut others = self
             .patterns
             .iter()
             .filter(|one| Some(one.name.as_str()) != own.name);
-        let has_domains = !xray && (is_crystal || others.all(|one| one.data.intensities.is_none()));
+        let has_domains =
+            !xray && (list.is_some() || others.all(|one| one.data.intensities.is_none()));
         for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
                 let bank = instrument.time_of_flight.as_ref();
@@ -3957,6 +4005,28 @@ mod tests {
     }
 
     #[test]
+    fn a_plate_in_reflection_can_be_rough() {
+        let film = "film]\nlayers = [{ phase = \"g\", mu_t = 0.2 }]";
+        let fixed = "fixed_incidence]\nincidence = 5";
+        let of = |specimen: &str, roughness: &str| {
+            let project = project(&format!("[specimen.{specimen}\nroughness = {roughness}"));
+            project.map(|project| project.snapshot().params.clone())
+        };
+        for specimen in [film, fixed] {
+            let params = of(specimen, "[0.4, 0.1]").unwrap();
+            assert_eq!(params["pattern/roughness_p"].value, 0.4, "{specimen}");
+        }
+        let pitschke = "{ c = 0.8, tau = 0.02 }";
+        assert_eq!(
+            of(film, pitschke).unwrap()["pattern/roughness_c"].value,
+            0.8
+        );
+        let error = of(fixed, pitschke).unwrap_err().to_string();
+        assert!(error.contains("that of Suortti takes both"), "{error}");
+        assert!(of("transmission]\nmu_t = 0.3", "[0.4, 0.1]").is_err());
+    }
+
+    #[test]
     fn march_needs_a_geometry() {
         let march = "march = { direction = [0, 0, 1], r = 0.8 }";
         for specimen in ["capillary", "plate"] {
@@ -4531,7 +4601,7 @@ mod tests {
     "#;
 
     #[test]
-    fn only_a_crystal_tells_the_magnetic_domains_apart() {
+    fn only_a_list_tells_the_magnetic_domains_apart() {
         let shares = |rest: &str| {
             let phase = "magnetic_domains = [{ rotation = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]] }]\n\
                          [phase.magnetic]\nwaves = [[0, 0, 0]]\n\
@@ -4549,11 +4619,11 @@ mod tests {
         let crystal = CRYSTAL.split("[pattern.anomalous]").next().unwrap();
         let crystal = crystal.replace("wavelength = 0.71", neutrons);
         assert_eq!(shares(&crystal).unwrap(), ["c/g/domain2"]);
+        let powder = crystal.replace("\"hklf5\"", "\"hklf4\"\nkind = \"powder\"");
+        assert_ne!(powder, crystal);
+        assert_eq!(shares(&powder).unwrap(), ["c/g/domain2"]);
         let error = shares("").unwrap_err().to_string();
-        assert!(
-            error.contains("need the intensities of a crystal"),
-            "{error}"
-        );
+        assert!(error.contains("need a list of intensities"), "{error}");
     }
 
     #[test]

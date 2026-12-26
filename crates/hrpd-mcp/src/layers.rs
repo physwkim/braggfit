@@ -16,6 +16,7 @@ use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 use crate::drawing::{Drawing, Look, drawn};
 use crate::plot::{Format, encoded};
+use crate::structure::Alone;
 use crate::view::phase_of;
 
 /// Layers of a mean stack that stands for one without an end, whose peaks have no width.
@@ -334,7 +335,7 @@ pub fn structure(
             cells,
             ..Look::default()
         };
-        drawn(&made, &look, None, path, |_| {
+        drawn(&Alone::model(made.clone(), None)?, &look, path, |_| {
             Err("a stack is drawn without bonds".into())
         })?
     };

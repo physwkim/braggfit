@@ -7,6 +7,8 @@ use hrpd_io::{CrystalData, CrystalFile};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
+use crate::groups::spelled_out;
+
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskedReduction {
@@ -32,5 +34,16 @@ pub struct Calculation {
 
 pub fn reduction(path: &Path, file: &CrystalFile, how: &Reduce) -> Result<Reduced, String> {
     let data = CrystalData::read(path, file).map_err(|error| error.to_string())?;
-    reduce(&data, how).map_err(|error| error.to_string())
+    let mut own = how.clone();
+    for group in [&mut own.group, &mut own.domain_group] {
+        *group = group.as_deref().map(spelled_out).transpose()?;
+    }
+    let mut found = reduce(&data, &own).map_err(|error| error.to_string())?;
+    if let Some(name) = how.group.as_ref().filter(|_| own.group != how.group) {
+        found.group.clone_from(name);
+    }
+    if own.domain_group != how.domain_group && found.domain_group.is_some() {
+        found.domain_group.clone_from(&how.domain_group);
+    }
+    Ok(found)
 }

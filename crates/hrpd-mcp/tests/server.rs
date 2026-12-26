@@ -21,6 +21,8 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::drawing::{Look, drawing};
+use hrpd_mcp::magnetic::Own;
+use hrpd_mcp::structure::{Basis, Choice, Mode, drawn};
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::background;
@@ -363,6 +365,8 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "polyhedra",
             "propagation_vector",
+            "random_displacements",
+            "random_moments",
             "reciprocal_plane",
             "redo",
             "reduce_crystal_data",
@@ -374,6 +378,7 @@ fn the_tools_are_those_of_the_design() {
             "search",
             "set_model",
             "set_parameters",
+            "stack_layers",
             "structure",
             "superspace_groups",
             "survey_structures",
@@ -1818,6 +1823,59 @@ fn files_for_other_ways_to_a_density_hold_the_observed_amplitudes() {
         ),
         "{text}"
     );
+    let text = write("reflections", "pb.cdr", Value::Null).unwrap();
+    assert!(text.lines().next().unwrap().len() <= 80, "{text}");
+    assert!(
+        text.ends_with(
+            "\nLATTICE\n1\nSYMMETRY\nX,Y,Z\n-X+1/2,-Y,Z+1/2\n-X,Y+1/2,-Z+1/2\nX+1/2,-Y+1/2,-Z\n\
+             CONTENT\n 82     4\n 16     4\n  8     4\n&CONTROL IPOW=1, IFFORM=0, RVMIN=1./\n"
+        ),
+        "{text}"
+    );
+    let text = write("reflections", "pb.pow", Value::Null).unwrap();
+    // 3I4, F16.4, 2I3, I5, F8.3, F11.5, F9.5
+    let widths = [4, 4, 4, 16, 3, 3, 5, 8, 11, 9];
+    let lines: Vec<Vec<f64>> = (text.lines())
+        .map(|line| {
+            assert_eq!(line.len(), 67, "{line:?}");
+            let mut rest = line;
+            let mut next = |width| {
+                let (own, after) = rest.split_at(width);
+                rest = after;
+                own.trim().parse().unwrap()
+            };
+            widths.map(&mut next).to_vec()
+        })
+        .collect();
+    assert!(lines.is_sorted_by(|a, b| a[7] <= b[7]));
+    let groups: Vec<_> = lines.chunk_by(|_, b| b[6] == 0.0).collect();
+    assert!(groups.iter().any(|group| group.len() > 1));
+    assert!(groups.iter().any(|group| group.len() == 1));
+    let mut scale = None;
+    for pair in groups.windows(2) {
+        let [last, first] = [pair[0].last().unwrap(), &pair[1][0]];
+        assert!(first[7] - last[7] > 0.7 * 0.5 * (first[9] + last[9]) - 0.002);
+    }
+    for group in groups {
+        assert_eq!(group[0][6], 1.0);
+        let mut total = 0.0;
+        for own in group {
+            assert_eq!(own[5], group.len() as f64);
+            assert_eq!(own[3], group[0][3]);
+            let told = |name| of(&own[..3], name).unwrap();
+            assert!((own[7] - told("two_theta")).abs() < 0.05, "{own:?}");
+            assert!((own[8] - told("d")).abs() < 1.0e-4, "{own:?}");
+            assert!((own[9] - told("fwhm")).abs() < 1.0e-4, "{own:?}");
+            total += own[4] * told("f2_observed");
+        }
+        if total <= 0.0 {
+            assert_eq!(group[0][3], 0.0, "{group:?}");
+            continue;
+        }
+        let share = group[0][3] / total.sqrt();
+        let scale = *scale.get_or_insert(share);
+        assert!((share / scale - 1.0).abs() < 1.0e-3, "{group:?}");
+    }
     let text = write("reflections", "pb.ins", Value::Null).unwrap();
     let whole = text.replace("TREF", "FVAR 1\nPB1 1 0.15 0.22 0.31 11 0.05");
     let file = place.root.join("whole.ins");
@@ -2454,6 +2512,26 @@ fn a_form_factor_is_given_as_pairs() {
     assert!(text.contains(&given.to_string()), "{text}");
     let short = ask(json!({ "table": [[0.0, 1.0], [0.1, 0.7]] }));
     assert!(short.unwrap_err().contains("table"));
+    let label = shared.snapshot().experiment.patterns[0].setup.phases[0].sites()[0]
+        .label
+        .clone();
+    let orbitals = |z: &str| {
+        ask(json!({ "orbitals": {
+            "degree": 2,
+            "radial": { "slater": { "power": 2, "zeta": 8.0 } },
+            "coefficients": [{ "m": 0, "real": 1.0 }],
+            "axes": [z, [1, 0, 0]],
+        } }))
+    };
+    orbitals(&format!("{label} x,y,z+1")).unwrap();
+    let snapshot = shared.snapshot();
+    let magnetic = json!(snapshot.experiment.patterns[0].setup.phases[0].magnetic);
+    let axes = &magnetic.to_string();
+    assert!(
+        axes.contains("\"axes\":[[0.0,0.0,1.0],[1.0,0.0,0.0]]"),
+        "{axes}"
+    );
+    assert!(orbitals("Xx9").unwrap_err().contains("no atom Xx9"));
 }
 
 #[test]
@@ -3638,6 +3716,57 @@ fn a_drawing_goes_out_with_what_was_asked() {
     }
 }
 
+#[test]
+fn one_mode_is_drawn_alone() {
+    let shared = project(300, 5);
+    let place = Place::new("one-mode", Some(shared.clone()));
+    let client = place.client();
+    let of = |atoms: Value, vectors: Value| {
+        json!({ "representation":
+            { "k": [0.0, 0.0, 0.5], "number": 1, "atoms": atoms, "vectors": vectors } })
+    };
+    let known = Mode::Representation(Basis {
+        wave: [0.0, 0.0, 0.5],
+        number: 1,
+        atoms: vec!["Pb1".into()],
+        vectors: vec![2],
+        own: Own::default(),
+    });
+    let mode = of(json!(["Pb1"]), json!([2]));
+    let found = client.call("structure", json!({ "mode": mode })).unwrap();
+    let choice = Choice {
+        displacements: true,
+        ..Choice::default()
+    };
+    let snapshot = shared.snapshot();
+    let made = drawn(&snapshot, &BTreeMap::new(), None, Some(&known), &choice).unwrap();
+    assert!(!made.pointers.is_empty());
+    let told = serde_json::to_value(made.told(&choice, None).unwrap()).unwrap();
+    for (key, value) in told.as_object().unwrap() {
+        assert_eq!(&found[key], value, "{key}");
+    }
+
+    let asked = json!({ "kind": "drawing", "path": "one.vesta", "drawing": { "mode": mode } });
+    client.call("export", asked).unwrap();
+    let written = std::fs::read_to_string(place.root.join("project/one.vesta")).unwrap();
+    let look = Look {
+        mode: Some(known),
+        ..Look::default()
+    };
+    let own = drawing(&shared, None, None, &look, Path::new("one.vesta")).unwrap();
+    assert_eq!(written, own.text);
+
+    for (mode, about) in [
+        (json!({}), "`amplitudes` or by `representation`"),
+        (json!({ "amplitudes": ["Q1"] }), "no amplitudes"),
+        (of(json!([]), json!([1])), "name one atom"),
+    ] {
+        let refused = client.call("structure", json!({ "mode": mode }));
+        let refused = refused.unwrap_err();
+        assert!(refused.contains(about), "{refused}");
+    }
+}
+
 /// The names of all variants, as serde lists them for `other`, which does not exist.
 fn variants<T: DeserializeOwned>(other: Value) -> BTreeSet<String> {
     let error = serde_json::from_value::<T>(other).err().unwrap();
@@ -3739,6 +3868,15 @@ fn a_fit_result_has_the_net_moment_of_a_ferromagnet() {
         );
         let own = net["per_asymmetric_unit"].as_f64().unwrap();
         assert!((own - 2.0).abs() < 1.0e-6, "{net}");
+        // The magnetic group has 0 k 0 of odd k, which the space group extinguishes.
+        let own = &found["patterns"][0]["bragg_r"][0];
+        for name in [
+            "nuclear_percent",
+            "magnetic_percent",
+            "purely_magnetic_percent",
+        ] {
+            assert!(own[name].is_number(), "{name}: {own}");
+        }
     }
 }
 
@@ -3942,18 +4080,18 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
     client.call("set_parameters", asked).unwrap();
     let before = calculated();
     let mut atom = shown();
-    assert_eq!(atom["spherical"], true);
-    atom["spherical"] = json!(false);
+    assert_eq!(atom["form"], "spherical");
+    atom["form"] = json!("components");
     let answer = set(&atom).unwrap();
     let told = json!(["no longer tied: g/Pb/isize = 0.5 * {g/Pb/size}"]);
     assert_eq!(answer["notes"], told);
-    assert!(shown().get("spherical").is_none());
+    assert!(shown().get("form").is_none());
     assert!(!shared.snapshot().params.contains_key("g/Pb/size"));
     for (last, wanted) in [("mx", 0.0), ("my", 2.0), ("mz", 0.0), ("iz", 1.0)] {
         near(value(last), wanted);
     }
     let mut atom = shown();
-    atom["spherical"] = json!(true);
+    atom["form"] = json!("spherical");
     set(&atom).unwrap();
     for (last, wanted) in [
         ("size", 2.0),
@@ -3992,6 +4130,70 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
 }
 
 #[test]
+fn a_helix_is_given_and_changes_to_components_and_back() {
+    let shared = project(600, 5);
+    let place = Place::new("helix-form", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let set = |atom: &Value| {
+        let magnetic = json!({ "waves": [[0.0, 0.0, 0.31]], "moments": { "atoms": [atom] } });
+        let base = shared.snapshot().revision;
+        let asked = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+        client.call("set_model", asked)
+    };
+    let given = |moment: Value| {
+        json!({
+            "name": "Pb", "site": "Pb1", "image": "x,y,z", "moments": [moment],
+            "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        })
+    };
+    let shown = || {
+        let shown = client.call("list_models", json!({})).unwrap();
+        shown["in_use"][0]["phases"][0]["magnetic"]["moments"]["atoms"][0].clone()
+    };
+    let value = |last: &str| shared.snapshot().params[&format!("g/Pb/{last}")].value;
+    let calculated = || match shared.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let helix = [
+        ("size", 3.0),
+        ("isize", -2.0),
+        ("theta", 60.0),
+        ("phi", 40.0),
+        ("chi", 20.0),
+    ];
+    let moment: serde_json::Map<String, Value> =
+        helix.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
+    set(&given(moment.into())).unwrap();
+    let as_given = || {
+        for (last, wanted) in helix {
+            assert!((value(last) - wanted).abs() < 1.0e-6, "{last}");
+        }
+    };
+    as_given();
+    let before = calculated();
+    for (form, last) in [("components", "ix"), ("helix", "chi")] {
+        let mut atom = shown();
+        atom["form"] = json!(form);
+        set(&atom).unwrap();
+        assert!(
+            shared
+                .snapshot()
+                .params
+                .contains_key(&format!("g/Pb/{last}"))
+        );
+        let largest = before.iter().copied().fold(0.0, f64::max);
+        for (a, b) in before.iter().zip(calculated()) {
+            assert!((a - b).abs() < 1.0e-6 * largest, "{a} {b}");
+        }
+    }
+    as_given();
+    let refused = set(&given(json!({ "size": 1.0, "isize": 0.0 }))).unwrap_err();
+    assert!(refused.contains("isize is not 0"), "{refused}");
+}
+
+#[test]
 fn an_image_changes_its_form_with_its_atom() {
     let shared = project(600, 5);
     let place = Place::new("image-form", Some(shared.clone()));
@@ -4025,10 +4227,10 @@ fn an_image_changes_its_form_with_its_atom() {
         other => panic!("{other:?}"),
     };
     let before = calculated();
-    for (to, last) in [(true, "size"), (false, "mx")] {
+    for (to, last) in [("spherical", "size"), ("components", "mx")] {
         let shown = client.call("list_models", json!({})).unwrap();
         let mut atoms = shown["in_use"][0]["phases"][0]["magnetic"]["moments"]["atoms"].clone();
-        atoms[0]["spherical"] = json!(to);
+        atoms[0]["form"] = json!(to);
         let answer = set(&atoms);
         assert!(answer.get("notes").is_none(), "{answer}");
         let snapshot = shared.snapshot();
@@ -4172,6 +4374,18 @@ fn a_phase_gets_waves_and_satellites_with_their_order() {
     wrong["atoms"][0]["moment"]["form_factor"]["table"] = json!("none.txt");
     let refused = set(json!({ "modulated": wrong })).unwrap_err();
     assert!(refused.contains("none.txt"), "{refused}");
+
+    let mut dense = waves_of_one();
+    let of_ion = json!({ "table": "ions.txt", "ion": "MX2", "orders": [2] });
+    dense["atoms"][0]["moment"]["multipoles"] = of_ion;
+    let shown = set(json!({ "modulated": dense })).unwrap();
+    let moment = &shown["model"][0]["phases"][0]["modulated"]["atoms"][0]["moment"];
+    assert_eq!(moment["multipoles"][0]["order"], 2);
+    let coefficient = "g/Pb1/multipole_2_0";
+    assert!(shared.snapshot().params.contains_key(coefficient));
+    dense["atoms"][0]["moment"]["multipoles"]["orders"] = json!([3]);
+    let refused = set(json!({ "modulated": dense })).unwrap_err();
+    assert!(refused.contains("modulated: "), "{refused}");
 
     // The symmetry of the phase and what follows from it change in one step.
     let offered = client.call("list_models", json!({})).unwrap()["modulated"].clone();
@@ -4903,6 +5117,31 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
 }
 
 #[test]
+fn the_nuclear_magnetic_and_mixed_reflections_of_a_list_have_r_values() {
+    let setup = project(60, 20).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    let shared = list::of_kinds(setup);
+    let place = Place::new("kinds", Some(shared.clone()));
+    let client = place.client();
+    client.refine(shared.snapshot().revision);
+    let result = client.call("get_result", json!({})).unwrap();
+    let kinds = result["patterns"][0]["kinds"].as_array().unwrap();
+    let expected = [
+        ("nuclear", 2, 0.0),
+        ("magnetic", 2, 20.0),
+        ("mixed", 1, 50.0),
+    ];
+    assert_eq!(kinds.len(), expected.len(), "{result}");
+    for (own, (kind, observations, percent)) in kinds.iter().zip(expected) {
+        assert_eq!(own["kind"], kind);
+        assert_eq!(own["observations"], observations);
+        let found = own["r_of_f2_percent"].as_f64().unwrap();
+        assert!((found - percent).abs() < 1.0e-3, "{own}");
+    }
+}
+
+#[test]
 fn a_list_of_intensities_is_one_everywhere() {
     let shared = project(60, 20);
     let place = Place::new("list", Some(shared.clone()));
@@ -5122,6 +5361,61 @@ fn example(name: &str) -> Place {
     let folders = Folders::new(&folder, None).unwrap();
     let server = Server::new(None, folders, Arc::new(hrpd_cli::read));
     Place::serving(root, server)
+}
+
+#[test]
+fn a_search_of_two_patterns_tells_the_cost_of_each() {
+    let place = example("search-beside");
+    let folder = place.root.join("project");
+    let list: String = (1..5)
+        .flat_map(|h| (0..5).map(move |k| format!("{h} {k} 1 {} 1\n", 10 + 3 * h * k)))
+        .collect();
+    std::fs::write(folder.join("few.hkl"), list).unwrap();
+    let pattern = |name: &str| {
+        format!(
+            "[[pattern]]\nname = {name:?}\n[pattern.data]\nfile = \"few.hkl\"\n\
+             intensities = {{ format = \"columns\" }}\n[pattern.instrument]\n\
+             wavelength = 0.71\npolarization = 0.5\n"
+        )
+    };
+    let text = pattern("one")
+        + &pattern("two")
+        + "[[phase]]\nname = \"sulfate\"\ncif = \"search.cif\"\n[search]\npattern = \"one\"\n\
+           options = { runs = 1, cycles = 1, temperatures = 2 }\n[[search.beside]]\n\
+           pattern = \"two\"\nweight = 0.25\ncost = \"absolute\"\noverlap = { error = 0.05 }\n";
+    std::fs::write(folder.join("two.toml"), text).unwrap();
+    let client = place.client();
+    let opened = json!({ "path": "two.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut search = opened["search"].clone();
+    let beside = &search["beside"][0];
+    assert_eq!(beside["pattern"], "two", "{search}");
+    assert_eq!(beside["weight"], 0.25, "{search}");
+    assert_eq!(beside["cost"], "absolute", "{search}");
+    assert_eq!(beside["overlap_error"], 0.05, "{search}");
+    search["base_revision"] = opened["revision"].clone();
+    let job = client.call("search", search.clone()).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let ended = client.until(job, |status| status["state"] != "running");
+    assert_eq!(ended["intensities"], 40, "{ended}");
+    let patterns = &ended["patterns"];
+    assert_eq!(patterns[0]["pattern"], "one", "{ended}");
+    assert_eq!(patterns[1]["weight"], 0.25, "{ended}");
+    let best = &ended["solutions"][0];
+    let own = |name: &str| best["cost_by_pattern"][name].as_f64().unwrap();
+    let mean = (own("one") + 0.25 * own("two")) / 1.25;
+    assert!(
+        (best["cost"].as_f64().unwrap() - mean).abs() < 1.0e-3,
+        "{ended}"
+    );
+
+    search["beside"][0]["pattern"] = json!("three");
+    let refused = client.call("search", search).unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("no pattern is named three"),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -6563,6 +6857,10 @@ fn every_command_has_a_tool() {
     let lower = json!({ "base_revision": base, "phase": "g", "operations": ["x,y,z"] });
     asked("lower_symmetry", "lower_symmetry", lower);
     shared.execute(Command::Undo).unwrap();
+    let base = shared.snapshot().revision;
+    let layers = json!({ "base_revision": base, "phase": "g", "origin": "Pb" });
+    asked("stack_layers", "stack_layers", layers);
+    shared.execute(Command::Undo).unwrap();
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
         ("show", "list_parameters", json!({ "revision": 0 })),
@@ -6806,6 +7104,9 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "lower_symmetry",
             json!({ "phase": "g", "operations": ["-x,-y,-z"] }),
         ),
+        ("random_displacements", json!({ "phase": "g", "edge": 0.1 })),
+        ("stack_layers", json!({ "phase": "g", "origin": "Pb" })),
+        ("random_moments", json!({ "phase": "g", "size": 3.0 })),
         (
             "edit_peaks",
             json!({ "change": { "add": { "places": [20.0] } } }),
@@ -7401,6 +7702,12 @@ fn the_peaks_of_a_pattern_are_found_changed_and_written() {
     let text = std::fs::read_to_string(written.unwrap()["path"].as_str().unwrap()).unwrap();
     assert!(text.starts_with("# two_theta esd d "), "{text}");
     assert_eq!(text.lines().count(), peaks.len() + 1);
+    let written = client.call("export", json!({ "kind": "peaks", "path": "a.tre" }));
+    let input = std::fs::read_to_string(written.unwrap()["path"].as_str().unwrap()).unwrap();
+    assert!(
+        input.ends_with("\n\nCHOICE=4,\nVOL=-2000,\nEND*\n"),
+        "{input}"
+    );
     let written = client.call("export", json!({ "kind": "widths", "path": "a.irf" }));
     let text = std::fs::read_to_string(written.unwrap()["path"].as_str().unwrap()).unwrap();
     assert!(text.contains("Widths of the pattern"), "{text}");
@@ -7537,6 +7844,39 @@ fn intensities_of_a_crystal_are_merged_without_a_project() {
     assert!(written.lines().count() >= 2, "{written}");
     let powder = std::fs::read_to_string(place.root.join("project/powder.int")).unwrap();
     assert!(powder.contains("\n1 0 0 2 1.0"), "{powder}");
+}
+
+#[test]
+fn a_crystal_is_merged_by_the_symbol_of_a_magnetic_or_superspace_group() {
+    let place = Place::new("crystal-symbols", None);
+    let list = "1 2 3 100 1\n-1 -2 3 110 2\n1 0 0 50 5\n0 1 0 3 1\n0 3 0 4 1\n";
+    std::fs::write(place.root.join("project/a.txt"), list).unwrap();
+    let client = place.client();
+    let ask = |group: &str, waves: Value| {
+        let how = json!({ "group": group, "cell": [10, 6, 4.7, 90, 90, 90], "waves": waves });
+        let asked = json!({ "path": "a.txt", "file": { "format": "columns" }, "how": how });
+        client.call("reduce_crystal_data", asked).unwrap()
+    };
+    let without = |mut own: Value| {
+        own.as_object_mut().unwrap().remove("group");
+        own
+    };
+    for (symbol, operations, waves) in [
+        (
+            "Pn'ma'",
+            "-x,-y,-z,1; -x,y+1/2,-z,1; -x+1/2,-y,z+1/2,-1",
+            json!([]),
+        ),
+        (
+            "Pnma(00g)ss0",
+            "x1+1/2,-x2+1/2,-x3+1/2,-x4; -x1,x2+1/2,-x3,-x4; -x1,-x2,-x3,-x4+1/2",
+            json!([[0, 0, 0.31]]),
+        ),
+    ] {
+        let named = ask(symbol, waves.clone());
+        assert_eq!(named["group"], symbol);
+        assert_eq!(without(named), without(ask(operations, waves)), "{symbol}");
+    }
 }
 
 #[test]
@@ -7779,6 +8119,81 @@ fn a_phase_goes_to_the_axes_that_conventional_cell_gives() {
         refused.contains("standard setting already, P 21 21 21"),
         "{refused}"
     );
+}
+
+#[test]
+fn the_atoms_of_a_phase_get_random_moments() {
+    let shared = project(500, 20);
+    let place = Place::new("random-moments", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let ask = |seed: u64| {
+        let base = shared.snapshot().revision;
+        json!({ "base_revision": base, "phase": "g", "size": 3.0, "seed": seed })
+    };
+    let refused = client.call("random_moments", ask(1)).unwrap_err();
+    assert!(refused.contains("no moment"), "{refused}");
+    let atom = json!({
+        "name": "Pb", "site": "Pb1", "image": "x,y,z", "moments": [{ "real": [0.0, 0.0, 1.0] }],
+        "form_factor": { "table": "ions.txt", "ion": "MX2" },
+    });
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.0]], "moments": { "atoms": [atom] } });
+    let base = shared.snapshot().revision;
+    let set = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+    client.call("set_model", set).unwrap();
+    let values =
+        || ["mx", "my", "mz"].map(|m| shared.snapshot().params[&format!("g/Pb/{m}")].value);
+    client.call("random_moments", ask(1)).unwrap();
+    let first = values();
+    let size = first.iter().map(|m| m * m).sum::<f64>().sqrt();
+    assert!((1.5..=3.0).contains(&size), "{first:?}");
+    client.call("random_moments", ask(2)).unwrap();
+    assert_ne!(values(), first);
+    client.call("random_moments", ask(1)).unwrap();
+    assert_eq!(values(), first);
+}
+
+#[test]
+fn a_phase_becomes_a_supercell_with_displaced_atoms() {
+    let shared = project(500, 20);
+    let place = Place::new("random-displacements", Some(shared.clone()));
+    let client = place.client();
+    let ask = |edge: f64| {
+        let base = shared.snapshot().revision;
+        json!({ "base_revision": base, "phase": "g", "edge": edge, "supercell": [2, 1, 1] })
+    };
+    let refused = client.call("random_displacements", ask(-1.0));
+    assert!(refused.unwrap_err().contains("a box of -1"));
+    let a = shared.snapshot().params["g/a"].value;
+    client.call("random_displacements", ask(0.2)).unwrap();
+    let now = shared.snapshot();
+    assert!((now.params["g/a"].value - 2.0 * a).abs() < 1.0e-9);
+    let places = now.params.keys().filter(|name| name.ends_with("/x"));
+    // Three sites of four atoms each, in two cells.
+    assert_eq!(places.count(), 24);
+}
+
+#[test]
+fn a_phase_becomes_a_stack_of_layers() {
+    let shared = project(500, 20);
+    let place = Place::new("stack-layers", Some(shared.clone()));
+    let client = place.client();
+    let ask = |origin: &str| {
+        let base = shared.snapshot().revision;
+        json!({ "base_revision": base, "phase": "g", "origin": origin })
+    };
+    let refused = client.call("stack_layers", ask("Xe")).unwrap_err();
+    assert!(
+        refused.contains("neither an atom nor an element Xe"),
+        "{refused}"
+    );
+    let c = shared.snapshot().params["g/c"].value;
+    client.call("stack_layers", ask("Pb")).unwrap();
+    let now = shared.snapshot();
+    let count = c / now.params["g/c"].value;
+    assert!(count > 1.5 && (count - count.round()).abs() < 1.0e-9);
+    let phase = &now.experiment.patterns[0].setup.phases[0];
+    assert!(phase.faults.is_some());
 }
 
 #[test]

@@ -4,7 +4,8 @@ use egui::{ComboBox, Grid, ScrollArea, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::view::parse_list;
 use hrpd_project::{
-    End, FileEnd, FilesOf, Frames, Method, NUMBER, RWP, RWP_FACTOR, Sequence as Order, Start, XAxis,
+    End, FileEnd, FileList, FilesOf, Frames, Method, NUMBER, RWP, RWP_FACTOR, Sequence as Order,
+    Start, XAxis,
 };
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
@@ -71,6 +72,27 @@ impl Sequence {
         let counts = files.iter().map(|path| hrpd_io::frames(path).unwrap_or(1));
         self.patterns = counts.sum();
         self.files = files;
+    }
+
+    /// A line for several patterns has the file of [`Self::pattern`] first, then those of the
+    /// others in the order of `patterns`.
+    pub fn set_list(&mut self, list: &FileList, patterns: Vec<String>) -> Result<(), String> {
+        let first = self.pattern.clone().or_else(|| patterns.first().cloned());
+        let others = patterns
+            .into_iter()
+            .filter(|name| first.as_ref() != Some(name));
+        let mut names: Vec<String> = first.clone().into_iter().chain(others).collect();
+        // Those after are not in it and keep their data.
+        names.truncate(list.width());
+        let (files, others) = list.of_patterns(&names)?;
+        self.set_files(files);
+        self.others = others;
+        self.x_axis = list.x_axis.as_ref().map_or_else(Default::default, |axis| {
+            let values: Vec<String> = axis.values.iter().map(ToString::to_string).collect();
+            let unit = axis.unit.clone().unwrap_or_default();
+            [axis.name.clone(), unit, values.join(" ")]
+        });
+        Ok(())
     }
 
     /// Without any the pattern keeps its data.
@@ -149,6 +171,13 @@ impl Sequence {
                 ui.horizontal(|ui| {
                     if ui.button("Choose files…").clicked() {
                         requests.push(Request::Files(Purpose::SequenceFiles));
+                    }
+                    let list = ui.button("List…").on_hover_text(
+                        "A text file that names them, one in each line, with its temperature: \
+                         run_1.xye T=5K. For several patterns together a line names a file of each",
+                    );
+                    if list.clicked() {
+                        requests.push(Request::Files(Purpose::SequenceList));
                     }
                     let list: Vec<_> = self.files.iter().map(|p| p.display().to_string()).collect();
                     ui.label(format!("{} chosen", list.len()))

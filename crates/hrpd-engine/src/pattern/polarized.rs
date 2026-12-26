@@ -3,6 +3,7 @@
 use hrpd_magnetic::Polarized;
 
 use super::*;
+use crate::Flipping;
 use crate::magnetic::By;
 
 pub(super) const CHANNELS: usize = 4;
@@ -18,8 +19,9 @@ impl Model<'_> {
         p: usize,
         d: &[f64],
         params: &Params,
-        field: [f64; 3],
+        flipping: &Flipping,
     ) -> Result<Vec<Structure>, EngineError> {
+        let field = flipping.field;
         let phase = &self.phases[p];
         let name = &self.setup.phases[p].name;
         let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
@@ -38,7 +40,10 @@ impl Model<'_> {
             occupancy: &self.site_values(p, params, "occ")?,
             displacements: &displacements,
         };
-        let sums = self.sums(p, &s, params, &atoms, &scattering)?;
+        let of_atoms = match flipping.listed_nuclei {
+            true => None,
+            false => Some(self.sums(p, &s, params, &atoms, &scattering)?),
+        };
         let sites = phase.sites.len();
         let layout = P1ParameterLayout { site_count: sites };
         let tensors = 6 + 5 * sites;
@@ -71,12 +76,15 @@ impl Model<'_> {
                 handed,
                 handed_by,
             } = polarized;
-            let [re, im] = sums[r].value;
+            let ([re, im], nuclear_by) = match &of_atoms {
+                Some(sums) => (sums[r].value, &sums[r].slopes[..]),
+                None => (phase.partial[r].map(Complex64::from), &[][..]),
+            };
             let nuclear = re + i * im;
             let kept = [nuclear + along, nuclear - along];
             let turned = strength.intensity - along.norm_sqr();
             let mut by = vec![[0.0; CHANNELS]; columns];
-            for (by, [re, im]) in by.iter_mut().zip(&sums[r].slopes) {
+            for (by, [re, im]) in by.iter_mut().zip(nuclear_by) {
                 let slope = re + i * im;
                 by[0] += 2.0 * (kept[0].conj() * slope).re;
                 by[2] += 2.0 * (kept[1].conj() * slope).re;

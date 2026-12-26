@@ -14,6 +14,8 @@ use hrpd_project::numbers::number;
 use hrpd_project::reflections::{Listed, Reflections};
 use hrpd_project::{Snapshot, read_cif};
 
+use phasesmith_crystallography::SymmetryOperation;
+
 use crate::cif::{element, operation_text, orbits};
 use crate::magnetic;
 use crate::programs::tabulated_symbol;
@@ -28,7 +30,7 @@ struct Observed {
     esd: f64,
 }
 
-fn phase_name(found: &Reflections) -> Result<&str, String> {
+pub fn phase_name(found: &Reflections) -> Result<&str, String> {
     let mut names: Vec<&str> = match &found.merged {
         Some(Ok(merged)) => merged.iter().map(|own| own.phase.as_str()).collect(),
         _ => found.list.iter().map(|own| own.phase.as_str()).collect(),
@@ -41,14 +43,17 @@ fn phase_name(found: &Reflections) -> Result<&str, String> {
     }
 }
 
+/// From the nuclei alone and with half of its profile in the data.
+pub fn is_taken(own: &Listed) -> bool {
+    let whole = own.hkl.iter().all(|h| h.fract() == 0.0);
+    whole && !own.magnetic && !own.joined && own.measured.is_none_or(|share| share >= 0.5)
+}
+
 fn from_pattern(list: &[Listed]) -> Vec<Observed> {
     let of = |own: &Listed| {
-        let whole = own.hkl.iter().all(|h| h.fract() == 0.0);
-        let taken =
-            whole && !own.magnetic && !own.joined && own.measured.is_none_or(|share| share >= 0.5);
         Some(Observed {
             hkl: own.hkl.map(|h| h as i32),
-            squared: own.squared_observed.filter(|_| taken)?,
+            squared: own.squared_observed.filter(|_| is_taken(own))?,
             esd: own.squared_esd.filter(|esd| *esd > 0.0)?,
         })
     };
@@ -117,35 +122,42 @@ pub fn hkl(snapshot: &Snapshot, found: &Reflections) -> Result<String, String> {
     Ok(text)
 }
 
-/// `LATT` and `SYMM`: one operation of those that the lattice and an inversion at the origin make
-/// of each other.
-fn symmetry(phase: &Phase) -> Result<String, String> {
+/// A group as programs for direct methods take it.
+pub struct Generating {
+    pub lattice: char,
+    pub centred: bool,
+    /// The identity and one of those that the lattice and an inversion at the origin make of each
+    /// other.
+    pub operations: Vec<SymmetryOperation>,
+}
+
+pub fn generating(phase: &Phase, program: &str) -> Result<Generating, String> {
     let words = |error: hrpd_engine::EngineError| error.to_string();
     let group = phase.space_group();
     let own = centring_vectors(group);
     let mut lattice = None;
-    for (n, letter) in (1..).zip(LATTICES) {
+    for letter in LATTICES {
         let translations = space_group(&centring(letter).map_err(words)?).map_err(words)?;
         if centring_vectors(&translations) == own {
-            lattice = Some(n);
+            lattice = Some(letter);
         }
     }
-    let lattice: i32 = lattice.ok_or_else(|| {
+    let lattice = lattice.ok_or_else(|| {
         format!(
-            "the lattice of {} is none of P, I, R (obverse), F, A, B and C, which alone LATT has: \
-             put it on other axes (hrpd axes)",
+            "the lattice of {} is none of P, I, R (obverse), F, A, B and C, which alone {program} \
+             has: put it on other axes (hrpd axes)",
             phase.name
         )
     })?;
     let centred = inversion_centre(group).is_some();
     if centred && !group.operations().contains(&inversion().map_err(words)?) {
         return Err(format!(
-            "{} has inversion centres but none at the origin, where SHELXS needs one: move the \
-             origin (hrpd axes)",
+            "{} has inversion centres but none at the origin, where {program} needs one: move \
+             the origin (hrpd axes)",
             phase.name
         ));
     }
-    let mut text = format!("LATT {}\n", if centred { lattice } else { -lattice });
+    let mut operations = Vec::new();
     let mut known = Vec::new();
     for operation in identity_first(group) {
         let rotation = operation.rotation();
@@ -156,15 +168,29 @@ fn symmetry(phase: &Phase) -> Result<String, String> {
         if centred {
             known.push(rotation.map(|row| row.map(|value| -value)));
         }
-        if known[0] != rotation {
-            let _ = writeln!(text, "SYMM {}", operation_text(operation));
-        }
+        operations.push(operation);
+    }
+    Ok(Generating {
+        lattice,
+        centred,
+        operations,
+    })
+}
+
+/// `LATT` and `SYMM`.
+fn symmetry(phase: &Phase) -> Result<String, String> {
+    let own = generating(phase, "SHELXS")?;
+    let place = LATTICES.iter().position(|letter| *letter == own.lattice);
+    let place = place.map_or(1, |place| place as i64 + 1);
+    let mut text = format!("LATT {}\n", if own.centred { place } else { -place });
+    for operation in &own.operations[1..] {
+        let _ = writeln!(text, "SYMM {}", operation_text(*operation));
     }
     Ok(text)
 }
 
 /// The elements in the cell by the CIF of a phase without atoms.
-fn by_formula(phase: &Phase) -> Result<Vec<(String, f64)>, String> {
+pub fn by_formula(phase: &Phase) -> Result<Vec<(String, f64)>, String> {
     let mut read = read_cif(phase)?;
     let mut given = |name: &str| read.metadata.remove(name);
     let units = given("formula_units_per_cell").and_then(|own| own.trim().parse::<f64>().ok());
@@ -189,17 +215,29 @@ fn by_formula(phase: &Phase) -> Result<Vec<(String, f64)>, String> {
         .collect()
 }
 
+pub fn tabulated(
+    phase: &str,
+    name: &str,
+    isotope: Option<u32>,
+    of: &str,
+) -> Result<ScatteringLength, String> {
+    let (name, isotope) = match name {
+        "D" => ("H", Some(2)),
+        _ => (name, isotope),
+    };
+    match tabulated_length(name, isotope) {
+        TabulatedLength::Agreed(length) | TabulatedLength::Disputed(length, _) => {
+            Ok(ScatteringLength::from(length))
+        }
+        TabulatedLength::Refused(reason) => Err(format!("{phase}/{of}: {reason}")),
+    }
+}
+
 /// `SFAC` and `UNIT` of the whole cell; for neutrons one element for each length.
 fn contents(phase: &Phase, radiation: Radiation) -> Result<String, String> {
     if radiation == Radiation::Electron {
         return Err("SHELXS has no scattering factors for electrons".into());
     }
-    let tabulated = |name: &str, isotope, of: &str| match tabulated_length(name, isotope) {
-        TabulatedLength::Agreed(length) | TabulatedLength::Disputed(length, _) => {
-            Ok(ScatteringLength::from(length))
-        }
-        TabulatedLength::Refused(reason) => Err(format!("{}/{of}: {reason}", phase.name)),
-    };
     let read = read_cif(phase)?;
     let mut all: Vec<(String, Option<ScatteringLength>, f64)> = Vec::new();
     for (site, made) in phase.sites().iter().zip(orbits(phase)?) {
@@ -210,7 +248,7 @@ fn contents(phase: &Phase, radiation: Radiation) -> Result<String, String> {
             (None, _) => {
                 let own = read.sites.iter().find(|own| own.site_id == site.label);
                 let isotope = own.and_then(|own| own.isotope);
-                Some(tabulated(&name, isotope, &site.label)?)
+                Some(tabulated(&phase.name, &name, isotope, &site.label)?)
             }
         };
         let count = site.occupancy * made as f64;
@@ -223,7 +261,7 @@ fn contents(phase: &Phase, radiation: Radiation) -> Result<String, String> {
         for (name, count) in by_formula(phase)? {
             let length = match radiation {
                 Radiation::XRay { .. } => None,
-                _ => Some(tabulated(&name, None, &name)?),
+                _ => Some(tabulated(&phase.name, &name, None, &name)?),
             };
             all.push((name, length, count));
         }
@@ -236,7 +274,10 @@ fn contents(phase: &Phase, radiation: Radiation) -> Result<String, String> {
             }
             Some(length) => {
                 let radius = covalent_radius(name).unwrap_or(1.0);
-                let mass = atomic_mass(name).unwrap_or(1.0);
+                let mass = match name.as_str() {
+                    "D" => 2.014,
+                    _ => atomic_mass(name).unwrap_or(1.0),
+                };
                 let _ = writeln!(
                     text,
                     "SFAC {name} 0 0 0 0 0 0 0 0 {:.4} 0 {:.4} 0 {radius:.2} {mass:.3}",
@@ -430,5 +471,13 @@ mod tests {
         let text = contents(&own, Radiation::Neutron).unwrap();
         assert!(text.contains(" 9.4024 0 0.0000 0 "), "{text}");
         assert!(contents(&own, Radiation::Electron).is_err());
+        let own = bare("_chemical_formula_sum 'H2 D6 O4'\n_cell_formula_units_Z 1\n").unwrap();
+        let text = contents(&own, Radiation::Neutron).unwrap();
+        for own in [
+            "SFAC H 0 0 0 0 0 0 0 0 -3.74",
+            " 6.6681 0 0.0000 0 0.31 2.014",
+        ] {
+            assert!(text.contains(own), "{text}");
+        }
     }
 }

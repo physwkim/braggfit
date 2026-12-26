@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::whole;
 use crate::input;
-use crate::lattice::{Hkl, Vector, inverse, named, times, transposed};
+use crate::lattice::{Hkl, Vector, inverse, metric, of_cell, times, transposed};
 use crate::positions::{Frame, axes};
 use crate::{CrystalError, refuse};
 
@@ -257,7 +257,7 @@ pub fn faces(asked: &AskFaces) -> Result<Habit, CrystalError> {
     let mut rotations = BTreeSet::new();
     match &asked.group {
         Some(group) => {
-            let (_, group) = named(group)?;
+            let (_, group) = of_cell(group, &metric(cell)?)?;
             rotations.extend(group.operations().iter().map(|own| own.rotation()));
         }
         None => {
@@ -388,6 +388,16 @@ mod tests {
         let far = faces(&asked(CUBE, Some("P m -3 m"), &["1 0 0 0.1", "1 1 1 0.5"])).unwrap();
         near(far.volume, 0.008);
         assert_eq!(far.faces.iter().filter(|own| own.area == 0.0).count(), 8);
+    }
+
+    #[test]
+    fn a_group_that_the_cell_cannot_have_is_refused() {
+        let brick = [5.0, 6.0, 8.0, 90.0, 90.0, 90.0];
+        let error = faces(&asked(brick, Some("P m -3 m"), &["1 0 0 0.1"])).unwrap_err();
+        assert!(
+            error.to_string().contains("symmetry of the group"),
+            "{error}"
+        );
     }
 
     #[test]

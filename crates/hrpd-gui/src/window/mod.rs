@@ -55,13 +55,14 @@ use hrpd_engine::{
 };
 use hrpd_mcp::Reader;
 use hrpd_mcp::magnetic::Irreps;
+use hrpd_mcp::structure::Mode;
 use hrpd_mcp::view::{Across, Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
-use hrpd_project::{Command, Kind, Method, Snapshot};
+use hrpd_project::{Command, FileList, Kind, Method, Snapshot};
 
 use crate::edits::Edits;
 use crate::files::{self, Chooser, Question};
@@ -113,6 +114,8 @@ pub enum Purpose {
     PcrData,
     PcrIons,
     SequenceFiles,
+    /// Names them, with their temperatures.
+    SequenceList,
     /// Of a further pattern.
     SequenceFilesOf {
         pattern: String,
@@ -122,8 +125,9 @@ pub enum Purpose {
     TableOf {
         job: u64,
     },
-    SearchList,
-    SearchPoints,
+    /// Of a pattern that is searched together with the first one, or of the first.
+    SearchList(Option<String>),
+    SearchPoints(Option<String>),
     /// Of what is known, by its place.
     SearchValences(usize),
     /// To be merged.
@@ -184,6 +188,8 @@ pub enum Request {
     SideBySide,
     /// Shows the list of peaks.
     Peaks,
+    /// Shows a phase in 3D with what this alone does to it.
+    Draw(String, Mode),
 }
 
 struct Picked {
@@ -871,6 +877,16 @@ impl App {
                 self.sequence.set_files(paths);
                 return;
             }
+            Purpose::SequenceList => {
+                let patterns = &self.session.view().snapshot.experiment.patterns;
+                let names = patterns.iter().map(|member| member.name.clone()).collect();
+                let read = FileList::read(&path);
+                let taken = read.and_then(|list| self.sequence.set_list(&list, names));
+                if let Err(reason) = taken {
+                    self.notice = Some((true, reason));
+                }
+                return;
+            }
             Purpose::SequenceFilesOf { pattern } => {
                 self.sequence.set_files_of(pattern, paths);
                 return;
@@ -919,8 +935,10 @@ impl App {
                 self.change.efficiency = Some(path);
                 return;
             }
-            Purpose::SearchList => {
-                self.search.form.list = Some(path);
+            Purpose::SearchList(pattern) => {
+                if let Some(target) = self.search.form.target_of(pattern.as_deref()) {
+                    target.list = Some(path);
+                }
                 return;
             }
             Purpose::SearchValences(index) => {
@@ -930,8 +948,10 @@ impl App {
                 }
                 return;
             }
-            Purpose::SearchPoints => {
-                self.search.form.points = Some(path);
+            Purpose::SearchPoints(pattern) => {
+                if let Some(target) = self.search.form.target_of(pattern.as_deref()) {
+                    target.points = Some(path);
+                }
                 return;
             }
             Purpose::Data {
@@ -1131,6 +1151,10 @@ impl App {
                 }
                 Request::SideBySide => self.go_beside(),
                 Request::Peaks => self.look_into(Side::Peaks),
+                Request::Draw(phase, mode) => {
+                    self.solid.draw(phase, mode);
+                    self.middle = Middle::Structure;
+                }
             }
         }
     }
@@ -1857,6 +1881,13 @@ impl App {
                 self.solid.bar(ui, view, shown, &self.session);
                 if ui.button("Save picture…").clicked() {
                     self.save_picture(ui.ctx());
+                }
+                if let Some(export) = self.solid.alone() {
+                    let button = ui.button("Export these arrows…");
+                    let about = "for VESTA or FullProf Studio: the atoms and what this mode does";
+                    if button.on_hover_text(about).clicked() {
+                        self.ask(ui.ctx(), Purpose::Export(export));
+                    }
                 }
             });
             let revision = view.snapshot.revision;
@@ -2746,6 +2777,8 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("SHELXS, crystal", &["ins"]),
                 ("SIR97, crystal", &["sir"]),
                 ("SHELXS and SIR97, |F|²", &["hkl"]),
+                ("XLENS, crystal", &["cdr"]),
+                ("XLENS, intensities", &["pow"]),
             ],
             ..ask(
                 "Export to solve the structure",
@@ -2814,9 +2847,17 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             "Export the anomalous difference",
             new(&format!("-{pattern}-against-{reference}.txt")),
         ),
-        Purpose::Export(Export::Peaks { pattern }) => {
-            ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
-        }
+        Purpose::Export(Export::Peaks { pattern }) => Question {
+            kinds: vec![
+                ("table", &["txt"]),
+                ("DICVOL", &["dic"]),
+                ("TREOR", &["tre"]),
+                ("ITO", &["ito"]),
+                ("McMaille", &["mcm"]),
+                ("CRYSFIRE", &["cdt"]),
+            ],
+            ..ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
+        },
         Purpose::Export(Export::Pairs { pattern, .. }) => {
             ask("Export the pairs", new(&format!("-{pattern}-pairs.txt")))
         }
@@ -2907,6 +2948,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             many: true,
             ..ask("Choose the files of the series", None)
         },
+        Purpose::SequenceList => ask("Choose the list of the data files", None),
         Purpose::SequenceTable | Purpose::TableOf { .. } => {
             ask("Write the results to", new("-sequence.csv"))
         }
@@ -2969,10 +3011,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::CrystalList(_)) => ask("Write the merged list", new("-merged.txt")),
         Purpose::Export(Export::PowderList(_)) => ask("Write as a powder", new("-powder.int")),
         Purpose::Intensities { .. }
-        | Purpose::SearchList
+        | Purpose::SearchList(_)
         | Purpose::CrystalData
         | Purpose::ExtractedList => ask("Choose the list of intensities", None),
-        Purpose::SearchPoints => ask("Choose the points of the profile", None),
+        Purpose::SearchPoints(_) => ask("Choose the points of the profile", None),
         Purpose::Coefficients => ask("Choose the coefficients or the map", None),
         Purpose::CalculatorCif => Question {
             kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],

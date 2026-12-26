@@ -54,6 +54,11 @@ pub struct Args {
     /// long: "4" or "2,2,6".
     #[arg(long, value_delimiter = ',')]
     supercell: Vec<i32>,
+    /// With a supercell: the cell may be off by so much, and is refined on the peaks for each
+    /// multiple. One number for the edges (Å), two for edges and angles (degrees), or one for each
+    /// of a, b, c, α, β, γ.
+    #[arg(long, value_delimiter = ',', requires = "supercell")]
+    cell_within: Vec<f64>,
     /// Number of the solution whose satellites are shown.
     #[arg(long, default_value_t = 1)]
     solution: usize,
@@ -94,6 +99,10 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
             [all] => Some([all; 3]),
             [a, b, c] => Some([a, b, c]),
             _ => return Err("--supercell takes one number or one for each edge".into()),
+        },
+        cell_within: match args.cell_within[..] {
+            [] => None,
+            ref given => Some(Waves::within(given)?),
         },
         threads: args.threads,
         minutes: Some(args.minutes),
@@ -175,6 +184,8 @@ fn supercells(found: &Found, cells: &[Supercell], shown: usize) -> Result<ExitCo
     let own = (shown.checked_sub(1)).and_then(|index| cells.get(index));
     let own = own.ok_or_else(|| format!("there is no solution {shown}"))?;
     println!("== nearest reflections of solution {shown}");
+    let [a, b, c, alpha, beta, gamma] = own.cell;
+    println!("cell {a:.5} {b:.5} {c:.5} {alpha:.4} {beta:.4} {gamma:.4}");
     println!("       place  h k l             difference");
     for (place, near) in found.extra.iter().zip(&own.lines) {
         let [h, k, l] = near.hkl;

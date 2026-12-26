@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 
 use hrpd_engine::{Extracted, Phase, esd_of_sum};
 use hrpd_io::{Intensities, IntensityFormat};
@@ -48,6 +49,9 @@ pub struct Overlap {
     /// Every intensity counts alike, whatever its esd: for a list whose weak reflections have
     /// esds too small for a model that is still rough.
     pub equal: bool,
+    /// How many of the first ones count, in the order of the list. Left out: all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first: Option<NonZeroUsize>,
 }
 
 impl Overlap {
@@ -59,6 +63,11 @@ impl Overlap {
                 "the overlap and the error of the intensities must be numbers from zero on",
             )),
         }
+    }
+
+    /// Leaves the ones that count.
+    pub fn cut<T>(&self, list: &mut Vec<T>) {
+        list.truncate(self.first.map_or(usize::MAX, NonZeroUsize::get));
     }
 
     /// What `value` is weighed by.
@@ -77,6 +86,7 @@ impl Default for Overlap {
             within: 0.7,
             error: 0.03,
             equal: false,
+            first: None,
         }
     }
 }
@@ -217,6 +227,7 @@ pub(crate) fn together(
     for own in &mut found {
         own.sigma = overlap.sigma(own.value, own.sigma);
     }
+    overlap.cut(&mut found);
     Ok(found)
 }
 

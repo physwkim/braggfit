@@ -53,12 +53,20 @@ fn length(screen: &Screen) -> Option<f64> {
     Some(solid(screen).structure()?.cell[0])
 }
 
-fn opened(name: &str) -> Screen {
+pub fn opened(name: &str) -> Screen {
     let phase = Phase::from_cif_text("p", Arc::from(PEROVSKITE)).unwrap();
     with(name, phase)
 }
 
 pub fn with(name: &str, phase: Phase) -> Screen {
+    let path = folder(name).join("p.json");
+    save(&measured(phase), &path);
+    let mut screen = Screen::opened(name, &path, SIZES[0]);
+    screen.harness.state_mut().side = Side::Step(Group::Atoms);
+    screen
+}
+
+pub fn measured(phase: Phase) -> Project {
     let mut setup = setup(600, 1.0);
     if phase.magnetic.is_some() {
         setup.radiation = Radiation::Neutron;
@@ -73,11 +81,7 @@ pub fn with(name: &str, phase: Phase) -> Screen {
         .iter()
         .map(|y| y + 50.0)
         .collect();
-    let path = folder(name).join("p.json");
-    save(&Project::new(setup).unwrap(), &path);
-    let mut screen = Screen::opened(name, &path, SIZES[0]);
-    screen.harness.state_mut().side = Side::Step(Group::Atoms);
-    screen
+    Project::new(setup).unwrap()
 }
 
 fn turn(screen: &mut Screen) {
@@ -361,7 +365,7 @@ fn helix(site: &str) -> Magnetic {
                 real: [3.0, 0.0, 0.0],
                 imaginary: [0.0, 3.0, 0.0],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     }
 }

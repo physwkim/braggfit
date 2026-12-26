@@ -23,6 +23,7 @@ mod crystal;
 mod cut;
 pub mod emission;
 mod file;
+mod file_list;
 pub mod forms;
 pub mod given;
 pub mod groups;
@@ -41,6 +42,7 @@ pub mod pairs;
 pub mod peaks;
 mod placed;
 mod places;
+mod random;
 pub mod reflections;
 pub mod resolution;
 mod results;
@@ -82,17 +84,19 @@ use cut::Cuts;
 use mirror::Form;
 use peaks::{Listed, PeakEdit};
 
-pub use axes::{ChangeAxes, LowerSymmetry};
+pub use axes::{ChangeAxes, LowerSymmetry, StackLayers};
 pub use azint::Frames;
 pub use cell::AddCell;
 pub use compare::Compare;
 pub use crystal::{CrystalSimulation, FieldAt, Polarized};
 pub use file::{VERSION, is_project};
+pub use file_list::FileList;
 pub use guard::{Panicked, guarded};
 pub use index::Index;
 pub use job::{End, Job, JobStatus, Kind, Reached};
 pub use moments::read_cif;
 pub use placed::structures;
+pub use random::{RandomDisplacements, random_displacements, random_moments};
 use reflections::Reflections;
 pub use search::{Search, Solved};
 pub use sequence::{
@@ -149,6 +153,7 @@ impl Snapshot {
                 Command::AddPhase { .. }
                 | Command::ChangeAxes(_)
                 | Command::LowerSymmetry(_)
+                | Command::StackLayers(_)
                 | Command::LoadPairs { .. }
                 | Command::TakeCalibration { .. },
             ) => &self.notes,
@@ -571,6 +576,11 @@ pub enum Command {
     /// it. Atoms that are no longer equivalent become atoms of their own: `Fe` falls into `Fe_1`,
     /// `Fe_2` and so on, and the calculated pattern stays what it is. See [`Snapshot::notes`].
     LowerSymmetry(Box<LowerSymmetry>),
+    /// Writes a crystal, in every pattern that has it, as layers along c that follow each other
+    /// without a fault, for [`Self::SetFaults`] to add faults to. The phase gets the cell of one
+    /// layer without symmetry, and the calculated pattern stays what it is but for the grid that
+    /// such a phase is calculated on. See [`Snapshot::notes`].
+    StackLayers(Box<StackLayers>),
     /// Gives a phase of a pattern intensities in place of those of its atoms, or the atoms back.
     SetIntensities {
         pattern: String,
@@ -1380,6 +1390,7 @@ impl Project {
             | Command::SetSymmetry { .. }
             | Command::ChangeAxes(_)
             | Command::LowerSymmetry(_)
+            | Command::StackLayers(_)
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
             | Command::SetFormFactors { .. }
@@ -2124,6 +2135,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         Command::AddCell(add) => add.apply(&mut next, current)?,
         Command::ChangeAxes(change) => change.apply(&mut next, current)?,
         Command::LowerSymmetry(change) => change.apply(&mut next, current)?,
+        Command::StackLayers(change) => change.apply(&mut next, current)?,
         Command::SetSymmetry { phase, operations } => {
             let mut found = false;
             for member in &mut Arc::make_mut(&mut next.experiment).patterns {
@@ -2342,6 +2354,10 @@ fn rescale(
 ) -> Result<(), EngineError> {
     let experiment = Arc::clone(&next.experiment);
     for (i, member) in experiment.patterns.iter().enumerate() {
+        // Ratios are the same at every scale.
+        if IntensityList::of(&member.setup).is_some_and(|list| list.flipping.is_some()) {
+            continue;
+        }
         let name = match experiment.patterns.len() {
             1 => format!("{phase}/scale"),
             _ => format!("{}/{phase}/scale", member.name),
@@ -2809,31 +2825,50 @@ fn set_magnetic(
     }
     renew(next, current, &common)?;
     if let Some(magnetic) = magnetic {
-        keep_densities(next, current, name, magnetic);
+        let before = phases_named(current, name).find_map(|own| own.magnetic.as_ref());
+        let before = before.map(magnetic_densities).unwrap_or_default();
+        keep_densities(next, current, name, magnetic_densities(magnetic), before);
         keep_states(next, current);
     }
     Ok(())
 }
 
-/// The coefficients and exponents of densities that stay are not in the structure itself.
-fn keep_densities(next: &mut Snapshot, current: &Snapshot, phase: &str, magnetic: &Magnetic) {
-    fn densities(magnetic: &Magnetic) -> Vec<(&str, &MagneticCurve, &[Multipole])> {
-        match &magnetic.moments {
-            Moments::Atoms(atoms) => (atoms.iter())
-                .map(|own| (&*own.name, &own.form_factor.curve, &*own.multipoles))
-                .collect(),
-            Moments::Modes(sites) => (sites.iter())
-                .map(|own| (&*own.name, &own.form_factor.curve, &*own.multipoles))
-                .collect(),
-        }
+/// Of all patterns.
+fn phases_named<'a>(snapshot: &'a Snapshot, name: &'a str) -> impl Iterator<Item = &'a Phase> {
+    let phases = (snapshot.experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    phases.filter(move |own| own.name == name)
+}
+
+/// Of each atom with a moment its name in the parameters and what its density is made of.
+type MomentDensities<'a> = Vec<(String, &'a MagneticCurve, &'a [Multipole])>;
+
+fn magnetic_densities(magnetic: &Magnetic) -> MomentDensities<'_> {
+    match &magnetic.moments {
+        Moments::Atoms(atoms) => (atoms.iter())
+            .map(|own| (own.name.clone(), &own.form_factor.curve, &*own.multipoles))
+            .collect(),
+        Moments::Modes(sites) => (sites.iter())
+            .map(|own| (own.name.clone(), &own.form_factor.curve, &*own.multipoles))
+            .collect(),
     }
-    let phases = (current.experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
-    let mut phases = phases.filter(|own| own.name == phase);
-    let Some(before) = phases.find_map(|own| own.magnetic.as_ref()) else {
-        return;
-    };
-    let before = densities(before);
-    for (name, curve, multipoles) in densities(magnetic) {
+}
+
+fn modulated_densities(modulated: &Modulated) -> MomentDensities<'_> {
+    (modulated.atoms.iter())
+        .filter_map(|atom| Some((atom.site.replace('/', "_"), atom.moment.as_ref()?)))
+        .map(|(name, own)| (name, &own.form_factor.curve, &*own.multipoles))
+        .collect()
+}
+
+/// The coefficients and exponents of densities that stay are not in the structure itself.
+fn keep_densities(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    phase: &str,
+    now: MomentDensities<'_>,
+    before: MomentDensities<'_>,
+) {
+    for (name, curve, multipoles) in now {
         let Some((_, old, known)) = before.iter().find(|own| own.0 == name) else {
             continue;
         };
@@ -2863,7 +2898,7 @@ fn keep_densities(next: &mut Snapshot, current: &Snapshot, phase: &str, magnetic
         for (param, was) in &current.params {
             let own = param.strip_prefix(phase).and_then(|rest| {
                 let rest = rest.strip_prefix('/')?;
-                rest.strip_prefix(name)?.strip_prefix('/')
+                rest.strip_prefix(&*name)?.strip_prefix('/')
             });
             if own.is_some_and(|own| kept.iter().any(|kept| own.starts_with(&**kept)))
                 && let Some(param) = next.params.get_mut(param)
@@ -2899,7 +2934,10 @@ fn set_modulated(
         }
     }
     renew(next, current, &common)?;
-    if modulated.is_some() {
+    if let Some(modulated) = modulated {
+        let before = phases_named(current, name).find_map(|own| own.modulated.as_ref());
+        let before = before.map(modulated_densities).unwrap_or_default();
+        keep_densities(next, current, name, modulated_densities(modulated), before);
         keep_states(next, current);
     }
     Ok(())

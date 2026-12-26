@@ -200,7 +200,7 @@ mod tests {
                 real: *real,
                 ..FourierMoment::default()
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         });
         phase.magnetic = Some(Magnetic {
             nuclear: true,
@@ -286,6 +286,7 @@ mod tests {
                     crenel,
                     moment: Some(ModulatedMoment {
                         form_factor: constant(),
+                        multipoles: Vec::new(),
                         mean: [0.0, 0.0, 3.0],
                         waves: Vec::new(),
                     }),

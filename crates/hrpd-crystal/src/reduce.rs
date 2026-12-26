@@ -49,7 +49,8 @@ pub struct Reduce {
     /// as `mmm`, which forbids nothing. Or operations that generate a group, with semicolons between
     /// them: `-x,y+1/2,-z,-1; x,y,z+1/2,-1` with a last 1 or -1 for the time is a magnetic group,
     /// whose reflections are told apart as nuclear and magnetic, and `x1,-x2,x3,x4+1/2` a group of
-    /// superspace with one more coordinate for each of the waves. If left out, the highest Laue
+    /// superspace with one more coordinate for each of the waves. Either by its symbol too,
+    /// `Pn'ma'`, `62.448` or `Pnma(0,0,γ)ss0`. If left out, the highest Laue
     /// class of the cell in which equivalents agree.
     #[serde(default)]
     pub group: Option<String>,

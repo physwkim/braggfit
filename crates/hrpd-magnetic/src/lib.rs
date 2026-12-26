@@ -47,7 +47,7 @@ mod superspace;
 mod table;
 
 pub use basis::{Amplitudes, Quantity};
-pub use factor::{Aspherical, Domain, LENGTH_PER_MAGNETON, Polarized};
+pub use factor::{Aspherical, Domain, LENGTH_PER_MAGNETON, NoShapes, Polarized, Shapes};
 pub use filled::{Filled, FilledWaves};
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use images::Contribution;
@@ -61,7 +61,7 @@ pub use operation::{Fourth, Operation};
 pub use polarization::{helix, sine_wave};
 pub use reflection::{Reflection, Strength};
 pub use representation::Representation;
-pub use spherical::{Slopes, Spherical, SphericalAxes};
+pub use spherical::{Helix, HelixSlopes, Slopes, Spherical, SphericalAxes};
 pub use star::{Arm, Orbit, SpaceGroup, Star};
 pub use structure::{Atom, Displacement, Model, Moment, Parameter, Part, Structure};
 pub use table::Table;

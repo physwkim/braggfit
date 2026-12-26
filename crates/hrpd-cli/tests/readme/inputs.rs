@@ -36,7 +36,7 @@ const HOLLOW: &str = "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 
                       [instrument.time_of_flight.absorption.annulus]\nmu_r = 0.1\n\
                       per_angstrom = 0.1\ninner = 0.5\n@";
 /// Words in the templates for what several of them have.
-const SHORT: [(&str, &str); 5] = [
+const SHORT: [(&str, &str); 7] = [
     (
         "MOMENT",
         "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n@\n\
@@ -54,6 +54,21 @@ const SHORT: [(&str, &str); 5] = [
                 form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
     ),
     ("ATOM", ATOM),
+    (
+        "GOES_ROUND_ALONE",
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+                [phase.magnetic]\nwaves = [[0, 0, 0.31]]\n[[phase.magnetic.moments.atoms]]\n\
+                name = \"Mn\"\nsite = \"Mn1\"\n\
+                form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
+    (
+        "GOES_ROUND",
+        "[instrument]\nradiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+                [phase.magnetic]\nwaves = [[0, 0, 0.31]]\n[[phase.magnetic.moments.atoms]]\n\
+                name = \"Mn\"\nsite = \"Mn1\"\n\
+                moments = [{ real = [3, 0, 0], imaginary = [0, 2, 0] }]\n\
+                form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
     (
         "FAULTS",
         "[[phase]]\nname = \"C\"\ncif = \"C.cif\"\nsymmetry = [\"x,y,z\"]\nfaults = { layers = \
@@ -191,6 +206,12 @@ const BLOCKS: &[Entry] = &[
         "[[phase]]\nname = \"NaCl\"\ncif = \"NaCl.cif\"\n@",
     ),
     ("file = \"unknown.xy\"", &[], "@"),
+    (
+        "[[search.beside]]",
+        &[],
+        "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\n[[pattern]]\nname = \"neutrons\"\n[pattern.data]\nfile = \"data.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.54\nradiation = \"neutron\"\n[[pattern]]\nname = \"x-rays\"\n[pattern.data]\nfile = \"data.xye\"\n\
+         sampling = \"point\"\n[pattern.instrument]\nwavelength = 1.54\npolarization = 0.5\n@",
+    ),
     (
         "[search.moments]",
         &[],
@@ -677,6 +698,18 @@ const PIECES: &[Entry] = &[
         "ORBITAL { degree = 2, radial = @, coefficients = [{ m = 0, real = 1 }], axes = [[0, 0, 1], [1, 0, 0]] } }",
     ),
     (
+        "axes = [\"O1\", \"O2\"]",
+        &[("O1", "Mn1 x,y,z+1"), ("O2", "Mn1")],
+        "ORBITAL { degree = 2, radial = { hydrogen = { shell = 3, zeta = 8 } }, \
+         coefficients = [{ m = 0, real = 1 }], @ } }",
+    ),
+    (
+        "axes = [\"O1 x,y,z+1\", \"O2\"]",
+        &[("O1", "Mn1"), ("O2", "Mn1")],
+        "ORBITAL { degree = 2, radial = { hydrogen = { shell = 3, zeta = 8 } }, \
+         coefficients = [{ m = 0, real = 1 }], @ } }",
+    ),
+    (
         "s = { radial = …, real = 0.2 }",
         &[("…", "{ hydrogen = { shell = 4, zeta = 5 } }")],
         "ORBITAL { degree = 2, radial = { hydrogen = { shell = 3, zeta = 8 } }, \
@@ -688,6 +721,13 @@ const PIECES: &[Entry] = &[
         "ATOM\nmoments = [{ @ }]\nform_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
     ),
     ("spherical = true", &[], "FACTOR\n@"),
+    ("form = \"spherical\"", &[], "FACTOR\n@"),
+    ("form = \"helix\"", &[], "GOES_ROUND\n@"),
+    (
+        "moments = [{ size = 3, isize = 2, theta = 60, phi = 30, chi = 0 }]",
+        &[],
+        "GOES_ROUND_ALONE\n@",
+    ),
     (
         "modes = [{ amplitudes = […], real = 1 }]",
         &[("…", "[[0, 0], [0, 0], [1, 0]]")],
@@ -879,6 +919,31 @@ const PIECES: &[Entry] = &[
     ),
     ("profile = true", &[], "[search]\n@"),
     ("equal = true", &[], "[search]\noverlap = { @ }"),
+    ("cost = \"squares\"", &[], "[search]\n@"),
+    ("start = \"present\"", &[], "[search]\noptions = { @ }"),
+    ("fixed_steps = true", &[], "[search]\noptions = { @ }"),
+    ("trials = 5000", &[], "[search]\noptions = { @ }"),
+    (
+        "steps = { \"A/Pb/x\" = 0.02 }",
+        &[("A/", "PbSO4/")],
+        "[search]\noptions = { @ }",
+    ),
+    (
+        "sums = [{ sum = { \"A/O1/x\" = 1, \"A/O2/x\" = -2 }, value = 0.11, sigma = 0.001 }]",
+        &[("A/", "PbSO4/")],
+        "[search]\noptions = { @ }",
+    ),
+    (
+        "shares = true",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [{ rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]] }]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [1, 0, 3] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n\
+         [search]\n[search.moments]\n@",
+    ),
     (
         "atoms = true",
         &[],

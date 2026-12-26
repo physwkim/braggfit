@@ -515,7 +515,7 @@ fn structure(phase: &str, block: &Block<'_, '_>) -> Result<Phase, EngineError> {
                 real: allowed,
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         });
     }
     if !atoms.is_empty() {

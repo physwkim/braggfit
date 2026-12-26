@@ -286,7 +286,7 @@ fn moments(wave: [f64; 3], imaginary: [f64; 3]) -> Magnetic {
                 real: [3.0, 1.0, -2.0],
                 imaginary,
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     }
 }

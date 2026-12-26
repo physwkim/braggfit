@@ -365,12 +365,11 @@ pub struct MarkRow {
 pub fn marks(
     setup: &Setup,
     params: &Params,
-    pattern: &str,
+    places: &Places,
     phase: &Phase,
     scattering: Scattering,
     [from, to]: [f64; 2],
 ) -> Result<Vec<Mark>, String> {
-    let places = Places::of(setup, params, pattern)?;
     let place = |hkl, added, d: f64| Mark {
         two_theta: places.place(d),
         hkl,
@@ -413,11 +412,11 @@ pub fn marks(
     if let Some(own) = &phase.faults {
         let own = own.with_values(&phase.name, params);
         if let Some((cell, group)) = own.average_crystal(phase.cell())? {
-            return lattice(&places, &group, cell, spacings, [from, to]);
+            return lattice(places, &group, cell, spacings, [from, to]);
         }
     }
     lattice(
-        &places,
+        places,
         phase.space_group(),
         phase.cell(),
         spacings,
@@ -550,6 +549,7 @@ mod tests {
             hkl,
             multiplicity: 1,
             magnetic: false,
+            mixed: false,
             d: 1.0,
             position,
             width: None,
@@ -567,6 +567,7 @@ mod tests {
         let observed = Observed {
             reflections: vec![at(400.0, [1.0, 0.0, 0.0]), at(503.2, [1.0, 1.0, 0.0])],
             phases: Vec::new(),
+            kinds: Vec::new(),
         };
         let text = told(own, &[observed]).unwrap();
         let wanted = "p: 81.9% of chi2 is from 2θ 501 to 505°, at most +30.0 σ off; there is \

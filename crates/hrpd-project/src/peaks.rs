@@ -320,13 +320,8 @@ pub(crate) fn follow(next: &mut Snapshot, before: &Snapshot) {
 }
 
 /// Where the reflections of a pattern stand with the parameters of now.
-pub(crate) fn places(snapshot: &Snapshot, pattern: &str) -> Result<Places, String> {
-    let mut members = snapshot.experiment.patterns.iter();
-    let member = members.find(|own| own.name == pattern);
-    let member = member.ok_or_else(|| format!("there is no pattern {pattern}"))?;
-    let mut setup = member.setup.clone();
-    setup.lines = mirror::lines(snapshot, pattern);
-    Places::of(&setup, &snapshot.params, pattern)
+pub fn places(snapshot: &Snapshot, pattern: &str) -> Result<Places, String> {
+    Places::of(&snapshot.experiment, &snapshot.params, pattern)
 }
 
 /// The spacing (Å) of each peak of a pattern, with the shifts that its parameters have now taken

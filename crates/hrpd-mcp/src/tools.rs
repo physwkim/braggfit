@@ -23,9 +23,9 @@ use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, CrystalSimulation, FieldAt, FilesOf, Frames, Method, Polarized,
-    Project, ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start, Steps, XAxis,
-    azint, forms, guarded,
+    Author, Caller, Command, CrystalSimulation, FieldAt, FileList, FilesOf, Frames, Method,
+    Polarized, Project, ProjectError, RWP_FACTOR, Reply, Sequence, Simulation, Snapshot, Start,
+    Steps, XAxis, azint, forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -43,7 +43,8 @@ use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
 use crate::conventional::{
-    ChangeAxes, ConventionalCell, LowerSymmetry, axes_for, conventional_cell,
+    ChangeAxes, ConventionalCell, LowerSymmetry, RandomDisplacements, RandomMoments, StackLayers,
+    axes_for, conventional_cell,
 };
 use crate::correlation::{self, Correlations};
 use crate::crystal;
@@ -71,7 +72,7 @@ use crate::simulate::{simulated, simulated_crystal};
 use crate::site_waves::{AskModulatedSite, modulated_sites};
 use crate::stack::{self, CombinePatterns, PlotSeries, ValuesOfFiles};
 use crate::structure::fragment::{FragmentOf, fragment};
-use crate::structure::{self, Along, Eye, Part, Shown as Drawn, Sight, Volume};
+use crate::structure::{self, Along, Basis, Eye, Mode, Part, Shown as Drawn, Sight, Volume};
 use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
@@ -357,14 +358,16 @@ struct ListName {
     domain_scales: bool,
     /// The values are flipping ratios of polarized neutrons, spins along the field over spins
     /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
-    /// a, b, c of the crystal, both shares 1 without them.
+    /// a, b, c of the crystal, both shares 1 without them. A fullprof file of flipping ratios
+    /// brings its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     flipping: Option<Value>,
     /// Leaves out what is below this many σ.
     #[serde(skip_serializing_if = "Option::is_none")]
     min_over_sigma: Option<f64>,
     /// Adds the partial structure factors that a fullprof file has, times this: 1 for electrons,
-    /// 10 for the 10⁻¹² cm of neutron lengths.
+    /// 10 for the 10⁻¹² cm of neutron lengths. In flipping ratios they stand for all the nuclei:
+    /// 10 times the lattice points of the cell, times 2 with a centre of symmetry.
     #[serde(skip_serializing_if = "Option::is_none")]
     partial: Option<f64>,
     /// Multiplies what is calculated by the absorption column of a `white` file, for values that
@@ -603,7 +606,8 @@ struct SetModel {
     /// to U, V and W for that line, and `phase_line_widths` `<phase>/U2` … for one phase alone. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
     /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
     /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
-    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
+    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. A plate in reflection can be rough: `roughness` (Suortti, also under a fixed
+    /// beam) or `pitschke` (not there). `variable_slit`
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
     /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ, times or energies. `phase_shift` moves the lines of one
@@ -615,7 +619,7 @@ struct SetModel {
     /// `listed` rules in `extra` of `size`, of which the first that holds counts alone. `mode_amplitudes` changes nothing by itself: it adds the unknowns
     /// `<phase>/amplitude_<name>`, one for all patterns, to which the ties of positions, occupancies,
     /// displacements or moments can refer, as for the modes of a distorted structure.
-    /// `magnetic_domains`, for a list of a crystal alone, has the magnetic domains after the first with
+    /// `magnetic_domains`, for a list of intensities alone, has the magnetic domains after the first with
     /// their shares `<phase>/domain2`, …, the first having the rest: `rotation`, by rows of whole
     /// numbers, turns the moments, with `turns_atoms` true the atoms as well, and `conjugate` true gives
     /// a helix its other sense. `amplitudes` n above 0 takes instead of the `amplitudes` of the basis
@@ -741,13 +745,19 @@ struct SetModel {
     /// numbers them ("representations", `vectors` left out for a first choice of them, with
     /// `irreps` and `sublattices` if that tool was given them). The moment
     /// in the cell at R is real·cos(2πk·R) + imaginary·sin(2πk·R), along unit vectors parallel to
-    /// a, b and c. An atom with `spherical` true has a size and angles in degrees as parameters in
+    /// a, b and c. An atom with `form` "spherical" has a size and angles in degrees as parameters in
     /// place of components (x along a, y in the plane of a and b, z across it; theta from z, phi
-    /// from x towards y) and takes `real` and `imaginary` as {"size", "theta", "phi"} too; add it
-    /// to the structure as shown, or take it away, to change between the two with the moment
-    /// kept. `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
+    /// from x towards y) and takes `real` and `imaginary` as {"size", "theta", "phi"} too.
+    /// With `form` "helix" the two parts stay at right angles: `size` of the real one, `isize` of
+    /// the imaginary one, `theta` and `phi` of the axis across both and `chi`, the turn about it,
+    /// and a moment may be given as {"size", "isize", "theta", "phi", "chi"}; for one atom of a
+    /// circular helix chi is only the phase and stays fixed. Change `form` ("components" for
+    /// neither) in the structure as shown to change between them with the moment kept.
+    /// `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
     /// one's own as pairs of sin θ/λ (Å⁻¹) and value that reach every magnetic reflection, a
-    /// Slater density or orbitals; exponents zeta are in Å⁻¹. `multipoles` add to its density.
+    /// Slater density or orbitals; exponents zeta are in Å⁻¹. `axes` of orbitals are z and x as
+    /// lattice vectors, or labels of the atoms they point to (the nearest one, or "O1 x,y,z+1").
+    /// `multipoles` add to its density.
     /// Give those of the numbers that stay as list_models shows them.
     magnetic: Option<Value>,
     /// Waves of occupancy, position, displacement parameters and moment along the phase in every
@@ -767,6 +777,8 @@ struct SetModel {
     /// have to be the space group of the phase. `period` is {"incommensurate": {"order": 1}},
     /// with satellites up to that order, or {"commensurate": {"phase": 0}}, with x₄ = k·r + phase
     /// and k fixed. Only numbers that these operations leave free become parameters (g/Mn1/x_c1).
+    /// `form_factor` and `multipoles` of a `moment` are as in `magnetic`, the same all along the
+    /// wave, with the coefficients g/Mn1/multipole_2_0 that the symmetry at every x₄ allows.
     modulated: Option<Value>,
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,
@@ -1079,6 +1091,9 @@ struct AskedStructure {
     displacements: bool,
     /// Å for 1 Å; the longest arrow has 2 Å if left out.
     displacement_length: Option<f64>,
+    /// What one symmetry mode or one representation alone does to the atoms, as `displacements` of
+    /// a structure without the others.
+    mode: Option<AskedMode>,
     /// Labels or elements of the atoms in the middle of polyhedra; their corners are the atoms
     /// bound to them, also those of bonds left out.
     #[serde(default)]
@@ -1089,6 +1104,63 @@ struct AskedStructure {
     width: Option<u32>,
     /// Pixels, 200 to 2000; 700 if left out.
     height: Option<u32>,
+}
+
+/// Give one of the two.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedMode {
+    /// Names of amplitudes of the phase, such as ["Q1"] for the parameter <phase>/amplitude_Q1.
+    /// Each has its value, or 1 where that is 0, and the others are 0.
+    #[serde(default)]
+    amplitudes: Vec<String>,
+    /// Displacements that a wave vector allows in one representation, whatever the model has.
+    representation: Option<AskedBasis>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedBasis {
+    /// Propagation vector in reciprocal lattice units.
+    k: [f64; 3],
+    /// From 1, in the order of the tool representations.
+    number: usize,
+    /// Labels; all atoms if left out.
+    #[serde(default)]
+    atoms: Vec<String>,
+    /// From 1, in the order of the tool representations with `displacements`, for one atom. Each
+    /// has the coefficient 1. If left out the first one of each orbit.
+    #[serde(default)]
+    vectors: Vec<usize>,
+    /// As for the tool representations.
+    irreps: Option<irreps::Source>,
+    /// As for the tool representations, for one atom.
+    #[serde(default)]
+    sublattices: Vec<[f64; 3]>,
+}
+
+impl AskedMode {
+    fn read(self, server: &Server) -> Result<Mode, String> {
+        match (self.amplitudes.is_empty(), self.representation) {
+            (false, None) => Ok(Mode::Amplitudes(self.amplitudes)),
+            (true, Some(own)) => {
+                let irreps = own
+                    .irreps
+                    .map(|source| source.read(|path| text(server, path)));
+                Ok(Mode::Representation(Basis {
+                    wave: own.k,
+                    number: own.number,
+                    atoms: own.atoms,
+                    vectors: own.vectors,
+                    own: magnetic::Own {
+                        irreps: irreps.transpose()?,
+                        sublattices: own.sublattices,
+                    },
+                }))
+            }
+            _ => Err("a mode is given by `amplitudes` or by `representation`".into()),
+        }
+    }
 }
 
 impl AskedStructure {
@@ -1107,7 +1179,7 @@ impl AskedStructure {
             moments: self.moments.unwrap_or(known.moments),
             moment_length: self.moment_length,
             envelopes: self.envelopes,
-            displacements: self.displacements,
+            displacements: self.displacements || self.mode.is_some(),
             displacement_length: self.displacement_length,
             polyhedra: self.polyhedra.clone(),
         })
@@ -1126,9 +1198,6 @@ pub fn sight(
     (along, direction, plane): (Option<Along>, Option<[f64; 3]>, Option<[f64; 3]>),
 ) -> Result<Sight, String> {
     let size = [width.unwrap_or(900), height.unwrap_or(700)];
-    if size.iter().any(|side| !(200..=2000).contains(side)) {
-        return Err("a picture has 200 to 2000 pixels a side".into());
-    }
     let eyes = [
         along.map(Eye::Axis),
         direction.map(Eye::Direction),
@@ -1139,7 +1208,7 @@ pub fn sight(
     if eyes.next().is_some() {
         return Err("give one of along, direction and plane".into());
     }
-    Ok(Sight { eye, size })
+    Sight::new(eye, size)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1495,8 +1564,14 @@ struct RunSequence {
     base_revision: u64,
     #[serde(default)]
     method: MethodName,
-    /// The data files, in order.
+    /// The data files, in order; left out with `list`.
+    #[serde(default)]
     files: Vec<PathBuf>,
+    /// Text file that names the data files instead, one in each line, with its temperature if it
+    /// has one: "run_1.xye T=5K", "run_1.xye 5" (K) or "run_1.xye P=2GPa". They are looked for
+    /// beside the list. With `others`, whose files are then left out, a line names a file of each
+    /// pattern.
+    list: Option<PathBuf>,
     /// Of each NXazint1d file with more than one frame: "all" (the default), "3", "2 to 9" or
     /// "1 to 500 by 10". Each frame is fitted like a file.
     frames: Option<String>,
@@ -1530,7 +1605,8 @@ struct RunSequence {
 #[serde(deny_unknown_fields)]
 struct FilesOfPattern {
     pattern: String,
-    /// In order.
+    /// In order; left out with `list`.
+    #[serde(default)]
     files: Vec<PathBuf>,
 }
 
@@ -1624,6 +1700,9 @@ struct AskedDrawing {
     envelopes: bool,
     /// Number of the magnetic domain whose moments are drawn, from 1; the first if left out.
     domain: Option<usize>,
+    /// What one symmetry mode or one representation alone does to the atoms, drawn as
+    /// displacements. Without bonds and map.
+    mode: Option<AskedMode>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1640,8 +1719,8 @@ struct AskedBonds {
 }
 
 impl AskedDrawing {
-    fn read(self) -> Look {
-        Look {
+    fn read(self, server: &Server) -> Result<Look, String> {
+        Ok(Look {
             cells: self.cells,
             arrows: self.arrows,
             length: self.length,
@@ -1649,7 +1728,8 @@ impl AskedDrawing {
             map: self.map,
             envelopes: self.envelopes,
             domain: self.domain,
-        }
+            mode: self.mode.map(|own| own.read(server)).transpose()?,
+        })
     }
 }
 
@@ -1696,7 +1776,7 @@ struct AskedCrystal {
     orientation: Option<[[f64; 3]; 3]>,
     /// Of the beam, with `field` or `orientation`; 1 if left out.
     polarization: Option<f64>,
-    /// Efficiency of the flipper, with `field` or `orientation`; 1 if left out.
+    /// Polarization with the flipper on over that with it off, with `field` or `orientation`; 1 if left out.
     flipper: Option<f64>,
 }
 
@@ -1784,7 +1864,8 @@ enum Kind {
     /// Lorentz-polarization, with esds.
     AnomalousDifference,
     /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
-    /// the cell has to explain the peak.
+    /// the cell has to explain the peak. A path that ends in .dic, .tre, .ito, .mcm or .cdt gets the
+    /// peaks in use as the input of DICVOL, TREOR, ITO, McMaille or CRYSFIRE.
     Peaks,
     /// The widths that the pattern has now as a resolution file of FullProf (.irf), without those
     /// of the phases: the law of Res = 1, or for times of flight the calibration and a list by
@@ -1806,7 +1887,8 @@ enum Kind {
     /// Le Bail fit with those that overlap in one sum, which `search` reads, in .mstf for the
     /// magnetic structure factors and interaction vectors of the reflections from moments, in .hkl
     /// and .ins for |F|² and the crystal as SHELXS reads them for direct methods, one phase each,
-    /// in .sir for the crystal as SIR97 reads it with the .hkl of the same name;
+    /// in .sir for the crystal as SIR97 reads it with the .hkl of the same name, in .cdr and .pow for
+    /// the crystal and the intensities of a pattern as XLENS reads them;
     /// else it is a table. Those of a list of
     /// intensities are merged, as a table or, in .int, as a list to load again.
     Reflections,
@@ -2209,14 +2291,14 @@ impl Server {
     ) -> Result<(u64, structure::Structure, structure::Choice), String> {
         let (project, phase) = (self.project()?, asked.phase.as_deref());
         let choice = asked.choice()?;
-        let (revision, phase) = match (asked.best_run, asked.running, asked.revision) {
+        let mode = asked.mode.clone().map(|own| own.read(self)).transpose()?;
+        let (snapshot, values) = match (asked.best_run, asked.running, asked.revision) {
             (true, true, _) | (true, _, Some(_)) | (_, true, Some(_)) => {
                 return Err("give one of revision, best_run and running".into());
             }
             (false, true, None) => {
                 let reached = reached(&project)?;
-                let values = &reached.values;
-                (values.revision, magnetic::phase(values, phase)?)
+                (reached.values, BTreeMap::new())
             }
             (true, false, None) => {
                 if asked.surface.is_some() {
@@ -2227,18 +2309,16 @@ impl Server {
                     .map(|job| job.status());
                 let search = search.ok_or("there was no search")?;
                 let best = structure::best(&search).ok_or("no run is done yet")?;
-                let phase = structure::placed(&search.snapshot, &best.values, phase)?;
-                (search.snapshot.revision, phase)
+                let values = best.values.clone();
+                (Arc::clone(&search.snapshot), values)
             }
-            (false, false, revision) => {
-                let snapshot = shown(&project, revision)?;
-                (snapshot.revision, magnetic::phase(&snapshot, phase)?)
-            }
+            (false, false, revision) => (shown(&project, revision)?, BTreeMap::new()),
         };
-        let mut found = structure::structure(&phase, &choice)?;
+        let revision = snapshot.revision;
+        let mut found = structure::drawn(&snapshot, &values, phase, mode.as_ref(), &choice)?;
         found.knows(&choice)?;
         if let Some(own) = &asked.surface {
-            found.draw(self.volume(own, revision, &phase.name)?, own.level)?;
+            found.draw(self.volume(own, revision, &found.phase)?, own.level)?;
         }
         Ok((revision, found, choice))
     }
@@ -2542,7 +2622,7 @@ impl Server {
             if asked.pattern.is_some() {
                 return Err("a drawing is of a phase, not of a pattern".into());
             }
-            let look = asked.drawing.clone().unwrap_or_default().read();
+            let look = asked.drawing.clone().unwrap_or_default().read(self)?;
             let phase = asked.phase.as_deref();
             let target = self.folders.output().join(&asked.path);
             let made = drawing::drawing(&project, asked.revision, phase, &look, &target)?;
@@ -2642,7 +2722,7 @@ impl Server {
                 let reference = asked.reference.as_deref().unwrap_or_default();
                 contrast(&project, asked.revision, pattern, reference)?.text()
             }
-            Kind::Peaks => peaks::text(&snapshot, pattern)?,
+            Kind::Peaks => peaks::file(&snapshot, pattern, asked.path.as_ref())?,
             Kind::Pairs => {
                 let pattern = pattern_name(&snapshot, pattern)?;
                 pairs::text(&pairs::listed(
@@ -3245,7 +3325,8 @@ impl Server {
             // an old one goes before all, a new one comes after both.
             let mut waves = None;
             if let (Some(given), Some(phase)) = (asked.modulated, &phase) {
-                let wanted = modulated::read(given, |path| table(server, path))?;
+                let own = magnetic::phase(&snapshot, Some(phase))?;
+                let wanted = modulated::read(given, &own, |path| table(server, path))?;
                 let set = |modulated| Command::SetModulated {
                     phase: phase.clone(),
                     modulated,
@@ -4317,27 +4398,52 @@ impl Server {
         Parameters(asked): Parameters<RunSequence>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let files = asked.files.iter().map(|path| server.folders.input(path));
-            let others = asked.others.iter().map(|other| FilesOf {
-                pattern: other.pattern.clone(),
-                files: (other.files.iter())
+            let input = |files: &[PathBuf]| -> Vec<PathBuf> {
+                files
+                    .iter()
                     .map(|path| server.folders.input(path))
-                    .collect(),
-            });
+                    .collect()
+            };
+            let (files, others, x_axis) = match &asked.list {
+                None => {
+                    let others = asked.others.iter().map(|other| FilesOf {
+                        pattern: other.pattern.clone(),
+                        files: input(&other.files),
+                    });
+                    let x_axis = asked.x_axis.clone().map(XAxis::from);
+                    (input(&asked.files), others.collect(), x_axis)
+                }
+                Some(list) => {
+                    let named = asked.others.iter().any(|other| !other.files.is_empty());
+                    if named || !asked.files.is_empty() || asked.x_axis.is_some() {
+                        return Err(
+                            "the list names the files and their values: leave out files \
+                                    and x_axis"
+                                .into(),
+                        );
+                    }
+                    let list = FileList::read(&server.folders.input(list))?;
+                    let first = asked.pattern.clone().unwrap_or_default();
+                    let others = asked.others.iter().map(|other| other.pattern.clone());
+                    let patterns: Vec<String> = std::iter::once(first).chain(others).collect();
+                    let (files, others) = list.of_patterns(&patterns)?;
+                    (files, others, list.x_axis)
+                }
+            };
             let frames: Option<Frames> = asked.frames.as_deref().map(str::parse).transpose()?;
             let sequence = |table: Option<PathBuf>| {
                 Command::Sequence(Sequence {
                     method: asked.method.into(),
                     pattern: asked.pattern.clone(),
-                    files: files.clone().collect(),
-                    others: others.clone().collect(),
+                    files: files.clone(),
+                    others: others.clone(),
                     frames,
                     start: match asked.start {
                         StartName::Last => Start::Last,
                         StartName::Initial => Start::Initial,
                     },
                     rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
-                    x_axis: asked.x_axis.clone().map(XAxis::from),
+                    x_axis: x_axis.clone(),
                     table,
                     cycles: asked.cycles,
                 })
@@ -4395,7 +4501,7 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let base = asked.base_revision;
-            answer(&server.start(base, Command::Waves(Box::new(asked.into())))?)
+            answer(&server.start(base, Command::Waves(Box::new(asked.try_into()?)))?)
         })
         .await
     }
@@ -4548,6 +4654,62 @@ impl Server {
         self.run(move |server| {
             let base = asked.base_revision;
             server.change(base, Command::LowerSymmetry(Box::new(asked.into())))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Write a phase, in every pattern, as layers along c that follow each other without a fault, the start for a model with stacking faults: `faults` of set_model then takes the probabilities of other shifts or layers. Each plane of the atoms that `origin` names is a layer with the atoms nearest to it, and one of those atoms is its origin; layers that hold the same are of one kind. The phase gets the cell of one layer, c divided by their number, and no symmetry; the scale follows, and the calculated pattern stays what it was within the accuracy of the calculation for faulted phases. Atoms start with the numbers of theirs and are fixed. Turn the stacking axis to c with change_axes first. Refused by name: phases with moments, waves, faults or intensities of their own, and restraints or ties on their atoms. One step of the history."
+    )]
+    async fn stack_layers(
+        &self,
+        Parameters(asked): Parameters<StackLayers>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            server.change(base, Command::StackLayers(Box::new(asked.into())))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Give the atoms of a magnetic phase, or of one whose waves have moments, random moments to start a refinement from: each between a half of `size` and all of it. The moment parameters that are refined change, or all that are not tied where none of them is refined; atoms tied to others follow them. The same seed gives the same moments. For a structure that is not known, search tries many starts by itself; this is for a few refinements from different sides. One step of the history."
+    )]
+    async fn random_moments(
+        &self,
+        Parameters(asked): Parameters<RandomMoments>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let (size, seed) = (asked.size, asked.seed.unwrap_or(1));
+            let commands =
+                hrpd_project::random_moments(&project.snapshot(), &asked.phase, size, seed)?;
+            let base = caller(asked.base_revision);
+            let made = project.change(base, commands).map_err(words)?;
+            answer(&Changed::of(&made))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Write a phase as a cell or supercell without symmetry and move every atom in it by itself, anywhere in a cube with the edge `edge` (Å) round its place: the model of a crystal with that disorder, whose pattern `export` then writes as simulated data. The mean square displacement along any direction is a twelfth of the square of the edge and comes on top of the displacement parameters. The larger the supercell, the finer the diffuse scattering between the reflections; it has as many reflections more, so a few hundred atoms are a good size. The same seed moves the atoms in the same way. Phases that lower_symmetry refuses are refused. One step of the history."
+    )]
+    async fn random_displacements(
+        &self,
+        Parameters(asked): Parameters<RandomDisplacements>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let wanted = hrpd_project::RandomDisplacements {
+                phase: asked.phase,
+                supercell: asked.supercell.unwrap_or([1; 3]),
+                edge: asked.edge,
+                seed: asked.seed.unwrap_or(1),
+            };
+            let commands = hrpd_project::random_displacements(&project.snapshot(), &wanted)?;
+            let base = caller(asked.base_revision);
+            let made = project.change(base, commands).map_err(words)?;
+            answer(&Changed::of(&made))
         })
         .await
     }

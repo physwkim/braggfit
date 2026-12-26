@@ -148,6 +148,12 @@ fn peaks_are_found_changed_and_exported() {
     let text = std::fs::read_to_string(&file).unwrap();
     let snapshot = &screen.session().view().snapshot;
     assert_eq!(text, hrpd_mcp::peaks::text(snapshot, None).unwrap());
+    let file = path.with_file_name("list.ito");
+    screen.pick(&file);
+    screen.click("Export…");
+    screen.until("the input of ITO", |_| file.exists());
+    let input = std::fs::read_to_string(&file).unwrap();
+    assert!(input.ends_with("\n0\nEND\n"), "{input}");
 
     screen.click("Clear");
     screen.until("nothing", |s| listed(s).is_empty());

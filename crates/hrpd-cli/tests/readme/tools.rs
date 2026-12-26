@@ -8,7 +8,10 @@ use super::*;
 /// JSON of the prose; each is part of a call in the test below.
 const REPRESENTATIONS: &str = r#"{ "atom": "Mn1", "k": [0, 0, 0.5] }"#;
 const MAGNETIC: &str = r#""magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1, "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }"#;
-const SPHERICAL: &str = r#""spherical": true"#;
+const SPHERICAL: &str = r#""form": "spherical""#;
+const HELICAL: &str = r#""form": "helix""#;
+const HELIX: &str = r#"{ "size": 3, "isize": 2, "theta": 60 }"#;
+const RANDOM: &str = r#"{ "phase": "A", "size": 4, "seed": 2 }"#;
 const MOMENT: &str = r#"{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }"#;
 const REFINE: &str = r#""refine": true"#;
 const MIN: &str = r#""min": -0.02"#;
@@ -62,6 +65,9 @@ fn the_calls_that_are_shown_do_their_work() {
             REPRESENTATIONS,
             MAGNETIC,
             SPHERICAL,
+            HELICAL,
+            HELIX,
+            RANDOM,
             MOMENT,
             REFINE,
             MIN,
@@ -127,5 +133,22 @@ fn the_calls_that_are_shown_do_their_work() {
     );
     let models = client.call("list_models", json!({})).to_string();
     assert!(models.contains("spherical"), "{models}");
+    base = client.call("list_models", json!({}))["revision"].clone();
+    let random = with(json!({ "base_revision": base }), RANDOM);
+    client.call("random_moments", random);
+
+    let atom = json!({
+        "name": "Mn", "site": "Mn1", "moments": [object(HELIX)],
+        "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" },
+    });
+    let magnetic =
+        json!({ "waves": [[0, 0, 0.31]], "moments": { "atoms": [with(atom, HELICAL)] } });
+    base = client.call("list_models", json!({}))["revision"].clone();
+    client.call(
+        "set_model",
+        json!({ "base_revision": base, "magnetic": magnetic }),
+    );
+    let models = client.call("list_models", json!({})).to_string();
+    assert!(models.contains("helix"), "{models}");
     client.close();
 }

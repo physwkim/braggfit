@@ -10,7 +10,7 @@ mod density;
 mod domains;
 mod energy;
 mod flight;
-mod flipping;
+mod helix;
 mod layers;
 mod links;
 mod list;
@@ -60,9 +60,7 @@ use objects::Shell;
 use reflections::Known;
 use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
-pub(crate) use rigid::{
-    Matrix, Vector, apply, axes, between, cross, dot, sum, times, turn, z_place,
-};
+pub(crate) use rigid::{Matrix, Vector, apply, between, cross, dot, sum, times, turn, z_place};
 use specimen::Specimen;
 use spline::{Corners, Spline};
 use superspace::{Site, superspace};
@@ -873,6 +871,10 @@ fn pattern_tables(
         let Some(converted) = structure(setting, member, &owner, intensity, links, log) else {
             continue;
         };
+        if let Some(at) = list.as_ref().and_then(|own| own.factors_at) {
+            // From 10⁻¹² cm and the part of the cell that the program sums over.
+            tables.insert_str(at, &format!("partial = {:?}\n", 10.0 * converted.repeats));
+        }
         if list.is_none() && !lebail {
             let scale = contribution.sample.scale;
             let unit = Unit::scale(intensity * converted.intensity * converted.textured);
@@ -2254,7 +2256,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         let item = extra.item;
         let labels = ["Hel", "Ter", "N_Domains"];
         let domains = if is_list { 0 } else { item.domains };
-        for text in set(&labels, &[item.hel, item.ter, domains]) {
+        let is_read = matches!(phase.control.item.jbt.abs(), 1 | 10);
+        let helix = if is_read { 0 } else { item.hel };
+        for text in set(&labels, &[helix, item.ter, domains]) {
             log.drop(extra.line, "Hel Ter N_Domains", text);
         }
     }
@@ -2543,6 +2547,8 @@ struct Structure {
     cif: String,
     /// By how much the program's intensities exceed ours at the same scale.
     intensity: f64,
+    /// See [`repeats`].
+    repeats: f64,
     /// The mean of the program's preferred orientation, which is one here.
     textured: f64,
     /// Of the atoms, in their order.
@@ -2803,6 +2809,7 @@ fn structure(
         toml,
         cif,
         intensity,
+        repeats: repeats(group),
         textured,
         labels,
         tables,

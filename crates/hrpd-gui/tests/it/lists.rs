@@ -173,3 +173,19 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
         of_a_list(&screen);
     }
 }
+
+#[test]
+fn the_kinds_of_reflections_of_a_list_have_r_values() {
+    let project = list::of_kinds(crate::common::setup(60, 1.0));
+    let path = folder("kinds").join("p.json");
+    save(&project, &path);
+    let mut screen = Screen::opened("kinds", &path, SIZES[0]);
+    screen.click("Refine");
+    screen.drawer("Result");
+    screen.until("kinds", |s| s.sees("Reflections of pattern"));
+    for text in ["nuclear", "magnetic", "mixed", "R(F²) %", "20.00", "50.00"] {
+        assert!(screen.sees(text), "{text}");
+    }
+    screen.settle();
+    screen.picture("list-kinds");
+}

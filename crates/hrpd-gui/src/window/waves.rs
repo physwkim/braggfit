@@ -9,7 +9,7 @@ use hrpd_project::waves::{Found, Kind, Options, Solution, Supercell, multiples, 
 use hrpd_project::{End, Waves};
 
 use super::desk::{Desk, caption, colored, name};
-use crate::cells::{number, parse_optional, parse_whole};
+use crate::cells::{number, parse_optional, parse_value, parse_whole};
 use crate::magnetic::set;
 use crate::plot::PeakMark;
 use crate::session::{Action, Subject};
@@ -20,6 +20,8 @@ pub struct Vectors {
     /// Whether a multiple of the cell is looked for, and not a vector.
     supercell: bool,
     times: String,
+    /// By how much the cell may be off.
+    within: String,
     lines: String,
     upto: Kind,
     commensurate: bool,
@@ -50,6 +52,7 @@ impl Default for Vectors {
             all: false,
             supercell: false,
             times: "4".into(),
+            within: String::new(),
             lines: number(Waves::LINES as f64),
             upto: Kind::General,
             commensurate: false,
@@ -93,6 +96,13 @@ impl Vectors {
             [a, b, c] => Some([whole(a)?, whole(b)?, whole(c)?]),
             _ => return Err("times up to: one number, or one for each edge".into()),
         };
+        let within = self.within.split([',', ' ']).filter(|own| !own.is_empty());
+        let within: Vec<f64> = within.map(parse_value).collect::<Result<_, _>>()?;
+        let cell_within = match within[..] {
+            [] => None,
+            _ if !self.supercell => None,
+            ref given => Some(Waves::within(given)?),
+        };
         Ok(Waves {
             pattern: Some(pattern.to_owned()),
             phase: (!self.phase.is_empty()).then(|| self.phase.clone()),
@@ -110,6 +120,7 @@ impl Vectors {
                 points: parse_optional(&self.points)?,
             },
             supercell,
+            cell_within,
             threads: 0,
             minutes: parse_optional(&self.minutes)?,
         })
@@ -193,6 +204,15 @@ impl Vectors {
                 "4",
                 "The longest multiple: one number, or one for each edge, at most 12",
                 &mut self.times,
+            );
+            entry(
+                ui,
+                desk,
+                "cell within",
+                "as given",
+                "By how much the cell may be off: one number for the edges (Å), two for edges and \
+                 angles (degrees), or six. It is refined on the peaks for each multiple",
+                &mut self.within,
             );
         } else {
             self.vectors(ui, desk);

@@ -6,16 +6,17 @@ use hrpd_engine::{
     Amount, Anomalous, Asymmetry, AxisWidths, BasisVector, BeamAbsorption, Body, Capillary,
     Control, CorrelatedStrain, Crenel, DirectedPart, DirectedStrain, DisplacementWave,
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    Folded, FormFactor, Formula, FourierMoment, HalfWidths, Harmonic, HarmonicStrain, Image,
-    InstrumentWidths, Internal, Line, LineAbsorption, LineRatio, LineThickness, LineWavelength,
-    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
-    MagneticLines, MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments,
-    Multipole, Numerical, Offset, OrbitalCoefficient, OrbitalRadial, Orbitals, Outcome, Params,
-    PeakShape, Period, Phase, PhaseLineWidths, Pitschke, Plate, PlateLine, PoleDensity, PoleShare,
-    Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling,
-    SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status,
-    StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Transmission, Triple, VoigtWidths, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    FixedIncidence, Folded, FormFactor, Formula, FourierMoment, HalfWidths, Harmonic,
+    HarmonicStrain, Image, InstrumentWidths, Internal, Line, LineAbsorption, LineRatio,
+    LineThickness, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
+    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, PhaseLineWidths, Pitschke,
+    Plate, PlateLine, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation,
+    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve,
+    Split, State, Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Transmission, Triple, VoigtWidths, Wavelength, Weighting,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -1129,6 +1130,15 @@ const ROUGH: Case = Case {
     ..RIETVELD
 };
 
+/// As above under a beam at 5° to the plate, where the loss changes the more with the angle out.
+const ROUGH_AT_FIXED_INCIDENCE: Case = Case {
+    prepare: |setup| {
+        let fixed = FixedIncidence::new(5.0).unwrap();
+        setup.terms = vec![Arc::new(Roughness { p: 0.4, q: 0.1 }), Arc::new(fixed)];
+    },
+    ..ROUGH
+};
+
 /// τ is held, as q above.
 const PITSCHKE: Case = Case {
     prepare: |setup| setup.terms = vec![Arc::new(Pitschke { c: 0.8, tau: 0.03 })],
@@ -2240,9 +2250,10 @@ fn a_second_line_is_absorbed_where_the_first_is_not() {
     fn of(lines: &[usize], terms: Vec<Arc<dyn Term>>) -> Vec<f64> {
         let mut setup = blank_setup(RIETVELD.cif);
         (TWO_ABSORPTIONS.prepare)(&mut setup);
-        let weights = [1.0, 0.6];
-        for (i, line) in setup.lines.iter_mut().enumerate() {
-            line.weight = if lines.contains(&i) { weights[i] } else { 0.0 };
+        let all = std::mem::take(&mut setup.lines);
+        setup.lines = lines.iter().map(|&i| all[i]).collect();
+        for (line, weight) in setup.lines.iter_mut().zip([1.0, 0.6]) {
+            line.weight = weight;
         }
         setup.terms = terms;
         let experiment = Experiment::from(setup);
@@ -2266,7 +2277,7 @@ fn a_second_line_is_absorbed_where_the_first_is_not() {
     let largest = both.iter().copied().fold(0.0, f64::max);
     assert!(largest > 0.0);
     for ((both, first), second) in both.iter().zip(first).zip(second) {
-        assert!((both - first - second).abs() < 1e-9 * largest);
+        assert!((both - first - 0.6 * second).abs() < 1e-9 * largest);
     }
 }
 
@@ -2769,6 +2780,11 @@ fn roughness_recovers_the_truth() {
 }
 
 #[test]
+fn roughness_under_a_fixed_beam_recovers_the_truth() {
+    recovers_the_truth(&ROUGH_AT_FIXED_INCIDENCE);
+}
+
+#[test]
 fn roughness_pulls_are_standard_normal() {
     pulls_are_standard_normal(&ROUGH, [0.432, 0.705, 1.316]);
 }
@@ -2859,7 +2875,7 @@ fn magnetic(wave: [f64; 3], operations: &[&str], site: &str, moment: [[f64; 3]; 
             form_factor: form_factor(),
             multipoles: Vec::new(),
             moments: vec![FourierMoment { real, imaginary }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     }
 }
@@ -2999,7 +3015,9 @@ fn by_angles(setup: &mut Setup) {
     let Moments::Atoms(atoms) = &mut magnetic.moments else {
         unreachable!()
     };
-    atoms.iter_mut().for_each(|atom| atom.spherical = true);
+    atoms
+        .iter_mut()
+        .for_each(|atom| atom.form = hrpd_engine::MomentForm::Spherical);
 }
 
 /// The same crystal with its moment by size and angles.
@@ -3020,6 +3038,42 @@ const ANGLES: Case = Case {
         ("g/m/size", 5.4),
         ("g/m/theta", 42.0),
         ("g/m/phi", -33.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// An elliptic helix across a general axis, whose two parts stay at right angles.
+const ELLIPTIC: Case = Case {
+    prepare: |setup| {
+        (ANTIFERROMAGNET.prepare)(setup);
+        let moment = [[3.0, -2.0, 4.0], [1.5, 2.25, 0.0]];
+        let mut magnetic = magnetic(
+            [0.0, 0.0, 0.31],
+            &["-x1+1/2,-x2,x3+1/2,x4,1"],
+            "Pb1",
+            moment,
+        );
+        if let Moments::Atoms(atoms) = &mut magnetic.moments {
+            atoms[0].form = hrpd_engine::MomentForm::Helix;
+        }
+        setup.phases[0].magnetic = Some(magnetic);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/z", 0.31),
+        ("g/m/size", 5.0),
+        ("g/m/isize", 3.0),
+        ("g/m/theta", 130.0),
+        ("g/m/phi", 145.0),
+        ("g/m/chi", 175.0),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -3167,6 +3221,7 @@ fn wavy(setup: &mut Setup, occupancy: [f64; 2], position: Harmonic, moment: Opti
             crenel: None,
             moment: moment.map(|wave| ModulatedMoment {
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 mean: [0.0; 3],
                 waves: vec![wave],
             }),
@@ -3205,6 +3260,41 @@ const MODULATED: Case = Case {
         ("pattern/background/1", -15.0),
     ],
     ..RIETVELD
+};
+
+/// The moments of the wave with a density that is not the same in all directions.
+const DENSE_WAVE: Case = Case {
+    prepare: |setup| {
+        (MODULATED.prepare)(setup);
+        let modulated = setup.phases[0].modulated.as_mut().unwrap();
+        let moment = modulated.atoms[0].moment.as_mut().unwrap();
+        moment.multipoles = vec![Multipole::Integral(RadialTerm {
+            weight: 1.0,
+            order: 2,
+            gaussians: [[3.0, 18.0], [4.0, 7.0], [1.2, 2.6]],
+            constant: 0.002,
+        })];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/kz", 0.3112),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/x_c1", 0.01),
+        ("g/Pb1/x_s1", 0.02),
+        ("g/Pb1/mx_c1", 3.0),
+        ("g/Pb1/my_s1", -2.0),
+        ("g/Pb1/multipole_2_0", 0.5),
+        ("g/Pb1/multipole_2_2+", -0.3),
+        ("g/Pb1/multipole_2_2-", 0.4),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..MODULATED
 };
 
 fn short_ranged(setup: &mut Setup) {
@@ -3441,6 +3531,7 @@ fn helix_recovers_the_truth() {
 #[test]
 fn modulated_neutrons_recovers_the_truth() {
     recovers_the_truth(&MODULATED);
+    recovers_the_truth(&DENSE_WAVE);
 }
 
 #[test]
@@ -3495,6 +3586,16 @@ fn antiferromagnet_pulls_are_standard_normal() {
 #[test]
 fn angles_of_a_moment_recover_the_truth() {
     recovers_the_truth(&ANGLES);
+}
+
+#[test]
+fn an_elliptic_helix_recovers_the_truth() {
+    recovers_the_truth(&ELLIPTIC);
+}
+
+#[test]
+fn elliptic_helix_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&ELLIPTIC, [0.446, 0.696, 1.328]);
 }
 
 #[test]

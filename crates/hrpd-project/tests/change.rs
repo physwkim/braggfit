@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use hrpd_io::Pattern;
+use hrpd_project::Axis;
 use hrpd_project::change::{Adjust, Change, Changed, Ground, Layout, Scale, Source};
 use hrpd_project::peaks::{Filter, Smoothing};
 
@@ -275,8 +276,19 @@ fn points_are_moved_cut_scaled_and_brought_to_other_steps() {
     };
     let theta = 5f64.to_radians();
     let first = 10.0 + theta.cos() + 2.0 * theta.sin();
-    let found = adjusted(&source, turned).pattern;
+    let found = adjusted(&source, turned.clone()).pattern;
     assert!((found.two_theta[0] - first).abs() < 1.0e-12);
+
+    let mut by_time = source.clone();
+    by_time.axis = Some(Axis::Time);
+    let refused = Change::Adjust(turned).run(&by_time).unwrap_err();
+    assert!(refused.contains("only angles"), "{refused}");
+    let alike = Adjust {
+        shift: [1.0, 0.0, 0.0],
+        ..Adjust::default()
+    };
+    let moved = adjusted(&by_time, alike).pattern;
+    assert_eq!(moved.two_theta[0], source.pattern.two_theta[0] + 1.0);
 }
 
 #[test]

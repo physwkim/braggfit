@@ -8,7 +8,7 @@ use hrpd_io::{Form, InstprmBank, Irf, is_gsas_instrument, read_instprm};
 
 use crate::axis::Axis;
 use crate::create::{Beam, Instrument, Polarization, Resolution, Widths};
-use crate::{Command, Snapshot};
+use crate::{Command, Snapshot, mirror};
 
 mod old_gsas;
 
@@ -400,8 +400,9 @@ impl Given {
                 wavelengths: None,
             });
         }
+        let owner = mirror::owner(&snapshot.experiment, &member.name);
         for (name, value) in own.starts() {
-            let name = format!("{}/{name}", member.name);
+            let name = format!("{owner}/{name}");
             if snapshot.params.contains_key(&name) {
                 commands.push(Command::Set { name, value });
             } else if value != 0.0 {

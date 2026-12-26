@@ -319,7 +319,7 @@ fn along_c() -> Magnetic {
                 real: [0.0, 0.0, 4.5],
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         }]),
     }
 }
@@ -503,4 +503,23 @@ fn what_is_no_subgroup_is_refused() {
     magnetic.operations.clear();
     let own = project(&rutile(), Some(magnetic));
     refused(&own, &["-x,-y,-z"], "wave vector 0");
+}
+
+#[test]
+fn the_atoms_are_placed_whatever_the_least_background() {
+    for filter in [None, Some(301)] {
+        let project = project(&perovskite(), None);
+        project
+            .execute(Command::SetBackground {
+                pattern: "pattern".into(),
+                terms: 2,
+                parts: Vec::new(),
+                filter,
+                least: Some(5.0),
+            })
+            .unwrap();
+        state(&project, "pattern/background/0", tied("0 * {pattern/zero}"));
+        set(&project, "g/a", 4.1);
+        assert!((phase(&project.snapshot()).cell()[0] - 4.1).abs() < 1.0e-12);
+    }
 }

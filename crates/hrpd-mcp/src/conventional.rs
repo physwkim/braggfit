@@ -5,7 +5,10 @@ use hrpd_engine::Phase;
 use hrpd_project::compare::has_lattice;
 use hrpd_project::index::{Conventional, Conventionals, Lattice, conventional};
 use hrpd_project::numbers::number;
-use hrpd_project::{ChangeAxes as Changing, LowerSymmetry as Lowering, Snapshot, structures};
+use hrpd_project::{
+    ChangeAxes as Changing, LowerSymmetry as Lowering, Snapshot, StackLayers as Stacking,
+    structures,
+};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,6 +67,49 @@ impl From<LowerSymmetry> for Lowering {
             operations: asked.operations,
         }
     }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StackLayers {
+    pub base_revision: u64,
+    pub phase: String,
+    /// Element or label of the atoms that mark the layers: each plane of them is one, and one of
+    /// them is its origin.
+    pub origin: String,
+}
+
+impl From<StackLayers> for Stacking {
+    fn from(asked: StackLayers) -> Self {
+        Self {
+            phase: asked.phase,
+            origin: asked.origin,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RandomMoments {
+    pub base_revision: u64,
+    pub phase: String,
+    /// The largest moment of an atom (μB).
+    pub size: f64,
+    /// Another number gives other moments, 1 if left out.
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RandomDisplacements {
+    pub base_revision: u64,
+    pub phase: String,
+    /// The edge (Å) of the cube round its place in which each atom goes anywhere.
+    pub edge: f64,
+    /// How many cells the new one has along a, b and c, one each if left out.
+    pub supercell: Option<[u32; 3]>,
+    /// Another number moves the atoms otherwise, 1 if left out.
+    pub seed: Option<u64>,
 }
 
 /// The axes by rows, or the word standard.

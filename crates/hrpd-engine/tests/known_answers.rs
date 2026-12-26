@@ -461,6 +461,7 @@ fn superspace() -> Case {
             crenel: None,
             moment: Some(ModulatedMoment {
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 mean: moment[0],
                 waves: vec![harmonic(moment)],
             }),
@@ -547,7 +548,7 @@ fn absorbed(extinction: Option<Weak>) -> Case {
                 real: moment,
                 imaginary: [0.0; 3],
             }],
-            spherical: true,
+            form: hrpd_engine::MomentForm::Spherical,
         }]),
     });
     let structure = [
@@ -612,7 +613,7 @@ fn low() -> (Phase, Cell, Vec<Atom>) {
             real: moment,
             imaginary: [0.0; 3],
         }],
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     };
     phase.magnetic = Some(Magnetic {
         nuclear: true,

@@ -444,6 +444,81 @@ fn a_quadratic_size_is_found_by_harmonics() {
     }
 }
 
+/// Over times of flight a quadratic size is found by harmonics, and three uncorrelated deviations
+/// of the coefficients of 1/d² by the h⁴, k⁴ and l⁴ of Stephens.
+#[test]
+fn sizes_and_strains_by_direction_agree_over_times() {
+    let cell = [4.0, 4.7, 5.9, 90.0, 90.0, 90.0];
+    let over_times = |own: &dyn Fn(&Phase) -> Arc<dyn Term>| {
+        let mut setup = sized("P m m m", cell, SizeShape::Harmonics(0));
+        let bank = TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack);
+        let bank = TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap();
+        setup.terms = vec![bank, own(&setup.phases[0])];
+        setup.lines = vec![Line::sharp(1.0)];
+        setup.radiation = Radiation::Neutron;
+        let times: Vec<f64> = (0..3000).map(|i| 5000.0 + 6.0 * f64::from(i)).collect();
+        setup.data = Arc::new(Pattern {
+            intensity: vec![10.0; times.len()],
+            two_theta: times,
+            sigma: None,
+        });
+        setup
+    };
+    let size = |shape: SizeShape| {
+        over_times(&|phase| Arc::new(Size::new(0, phase, 300.0, 1.0, shape, &[]).unwrap()))
+    };
+    let component = |i: usize| StrainComponent {
+        form: std::array::from_fn(|j| f64::from(i == j)),
+        start: 2.0e-4,
+    };
+    let components = [0, 1, 2].map(component);
+    let correlated =
+        over_times(&|phase| Arc::new(CorrelatedStrain::new(0, phase, &components, 0.0).unwrap()));
+    let stephens = over_times(&|phase| Arc::new(Strain::new(0, phase, 1.0e-3, 0.0).unwrap()));
+    for (made, mut fitted, changes) in [
+        (
+            size(SizeShape::Quadratic),
+            size(SizeShape::Harmonics(2)),
+            [("s/size_200", 1.5), ("s/size_002", 0.7)],
+        ),
+        (
+            correlated,
+            stephens,
+            [("s/strain1", 1.5), ("s/strain3", 0.7)],
+        ),
+    ] {
+        let mut truth = initial_parameters(&made).unwrap();
+        truth.get_mut("s/scale").unwrap().value = 10.0;
+        let even = calculate(&made, &truth).unwrap().calculated;
+        for (name, factor) in changes {
+            truth.get_mut(name).unwrap().value *= factor;
+        }
+        let intensity = calculate(&made, &truth).unwrap().calculated;
+        let most = even.iter().fold(0.0_f64, |most, y| most.max(*y));
+        let moved = even.iter().zip(&intensity).map(|(a, b)| (a - b).abs());
+        assert!(moved.fold(0.0, f64::max) > 0.02 * most, "{}", changes[0].0);
+        Arc::make_mut(&mut fitted.data).intensity = intensity;
+        let mut start = initial_parameters(&fitted).unwrap();
+        for name in ["s/scale", "pattern/background/0"] {
+            start.get_mut(name).unwrap().value = truth[name].value;
+        }
+        for (name, param) in &mut start {
+            let own = name.starts_with("s/size_") || name.starts_with("s/s");
+            let fixed = name.ends_with("_mixing") || name == "s/scale";
+            if own && !fixed {
+                param.state = State::Free {
+                    min: None,
+                    max: None,
+                };
+            }
+        }
+        let outcome = rietveld(&fitted, &start, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged, "{}", changes[0].0);
+        let rwp = outcome.factors.rwp;
+        assert!(rwp < 1e-5, "{}: {rwp:e}", changes[0].0);
+    }
+}
+
 /// Table 1 of Thompson, Reilly & Hastings (1987): Γ² = {A + [B l⁴ + C (h²l² + k²l²) + D h²k²] / N²}
 /// tan² θ in degrees, of which B and C are below 0.
 #[test]

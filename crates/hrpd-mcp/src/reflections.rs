@@ -14,6 +14,7 @@ use crate::charge_flipping;
 use crate::cif::{measurement, quoted};
 use crate::shelxs;
 use crate::view::{self, one, words};
+use crate::xlens;
 
 /// Those of `pattern`, or of the only one, and of one phase if it is given.
 pub fn reflections(
@@ -71,7 +72,7 @@ fn chosen(
 /// of the name, a CIF (.cif), the sums over reflections that overlap in a Le Bail fit (.int), the
 /// input of a program that looks for a density without phases (.inflip) or for the atoms in it
 /// (.edma), the magnetic structure factors (.mstf), or else a table. Of either the crystal and
-/// |F|² for SHELXS (.ins, .hkl) and SIR97 (.sir, .hkl).
+/// |F|² for SHELXS (.ins, .hkl) and SIR97 (.sir, .hkl); of a pattern also for XLENS (.cdr, .pow).
 pub fn file_text(
     project: &Project,
     revision: Option<u64>,
@@ -86,6 +87,8 @@ pub fn file_text(
             let stem = charge_flipping::stem(path)?;
             return shelxs::sir(&*view::shown(project, revision)?, found, &stem);
         }
+        "cdr" => return xlens::cdr(&*view::shown(project, revision)?, found),
+        "pow" => return xlens::pow(&*view::shown(project, revision)?, found),
         "hkl" => return shelxs::hkl(&*view::shown(project, revision)?, found),
         _ => {}
     }
@@ -117,7 +120,7 @@ pub fn file_text(
 
 type Column = (&'static str, fn(&Listed) -> Option<f64>);
 
-const COLUMNS: [Column; 18] = [
+const COLUMNS: [Column; 19] = [
     ("fwhm", |r| r.width),
     ("f2_observed", |r| r.squared_observed),
     ("f2_esd", |r| r.squared_esd),
@@ -132,6 +135,7 @@ const COLUMNS: [Column; 18] = [
     ("measured", |r| r.measured),
     ("magnetic", |r| Some(f64::from(u8::from(r.magnetic)))),
     ("joined", |r| Some(f64::from(u8::from(r.joined)))),
+    ("mixed", |r| Some(f64::from(u8::from(r.mixed)))),
     ("gaussian", |r| r.voigt.map(|own| own.gaussian[0])),
     ("lorentzian", |r| r.voigt.map(|own| own.lorentzian[0])),
     ("gaussian_high", |r| r.voigt.map(|own| own.gaussian[1])),
@@ -145,6 +149,7 @@ pub const ABOUT: &str = "d in Å; fwhm as the position; f2 = |F|² of one cell i
      size = λ/(β cos θ) in Å and strain = β/(4 tan θ) from the integral breadths of the model; \
      measured = share of the profile on measured points; \
      joined = an extracted sum of a nuclear and a magnetic reflection; \
+     mixed = the phase has a nuclear and a magnetic one at this place, each listed by itself; \
      gaussian and lorentzian = FWHM of the parts of a pseudo-Voigt function, as fwhm, of the low \
      side, and gaussian_high and lorentzian_high of the high side";
 
@@ -481,7 +486,7 @@ pub fn shown(axis: Axis, own: &Listed) -> Value {
     told.insert(axis.column().into(), json!(axis.round(own.position)));
     for (name, of) in COLUMNS {
         match (name, of(own)) {
-            ("magnetic" | "joined", Some(value)) => {
+            ("magnetic" | "joined" | "mixed", Some(value)) => {
                 if value != 0.0 {
                     told.insert(name.into(), json!(true));
                 }

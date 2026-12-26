@@ -118,8 +118,9 @@ impl Asked {
             let has_file = member
                 .and_then(|own| specs(&own.setup).ok())
                 .is_some_and(|terms| terms.iter().any(is_file));
+            let owner = mirror::owner(&snapshot.experiment, pattern);
             let present = |i: usize| {
-                let own = snapshot.params.get(&format!("{pattern}/{}", LAW[i].0));
+                let own = snapshot.params.get(&format!("{owner}/{}", LAW[i].0));
                 own.is_some_and(|own| own.value != 0.0) && !has_file
             };
             for (i, constant) in constants.iter_mut().enumerate() {
@@ -143,10 +144,7 @@ impl Asked {
     }
 
     fn values(&self, snapshot: &Snapshot, from_file: bool) -> Result<Vec<f64>, String> {
-        let value = |name: &str| {
-            let own = snapshot.params.get(&format!("{}/{name}", self.pattern));
-            own.map_or(0.0, |own| own.value)
-        };
+        let value = |name: &str| present(snapshot, &self.pattern, name);
         let names = self.kind.names();
         if names.len() != self.constants.len() {
             return Err(format!(
@@ -190,10 +188,7 @@ impl Asked {
         peaks: &[Peak],
         values: &[f64],
     ) -> Result<(Fit, Vec<[f64; 2]>), String> {
-        let value = |name: &str| {
-            let own = snapshot.params.get(&format!("{}/{name}", self.pattern));
-            own.map_or(0.0, |own| own.value)
-        };
+        let value = |name: &str| present(snapshot, &self.pattern, name);
         let [s, h] = [value("S_L"), value("H_L")];
         let share = if s + h > 0.0 { s / (s + h) } else { 0.5 };
         let sum = values[CONSTANTS - 1];
@@ -224,7 +219,7 @@ impl Asked {
         peaks: &[Peak],
         values: &[f64],
     ) -> Result<(Fit, Vec<[f64; 2]>), String> {
-        let places = Places::of(setup, &snapshot.params, &self.pattern)?;
+        let places = Places::of(&snapshot.experiment, &snapshot.params, &self.pattern)?;
         let spacing = |at: f64| places.spacing(at).unwrap_or(f64::NAN);
         let start = flight::Start {
             values: std::array::from_fn(|i| values[i]),
@@ -493,8 +488,9 @@ impl Resolution {
             });
         }
         if let Fit::Times { found, own, .. } = &self.fit {
+            let owner = mirror::owner(&snapshot.experiment, &self.pattern);
             let set = |((name, ..), value): (&(&str, usize, f64), f64)| Command::Set {
-                name: format!("{}/{name}", self.pattern),
+                name: format!("{owner}/{name}"),
                 value: if *own { 0.0 } else { value },
             };
             commands.extend(LAW.iter().zip(found.values).map(set));
@@ -564,9 +560,17 @@ pub fn file_of_pattern(snapshot: &Snapshot, pattern: &str) -> Result<String, Str
     Ok(tangent_law(title, beam(setup.radiation), wavelengths(&lines), &law).text())
 }
 
+/// The value that a constant of the widths has now; 0 without one.
+#[must_use]
+pub fn present(snapshot: &Snapshot, pattern: &str, name: &str) -> f64 {
+    let experiment = &snapshot.experiment;
+    let name = format!("{}/{name}", mirror::owner(experiment, pattern));
+    mirror::present(experiment, &snapshot.params, &name).unwrap_or(0.0)
+}
+
 /// The parameters by which a pattern is calculated, by their names without the pattern.
 fn value_of(snapshot: &Snapshot, pattern: &str) -> Result<impl Fn(&str) -> Option<f64>, String> {
-    let owner = mirror::owner(snapshot, pattern).to_owned();
+    let owner = mirror::owner(&snapshot.experiment, pattern).to_owned();
     let params = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params);
     let params = params.map_err(|error| error.to_string())?;
     Ok(move |name: &str| Some(params.get(&format!("{owner}/{name}"))?.value))

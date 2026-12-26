@@ -14,12 +14,12 @@ use hrpd_engine::{
     Harmonic, HklFactor, HklRule, HklShift, HolderWall, Hump, Image, IncidentSpectrum,
     IntensityFormat, IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing,
     LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated,
-    ModulatedAtom, ModulatedMoment, Moments, MosaicSpread, Multipole, OrbitalCoefficient,
-    OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity,
-    RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, Sides, SizeShape, SlaterDensity,
-    SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount, StackLayer, StackSpread,
-    StackTexture, StackTransition, Stacked, State, StrainComponent, StrainLaw, TermSpec,
-    TextureAxis, TimeOfFlight, Tls, Weighting,
+    ModulatedAtom, ModulatedMoment, MomentForm, Moments, MosaicSpread, Multipole,
+    OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PoleDensity, PoleShare, Poles,
+    PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, Shell, Sides,
+    SizeShape, SlaterDensity, SlaterMultipole, Solid, SpecimenShape, SpectrumCurve, StackCount,
+    StackLayer, StackSpread, StackTexture, StackTransition, Stacked, State, StrainComponent,
+    StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -533,6 +533,8 @@ fn everything() -> Project {
         atoms
             .iter_mut()
             .for_each(|atom| atom.moments[0].imaginary = [0.0; 3]);
+        // Without a wave nothing goes round.
+        atoms[2].form = MomentForm::Components;
     }
     for command in [
         Command::SetIntensities {
@@ -567,6 +569,7 @@ fn everything() -> Project {
                     field: [0.0, 0.1 + 0.2, 1.0],
                     polarization: 0.95,
                     flipper: 0.98,
+                    listed_nuclei: false,
                 }),
                 ..ListFile::new(IntensityFormat::Columns)
             },
@@ -658,6 +661,13 @@ fn modulated() -> Modulated {
                     ion: Some("Mn3+".into()),
                     curve: MagneticCurve::Table(vec![[0.0, 1.0], [0.1 + 0.2, 0.6], [2.0, 0.01]]),
                 },
+                multipoles: vec![Multipole::Slater {
+                    slater: SlaterMultipole {
+                        order: 3,
+                        power: 4,
+                        zeta: 0.1 + 0.2,
+                    },
+                }],
                 mean: [0.5, 0.0, 0.1 + 0.2],
                 waves: vec![harmonic([1.0, 0.0, 0.0], [0.0, 2.0, 0.0])],
             }),
@@ -672,7 +682,7 @@ fn magnetic() -> Magnetic {
         gaussians: [[1.5, 18.0], [0.5, 7.0], [0.1 + 0.2, 3.0]],
         constant: 0.002,
     };
-    let atom = |name: &str, site: &str, spherical| MagneticAtom {
+    let atom = |name: &str, site: &str, form| MagneticAtom {
         name: name.into(),
         site: site.into(),
         image: "x,y,z".into(),
@@ -700,12 +710,12 @@ fn magnetic() -> Magnetic {
             real: [1.0, 0.0, 0.1 + 0.2],
             imaginary: [0.0, 2.0, 0.0],
         }],
-        spherical,
+        form,
     };
     let mut atoms = vec![
-        atom("m", "Pb1", false),
-        atom("n", "O1", true),
-        atom("o", "S1", false),
+        atom("m", "Pb1", MomentForm::Components),
+        atom("n", "O1", MomentForm::Spherical),
+        atom("o", "S1", MomentForm::Helix),
     ];
     let hydrogen = OrbitalRadial::Hydrogen {
         shell: 2,
@@ -1110,6 +1120,8 @@ fn can_still_be_read(version: u32) {
     let old = old
         .trim_end()
         .replace("/sigmaQ", "/sigma_over_d2")
+        // Before version 59 moments by size and angles had a mark of their own.
+        .replace(r#""spherical":true"#, r#""form":"spherical""#)
         .replacen(&numbered(version), &numbered(VERSION), 1)
         // The body of version 21 was written with the numbers that its solution started from.
         .replacen(
@@ -1211,6 +1223,7 @@ versions! {
     version_56 56
     version_57 57
     version_58 58
+    version_59 59
 }
 
 #[test]

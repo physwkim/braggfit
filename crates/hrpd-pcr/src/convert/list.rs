@@ -2,9 +2,9 @@
 
 use std::fmt::Write;
 
-use hrpd_io::{Indexed, Intensities, IntensityFormat};
+use hrpd_engine::field_of;
+use hrpd_io::{Indexed, Intensities, IntensityFormat, Ratios};
 
-use super::flipping::Flipping;
 use super::links::{Links, Unit};
 use super::{Input, Log, Member, Setting, holds_restraints, is_active, simulation};
 use crate::model::{Atom, DomainScales, ListScale, Param, Pattern, Pcr, Phase};
@@ -25,6 +25,8 @@ pub struct Given {
     pub is_simulated: bool,
     /// How many scales the reflections of each phase use.
     pub domains: Vec<usize>,
+    /// Where the project says what unit the structure factors of a list of ratios have.
+    pub factors_at: Option<usize>,
 }
 
 const NO_LIST_OF_PHASE: &str = "the list of this phase is missing: the name of the control file \
@@ -153,9 +155,14 @@ pub fn tables(
             return None;
         }
         Some(text) if setting.is_white() => white_read(setting, member, text, log)?,
-        Some(text) => match Flipping::read(text) {
-            Some(ratios) => ratios_read(setting, member, &ratios, log)?,
-            None => intensities_read(setting, member, text, log)?,
+        Some(text) => match Ratios::parse(text) {
+            Ok(Some(ratios)) => ratios_read(setting, member, text, &ratios, log)?,
+            Ok(None) => intensities_read(setting, member, text, log)?,
+            Err(error) => {
+                let reason = format!("the list of flipping ratios: {error}");
+                log.fatal(control.line, "data", reason);
+                return None;
+            }
         },
     };
     let Read {
@@ -165,6 +172,7 @@ pub fn tables(
         domains,
         format,
         polarized,
+        has_factors,
     } = read;
 
     let name = setting.file(FILE);
@@ -190,6 +198,7 @@ pub fn tables(
     }
     let table = setting.table("data.intensities");
     write!(toml, "\n[{table}]\n{format}").ok()?;
+    let factors_at = has_factors.then_some(toml.len());
     if setting.scope.is_some() && !is_mixed(&text) {
         writeln!(toml, "phase = \"{}\"", member.name).ok()?;
     }
@@ -261,6 +270,7 @@ pub fn tables(
         is_flipping,
         is_simulated: false,
         domains,
+        factors_at,
     };
     Some((toml, given, intensity))
 }
@@ -293,6 +303,8 @@ struct Read {
     format: String,
     /// By how much the program's polarization exceeds ours.
     polarized: f64,
+    /// Whether it has the structure factors of the nuclei for flipping ratios.
+    has_factors: bool,
 }
 
 /// Whether every reflection of the list names its phase and domain.
@@ -345,6 +357,7 @@ fn mixed_read(setting: &Setting, text: &str, log: &mut Log) -> Option<Read> {
         domains,
         format: "format = \"fullprof\"\n".into(),
         polarized: 1.0,
+        has_factors: false,
     })
 }
 
@@ -357,7 +370,8 @@ pub fn without_density<'a>(member: &Member<'a>) -> Option<&'a Atom> {
 fn ratios_read(
     setting: &Setting,
     member: &Member,
-    ratios: &Flipping,
+    text: &str,
+    ratios: &Ratios,
     log: &mut Log,
 ) -> Option<Read> {
     let control = &setting.pattern.control;
@@ -373,16 +387,17 @@ fn ratios_read(
         return fatal(atom.numbers.line, &atom.label, reason);
     }
     let [up, down] = ratios.polarizations;
-    if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= up) {
-        let reason = format!("polarizations {up} and {down}: only 0 to 1, the second not above");
+    if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= 1.0) {
+        let reason = format!("polarizations {up} and {down}: only above 0 and up to 1");
         return fatal(control.line, "data", &reason);
     }
-    if ratios.has_factors {
-        let reason = "nuclear structure factors in the list; the project takes those of its atoms";
-        log.drop(control.line, "data", reason);
+    let has_factors = ratios.reflections.iter().any(|own| own.nuclear.is_some());
+    if has_factors {
+        let reason = "the structure factors of the nuclei are those of the list, not of the atoms";
+        log.note(control.line, "data", reason);
     }
     let cell = member.contribution.cell.values();
-    let (field, missed) = match ratios.direction(std::array::from_fn(|i| value(cell[i]))) {
+    let (field, missed) = match field_of(ratios, std::array::from_fn(|i| value(cell[i]))) {
         Ok(found) => found,
         Err(reason) => {
             log.fatal(control.line, "data", reason);
@@ -404,17 +419,23 @@ fn ratios_read(
         log.note(control.line, "data", reason);
     }
     let format = format!(
-        "format = \"columns\"\nflipping = {{ field = {field:?}, polarization = {up:?}, flipper = \
+        "format = \"{}\"\nflipping = {{ field = {field:?}, polarization = {up:?}, flipper = \
          {:?} }}\n",
+        if has_factors { "fullprof" } else { "columns" },
         down / up
     );
     Some(Read {
-        text: ratios.columns(),
+        text: if has_factors {
+            text.to_owned()
+        } else {
+            ratios.columns()
+        },
         is_powder: false,
         is_flipping: true,
         domains: vec![1],
         format,
         polarized: 1.0,
+        has_factors,
     })
 }
 
@@ -459,6 +480,7 @@ fn intensities_read(setting: &Setting, member: &Member, text: &str, log: &mut Lo
         domains: vec![domains],
         format: "format = \"fullprof\"\n".into(),
         polarized,
+        has_factors: false,
     })
 }
 
@@ -506,6 +528,7 @@ fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> 
         domains: vec![domains],
         format: format!("format = \"white\"\n{transmission}"),
         polarized: 1.0,
+        has_factors: false,
     })
 }
 
@@ -709,19 +732,14 @@ fn reals<const N: usize>(format: &str) -> Option<[(usize, usize); N]> {
 /// reflections.
 type Places = fn(&[String]) -> Option<[usize; 2]>;
 
-/// Whether the intensities are of a crystal, and no flipping ratios.
-pub fn is_of_crystal(setting: &Setting) -> bool {
+/// Whether the list, read or calculated, is one of flipping ratios.
+pub fn has_ratios(setting: &Setting) -> bool {
     if let Some(own) = setting.simulated() {
         let first = setting.phases.first();
-        return first.is_some_and(|member| !simulation::is_of_ratios(member, &own.item));
+        return first.is_some_and(|member| simulation::is_of_ratios(member, &own.item));
     }
-    let is_powder = |text: &String| {
-        let third = text.lines().nth(2);
-        third.and_then(|line| line.split_whitespace().nth(2)) == Some("2")
-    };
     let list = setting.input.list.as_ref();
-    setting.pattern.is_list
-        && list.is_some_and(|text| Flipping::read(text).is_none() && !is_powder(text))
+    list.is_some_and(|text| matches!(Ratios::parse(text), Ok(Some(_))))
 }
 
 fn places(lines: &[String]) -> Option<[usize; 2]> {

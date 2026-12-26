@@ -974,6 +974,23 @@ fn asked_for(text: &str) -> Result<(Operations, Option<&'static MagneticGroupOf>
     Ok((Operations::made_of(all.collect()), None))
 }
 
+/// The generators of a group of superspace or a magnetic one that is given by its symbol or
+/// number; any other text as it is, for the space groups.
+pub fn spelled_out(text: &str) -> Result<String, String> {
+    if let Some(own) = superspace::by_symbol(text)? {
+        return Ok(own);
+    }
+    let magnetic = text.contains(['.', '\'', '_']) && !text.contains(',');
+    if !magnetic || named_so(text).is_empty() || details(text.to_owned(), None).is_ok() {
+        return Ok(text.to_owned());
+    }
+    let asked = AskMagneticGroup {
+        group: text.to_owned(),
+        ..AskMagneticGroup::default()
+    };
+    Ok(magnetic_group(&asked)?.generators.join("; "))
+}
+
 pub fn magnetic_group(asked: &AskMagneticGroup) -> Result<MagneticGroup, String> {
     let (mut own, group) = asked_for(&asked.group)?;
     let axes = asked.axes.as_deref().map(matrix).transpose()?;
