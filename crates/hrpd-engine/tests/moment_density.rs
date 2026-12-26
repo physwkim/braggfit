@@ -404,6 +404,7 @@ fn flipping_ratios_give_the_amplitude_of_the_moments() {
         flipper: 0.98,
         listed_nuclei: false,
         twin_fields: Vec::new(),
+        angle: None,
     };
     let all = sphere(&[], &[0], 1.0);
     let (mut setup, params) = crystal(phase(&[[0.0; 3]], false), all, Some(flipping));
@@ -435,6 +436,7 @@ fn half_the_wavelength_tells_no_amplitude_of_its_own() {
         flipper: 0.98,
         listed_nuclei: false,
         twin_fields: Vec::new(),
+        angle: None,
     };
     let own = phase(&[[0.0; 3]], false);
     let (mut setup, mut params) = crystal(own, sphere(&[], &[0], 1.0), Some(flipping));
@@ -576,6 +578,7 @@ fn what_has_no_map_of_its_moments_is_refused() {
         flipper: 1.0,
         listed_nuclei: false,
         twin_fields: Vec::new(),
+        angle: None,
     };
     let (mut setup, _) = crystal(phase(&zero, false), sphere(&[], &[0], 1.5), Some(beam));
     let opposite = MagneticDomain {
@@ -584,6 +587,13 @@ fn what_has_no_map_of_its_moments_is_refused() {
         conjugate: false,
         amplitudes: 0,
     };
+    let mut of_powder = setup.clone();
+    let mut list = IntensityList::of(&setup).unwrap();
+    list.kind = ListKind::Powder;
+    of_powder.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+    let error = map(&of_powder, &initial_parameters(&setup).unwrap(), &own).unwrap_err();
+    assert!(error.to_string().contains("of a powder"), "{error}");
+
     let domains = TermSpec::MagneticDomains {
         phase: 0,
         domains: vec![opposite],

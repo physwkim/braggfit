@@ -80,7 +80,19 @@ impl Model<'_> {
                         self.check_ratio(of, params)?;
                         // Both amplitudes are one line, with the structures of all domains.
                         let is_main = keys.iter().any(|(kind, _)| *kind == 0);
-                        keys.retain(|(kind, key)| *kind == 0 || !is_main && key.5 == 0);
+                        let still = (keys.iter()).find(|(kind, _)| is_main && *kind == 1);
+                        match still.map(|(_, key)| key.1) {
+                            // Those that the nuclei have alike differ in the moments.
+                            Some(wave) if list.kind == ListKind::Powder => {
+                                keys.retain(|(kind, key)| {
+                                    *kind == 1 && key.1 == wave && key.5 == 0
+                                });
+                                for (kind, key) in &mut keys {
+                                    (*kind, key.1, key.2) = (0, 0, 0);
+                                }
+                            }
+                            _ => keys.retain(|(kind, key)| *kind == 0 || !is_main && key.5 == 0),
+                        }
                     }
                     let rows = keys.into_iter().map(|(kind, key)| row(of.phase, kind, key));
                     let rows = rows.collect();
@@ -1081,6 +1093,7 @@ pub(super) mod tests {
         flipper: 0.96,
         listed_nuclei: false,
         twin_fields: Vec::new(),
+        angle: None,
     };
 
     fn as_ratios(mut setup: Setup, field: [f64; 3]) -> Setup {
@@ -1230,6 +1243,58 @@ pub(super) mod tests {
                 own.terms[0] = TermSpec::Intensities(list).build(&own.phases).unwrap();
                 let own = with_extinction(with_half_wavelength(own), 0.02);
                 let set = [(name, 0.3), ("g/extinction", 0.02), (HALF, 0.05)];
+                check(&own, &[&set[..], &SHARES].concat());
+            }
+        }
+    }
+
+    fn of_powder(own: Setup, domain_scales: bool, twin_fields: Vec<[f64; 3]>) -> Setup {
+        let mut own = own;
+        let mut list = IntensityList::of(&own).unwrap();
+        list.domain_scales = domain_scales;
+        list.flipping = Some(crate::Flipping {
+            twin_fields,
+            angle: Some(60.0),
+            ..BEAM
+        });
+        own.terms[0] = TermSpec::Intensities(list).build(&own.phases).unwrap();
+        own
+    }
+
+    #[test]
+    fn a_flipping_ratio_of_a_powder_line_has_all_its_reflections() {
+        let hkls: Vec<_> = some(&[0]).into_iter().step_by(7).collect();
+        let whole = hkls.iter().map(|&own| vec![own]).collect();
+        let apart = hkls.iter().map(|own| {
+            let signs = (0..8).map(|n| [n & 1, n >> 1 & 1, n >> 2].map(|bit| 1 - 2 * bit));
+            let turned = signs.map(|sign| std::array::from_fn(|i| sign[i] * own.hkl[i]));
+            let distinct: std::collections::BTreeSet<[i32; 3]> = turned.collect();
+            let each = distinct.into_iter().map(|hkl| Component {
+                multiplicity: Some(1),
+                ..single(hkl)
+            });
+            each.collect()
+        });
+        let [whole, apart] = [whole, apart.collect()].map(|all| {
+            let own = list(directional(&[[0.0; 3]], true), ListKind::Powder, all);
+            calculated(&of_powder(own, false, Vec::new()), &[])
+        });
+        same(&whole, &apart);
+        assert!(whole.iter().any(|ratio| (ratio - 1.0).abs() > 0.05));
+    }
+
+    #[test]
+    fn derivatives_of_flipping_ratios_of_a_powder_match_finite_differences() {
+        for (waves, satellites) in [
+            (&[[0.0; 3]][..], &[0][..]),
+            (&[[0.13, 0.21, 0.0], [0.0; 3]], &[0, 1]),
+        ] {
+            for (domain_scales, name) in [(false, "g/twin2"), (true, "g/scale2")] {
+                let own = directional(waves, true);
+                let own = list(own, ListKind::Powder, twinned(some(satellites)));
+                let own = of_powder(own, domain_scales, vec![[0.3, 1.0, 0.8]]);
+                let own = with_extinction(with_domains(own, &DOMAINS), 0.02);
+                let set = [(name, 0.3), ("g/extinction", 0.02)];
                 check(&own, &[&set[..], &SHARES].concat());
             }
         }

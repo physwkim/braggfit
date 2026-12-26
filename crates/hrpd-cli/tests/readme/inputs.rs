@@ -253,6 +253,16 @@ const PIECES: &[Entry] = &[
         "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\nMOMENT",
     ),
     (
+        "angle = 60",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\nkind = \"powder\"\n\
+         flipping = { field = [0, 0, 1], @ }\n[instrument]\nradiation = \"neutron\"\n[[phase]]\n\
+         name = \"A\"\ncif = \"A.cif\"\n[phase.magnetic]\nwaves = [[0, 0, 0]]\n\
+         [[phase.magnetic.moments.atoms]]\nname = \"Mn\"\nsite = \"Mn1\"\n\
+         moments = [{ real = [0, 0, 3] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }",
+    ),
+    (
         "twin_fields = [[0, 1, 0]]",
         &[],
         "[data]\nfile = \"domains.hkl\"\n[data.intensities]\nformat = \"columns\"\n\

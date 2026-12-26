@@ -360,7 +360,9 @@ struct ListName {
     /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
     /// a, b, c of the crystal, both shares 1 without them. A fullprof file of flipping ratios
     /// brings its own. `twins` turn the field as well; for domains that the file has, `twin_fields`
-    /// is the list of the fields in the axes of domain 2, 3, ….
+    /// is the list of the fields in the axes of domain 2, 3, …. With `kind` powder the moments keep
+    /// their place to the field in every crystal, and `angle` is that between the field and the
+    /// scattering vector in degrees, 90 without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     flipping: Option<Value>,
     /// Leaves out what is below this many σ.

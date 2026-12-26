@@ -372,7 +372,14 @@ impl ListForm {
         let beam: Vec<&str> = self.flipping.split(';').map(str::trim).collect();
         let flipping = match beam[..] {
             [""] => None,
-            [field, ref shares @ ..] => {
+            [field, ref rest @ ..] => {
+                let (angles, shares): (Vec<&str>, Vec<&str>) =
+                    (rest.iter()).partition(|text| text.starts_with("angle"));
+                let angle = match angles[..] {
+                    [] => None,
+                    [text] => number(&text["angle".len()..], "flipping ratios")?,
+                    _ => return Err("flipping ratios: more than one angle".into()),
+                };
                 let axes = |field: &str| {
                     let words = field.split([' ', ',']).filter(|word| !word.is_empty());
                     let axes: Result<Vec<f64>, _> = words.map(cells::parse_value).collect();
@@ -393,6 +400,7 @@ impl ListForm {
                     twin_fields: (shares.iter().skip(2))
                         .map(|field| axes(field))
                         .collect::<Result<_, _>>()?,
+                    angle,
                 })
             }
             [] => None,
@@ -473,7 +481,7 @@ impl ListForm {
             (
                 "flipping ratios",
                 &mut self.flipping,
-                "no, or field; polarization; flipper; its fields in twins",
+                "no, or field; polarization; flipper; its fields in twins; of a powder: angle 90",
             ),
         ] {
             ui.horizontal(|ui| {
@@ -2021,6 +2029,7 @@ mod tests {
                 flipper,
                 listed_nuclei: false,
                 twin_fields: Vec::new(),
+                angle: None,
             })
         };
         assert_eq!(beam(" "), Ok(None));
@@ -2029,7 +2038,9 @@ mod tests {
         assert_eq!(beam("0 0 1; 0.95; 0.98"), Ok(of(0.95, 0.98)));
         let twins = beam("0 0 1; 0.95; ; 0 1 0; 1 0 0").unwrap().unwrap();
         assert_eq!(twins.twin_fields, [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]);
-        for wrong in ["0 1", "0 0 1; x", "0 0 1; 1; 1; 1"] {
+        let powder = beam("0 0 1; 0.95; angle 60").unwrap().unwrap();
+        assert_eq!((powder.angle, powder.flipper), (Some(60.0), 1.0));
+        for wrong in ["0 1", "0 0 1; angle x", "0 0 1; x", "0 0 1; 1; 1; 1"] {
             assert!(beam(wrong).is_err(), "{wrong}");
         }
     }

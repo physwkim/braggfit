@@ -104,6 +104,10 @@ pub struct Flipping {
     /// [`Component::domain`] 1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub twin_fields: Vec<[f64; 3]>,
+    /// Of a powder, that between the field and the scattering vector in degrees, 90 without it. The
+    /// moments keep their place to the field in every crystal, however its axes lie.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
 }
 
 fn one() -> f64 {
@@ -116,7 +120,15 @@ impl Flipping {
         std::iter::once(self.field).chain(self.twin_fields.iter().copied())
     }
 
+    /// The square of the sine of the angle between the field and the scattering vector, if the list
+    /// is of a powder.
+    pub(crate) fn of_powder(&self, kind: ListKind) -> Option<f64> {
+        let angle = self.angle.unwrap_or(90.0).to_radians();
+        (kind == ListKind::Powder).then(|| angle.sin().powi(2))
+    }
+
     fn check(&self, list: &IntensityList, setup: &Setup) -> Result<(), EngineError> {
+        let is_powder = list.kind == ListKind::Powder;
         let share = |value: f64| value > 0.0 && value <= 1.0;
         // A quotient of two shares may come back a little above 1.
         let turned = self.polarization * self.flipper;
@@ -134,7 +146,20 @@ impl Flipping {
         });
         let several = setup.phases.iter().filter(|phase| phase.magnetic.is_some());
         let refused = [
-            (list.kind == ListKind::Powder, "are not of a powder"),
+            (
+                !is_powder && self.angle.is_some(),
+                "of a crystal have the angle between the field and the scattering vector from the \
+                 indices",
+            ),
+            (
+                self.angle
+                    .is_some_and(|angle| !(angle > 0.0 && angle < 180.0)),
+                "need an angle above 0° and below 180° between the field and the scattering vector",
+            ),
+            (
+                is_powder && self.listed_nuclei,
+                "of a powder take no amplitudes of the nuclei from the list",
+            ),
             (setup.radiation != Radiation::Neutron, "are of neutrons"),
             (
                 self.fields()

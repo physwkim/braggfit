@@ -524,6 +524,7 @@ fn flipping_ratios_give_the_moments_of_the_project() {
         flipping: Some(Flipping {
             listed_nuclei: false,
             twin_fields: Vec::new(),
+            angle: None,
             field: [0.3, 1.0, 0.2],
             polarization: 0.93,
             flipper: 0.97,

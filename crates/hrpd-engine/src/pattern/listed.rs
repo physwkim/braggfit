@@ -261,6 +261,13 @@ impl Model<'_> {
                 "the ratios do not tell what each of its magnetic domains has in them",
             ));
         }
+        if self
+            .terms
+            .list()
+            .is_some_and(|list| list.kind == crate::ListKind::Powder)
+        {
+            return Err(refuse("the ratios are of a powder"));
+        }
         if !flipping.twin_fields.is_empty() {
             return Err(refuse(
                 "the ratios do not tell what each of its twins has in them",

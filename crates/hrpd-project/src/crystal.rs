@@ -81,6 +81,7 @@ impl Polarized {
             flipper: self.flipper,
             listed_nuclei: false,
             twin_fields: Vec::new(),
+            angle: None,
         })
     }
 }

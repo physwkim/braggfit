@@ -571,6 +571,7 @@ fn everything() -> Project {
                     flipper: 0.98,
                     listed_nuclei: false,
                     twin_fields: Vec::new(),
+                    angle: None,
                 }),
                 ..ListFile::new(IntensityFormat::Columns)
             },

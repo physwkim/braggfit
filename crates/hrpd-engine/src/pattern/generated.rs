@@ -505,6 +505,7 @@ mod tests {
             flipper: 0.98,
             listed_nuclei: false,
             twin_fields: Vec::new(),
+            angle: None,
         };
         let plain = generated(&setup, &ASKED);
         let ratios = generated(
@@ -536,6 +537,7 @@ mod tests {
                 flipper: 0.98,
                 listed_nuclei: false,
                 twin_fields: Vec::new(),
+                angle: None,
             }),
             ..ASKED
         };

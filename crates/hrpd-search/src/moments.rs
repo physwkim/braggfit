@@ -242,6 +242,11 @@ impl Beams {
         else {
             return Ok(None);
         };
+        if list.kind == ListKind::Powder {
+            return Err(input(
+                "moments are not searched for with flipping ratios of a powder",
+            ));
+        }
         let turns_atoms = setup.terms.iter().any(|term| match term.spec() {
             Some(TermSpec::MagneticDomains { domains, .. }) => {
                 domains.iter().any(|domain| domain.turns_atoms)

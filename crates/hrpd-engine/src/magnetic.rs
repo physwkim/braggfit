@@ -935,6 +935,34 @@ impl Now {
         }
     }
 
+    /// `None` where [`magnetic::Structure::standing_with`] has it.
+    pub(crate) fn standing(
+        &self,
+        satellite: &Satellite,
+        domains: &[magnetic::Domain],
+        field: [f64; 3],
+    ) -> Option<magnetic::Standing> {
+        let reflection = magnetic::Reflection {
+            wave: satellite.wave,
+            hkl: satellite.hkl,
+            spacing: satellite.spacing,
+            multiplicity: satellite.multiplicity,
+        };
+        let domain = &domains[satellite.domain];
+        let (own, densities) = (&self.densities.counts, &self.densities);
+        match &self.built {
+            Built::Atoms(built) => {
+                let density = |atom, q| densities.at(atom, 0, q);
+                built.standing_with(&reflection, domain, own, density, field)
+            }
+            Built::Modes(built) => {
+                let density = |(site, image), q| densities.at(site, image, q);
+                built.standing_with(&reflection, domain, own, density, field)
+            }
+            Built::Modulated(_) => None,
+        }
+    }
+
     /// Derivatives of the intensity, each perhaps in several parts.
     pub(crate) fn derivatives<'a>(
         &'a self,

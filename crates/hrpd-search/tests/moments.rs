@@ -317,6 +317,7 @@ fn shares_of_domains_come_back_from_flipping_ratios() {
     let flipping = Flipping {
         listed_nuclei: false,
         twin_fields: Vec::new(),
+        angle: None,
         field: [0.3, 1.0, 0.2],
         polarization: 0.93,
         flipper: 0.97,
@@ -414,10 +415,32 @@ fn shares_keep_to_their_limits() {
 }
 
 #[test]
+fn flipping_ratios_of_a_powder_are_refused() {
+    let (mut setup, values) = crystal(Some(Flipping {
+        listed_nuclei: false,
+        twin_fields: Vec::new(),
+        angle: None,
+        field: [0.3, 1.0, 0.2],
+        polarization: 0.93,
+        flipper: 0.97,
+    }));
+    let mut list = IntensityList::of(&setup).unwrap();
+    list.kind = ListKind::Powder;
+    setup.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+    let mut all = moments(&setup, "A", &values).unwrap();
+    free(&mut all, -5.0, 5.0);
+    let own = Intensities::List(EXACT);
+    let refused = MomentProblem::new(&setup, "A", &values, &all, own, None);
+    let refused = reason(refused);
+    assert!(refused.contains("of a powder"), "{refused}");
+}
+
+#[test]
 fn flipping_ratios_give_the_moments_with_their_sign() {
     let flipping = Flipping {
         listed_nuclei: false,
         twin_fields: Vec::new(),
+        angle: None,
         field: [0.3, 1.0, 0.2],
         polarization: 0.93,
         flipper: 0.97,

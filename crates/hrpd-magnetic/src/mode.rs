@@ -3,7 +3,7 @@ use crate::operation::is_self_opposite;
 use crate::structure::fits;
 use crate::{
     Amplitudes, Aspherical, Atom, Displacement, Domain, Error, FormFactor, Model, Moment,
-    Operation, Parameter, Part, Polarized, Reflection, Strength, Structure,
+    Operation, Parameter, Part, Polarized, Reflection, Standing, Strength, Structure,
 };
 use num_complex::Complex64;
 
@@ -194,18 +194,32 @@ impl ModeStructure {
         let Arrangement { structure, links } = &self.domains[domain.amplitudes];
         let (strength, found) =
             structure.polarized_with(reflection, domain, &counts, of_atom, field)?;
-        let part = |of: fn(&Complex64) -> f64| {
-            let values: Vec<f64> = found.along_by.iter().map(of).collect();
-            self.gather_all(&values, own, links)
-        };
         let polarized = Polarized {
-            along_by: (part(|by| by.re).into_iter().zip(part(|by| by.im)))
-                .map(|(re, im)| Complex64::new(re, im))
-                .collect(),
+            along_by: self.gather_complex(&found.along_by, own, links),
             handed_by: self.gather_all(&found.handed_by, own, links),
             ..found
         };
         Some((self.by_site(strength, own, links), polarized))
+    }
+
+    /// As [`Structure::standing_with`]. Panics where the modes have no such amplitudes.
+    pub fn standing_with(
+        &self,
+        reflection: &Reflection,
+        domain: &Domain,
+        own: &[usize],
+        density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
+        field: [f64; 3],
+    ) -> Option<Standing> {
+        let counts = self.counts(own);
+        let of_atom = |atom: usize, q| density(self.origins[atom], q);
+        let Arrangement { structure, links } = &self.domains[domain.amplitudes];
+        let found = structure.standing_with(reflection, domain, &counts, of_atom, field)?;
+        Some(Standing {
+            along_by: self.gather_complex(&found.along_by, own, links),
+            square_by: self.gather_all(&found.square_by, own, links),
+            ..found
+        })
     }
 
     /// As [`Structure::coefficient`], with `density` as in [`Self::evaluate_with`].
@@ -238,6 +252,21 @@ impl ModeStructure {
             intensity_by: self.gather_all(&full.intensity_by, own, links),
             ..full
         }
+    }
+
+    fn gather_complex(
+        &self,
+        by: &[Complex64],
+        own: &[usize],
+        links: &[Vec<(usize, f64)>],
+    ) -> Vec<Complex64> {
+        let part = |of: fn(&Complex64) -> f64| {
+            let values: Vec<f64> = by.iter().map(of).collect();
+            self.gather_all(&values, own, links)
+        };
+        (part(|by| by.re).into_iter().zip(part(|by| by.im)))
+            .map(|(re, im)| Complex64::new(re, im))
+            .collect()
     }
 
     /// With the parameters of the densities after the others.

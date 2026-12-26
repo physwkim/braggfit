@@ -843,6 +843,10 @@ satellite that falls on a reflection of the nuclei interferes with them and is r
 Ratios of twins, which FullProf does not have either, are quotients of the sums over the crystals. The field is the same for all of them and so
 along other axes in each: the matrices of `twins` turn it, and where the file itself has the domains, `flipping` also takes
 `twin_fields = [[0, 1, 0]]`, the field in the axes of domain 2, 3, ….
+In a list of a powder the ratio is that of the powder line, once more our own and not of FullProf: the crystals lie at every angle about the
+scattering vector, and in each of them the moments keep their place to the field, as in a saturated soft magnet. `angle = 60` in `flipping` is the
+angle between the field and the scattering vector in degrees, 90 without it. Moments that the anisotropy holds to the axes of the crystal
+do not follow this. The handed part of a helix cancels in a powder, so its satellites have the ratio 1. Extinction weakens the mean over the crystals.
 FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
 and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
 reflections; a `flipping` of your own goes before them. `flipper` is the polarization with the flipper on over that with it
@@ -1999,7 +2003,8 @@ Known limits:
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
 - The wavelengths of a list in a white beam are not refined. Flipping ratios
-  are of crystals, with one magnetic phase that is not in superspace; powder patterns know no polarized beam.
+  are of one magnetic phase that is not in superspace, in lists of crystals or powder lines; powder patterns know no polarized beam. The moment
+  search and the map of the moments take no ratios of a powder.
 - The extinction of Becker and Coppens has one path for all reflections: paths of their own in a list are not read.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its

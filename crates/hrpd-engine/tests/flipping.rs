@@ -118,6 +118,7 @@ fn beam(polarization: f64, flipper: f64) -> Flipping {
         flipper,
         listed_nuclei: false,
         twin_fields: Vec::new(),
+        angle: None,
     }
 }
 
@@ -186,10 +187,20 @@ fn channels_of(
     cells: &[Vector],
     moments: impl Fn(usize, Vector) -> Vector,
 ) -> [[f64; 2]; 2] {
+    channels_along(unit(sum(reciprocal(), hkl)), hkl, field, cells, moments)
+}
+
+/// As [`channels_of`], with the scattering vector `along` from the moments and the field.
+fn channels_along(
+    along: Vector,
+    hkl: Vector,
+    field: Vector,
+    cells: &[Vector],
+    moments: impl Fn(usize, Vector) -> Vector,
+) -> [[f64; 2]; 2] {
     let direct = edges();
     let q = sum(reciprocal(), hkl);
     let square = dot(q, q);
-    let along = unit(q);
     let f = WIDE[0] * (-WIDE[1] * square / 4.0).exp();
     let (mut n, mut m) = (Complex64::ZERO, [Complex64::ZERO; 3]);
     for (site, &cell) in (0..3).flat_map(|site| cells.iter().map(move |cell| (site, cell))) {
@@ -348,7 +359,7 @@ fn a_fit_to_the_ratios_of_satellites_finds_the_moments() {
 
 #[test]
 fn basis_vectors_give_the_ratios_of_the_moments() {
-    let atoms = setup(beam(0.93, 0.96));
+    let mut atoms = setup(beam(0.93, 0.96));
     let mut modes = atoms.clone();
     let magnetic = modes.phases[0].magnetic.as_mut().unwrap();
     let Moments::Atoms(own) = &magnetic.moments else {
@@ -370,8 +381,14 @@ fn basis_vectors_give_the_ratios_of_the_moments() {
     });
     magnetic.moments = Moments::Modes(sites.collect());
     let of = |setup: &Setup| calculate(setup, &started(setup)).unwrap().calculated;
-    for (one, other) in of(&atoms).iter().zip(of(&modes)) {
-        assert!((one / other - 1.0).abs() < 1.0e-12);
+    for is_powder in [false, true] {
+        if is_powder {
+            of_powder(&mut atoms, Some(60.0));
+            of_powder(&mut modes, Some(60.0));
+        }
+        for (one, other) in of(&atoms).iter().zip(of(&modes)) {
+            assert!((one / other - 1.0).abs() < 1.0e-12);
+        }
     }
 }
 
@@ -646,14 +663,84 @@ fn refusal(change: impl Fn(&mut Setup, &mut IntensityList)) -> String {
     made.unwrap_err().to_string()
 }
 
+fn of_powder(setup: &mut Setup, angle: Option<f64>) {
+    let mut list = IntensityList::of(setup).unwrap();
+    list.kind = ListKind::Powder;
+    list.flipping.as_mut().unwrap().angle = angle;
+    setup.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+}
+
+/// The crystals lie at every angle about the scattering vector, with either of hkl and -h-k-l along
+/// it, and each has its moments in the same place to the field.
+#[test]
+fn ratios_of_a_powder_are_those_of_the_mean_over_its_crystals() {
+    let (p, f) = (0.93, 0.96);
+    let to_field = unit(sum(edges(), FIELD));
+    let first = unit(cross(to_field, [0.3, 0.5, -0.2]));
+    let second = cross(to_field, first);
+    let mut before: Option<Vec<f64>> = None;
+    for angle in [None, Some(60.0), Some(145.0)] {
+        let mut setup = setup(beam(p, f));
+        of_powder(&mut setup, angle);
+        let found = calculate(&setup, &started(&setup)).unwrap().calculated;
+        let (sin, cos) = angle.unwrap_or(90.0).to_radians().sin_cos();
+        for (hkl, found) in hkls().into_iter().zip(&found) {
+            let mut mean = [0.0; 2];
+            for (sign, step) in (0..8).flat_map(|step| [(1, step), (-1, step)]) {
+                let (y, x) = (TAU * f64::from(step) / 8.0).sin_cos();
+                let along = sum([first, second, to_field], [sin * x, sin * y, cos]);
+                let q = hkl.map(|i| f64::from(sign * i));
+                let own = channels_along(along, q, FIELD, &[[0.0; 3]], |site, _| MOMENTS[site]);
+                (mean.iter_mut().zip(own)).for_each(|(sum, own)| *sum += own[0] + own[1]);
+            }
+            let of = |p: f64| (1.0 + p) * mean[0] + (1.0 - p) * mean[1];
+            let truth = of(p) / of(-p * f);
+            assert!(
+                (found / truth - 1.0).abs() < 1.0e-7,
+                "{hkl:?} at {angle:?}: {found} for {truth}"
+            );
+        }
+        let other = |own: &Vec<f64>| own.iter().zip(&found).any(|(a, b)| (a - b).abs() > 0.1);
+        assert!(before.is_none_or(|own| other(&own)));
+        before = Some(found);
+    }
+}
+
+#[test]
+fn satellites_of_a_powder_do_not_tell_the_sense_of_a_helix() {
+    let mut setup = with_wave([0.0, 0.0, 0.31], LATE);
+    let crystal = calculate(&setup, &started(&setup)).unwrap().calculated;
+    assert!(crystal.iter().any(|ratio| (ratio - 1.0).abs() > 0.1));
+    of_powder(&mut setup, None);
+    let powder = calculate(&setup, &started(&setup)).unwrap().calculated;
+    assert!(powder.iter().all(|ratio| (ratio - 1.0).abs() < 1.0e-12));
+}
+
 #[test]
 fn a_ratio_that_makes_no_sense_is_refused() {
     let flipping = |list: &mut IntensityList, change: fn(&mut Flipping)| {
         change(list.flipping.as_mut().unwrap());
     };
     type Change<'a> = &'a dyn Fn(&mut Setup, &mut IntensityList);
-    let cases: [(Change, &str); 9] = [
-        (&|_, list| list.kind = ListKind::Powder, "not of a powder"),
+    let cases: [(Change, &str); 11] = [
+        (
+            &|_, list| flipping(list, |own| own.angle = Some(90.0)),
+            "of a crystal have the angle",
+        ),
+        (
+            &|_, list| {
+                list.kind = ListKind::Powder;
+                flipping(list, |own| own.angle = Some(180.0));
+            },
+            "below 180°",
+        ),
+        (
+            &|_, list| {
+                list.kind = ListKind::Powder;
+                flipping(list, |own| own.listed_nuclei = true);
+            },
+            "no amplitudes of the nuclei",
+        ),
         (
             &|setup, _| setup.radiation = Radiation::XRay { polarization: 0.5 },
             "are of neutrons",

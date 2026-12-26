@@ -328,6 +328,7 @@ fn beam(ratios: &Ratios, phase: &Phase) -> Result<Flipping, EngineError> {
         flipper: down / up,
         listed_nuclei: false,
         twin_fields: Vec::new(),
+        angle: None,
     })
 }
 
