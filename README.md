@@ -215,6 +215,8 @@ not yet energies and lists of a crystal. Moments are written with matrices or ba
 otherwise atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale. The form factors, f′ and
 f″ and the scattering lengths are ours, so the curve is ours too. What the file cannot say is printed. If the curve would differ by it, nothing is written unless `--anyway` is
 given: a thin or transparent plate, a film, roughness by Suortti, extinction at one wavelength or of nuclei and moments together, displacement waves, sizes and strains without a counterpart there.
+In the window it is "PCR file for FullProf…" in the menu "Export", which tells what the file lacks before it asks for a
+name; for a client the tool `export` with the kind `pcr`.
 What only changes a refinement, as restraints or the atoms of a rigid body, which are written free, is named and written.
 A file that is there already with other contents, as after a refinement, is not written over.
 

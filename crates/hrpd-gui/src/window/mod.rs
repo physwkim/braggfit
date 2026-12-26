@@ -6,6 +6,7 @@ mod atoms;
 mod beside;
 mod calculate;
 mod change;
+mod control_file;
 mod create;
 mod crystal;
 pub mod density;
@@ -100,6 +101,8 @@ pub enum Purpose {
     Export(Export),
     /// What goes into the archive that is then asked for: a CIF with further items, a picture.
     ArchiveFiles,
+    /// Of FullProf, of what its form shows.
+    ControlFile,
     /// New data of these, which are not of the project.
     Combine(Combination),
     /// For a new refinement.
@@ -618,6 +621,7 @@ pub struct App {
     /// The folder of the settings; without one they are forgotten.
     home: Option<PathBuf>,
     find: Option<Find>,
+    control_file: Option<control_file::Form>,
     /// The parameter that was found, and whether it still has to come into sight.
     found: Option<(String, bool)>,
     /// What the project was last told is in sight.
@@ -726,6 +730,7 @@ impl App {
             kept: home.as_deref().map(settings::kept).unwrap_or_default(),
             home,
             find: None,
+            control_file: None,
             found: None,
             seen: None,
         })
@@ -806,6 +811,18 @@ impl App {
                 }
             },
             Purpose::Export(export) => Action::Export(export, path),
+            Purpose::ControlFile => {
+                let Some(form) = self.control_file.take() else {
+                    return;
+                };
+                match files::as_control_file(path) {
+                    Ok(path) => Action::ControlFile(form.of, path),
+                    Err(reason) => {
+                        self.notice = Some((true, reason));
+                        return;
+                    }
+                }
+            }
             Purpose::ArchiveFiles => {
                 let is_cif = |path: &PathBuf| {
                     let ending = path.extension();
@@ -1349,6 +1366,12 @@ impl App {
                     if button.on_hover_text(about).clicked() {
                         self.ask(&ctx, Purpose::ArchiveFiles);
                     }
+                    let about = "The project for FullProf, with its data beside it; first it is \
+                                 told what such a file cannot say";
+                    if ui.button("PCR file for FullProf…").on_hover_text(about).clicked() {
+                        let of = Arc::clone(&view.snapshot);
+                        self.control_file = Some(control_file::Form::new(&ctx, of));
+                    }
                     if ui.button("Correlation matrix…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Correlations));
                     }
@@ -1728,7 +1751,8 @@ impl App {
             || self.pcr.is_some()
             || self.onto.is_some()
             || self.new.is_some()
-            || self.find.is_some();
+            || self.find.is_some()
+            || self.control_file.is_some();
         if asked || egui::Popup::is_any_open(ctx) {
             return false;
         }
@@ -2602,6 +2626,17 @@ impl App {
         }
     }
 
+    fn write_control_file(&mut self, ctx: &egui::Context, colors: &Colors) {
+        let Some(form) = &mut self.control_file else {
+            return;
+        };
+        match form.show(ctx, colors) {
+            control_file::Step::Stay => {}
+            control_file::Step::Write => self.ask(ctx, Purpose::ControlFile),
+            control_file::Step::Close => self.control_file = None,
+        }
+    }
+
     fn onto(&mut self, ctx: &egui::Context, colors: &Colors) {
         let Some(form) = &mut self.onto else {
             return;
@@ -2754,6 +2789,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
                 ("report in LaTeX", &["tex"]),
             ],
             ..ask("Export the archive or report", new("-archive.cif"))
+        },
+        Purpose::ControlFile => Question {
+            kinds: vec![("PCR file", &["pcr"])],
+            ..ask("Write a PCR file", new(".pcr"))
         },
         Purpose::ArchiveFiles => Question {
             kinds: vec![
@@ -3190,6 +3229,7 @@ impl eframe::App for App {
             self.curves(ui, &view, shown.as_ref(), &colors);
         });
         self.import(&ctx, &colors);
+        self.write_control_file(&ctx, &colors);
         self.create(&ctx, &colors);
         self.onto(&ctx, &colors);
         self.question(&ctx);

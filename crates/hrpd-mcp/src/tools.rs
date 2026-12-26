@@ -14,6 +14,7 @@ use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
+use hrpd_project::control_file::{ControlFile, ExportError, Loss};
 use hrpd_project::create::{Beam, Monochromator, New, Polarization, Structure};
 use hrpd_project::emission;
 use hrpd_project::given;
@@ -1674,6 +1675,9 @@ struct Export {
     simulation: Option<AskedSimulation>,
     /// For simulated_crystal, which needs it. `phase` may be left out when there is only one.
     crystal: Option<AskedCrystal>,
+    /// For pcr: writes also where FullProf would calculate another curve than this project.
+    #[serde(default)]
+    anyway: bool,
     /// For archive: a CIF with what a refinement does not know, such as the authors, the
     /// temperature and the instrument. A block named like a pattern or a phase goes to the block of
     /// that, any other to the first; an item that the refinement gives is refused.
@@ -1918,6 +1922,11 @@ enum Kind {
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
     Series,
+    /// The project as a control file of FullProf (.pcr), with the measured points and, where a
+    /// phase needs one, its list of reflections in files beside it. The answer names them, and under
+    /// `left` what the control file cannot say. If the calculated curve would differ by it, nothing
+    /// is written and the error says why, unless `anyway` is true.
+    Pcr,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
@@ -2474,6 +2483,37 @@ impl Server {
         ]))
     }
 
+    fn write_control_file(&self, snapshot: &Snapshot, asked: &Export) -> Answer {
+        if asked.path.extension().is_none_or(|ending| ending != "pcr") {
+            return Err("the name of a control file ends in .pcr".into());
+        }
+        let made = ControlFile::new(snapshot, &asked.path, asked.anyway).map_err(|error| {
+            let can = matches!(&error, ExportError::Left(left)
+                if left.iter().all(|item| item.loss != Loss::File));
+            let more = if can {
+                "\n`anyway` writes it all the same"
+            } else {
+                ""
+            };
+            format!("{error}{more}")
+        })?;
+        let paths: Vec<&Path> = made.files.iter().map(|(path, _)| &**path).collect();
+        let (paths, ()) = self.folders.write_all(&paths, |paths| {
+            for (path, (_, text)) in paths.iter().zip(&made.files) {
+                std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            Ok(())
+        })?;
+        let left = made.left.iter().map(|item| {
+            json!({ "what": item.what, "reason": item.reason,
+                    "curve_differs": item.loss == Loss::Curve })
+        });
+        answer(
+            &json!({ "path": paths[0], "beside": paths[1..], "revision": snapshot.revision,
+                        "left": left.collect::<Vec<_>>() }),
+        )
+    }
+
     fn write_out(&self, asked: &Export) -> Answer {
         let project = self.project()?;
         project.may_change(ANY).map_err(words)?;
@@ -2494,6 +2534,15 @@ impl Server {
                 }
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
+        }
+        if asked.anyway && asked.kind != Kind::Pcr {
+            return Err("`anyway` is for the kind pcr".into());
+        }
+        if asked.kind == Kind::Pcr {
+            if asked.pattern.is_some() || asked.phase.is_some() {
+                return Err("a control file has every pattern and phase: leave them out".into());
+            }
+            return self.write_control_file(&*shown(&project, asked.revision)?, asked);
         }
         if (asked.items.is_some() || asked.picture.is_some()) && asked.kind != Kind::Archive {
             return Err("`items` and `picture` are for the kind archive".into());
@@ -2691,6 +2740,7 @@ impl Server {
             | Kind::Shape
             | Kind::Picture
             | Kind::Archive
+            | Kind::Pcr
             | Kind::Series => unreachable!("handled above"),
             Kind::Cif => {
                 let phase = asked.phase.as_deref();
@@ -4954,7 +5004,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, those of every iteration, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, those of every iteration, simulated data with the noise of counting, the reflections of a simulated crystal, the anomalous difference of two patterns, the list of peaks, the widths of the instrument as a resolution file, the plot (PNG or SVG), the picture of the structure (PNG), a text report, a control file of FullProf (.pcr) or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,
