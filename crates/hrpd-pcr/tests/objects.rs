@@ -195,13 +195,64 @@ fn coefficients_are_taken_relative_to_that_of_the_sphere() {
 
 #[test]
 fn real_harmonics_of_odd_m_change_their_sign() {
-    // With mirrors across b and c the axis of the second order lies along a.
     let cell = "13.1 14.1 15.6";
-    refused(&REAL.within("P 2 m m", cell), "highest order along c");
     let project = project(&REAL.within("P m 1 1", cell).replace("3 1 1", "3 1 -1"));
     near(value(&project, "Oxide/C/shell_2_0"), 0.1);
     near(value(&project, "Oxide/C/shell_3_1-"), 0.2);
     near(value(&project, "Oxide/C/shell_4_2+"), 0.3);
+}
+
+#[test]
+fn harmonics_with_axes_of_their_own_are_turned() {
+    let of = |harmonics, group, cell| {
+        let site = Site { harmonics, ..CUBIC };
+        project(&site.within(group, cell))
+    };
+    // z along b, y against c: z² is −½ of z² and −√¾ of x² − y² there.
+    let turned = "ylmp 2 1 0 0 0 0 1 0 -1 0\n 0 0 1  2 0 1\n";
+    let turned = of(turned, "P m m m", "13.1 14.1 15.6");
+    near(value(&turned, "Oxide/C/shell_2_0"), -0.025);
+    near(
+        value(&turned, "Oxide/C/shell_2_2+"),
+        -0.05 * 0.75_f64.sqrt(),
+    );
+    // One number moves both.
+    let entry = |name: &str| turned["parameters"][name].to_string();
+    let [z, x] = ["Oxide/C/shell_2_0", "Oxide/C/shell_2_2+"].map(entry);
+    assert!(z.contains("refine") != x.contains("refine"), "{z}\n{x}");
+    assert!(z.contains("Oxide/") != x.contains("Oxide/"), "{z}\n{x}");
+
+    // The cube on its edge: x⁴ + y⁴ + z⁴ has 7/12 and 5/12 of its square in m = 0 and 4.
+    let edge = "klj 2 0.7071068 0.7071068 0 -0.7071068 0.7071068 0 0 0 1\n 0 1  4 1\n";
+    let edge = of(edge, "P 4/m m m", "14.1 14.1 15.6");
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1.0e-6, "{a} for {b}");
+    near(
+        value(&edge, "Oxide/C/shell_4_0"),
+        0.05 * (7.0_f64 / 12.0).sqrt(),
+    );
+    near(
+        value(&edge, "Oxide/C/shell_4_4+"),
+        -0.05 * (5.0_f64 / 12.0).sqrt(),
+    );
+}
+
+#[test]
+fn coefficients_that_mix_are_refined_as_they_are_there() {
+    let site = Site {
+        values: ["3.5 60 1.0 0.1 0.2 0 0", "0 0 0 31 41 0 0", "0 0 0 0 0 0 0"],
+        harmonics: "ylmp 3 1 0 0 0 0 1 0 -1 0\n 0 0 1  2 0 1  2 2 1\n",
+        ..CUBIC
+    };
+    let mixed = project(&site.within("P m m m", "13.1 14.1 15.6"));
+    let root = 0.75_f64.sqrt();
+    let z = value(&mixed, "Oxide/C/shell_2_0");
+    let x = value(&mixed, "Oxide/C/shell_2_2+");
+    near(z * z + x * x, 0.05);
+    near(-0.5 * z - root * x, 0.1);
+    for name in ["Oxide/C/shell_2_0", "Oxide/C/shell_2_2+"] {
+        let entry = &mixed["parameters"][name];
+        assert_eq!(entry["refine"].as_bool(), Some(true), "{entry}");
+    }
 }
 
 #[test]
@@ -214,10 +265,7 @@ fn what_is_not_the_same_shell_here_is_refused() {
     refused(&kind("TORE"), "only spherical shells");
     refused(&kind("SPHE"), "f3 = 0");
     let harmonics = |harmonics| Site { harmonics, ..CUBIC }.cubic();
-    refused(
-        &harmonics("klj 1 0 1 0 1 0 0 0 0 1\n 0 1\n"),
-        "axes other than",
-    );
+    refused(&harmonics("klj 1 1 1 0 0 1 0 0 0 1\n 0 1\n"), "no rotation");
     refused(&harmonics("klj 1 1 0 0 0 1 0 0 0 1\n 4 1\n"), "l = 0");
     refused(
         &harmonics("klj 3 1 0 0 0 1 0 0 0 1\n 0 1  6 1  4 1\n"),
@@ -232,8 +280,8 @@ fn what_is_not_the_same_shell_here_is_refused() {
         "no function 6 2",
     );
     refused(
-        &CUBIC.within("P 4/m m m", "14.1 14.1 15.6"),
-        "cubic symmetry",
+        &harmonics("klj 2 0.6 0.8 0 -0.8 0.6 0 0 0 1\n 0 1  4 1\n"),
+        "4 1 is not of the symmetry",
     );
     refused(
         &REAL.within("P m m m", "13.1 14.1 15.6"),

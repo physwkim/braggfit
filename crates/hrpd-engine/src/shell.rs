@@ -26,6 +26,37 @@ pub struct Shell {
     pub order: usize,
 }
 
+/// The harmonics y_lm of one degree at a site, for what a [`Shell`] is expanded in elsewhere.
+pub struct ShellFunctions {
+    basis: Basis,
+    cell: [f64; 6],
+}
+
+impl ShellFunctions {
+    /// `rotations` are those that keep the site.
+    pub fn new(rotations: &[Rotation], cell: [f64; 6], degree: usize) -> Self {
+        let basis = Basis::of(rotations, cell, degree..=degree);
+        Self { basis, cell }
+    }
+
+    /// Those of the parameters, after `shell_`.
+    pub fn labels(&self) -> impl Iterator<Item = &str> {
+        self.basis.labels()
+    }
+
+    /// The value of each along the normal of the planes `hkl`.
+    pub fn at(&self, hkl: [f64; 3]) -> Vec<f64> {
+        let all = self.basis.at(hkl, self.cell);
+        all.into_iter().map(|function| function.value).collect()
+    }
+
+    /// The coefficient of each in a function of their degree, which `of` gives along the normal of
+    /// the planes hkl; `None` for one without the symmetry of the site.
+    pub fn expand(&self, of: impl Fn([f64; 3]) -> f64, degree: usize) -> Option<Vec<f64>> {
+        self.basis.expand(self.cell, degree, of)
+    }
+}
+
 /// Where the atoms of a site are.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(

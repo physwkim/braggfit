@@ -152,7 +152,7 @@ pub use shapes::{
     Asymmetry, AxisWidths, Folded, HalfWidths, InstrumentWidths, Numerical, PeakShape, Split,
     Symmetric, Triple, Voigt, VoigtWidths,
 };
-pub use shell::{Cloud, Shell};
+pub use shell::{Cloud, Shell, ShellFunctions};
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
 pub use solid::Solid;
