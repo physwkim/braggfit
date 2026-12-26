@@ -2090,22 +2090,29 @@ fn contribution(
 /// scale and the shares of `count` domains.
 fn domain_scales(lines: &mut Lines, count: i32) -> Result<DomainScales> {
     const ON_A_LINE: usize = 6;
+    const MOST_DOMAINS: usize = 1000;
     let label = |i: usize| format!("Sc{}", i + 1);
     if count > 1 {
         let count = usize::try_from(count).unwrap_or(usize::MAX);
-        if count > ON_A_LINE {
+        if count > MOST_DOMAINS {
             let line = lines.line("scale")?.number;
-            let reason = format!("{count}: the program reads the shares of up to {ON_A_LINE}");
+            let reason = format!("{count}: not a number of domains");
             return Err(Issue::new(line, "N_Domains", reason));
         }
         let shares = (1..=count).map(|i| format!("Dom{i}"));
         let names: Vec<String> = std::iter::once("Scale".to_owned()).chain(shares).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        // The last share is the rest, whatever stands there, and has no codeword.
-        let mut values = lines.numbers("scale and shares", &names, 1)?;
-        values.item.truncate(count);
-        let codes = codes(lines, values.line, "scale and shares", &names[..count])?;
-        let mut all = join(values, codes, lines);
+        let mut all = Vec::with_capacity(count);
+        for here in DomainScales::lines_of_shares(count) {
+            let names = &names[all.len()..all.len() + here];
+            let is_last = all.len() + here > count;
+            // The last share is the rest, whatever stands there, and has no codeword.
+            let coded = here - usize::from(is_last);
+            let mut values = lines.numbers("scale and shares", names, usize::from(is_last))?;
+            values.item.truncate(coded);
+            let codes = codes(lines, values.line, "scale and shares", &names[..coded])?;
+            all.extend(join(values, codes, lines));
+        }
         let shares = all.split_off(1);
         return Ok(DomainScales::Shares(all[0], shares));
     }

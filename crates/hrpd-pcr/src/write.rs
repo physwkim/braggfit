@@ -671,7 +671,15 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
     let mut sample = c.sample.values();
     if let Some(list) = &c.list {
         match &list.domains {
-            DomainScales::Shares(scale, shares) => coded(f, &[&[*scale], &shares[..]].concat())?,
+            DomainScales::Shares(scale, shares) => {
+                let all = [&[*scale], &shares[..]].concat();
+                let mut left = &all[..];
+                for count in DomainScales::lines_of_shares(all.len()) {
+                    let (here, rest) = left.split_at(count.min(left.len()));
+                    coded(f, here)?;
+                    left = rest;
+                }
+            }
             DomainScales::Each(scales) => {
                 for (i, some) in scales.chunks(6).enumerate() {
                     match i32::try_from(scales.len()) {

@@ -181,6 +181,41 @@ fn the_share_of_the_last_domain_is_the_rest() {
 }
 
 #[test]
+fn shares_of_many_domains_take_further_lines() {
+    // Six numbers a line, and a seventh rather than one alone, as FullProf writes them.
+    let layouts = [
+        (6, "2 .1 .1 .1 .1 .1 .5\n31 41 0 0 0 0\n"),
+        (7, "2 .1 .1 .1 .1 .1\n31 41 0 0 0 0\n.2 .3\n71\n"),
+        (
+            12,
+            "2 .1 .1 .1 .1 .1\n31 41 0 0 0 0\n.2 .05 .05 .05 .05 .05 .05\n71 0 0 0 0 0\n",
+        ),
+    ];
+    for (count, own) in layouts {
+        let head = "0.0000    1      0      0      0\n";
+        let text = with(
+            CRYSTAL,
+            head,
+            &format!("0.0000    1      0      0      {count}\n"),
+        );
+        let text = with(&text, "       6    !Number", "       7    !Number");
+        let text = with(&text, SCALES, own);
+        let written = Pcr::parse(&text).unwrap().pcr.to_string();
+        for text in [text, written] {
+            let p = project(&text, &of_domains(count));
+            near(value(&p, "Oxide/twin5"), 0.1);
+            let last = if count == 12 {
+                0.05
+            } else {
+                0.5 - 0.2 * f64::from(count > 6)
+            };
+            near(value(&p, &format!("Oxide/twin{count}")), last);
+            assert!(is_free(&p, "Oxide/scale"), "{count}");
+        }
+    }
+}
+
+#[test]
 fn powder_lines_have_half_the_factor_and_no_extinction() {
     let row = "   1   0   1   0   0   0   0   0   3   0   0   0   0 ";
     let thinned = with(
