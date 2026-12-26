@@ -740,14 +740,14 @@ pub fn bodies(
         }
     }
     let is_moving = |(i, _): &&(usize, Vec<usize>)| groups[*i].option().trunc() == 5.0;
-    let moving = mains.iter().filter(is_moving).count();
-    if moving > 1 {
-        let line = phase.control.line;
-        log.fatal(line, "P6", "more than one body with the same TLS");
-        return None;
+    let mut moving = mains.iter().filter(is_moving).map(|(i, _)| *i);
+    let of_tls = moving.next();
+    for i in moving {
+        let reason = "without effect: the program gives the TLS to the first body that asks for it";
+        log.note(groups[i].line(), "P6", reason);
     }
     let tls = Tls::read(phase, log);
-    if moving == 0 {
+    if of_tls.is_none() {
         for (name, param) in &phase.user {
             log.drop(param.line, name, "TLS without a body that has them");
         }
@@ -821,7 +821,7 @@ pub fn bodies(
         let angles = angles.map(|p| main.angle(p.item.value.get()));
         writeln!(toml, "angles = {angles:?}").ok()?;
         toml.push_str(&shape.toml());
-        let has_tls = main.option().trunc() == 5.0;
+        let has_tls = of_tls == Some(*i);
         if has_tls {
             let (t, l, s) = tls.values();
             writeln!(toml, "tls = {{ t = {t:?}, l = {l:?}, s = {s:?} }}").ok()?;

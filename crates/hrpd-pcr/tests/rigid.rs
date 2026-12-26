@@ -11,6 +11,7 @@ fn with(text: &str, old: &str, new: &str) -> String {
 struct Project {
     toml: toml::Table,
     cif: String,
+    notes: String,
 }
 
 fn attempt(text: &str) -> Result<Project, String> {
@@ -28,7 +29,8 @@ fn attempt(text: &str) -> Result<Project, String> {
     };
     let toml = file("project.toml").parse().unwrap();
     let cif = file(".cif");
-    Ok(Project { toml, cif })
+    let notes = conversion.notes.iter().map(|n| format!("{n}\n")).collect();
+    Ok(Project { toml, cif, notes })
 }
 
 fn refusal(text: &str) -> String {
@@ -133,29 +135,6 @@ fn a_satellite_turns_about_the_line_to_its_centre() {
     near(p.angle("Ma1", "Ma2", "Hc1"), 180.0 - 1.1_f64.to_degrees());
 }
 
-#[test]
-fn torsion_of_a_z_matrix() {
-/// The atoms of the axis have their numbers in the phase.
-#[test]
-fn an_atom_before_the_body_moves_the_numbers_of_its_axis() {
-    let free = "S       S       0.95000  0.62000  0.05000  0.90000  1.00000    0   0   0    0
-                  0.00   161.00     0.00     0.00     0.00\n";
-    let text = with(BODIES, free, "").replacen("Ma1 ", &format!("{free}Ma1 "), 1);
-    let refused = attempt(&text).err().unwrap();
-    assert!(
-        refused.contains("P16: a satellite needs two places"),
-        "{refused}"
-    );
-    let text = with(&text, "15.00000  3.02000", "15.00000  4.03000");
-    let text = with(&text, "0.00000  2.00000    0", "0.00000  3.00000    0");
-    let p = attempt(&text).unwrap();
-    near(p.distance("Ma3", "Hs1"), 1.0);
-    near(p.angle("Ma2", "Ma3", "Hs1"), 120.0);
-    near(p.distance("Ma2", "Hc1"), 0.9);
-}
-
-#[test]
-fn torsion_of_a_z_matrix() {
 /// The atoms of the axis have their numbers in the phase.
 #[test]
 fn an_atom_before_the_body_moves_the_numbers_of_its_axis() {
@@ -185,6 +164,8 @@ fn a_second_body_does_not_move_with_the_first() {
     assert!(p.notes.contains("gives the TLS to the first"));
 }
 
+#[test]
+fn torsion_of_a_z_matrix() {
     let p = attempt(BODIES).unwrap();
     near(p.distance("Zm3", "Zm4"), 1.1);
     near(p.angle("Zm2", "Zm3", "Zm4"), 105.0);
