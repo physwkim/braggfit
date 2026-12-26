@@ -245,6 +245,14 @@ fn a_shortest_pair_without_a_width_is_named() {
 }
 
 #[test]
+fn a_larger_cell_is_left_out() {
+    let whole = one("", SALT);
+    let larger = made(&whole.replace("Spgr", "SUPCEL 2 1 1\nSpgr")).unwrap();
+    assert!(told(&larger, "SUPCEL"));
+    assert_eq!(project(&larger), project(&made(&whole).unwrap()));
+}
+
+#[test]
 fn what_has_no_counterpart_is_refused_with_its_reason() {
     let whole = one("", SALT);
     for (from, to, reason) in [
@@ -253,7 +261,6 @@ fn what_has_no_counterpart_is_refused_with_its_reason() {
         ("ASCII", "OTHER", "not known"),
         ("PDFFORMAT", "JOBTYPE Electrons\nPDFFORMAT", "not known"),
         ("PHASE_1 1.0", "PHASE_1 0", "above 0"),
-        ("Spgr", "SUPCEL 2 1 1\nSpgr", "supercell"),
         ("Spgr", "vary q_Cs1\nSpgr", "no parameter"),
         ("Spgr", "gvary scalef\nSpgr", "not known"),
     ] {

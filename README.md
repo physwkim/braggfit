@@ -245,7 +245,8 @@ background. A shape of the instrument over times of flight is not converted; wha
 One of `MolPDF` with a measured G(r) (`PDFGETFILE`) becomes a project for `hrpd rietveld` in the same ways: several patterns of
 X-rays and neutrons, phases with their fractions, `DELTAS`, `SPHSIZE`, `SHARPF` with its model, `VARY`, `FIX`,
 `EQUAL`, `GVARY`, `GFIX`, and the distances and angles of `RESTR_FILE`. That program calculates G(r) a little differently, and
-notes say where, so values refined there are a start and not the end. A supercell is refused. `TFIX` is taken over at 0° and 180°, as the sign of other
+notes say where, so values refined there are a start and not the end. A supercell is left
+out: the program makes the cell larger without filling it with atoms. `TFIX` is taken over at 0° and 180°, as the sign of other
 torsions is not settled; a restraint of a `torsion` holds those.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)

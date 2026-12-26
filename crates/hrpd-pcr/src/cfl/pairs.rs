@@ -290,8 +290,9 @@ impl Pairs<'_> {
         if let Some(cells) = last(block, "SUPCEL")
             && cells.numbers::<3>(0, "the numbers of cells")? != [1.0; 3]
         {
-            return Err(cells.refuse(
-                "a supercell is not converted: the program makes the cell larger without filling it",
+            self.notes.push(cells.refuse(
+                "left out: the program makes the cell larger without filling it with atoms, and here \
+                 G(r) needs no larger cell",
             ));
         }
         let mut crystal = Crystal::read(&name, block)?;
