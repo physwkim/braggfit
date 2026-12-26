@@ -548,7 +548,7 @@ fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
 
     let path = folder("solid-map").join("saved.png");
     screen.pick(&path);
-    screen.click("Save PNG…");
+    screen.click("Save picture…");
     screen.until("file", |_| path.exists());
     screen.settle();
     let saved = image::open(&path).unwrap().to_rgba8();

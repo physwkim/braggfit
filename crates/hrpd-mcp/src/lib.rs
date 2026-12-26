@@ -40,6 +40,7 @@ pub mod peaks;
 pub mod planes;
 pub mod plot;
 pub mod polyhedra;
+mod postscript;
 mod programs;
 pub mod reflections;
 pub mod resolution;

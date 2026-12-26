@@ -61,7 +61,7 @@ use crate::modulated;
 use crate::paper::{self, Further};
 use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::planes::{self, AskedPlane};
-use crate::plot::{Format, Plot, contours, picture};
+use crate::plot::{Format, Plot, contours, converted, picture};
 use crate::polyhedra;
 use crate::reflections;
 use crate::resolution::{FitResolution, told};
@@ -1000,7 +1000,7 @@ struct AskedLayers {
     image: Option<layers::Image>,
     /// The atoms of one stack as a structure without symmetry; needs `path`.
     structure: Option<layers::Structure>,
-    /// Writes the rod (.txt, .csv), the picture (.png, or its numbers as .txt) or the structure
+    /// Writes the rod (.txt, .csv), the picture (.png, .bmp, or its numbers as .txt) or the structure
     /// (.cif, .vesta, or .fst for FullProf Studio) to a new file in the project folder or the
     /// export folder.
     path: Option<PathBuf>,
@@ -1785,8 +1785,8 @@ enum Kind {
     Widths,
     /// The pairs of atoms of a G(r) as the tool pairs lists them, all of them.
     Pairs,
-    /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
-    /// lines and text.
+    /// The picture that the tool plot shows; the path ends in .png or .bmp, or for a drawing made of
+    /// lines in .svg, .eps or, on a page to print, .ps.
     Plot,
     /// The result, all parameters and the history as text.
     Report,
@@ -1807,8 +1807,8 @@ enum Kind {
     /// in .grd for VESTA, or in .txt for its peaks. For a density of maximum entropy, .mem has the structure factors of
     /// an observed or a difference map for Dysnomia, on a grid of `step` (0.1 Å if left out), and
     /// .prf of the same name its settings. For GFourier, .fou has the coefficients of any map and
-    /// .inp of the same name the input. With `section` it is a plane of the map: .png or .svg for its
-    /// contour lines, .txt for its values.
+    /// .inp of the same name the input. With `section` it is a plane of the map: .png, .bmp, .svg, .eps or .ps for
+    /// its contour lines, .txt for its values.
     Density,
     /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, in
     /// .grd for VESTA, or in .txt for its minima and ways.
@@ -1820,7 +1820,7 @@ enum Kind {
     /// Coordination polyhedra as input of the program SHAPE, which measures how far they are from
     /// ideal ones; the path ends in .dat. `polyhedra` says which.
     Shape,
-    /// The picture that the tool structure shows, as .png; `structure` says what is in it, or
+    /// The picture that the tool structure shows, as .png or .bmp; `structure` says what is in it, or
     /// `zone` for that of brillouin_zone. It needs the window.
     Picture,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
@@ -2548,12 +2548,13 @@ impl Server {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say what is in a picture in `structure` or `zone`".into());
             }
-            if !(asked.path.extension()).is_some_and(|end| end.eq_ignore_ascii_case("png")) {
-                return Err("a picture in 3D is written as .png".into());
+            if !matches!(Format::of(&asked.path)?, Format::Png | Format::Bmp) {
+                return Err("a picture in 3D is written as .png or .bmp".into());
             }
             let paint = self.painter.as_ref();
             let paint = paint.ok_or("there is no picture: this server runs without the window")?;
             let write = |file: &[u8]| {
+                let file = converted(file, &asked.path)?;
                 self.folders.write(&asked.path, |path| {
                     std::fs::write(path, file).map_err(|e| format!("{}: {e}", path.display()))
                 })

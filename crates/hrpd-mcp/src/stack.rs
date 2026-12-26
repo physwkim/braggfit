@@ -45,7 +45,7 @@ pub struct PlotSeries {
     pub width: Option<u32>,
     /// In pixels, 400 to 3000.
     pub height: Option<u32>,
-    /// A file to write it to, .png or .svg, instead of seeing it.
+    /// A file to write it to, .png, .bmp, .svg, .eps or .ps, instead of seeing it.
     pub path: Option<PathBuf>,
 }
 

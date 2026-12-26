@@ -66,8 +66,8 @@ Over MCP they are the part `points` of the background in `set_model`.
 the field beside it says, and each gives the mean of its lowest stretch, unless that lies within a peak. `find_background` does
 the same over MCP and `find_points = 15` under `[background]` of an input file.
 
-Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
-name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
+Export > "Plot image…" writes the pattern, range and scale on the screen in the format of the name's ending: `.png`
+and `.bmp` are made of pixels, `.svg` of lines and text, `.eps` of lines for a text and `.ps` the same on an A4 page to print. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 Regions that are left out of the fit are shaded in it.
 "plot axis" beside "√ scale" draws the pattern over d, Q or 1/d instead of the axis it was measured on, and so do both
 pictures; `plot` takes `over`: `measured`, `d`, `q` or `s`. Only the drawing changes: ranges, regions, peaks and points of the
@@ -834,7 +834,7 @@ other.
 `hrpd reciprocal-plane 0 0 1 --cell "5.411 5.411 5.411 90 90 90" --group "F m -3 m" --d-min 0.8 --out plane.svg` draws the plane
 of the reciprocal lattice perpendicular to a direction u v w of the crystal, with dots for the nodes and crosses for those that the
 group forbids, and prints how many there are, with the intensities and settings on it. `--level 1` takes the plane with h·u + k·v + l·w = 1, `--all-levels` the whole body, seen
-from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` writes `.svg`, `.png` or the list as `.txt`.
+from `--turn` and `--tilt`, and `--wave "0 0 0.31"` adds satellites. `--out` writes a picture (`.png`, `.bmp`, `.svg`, `.eps`, `.ps`) or the list as `.txt`.
 `--in pbso4.toml --shown calculated` takes cell, group and waves of a phase, and draws F² as discs whose area goes with |F|;
 `--shown observed` has the F² that a refinement shared out of the pattern, in which lines that overlap are not measured apart.
 `--file crystal.hkl --format hklf4` has the measured intensities of a crystal. Equivalents of the group get the same disc, unless `--as-measured` is
@@ -1116,7 +1116,7 @@ in sectors by occupancy, white where it is empty. "From … to …" draws any pa
 turned to a direction [uvw] or to the normal of the planes (hkl). "Surface of" draws the last Fourier or bond valence map as surfaces of
 one value: yellow at the level and blue at the same level below 0, green for a bond valence map. The balls have 0.35 of their size beside it
 unless you chose one, so that they do not hide it.
-"Save PNG…" writes what is seen in twice the size on white. Over MCP it is `structure`, and `export` of `picture` writes the file; both
+"Save picture…" writes what is seen in twice the size on white, as `.png` or `.bmp`. Over MCP it is `structure`, and `export` of `picture` writes the file; both
 give a picture only from a server that runs in the window.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit. A CIF does in place of a project or an input,
 `hrpd geometry pbso4.cif`, as it does for `restraints`, `polyhedra`, `valences`, `charges`, `valence-map`, `draw` and `groups`. Without a fit the
@@ -1257,7 +1257,7 @@ written, in P1. The data need σ. Both follow the manual of Dysnomia and are rea
 `--out lab6.fou` writes the coefficients of any of the maps, that of a moment too, and `--out lab6.inp` the input with which GFourier
 and Fourier of the FullProf suite draw it, also in P1. These programs count h and −h as one term, so the input asks for half of F(000) and twice the sum.
 `--plane 1,-1,0 --height 0.5` cuts the map along a lattice plane, there where hx + ky + lz = 0.5 (0 without `--height`), and
-`--out plane.png` or `.svg` draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
+`--out plane.png` (or `.bmp`, `.svg`, `.eps`, `.ps`) draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
 `--out plane.txt` writes the values at its points. Over MCP it is `density` and `export` with `section`, in the window
 "Density" of the Result and Export ▸ Density.
 
@@ -1414,7 +1414,7 @@ against it. The command line takes it as `--x-name temperature --x-unit K --x-va
 other, as a surface, or from above with the intensity as colour. A drag turns the first two; in the third the pattern under the
 pointer is named below, a dragged range is enlarged, and a double click shows all again. The patterns stand in their order or
 by a value they have, such as the temperature. Those with other points are brought to the points of the first one for the
-picture alone. An AI client has `plot_series`, which also writes PNG and SVG.
+picture alone. An AI client has `plot_series`, which also writes these formats to a file.
 
 "Combine" below it writes the sum, the mean or the difference (the first less the second) of these patterns as a new data file,
 each multiplied by a factor first if you give them. `hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye`

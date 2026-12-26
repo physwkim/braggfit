@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 use crate::drawing::{Drawing, Look, drawn};
+use crate::plot::{Format, encoded};
 use crate::view::phase_of;
 
 /// Layers of a mean stack that stands for one without an end, whose peaks have no width.
@@ -605,13 +606,17 @@ impl Picture {
     }
 
     pub fn png(&self) -> Result<Vec<u8>, String> {
+        encoded(&self.pixels()?, Format::Png)
+    }
+
+    fn pixels(&self) -> Result<Pixmap, String> {
         let edge = self.size as u32;
         let mut pixels = Pixmap::new(edge, edge).ok_or("no picture of this size")?;
         for (pixel, grey) in pixels.pixels_mut().iter_mut().zip(self.grey()) {
             let own = (255.0 * grey).round() as u8;
             *pixel = PremultipliedColorU8::from_rgba(own, own, own, 255).ok_or("no colour")?;
         }
-        pixels.encode_png().map_err(|error| error.to_string())
+        Ok(pixels)
     }
 
     /// The intensities as numbers, a line for each row from the top.
@@ -628,9 +633,11 @@ impl Picture {
     pub fn file(&self, path: &Path) -> Result<Vec<u8>, String> {
         let ending = path.extension().and_then(|own| own.to_str());
         match ending.map(str::to_ascii_lowercase).as_deref() {
-            Some("png") => self.png(),
+            Some("png" | "bmp") => encoded(&self.pixels()?, Format::of(path)?),
             Some("txt" | "dat") => Ok(self.numbers().into_bytes()),
-            _ => Err("the picture is written as .png, or as numbers in .txt or .dat".into()),
+            _ => {
+                Err("the picture is written as .png or .bmp, or as numbers in .txt or .dat".into())
+            }
         }
     }
 

@@ -497,8 +497,8 @@ enum Action {
         contour: Option<f64>,
         /// Write a file instead: the map as .ccp4, .map or .mrc, or as .grd for VESTA, the peaks as .txt,
         /// the structure factors as .mem and settings as .prf for Dysnomia, the coefficients as
-        /// .fou and the input as .inp for GFourier; a plane as .png
-        /// or .svg with contour lines, its values as .txt
+        /// .fou and the input as .inp for GFourier; a plane as .png,
+        /// .bmp, .svg, .eps or .ps with contour lines, its values as .txt
         #[arg(long)]
         out: Option<PathBuf>,
     },

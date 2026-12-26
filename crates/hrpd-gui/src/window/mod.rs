@@ -359,6 +359,15 @@ pub enum Drawer {
     Series,
 }
 
+/// The formats of a plot, for the choice of a file.
+const DRAWINGS: &[(&str, &[&str])] = &[
+    ("PNG picture", &["png"]),
+    ("bitmap", &["bmp"]),
+    ("SVG drawing", &["svg"]),
+    ("EPS drawing", &["eps"]),
+    ("PostScript page", &["ps"]),
+];
+
 const DRAWERS: [(Drawer, &str); 3] = [
     (Drawer::Result, "Result"),
     (Drawer::History, "History"),
@@ -1334,7 +1343,7 @@ impl App {
                     let seen = shown.as_ref().and_then(|shown| self.plot.seen(shown));
                     let button = ui.add_enabled(seen.is_some(), egui::Button::new("Plot image…"));
                     let about =
-                        "The pattern, range and scale that the plot shows now, as PNG or SVG";
+                        "The pattern, range and scale that the plot shows now, as a picture or a drawing of lines";
                     if button.on_hover_text(about).clicked()
                         && let Some(seen) = seen
                     {
@@ -1842,7 +1851,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 self.middle.choose(ui);
                 self.solid.bar(ui, view, shown, &self.session);
-                if ui.button("Save PNG…").clicked() {
+                if ui.button("Save picture…").clicked() {
                     self.save_picture(ui.ctx());
                 }
             });
@@ -1858,7 +1867,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 self.middle.choose(ui);
                 self.zone.bar(ui, &shown.values);
-                if ui.button("Save PNG…").clicked() {
+                if ui.button("Save picture…").clicked() {
                     self.save_picture(ui.ctx());
                 }
             });
@@ -2721,11 +2730,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Export the bond valence map", new("-valence-map.ccp4"))
         },
         Purpose::Export(Export::Section) => Question {
-            kinds: vec![
-                ("PNG picture", &["png"]),
-                ("SVG drawing", &["svg"]),
-                ("values", &["txt"]),
-            ],
+            kinds: [DRAWINGS, &[("values", &["txt"])]].concat(),
             ..ask("Export the plane", new("-plane.png"))
         },
         Purpose::Export(Export::Reflections {
@@ -2840,7 +2845,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Export the structure", new(&format!("-{phase}.cif")))
         },
         Purpose::Export(Export::Plot(_)) => Question {
-            kinds: vec![("PNG picture", &["png"]), ("SVG drawing", &["svg"])],
+            kinds: DRAWINGS.to_vec(),
             ..ask("Export the plot", new("-plot.png"))
         },
         Purpose::NewData => Question {
@@ -2907,7 +2912,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
         Purpose::Background { .. } => ask("Choose the measured background", None),
         Purpose::Export(Export::Picture(_)) => Question {
-            kinds: vec![("PNG picture", &["png"])],
+            kinds: vec![("PNG picture", &["png"]), ("bitmap", &["bmp"])],
             ..ask("Save the picture", new("-3d.png"))
         },
         Purpose::Export(Export::Cif(_)) => ask("Write the structure", new("-molecule.cif")),
@@ -2924,15 +2929,15 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Write the rod", new("-rod.txt"))
         },
         Purpose::Export(Export::Layers(_)) => Question {
-            kinds: vec![("PNG picture", &["png"]), ("intensities", &["txt"])],
+            kinds: vec![
+                ("PNG picture", &["png"]),
+                ("bitmap", &["bmp"]),
+                ("intensities", &["txt"]),
+            ],
             ..ask("Write the picture", new("-plane.png"))
         },
         Purpose::Export(Export::Plane(..)) => Question {
-            kinds: vec![
-                ("PNG picture", &["png"]),
-                ("SVG picture", &["svg"]),
-                ("reflections", &["txt"]),
-            ],
+            kinds: [DRAWINGS, &[("reflections", &["txt"])]].concat(),
             ..ask("Write the plane", new("-reciprocal.png"))
         },
         Purpose::Export(Export::Resolution(_)) => Question {

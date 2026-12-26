@@ -526,16 +526,15 @@ impl Cut {
         text
     }
 
-    /// A picture if the name ends in .png or .svg, the values if in .txt.
+    /// A picture if the name has an ending of one, the values if it ends in .txt.
     pub fn file(&self, path: &Path) -> Result<Vec<u8>, String> {
         let end = path.extension().and_then(|end| end.to_str());
         match end.unwrap_or("").to_ascii_lowercase().as_str() {
             "txt" => Ok(self.text().into_bytes()),
-            "png" | "svg" => contours(self, Format::of(path)?),
-            _ => Err(format!(
-                "{}: a plane of a map is written as .png or .svg, its values as .txt",
-                path.display()
-            )),
+            _ => contours(
+                self,
+                Format::of(path).map_err(|e| e + ", its values as .txt")?,
+            ),
         }
     }
 }

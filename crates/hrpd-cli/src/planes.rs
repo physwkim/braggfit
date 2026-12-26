@@ -88,7 +88,7 @@ pub struct Plane {
     /// Degrees about its level axis, after --turn
     #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
     tilt: f64,
-    /// Write the picture as .png or .svg, or the list as .txt
+    /// Write the picture as .png, .bmp, .svg, .eps or .ps, or the list as .txt
     #[arg(long)]
     out: Option<PathBuf>,
 }

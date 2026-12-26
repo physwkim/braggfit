@@ -1904,7 +1904,7 @@ fn a_plane_through_a_map_is_shown_and_written() {
     assert!((top / highest.height - 1.0).abs() < 0.01, "{top}");
     assert_eq!(cut.levels[0].len(), ((top - mean) / (2.0 * rms)) as usize);
 
-    for file in ["plane.png", "plane.svg", "plane.txt"] {
+    for file in ["plane.png", "plane.svg", "plane.ps", "plane.txt"] {
         let asked = json!({
             "kind": "density", "path": file, "map": { "kind": "calculated" }, "section": section
         });
@@ -2624,7 +2624,7 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
     );
 
     let refused = write("a.jpg", json!({})).unwrap_err();
-    assert!(refused.contains(".png or .svg"), "{refused}");
+    assert!(refused.contains(".eps or .ps"), "{refused}");
     assert!(!folder.join("a.jpg").exists());
     let refused = write("b.png", json!({ "intensities": [5, 5] })).unwrap_err();
     assert!(refused.contains("from 5 to 5"), "{refused}");

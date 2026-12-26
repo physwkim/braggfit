@@ -60,7 +60,7 @@ pub struct AskedPlane {
     pub angles: Option<PathBuf>,
     #[serde(default)]
     pub view: View,
-    /// A PNG or SVG file to write in the project folder or the export folder. Left out, the
+    /// A .png, .bmp, .svg, .eps or .ps file to write in the project folder or the export folder. Left out, the
     /// picture comes with the answer.
     pub path: Option<PathBuf>,
     /// Pixels, both ways.
@@ -509,7 +509,7 @@ mod tests {
         ] {
             assert!(texts.contains(part), "{part} in {texts}");
         }
-        for format in [Format::Png, Format::Svg] {
+        for format in [Format::Png, Format::Bmp, Format::Svg, Format::Ps] {
             assert!(
                 !picture(&own, &View::default(), None, format)
                     .unwrap()
