@@ -505,6 +505,22 @@ fn rules_of_a_size_may_be_named_sets() {
 }
 
 #[test]
+fn a_size_has_up_to_fifteen_rules() {
+    let rules = |count| {
+        let own: Vec<String> = (1..=count).map(|i| format!("1 0 0 40 {i} {i}.5")).collect();
+        sized(&format!("Aniso_SIZE Condit_HKL {}", own.join(" ")))
+    };
+    let set = Project::of(&ordered(&rules(15), "", "VARY SIZ12"));
+    for i in 1..=15 {
+        let name = format!("Salt/size_rule{i}");
+        set.is(&name, i as f64 + 0.5);
+        assert_eq!(set.is_free(&name), i == 12, "{name}");
+    }
+    let refused = rewritten(&rules(16)).err().unwrap();
+    assert!(refused.contains("more than the 15"), "{refused}");
+}
+
+#[test]
 fn a_set_with_odd_h_is_one_rule() {
     let text = sized("Aniso_SIZE Condit_HKL HKL_HODD 5.0");
     let set = Project::of(&text);

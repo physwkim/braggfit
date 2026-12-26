@@ -1436,9 +1436,15 @@ fn size(
             links.refine(&name, general, Unit::scale(gain), log);
             entry("", &format!(", extra = [{{ {key} = {axis:?} }}]"), links)
         }
-        -9..=-2 => {
+        ..=-2 => {
             let lines = reader.plain(model.unsigned_abs() as usize);
             let line = lines[0].line;
+            if model < -9 && member.size_share.is_none() {
+                let reason = "the program takes nine rules at the most and widens nothing by \
+                              more; they are left out";
+                log.note(line, SIZE, reason);
+                return None;
+            }
             if flight.is_some() && member.size_share.is_none() {
                 let reason = "the program reads the rules but widens nothing by them over times of \
                               flight; they are left out";

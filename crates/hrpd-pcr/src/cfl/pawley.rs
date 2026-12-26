@@ -1635,8 +1635,8 @@ fn in_order(line: &Statement, own: &[Set], crystal: &Crystal) -> Result<Shape, I
         // One rule alone has no number in the control file. This one, 0 = 1, never holds.
         rules.push(([0.0, 0.0, 0.0, 0.0, 1.0], None));
     }
-    if !(2..=9).contains(&rules.len()) {
-        return Err(line.refuse("1 to 9 rules are read, a plane as three"));
+    if own.is_empty() {
+        return Err(line.refuse("a rule with its size is missing"));
     }
     Ok(Shape::Rules(rules))
 }
@@ -1713,7 +1713,7 @@ fn directed(line: &Statement, crystal: &Crystal) -> Result<(Size, f64, Vec<f64>)
             if matches!(shape, Shape::Satellites) && gaussian != 0.0 {
                 return Err(line.refuse("a Gaussian share of the size of satellites"));
             }
-            (shape, 9)
+            (shape, 15)
         }
         "SPHERICAL_HARMONICS" => {
             let mut own = [15, 17, 18, 22].into_iter();
