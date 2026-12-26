@@ -1410,7 +1410,10 @@ fn optics(
     }
     let ilo = pattern.control.item.ilo;
     let Some(specimen) = specimen::of(pattern) else {
-        let reason = format!("{ilo}: the program has -2 to 5 and 7");
+        let reason = match ilo {
+            6 => "6: the program gives no number for any intensity with it".to_owned(),
+            _ => format!("{ilo}: the program has -2 to 5 and 7"),
+        };
         log.fatal(pattern.control.line, "Ilo", reason);
         return None;
     };
@@ -1482,6 +1485,11 @@ fn optics(
     }
     let mut constant = 1.0;
     let mut rough = pattern.microabsorption.filter(|&given| is_rough(given));
+    if let Some(ignored) = rough.filter(|_| !matches!(ilo, -2 | -1 | 0 | 3)) {
+        let reason = format!("has no effect in the program with Ilo = {ilo}");
+        log.note(ignored.p0.line, "P0 Cp Tau", reason);
+        rough = None;
+    }
     if let Some(ignored) = rough
         && round
     {
@@ -1489,11 +1497,6 @@ fn optics(
                       of a flat plate, but the specimen is a capillary by its absorption muR or \
                       by the choice of the user; if it is a flat plate, convert with the \
                       geometry plate";
-        log.drop(ignored.p0.line, "P0 Cp Tau", reason);
-        rough = None;
-    }
-    if let Some(ignored) = rough.filter(|_| !specimen.is_reflecting()) {
-        let reason = "the roughness of a plate in symmetric reflection, with another specimen";
         log.drop(ignored.p0.line, "P0 Cp Tau", reason);
         rough = None;
     }

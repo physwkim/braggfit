@@ -1753,7 +1753,7 @@ fn an_x_ray_tube_beside_a_capillary_is_read_as_a_synchrotron() {
         near(number(&p.toml["instrument"]["polarization"]), polarization);
         assert_eq!(p.notes().contains("an X-ray tube"), noted);
     }
-    assert!(refusal(&seen("0.0", "6", "0.0", false)).contains("-2 to 5 and 7"));
+    assert!(refusal(&seen("0.0", "8", "0.0", false)).contains("-2 to 5 and 7"));
 }
 
 #[test]
@@ -1815,6 +1815,23 @@ fn microabsorption_is_the_roughness_of_a_plate() {
     );
     let none = project(&more(" 0.0 0.00 0.0 0.00 0.0500 0.00\n"));
     assert!(none.toml.get("specimen").is_none());
+}
+
+#[test]
+fn microabsorption_without_effect_in_the_program_is_left_out() {
+    for ilo in ["1", "5", "7"] {
+        let p = project(&seen("0.0", ilo, "0.0", true));
+        assert!(p.toml.get("specimen").is_none(), "{ilo}");
+        let told = format!("no effect in the program with Ilo = {ilo}");
+        assert!(p.notes().contains(&told), "{}", p.notes());
+    }
+    let p = project(&seen("0.0", "3", "0.0", true));
+    assert!(p.toml["specimen"]["plate"].get("roughness").is_some());
+}
+
+#[test]
+fn a_position_of_the_specimen_without_a_curve_is_refused() {
+    assert!(refusal(&seen("0.0", "6", "0.0", false)).contains("no number for any intensity"));
 }
 
 #[test]
