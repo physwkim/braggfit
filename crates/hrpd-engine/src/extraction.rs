@@ -4,7 +4,7 @@
 use phasesmith_crystallography::SpaceGroup;
 use serde::{Deserialize, Serialize};
 
-use crate::{EngineError, unsupported};
+use crate::{EngineError, Phase, unsupported};
 
 /// Of a phase whose intensities are extracted; without effect on another. The default takes every
 /// intensity from the data alone.
@@ -121,8 +121,26 @@ impl Extraction {
         *self == Self::default()
     }
 
-    pub(crate) fn check(&self, phase: &str) -> Result<(), EngineError> {
-        let refuse = |reason: String| Err(unsupported(format!("{phase}: extraction: {reason}")));
+    pub(crate) fn check(&self, phase: &Phase) -> Result<(), EngineError> {
+        let name = &phase.name;
+        let refuse = |reason: String| Err(unsupported(format!("{name}: extraction: {reason}")));
+        let magnetic = phase.magnetic.as_ref();
+        match self.only {
+            Some(Part::Main) if magnetic.is_some_and(|own| !own.nuclear) => {
+                return refuse("the phase has no main reflections without `nuclear`".into());
+            }
+            Some(Part::Satellites) if magnetic.is_none() && phase.modulated.is_none() => {
+                return refuse("the phase has no satellites, as it has no wave".into());
+            }
+            Some(Part::Magnetic) if magnetic.is_none() => {
+                return refuse(
+                    "only a phase with a magnetic group or a propagation vector tells magnetic \
+                     reflections apart; those of a modulated one are `satellites`"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
         if let Some([low, high]) = self.region
             && !(low.is_finite() && high.is_finite() && low < high)
         {

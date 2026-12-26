@@ -898,7 +898,7 @@ impl PhaseModel {
             values: vec![values; setup.lines.len()],
             warnings: Vec::new(),
         };
-        phase.extraction.check(&phase.name)?;
+        phase.extraction.check(phase)?;
         if phase.lebail {
             check_given_sites(phase)?;
         }

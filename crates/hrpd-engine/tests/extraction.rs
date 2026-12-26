@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Cause, Control, Extracted, Extraction, Held, HklFactor, HklFactors, Line, Magnetic, Moments,
-    Outcome, Overlap, Params, Part, Phase, Radiation, Sampling, Setup, State, Status, Tie,
-    Weighting, area_squares, calculate_extracted, initial_parameters, lebail, read_held,
-    read_indices, rietveld,
+    Cause, Control, Extracted, Extraction, Held, HklFactor, HklFactors, Line, Magnetic, Modulated,
+    Moments, Outcome, Overlap, Params, Part, Period, Phase, Radiation, Sampling, Setup, State,
+    Status, Tie, Weighting, area_squares, calculate_extracted, initial_parameters, lebail,
+    read_held, read_indices, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -785,4 +785,39 @@ fn a_list_of_indices_is_read() {
     assert_eq!(read, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.31]]);
     let error = read_indices("1 0 0\n1 0\n").unwrap_err().to_string();
     assert!(error.contains("line 2"), "{error}");
+}
+
+#[test]
+fn reflections_that_the_phase_cannot_have_are_refused() {
+    let wave = [0.0, 0.0, 0.31];
+    let modulated = Modulated {
+        operations: ["-x,-y,-z,-x4,1", "-x,-y,z,x4,1", "-x,y,-z,-x4,1"]
+            .map(String::from)
+            .to_vec(),
+        wave,
+        period: Period::Incommensurate { order: 1 },
+        atoms: Vec::new(),
+    };
+    let nuclear = |nuclear: bool| {
+        Some(Magnetic {
+            nuclear,
+            ..group(wave, &[])
+        })
+    };
+    let all = [Part::Main, Part::Satellites, Part::Magnetic];
+    for (magnetic, modulated, has) in [
+        (None, None, [true, false, false]),
+        (None, Some(modulated), [true, true, false]),
+        (nuclear(true), None, [true, true, true]),
+        (nuclear(false), None, [false, true, true]),
+    ] {
+        let (mut setup, ..) = made(0.8, false);
+        setup.phases[0].magnetic = magnetic;
+        setup.phases[0].modulated = modulated;
+        for (only, has) in all.into_iter().zip(has) {
+            setup.phases[0].extraction.only = Some(only);
+            let made = initial_parameters(&setup).map(|_| ());
+            assert_eq!(made.is_ok(), has, "{only:?} {made:?}");
+        }
+    }
 }
