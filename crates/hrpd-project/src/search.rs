@@ -1,5 +1,6 @@
 //! The structure of a phase searched from its intensities, without a change of the project.
 
+mod joint;
 mod moments;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,7 +55,7 @@ pub struct Search {
     /// those of the list that the pattern is, compared in place of its values, see [`hrpd_search::read_points`].
     pub points: Option<PathBuf>,
     /// Searches the magnetic moments, or the amplitudes of their basis vectors, in place of the
-    /// atoms. The fields for parameters are then for theirs, in μB.
+    /// atoms or together with them. The fields for parameters are then for theirs, in μB.
     pub moments: Option<SearchMoments>,
     /// In place of the rigid bodies of the project.
     pub bodies: Option<Vec<Body>>,
@@ -99,11 +100,11 @@ pub struct Candidate {
     pub runs: Vec<usize>,
     pub cost: f64,
     /// Å between the atoms of the best run and those of the farthest of the others, or μB between
-    /// the moments.
+    /// the moments where the atoms stay.
     pub spread: f64,
-    /// Coordinates by label.
+    /// Coordinates by label, empty where they stay.
     pub atoms: BTreeMap<String, [f64; 3]>,
-    /// In place of `atoms` where the search was for moments.
+    /// Empty where the search was for atoms alone.
     pub moments: Vec<FoundMoment>,
     /// Of the phase: a, b, c in Å and the angles, as the Le Bail fit left them.
     pub cell: [f64; 6],
@@ -440,12 +441,24 @@ impl Search {
         let member = self.member(&start)?;
         let phase = self.phase(&start.experiment.patterns[member].setup)?;
         match &self.moments {
+            Some(moments) if moments.atoms => moments.all(self, &start, member, phase),
             Some(moments) => moments.params(self, &start, member, phase),
             None => self.params(&start, phase),
         }
     }
 
     fn params(&self, start: &Snapshot, phase: &Phase) -> Result<Params, String> {
+        let (mut params, others) = self.places(start, phase)?;
+        let what = format!("position parameter of {}", phase.name);
+        self.limit(&mut params, &what)?;
+        self.bound(start, phase, &mut params, &others)?;
+        self.periods(&params)?;
+        Ok(params)
+    }
+
+    /// The parameters that place the atoms as the project has them, and the names of those among
+    /// them that are no positions but move some, as the amplitudes of displacement modes.
+    fn places(&self, start: &Snapshot, phase: &Phase) -> Result<(Params, Vec<String>), String> {
         let mut params = positions(phase, &start.experiment.bodies).map_err(words)?;
         for (name, param) in &mut params {
             let Some(own) = start.params.get(name) else {
@@ -460,7 +473,6 @@ impl Search {
                 _ => {}
             }
         }
-        // Values that are no positions but move some, as the amplitudes of displacement modes.
         let mut others = Vec::new();
         loop {
             let ties: Vec<String> = (params.values())
@@ -480,10 +492,17 @@ impl Search {
             others.extend(more.iter().map(|(name, _)| name.clone()));
             params.extend(more);
         }
-        self.limit(
-            &mut params,
-            &format!("position parameter of {}", phase.name),
-        )?;
+        Ok((params, others))
+    }
+
+    /// Gives what [`Self::places`] found the limits that are left to [`Self::around`].
+    fn bound(
+        &self,
+        start: &Snapshot,
+        phase: &Phase,
+        params: &mut Params,
+        others: &[String],
+    ) -> Result<(), String> {
         let open = |name: &&String| match &params[*name].state {
             state @ State::Free { .. } => !limited(state),
             _ => false,
@@ -494,11 +513,10 @@ impl Search {
             ));
         }
         if let Some(around) = &self.around {
-            let limited = around.limit(phase, &start.experiment.bodies, &mut params);
+            let limited = around.limit(phase, &start.experiment.bodies, params);
             limited.map_err(words)?;
         }
-        self.periods(&params)?;
-        Ok(params)
+        Ok(())
     }
 
     /// What the search itself says of `params`, each a `what`.

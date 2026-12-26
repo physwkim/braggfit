@@ -15,7 +15,7 @@ use crate::{Intensities, IntensityFormat, PatternError};
 pub struct CrystalFile {
     /// `columns` (h k l I σ and perhaps a domain, the indices real numbers), `fullprof`, `hklf3`,
     /// `hklf4`, `hklf5`, `sxd`, `denzo` (a .x file, of which the spots that go on in the next image
-    /// are left out), `cif`, `coll5` (the .fsq and .col files of the ILL), `d3` (the
+    /// are left out), `sca` (the merged list of Scalepack), `cif`, `coll5` (the .fsq and .col files of the ILL), `d3` (the
     /// flipping ratios of its D3, .fli and .bpbres), or a Fortran format of h, k, l, I, σ and
     /// perhaps a domain that passes over everything else with x: `(6x,3f7.3,2f10.2)`.
     pub format: String,
@@ -85,11 +85,11 @@ pub struct CrystalData {
 
 impl CrystalData {
     pub fn read(path: &Path, file: &CrystalFile) -> Result<Self, PatternError> {
-        let bytes = std::fs::read(path).map_err(|source| PatternError::Read {
+        let text = crate::text(path).map_err(|source| PatternError::Read {
             path: path.display().to_string(),
             source,
         })?;
-        Self::parse(&String::from_utf8_lossy(&bytes), file)
+        Self::parse(&text, file)
     }
 
     pub fn parse(text: &str, file: &CrystalFile) -> Result<Self, PatternError> {
@@ -116,6 +116,7 @@ impl CrystalData {
             "hklf5" => list(IntensityFormat::Hklf5)?,
             "sxd" => sxd(text)?,
             "denzo" => denzo(text)?,
+            "sca" => scalepack(text)?,
             "cif" => cif(text)?,
             "coll5" => coll5(text)?,
             "d3" => d3(text)?,
@@ -125,8 +126,8 @@ impl CrystalData {
             }
             _ => {
                 return Err(PatternError::Content(format!(
-                    "{format} is none of columns, fullprof, hklf3, hklf4, hklf5, sxd, denzo, cif, \
-                     coll5, d3 and a Fortran format such as (6x,3f7.3,2f10.2)"
+                    "{format} is none of columns, fullprof, hklf3, hklf4, hklf5, sxd, denzo, sca, \
+                     cif, coll5, d3 and a Fortran format such as (6x,3f7.3,2f10.2)"
                 )));
             }
         };
@@ -449,6 +450,50 @@ fn denzo(text: &str) -> Result<CrystalData, PatternError> {
     })
 }
 
+/// The merged list of Scalepack: three lines, the last with the cell (CCP4 manual of
+/// scalepack2mtz), and h k l, I, σ, or I+, σ, I-, σ, as (3i4,4f8.1) (HKL manual, OUTPUT
+/// FILE), where one over 10⁶ has no point: hence f8.0.
+fn scalepack(text: &str) -> Result<CrystalData, PatternError> {
+    let own = fields("(3i4,4f8.0)").expect("a format");
+    let mut lines = (1..).zip(text.lines()).skip(2);
+    let cell = lines.next().map(|(_, raw)| numbers(raw));
+    let cell = cell.and_then(|own| <[f64; 6]>::try_from(own).ok());
+    let is_cell = |own: &[f64; 6]| own.iter().all(|part| *part > 0.0);
+    let cell = cell.filter(is_cell).ok_or_else(|| {
+        let reason = "has no cell, as the third line of a merged .sca file has; for one that is \
+                      not merged give its Fortran format and the lines to skip";
+        fail(3, reason)
+    })?;
+    let mut measured = Vec::new();
+    for (line, raw) in lines.filter(|(_, raw)| !raw.trim().is_empty()) {
+        let known = split(raw.trim_end(), &own);
+        let Some(&[Some(h), Some(k), Some(l), ref values @ ..]) = known.as_deref() else {
+            return Err(fail(line, "is no reflection of a merged .sca file"));
+        };
+        for (pair, sign) in values.as_chunks::<2>().0.iter().zip([1.0, -1.0]) {
+            match pair {
+                // A mate that was not measured is blank or has a σ of -1.
+                [None, None] | [Some(_), Some(-1.0)] => {}
+                &[Some(value), Some(sigma)] => measured.push(Measured {
+                    spots: vec![Spot {
+                        q: [h, k, l].map(|own| own * sign + 0.0),
+                        orders: Vec::new(),
+                        domain: 0,
+                    }],
+                    value,
+                    sigma,
+                }),
+                _ => return Err(fail(line, "has an intensity without a σ")),
+            }
+        }
+    }
+    Ok(CrystalData {
+        cell: Some(cell),
+        measured,
+        ..CrystalData::default()
+    })
+}
+
 /// The unmerged list that SHELXL puts into a CIF, or else the first loop of reflections with
 /// measured values.
 fn cif(text: &str) -> Result<CrystalData, PatternError> {
@@ -740,6 +785,48 @@ error density 0.750
             &CrystalFile::new("denzo"),
         );
         assert!(told.contains("line 7"), "{told}");
+    }
+
+    #[test]
+    fn scalepack_writes_friedel_mates_beside_each_other() {
+        let head =
+            "    1\n -987\n    50.100    60.200    70.300    90.000    91.500    90.000 p21\n";
+        let text = format!(
+            "{head}   1   0  -2   120.5     3.2   118.0     3.5\n   0   2   0 1234567    12.5\n\
+             -100-112 -32     0.0    -1.0    -4.0     2.0\n"
+        );
+        let file = CrystalFile::new("sca");
+        let found = CrystalData::parse(&text, &file).unwrap();
+        assert_eq!(found.cell, Some([50.1, 60.2, 70.3, 90.0, 91.5, 90.0]));
+        let list: Vec<_> = (found.measured.iter())
+            .map(|own| (own.spots[0].q, own.value, own.sigma))
+            .collect();
+        let wanted = [
+            ([1.0, 0.0, -2.0], 120.5, 3.2),
+            ([-1.0, 0.0, 2.0], 118.0, 3.5),
+            ([0.0, 2.0, 0.0], 1_234_567.0, 12.5),
+            ([100.0, 112.0, 32.0], -4.0, 2.0),
+        ];
+        assert_eq!(list, wanted);
+        assert!(refused(&text.replace("     3.2", "        "), &file).contains("line 4"));
+        assert!(refused(&text.replace("    12.5", "    -2.0"), &file).contains("below zero"));
+
+        // By `no merge original index`, after two lines that this list does not explain.
+        let text = "\
+    1 p1
+  1  0  0  0  1  0  0  0  1
+   1   0  -2   1   0   2    11 1 0  1   120.5     3.2
+-100-112 -32 100 112  32    12 2 1  2 1234567     2.0
+";
+        assert!(refused(text, &file).contains("not merged"));
+        let mut file = CrystalFile::new("(3i4,25x,2f8.0)");
+        file.skip = 2;
+        let found = CrystalData::parse(text, &file).unwrap();
+        assert_eq!(found.measured[1].spots[0].q, [-100.0, -112.0, -32.0]);
+        assert_eq!(
+            (found.measured[1].value, found.measured[1].sigma),
+            (1_234_567.0, 2.0)
+        );
     }
 
     #[test]

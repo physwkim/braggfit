@@ -187,11 +187,11 @@ pub struct Irf {
 
 impl Irf {
     pub fn read(path: &Path, form: Form) -> Result<Self, PatternError> {
-        let bytes = std::fs::read(path).map_err(|source| PatternError::Read {
+        let text = crate::text(path).map_err(|source| PatternError::Read {
             path: path.display().to_string(),
             source,
         })?;
-        Self::parse(&String::from_utf8_lossy(&bytes), form)
+        Self::parse(&text, form)
     }
 
     /// The first line is the title. `!` starts a comment, as does `#` at the start of a line.

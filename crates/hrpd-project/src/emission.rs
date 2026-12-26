@@ -3,6 +3,7 @@
 use hrpd_engine::{Radiation, Setup};
 
 use crate::axis::{Axis, Places};
+use crate::instrument::Second;
 
 /// Wavelengths (Å) of Kα1, Kα2 and Kβ, as measured.
 struct Anode {
@@ -30,6 +31,28 @@ const ANODES: [Anode; 9] = [
     anode("Rh", [0.6132937, 0.6176458], 0.5456189),
     anode("Ag", [0.5594218, 0.5638131], 0.4970817),
 ];
+
+/// Of Kα2 to Kα1, as the two lower levels have 2 and 4 electrons.
+const DOUBLET: f64 = 0.5;
+
+/// The elements of the tubes that [`tube`] knows.
+pub fn tubes() -> impl Iterator<Item = &'static str> {
+    ANODES.iter().map(|anode| anode.element)
+}
+
+/// Kα1 and Kα2 of the tube with an anode of `element`.
+pub fn tube(element: &str) -> Result<(f64, Second), String> {
+    let own = (ANODES.iter()).find(|anode| anode.element.eq_ignore_ascii_case(element.trim()));
+    let [first, wavelength] = own.map(|anode| anode.alpha).ok_or_else(|| {
+        let known: Vec<_> = tubes().collect();
+        format!(
+            "no lines are known of a tube of “{element}”, only {}",
+            known.join(", ")
+        )
+    })?;
+    let ratio = DOUBLET;
+    Ok((first, Second { wavelength, ratio }))
+}
 
 /// Lα1 of the filament, which an old tube has on its anode.
 const TUNGSTEN: f64 = 1.476311;

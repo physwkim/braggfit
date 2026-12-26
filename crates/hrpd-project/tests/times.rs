@@ -5,8 +5,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use hrpd_engine::{
-    BackgroundSpec, Experiment, Formula, Line, Member, PulseShape, Radiation, Sampling, State,
-    TermSpec, TextureAxis, TimeOfFlight,
+    BackgroundSpec, BeamAbsorption, Experiment, Formula, Line, Member, PulseShape, Radiation,
+    Sampling, State, TermSpec, TextureAxis, TimeOfFlight,
 };
 use hrpd_project::calibration::offered;
 use hrpd_project::groups::{Group, group};
@@ -48,6 +48,47 @@ fn calculates(now: &Snapshot) {
     let wanted = hrpd_engine::initial_parameters(&*now.experiment).unwrap();
     assert!(wanted.keys().eq(now.params.keys()), "{:?}", now.params);
     hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+}
+
+#[test]
+fn every_constant_of_a_bank_has_a_unit_that_follows_its_pulse() {
+    let path = write("units.xy", 4.0);
+    for (pulse, rise) in [
+        (PulseShape::BackToBack, "1/us"),
+        (PulseShape::IkedaCarpenter, "us"),
+        (PulseShape::Crossover, "us"),
+        (PulseShape::Symmetric, ""),
+    ] {
+        let project = project(50);
+        let own = TimeOfFlight {
+            absorption: Some(BeamAbsorption::Cylinder {
+                mu_r: 0.1,
+                per_angstrom: 0.2,
+            }),
+            ..TimeOfFlight::new(90.0, 4000.0, pulse)
+        };
+        project.execute(load("pattern", &path, Some(own))).unwrap();
+        let own_widths = Command::SetOwnWidths {
+            pattern: "pattern".into(),
+            phase: "g".into(),
+            own_widths: true,
+        };
+        project.execute(own_widths).unwrap();
+        let now = project.snapshot();
+        let unit = |name: &str| hrpd_project::units::unit(&now.experiment, name);
+        for name in now.params.keys() {
+            assert!(unit(name).is_some(), "{pulse:?} {name}");
+        }
+        for owner in ["pattern", "g"] {
+            assert_eq!(unit(&format!("{owner}/muR_per_A")), Some("1/angstrom"));
+            let name = match pulse {
+                PulseShape::Symmetric => continue,
+                PulseShape::Crossover => format!("{owner}/alpha0_e"),
+                _ => format!("{owner}/alpha0"),
+            };
+            assert_eq!(unit(&name), Some(rise), "{pulse:?}");
+        }
+    }
 }
 
 #[test]
@@ -165,7 +206,7 @@ fn a_pattern_of_angles_becomes_one_of_times_in_one_step() {
     assert!(!again.params.contains_key("g/U") && !again.params.contains_key("g/difC"));
     for (name, value, unit) in [
         ("g/sigma1", 30.0, Some("us^2/angstrom^2")),
-        ("g/alpha1", 0.2, None),
+        ("g/alpha1", 0.2, Some("angstrom/us")),
     ] {
         assert_eq!(again.params[name].value, value);
         assert_eq!(hrpd_project::units::unit(&again.experiment, name), unit);

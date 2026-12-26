@@ -146,6 +146,21 @@ fn a_le_bail_fit_holds_what_only_the_intensities_determine_and_keeps_its_state()
 }
 
 #[test]
+fn a_model_with_nothing_free_says_what_to_do() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let names: Vec<String> = project.snapshot().params.keys().cloned().collect();
+    for name in names {
+        let state = State::Fixed;
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    let End::Failed(reason) = refine(&project, Method::Rietveld) else {
+        panic!("refined nothing");
+    };
+    assert!(reason.contains("free some parameters first"), "{reason}");
+}
+
+#[test]
 fn the_seventh_file_of_a_sequence_is_opened_as_if_refined_alone() {
     let project = project(50);
     project.execute(sqrt()).unwrap();

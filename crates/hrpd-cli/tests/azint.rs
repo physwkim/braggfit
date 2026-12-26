@@ -110,6 +110,18 @@ fn a_sequence_goes_over_the_frames() {
     for name in ["fit-1-0.xy", "fit-2-0.xy", "fit-3-0.xy"] {
         assert!(folder.join(name).exists(), "{name}: {text}");
     }
+    let _ = std::fs::remove_file(folder.join("fit-0-0.xy"));
+    let staged = std::fs::read_to_string(folder.join("frames.toml")).unwrap()
+        + "[[stage]]\nfree = [\"pattern/background/0\"]\n";
+    std::fs::write(folder.join("staged.toml"), staged).unwrap();
+    let (_, text) = hrpd(
+        &kept
+            .replace("frames.toml", "staged.toml")
+            .split(' ')
+            .collect::<Vec<_>>(),
+        &folder,
+    );
+    assert!(folder.join("fit-0-0.xy").exists(), "{text}");
     let (code, text) = run("two");
     assert!(code != 0 && text.contains("--frames"), "{text}");
 }

@@ -12,7 +12,7 @@ use crate::bragg::{as_fitted, held};
 use crate::compare::{Compare, Compared, Trial};
 use crate::guard::guarded;
 use crate::index::{self, Index, Stage};
-use crate::notes::not_refined;
+use crate::notes::{not_refined, nothing_free};
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Opened, Sequence, Together};
 use crate::survey::{Survey, Surveyed};
@@ -401,10 +401,11 @@ impl Job {
         for (_, param) in params.iter_mut().filter(|(name, _)| held.contains(name)) {
             param.state = State::Fixed;
         }
-        let mut outcome = match method {
+        let outcome = match method {
             Method::Rietveld => hrpd_engine::rietveld(experiment, &params, &self.control),
             Method::LeBail => hrpd_engine::lebail(experiment, &params, &self.control),
-        }?;
+        };
+        let mut outcome = outcome.map_err(nothing_free)?;
         for (name, param) in &mut outcome.params {
             if held.contains(name) {
                 param.state.clone_from(&snapshot.params[name].state);

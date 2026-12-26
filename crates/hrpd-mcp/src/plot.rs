@@ -136,6 +136,7 @@ impl Canvas<'_> {
         match format {
             Format::Png => self.png(),
             Format::Svg => Ok(self.svg().into_bytes()),
+            Format::Tikz => Ok(self.tikz().into_bytes()),
         }
     }
 
@@ -429,6 +430,100 @@ impl Canvas<'_> {
         out
     }
 
+    fn tikz(&self) -> String {
+        let (width, height) = self.size;
+        let mut out = format!(
+            "\\begin{{tikzpicture}}[x=1pt,y=-1pt,line cap=round,line join=round]\n\
+             \\useasboundingbox (0,0) rectangle ({width},{height});\n"
+        );
+        let colored = |out: &mut String, [r, g, b]: [u8; 3]| {
+            let _ = writeln!(out, "\\definecolor{{own}}{{RGB}}{{{r},{g},{b}}}");
+        };
+        let corners = |r: &Rect| {
+            let (x, y) = (r.x(), r.y());
+            let (right, low) = (x + r.width(), y + r.height());
+            format!("({x:.2},{y:.2}) rectangle ({right:.2},{low:.2})")
+        };
+        let mut clipped = false;
+        for shape in &self.shapes {
+            match shape {
+                Shape::Line {
+                    points,
+                    color,
+                    width,
+                } => {
+                    if points.is_empty() {
+                        continue;
+                    }
+                    colored(&mut out, *color);
+                    let points: Vec<_> = (points.iter())
+                        .map(|(x, y)| format!("({x:.2},{y:.2})"))
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "\\draw[own,line width={width}pt] {};",
+                        points.join("--\n")
+                    );
+                }
+                Shape::Dots {
+                    points,
+                    color,
+                    radius,
+                } => {
+                    colored(&mut out, *color);
+                    for (x, y) in points {
+                        let _ =
+                            writeln!(out, "\\fill[own] ({x:.2},{y:.2}) circle[radius={radius}];");
+                    }
+                }
+                Shape::Bars { bars, color } => {
+                    colored(&mut out, *color);
+                    for bar in bars {
+                        let _ = writeln!(out, "\\fill[own] {};", corners(bar));
+                    }
+                }
+                Shape::Faces(faces) => {
+                    for face in faces {
+                        colored(&mut out, face.color);
+                        let points = face.corners.map(|(x, y)| format!("({x:.1},{y:.1})"));
+                        let _ = writeln!(
+                            out,
+                            "\\filldraw[own,line width=0.5pt] {}--cycle;",
+                            points.join("--")
+                        );
+                    }
+                }
+                Shape::Text {
+                    text,
+                    at: (x, y),
+                    color,
+                } => {
+                    colored(&mut out, *color);
+                    let _ = writeln!(
+                        out,
+                        "\\node[own,anchor=base west,inner sep=0pt] at ({x:.2},{y:.2}) \
+                         {{\\resizebox{{{:.2}pt}}{{!}}{{\\ttfamily {}}}}};",
+                        self.width(text),
+                        crate::paper::in_latex(text)
+                    );
+                }
+                Shape::Clip(inside) => {
+                    if std::mem::replace(&mut clipped, inside.is_some()) {
+                        out.push_str("\\end{scope}\n");
+                    }
+                    if let Some(inside) = inside {
+                        let _ = writeln!(out, "\\begin{{scope}}\n\\clip {};", corners(inside));
+                    }
+                }
+            }
+        }
+        if clipped {
+            out.push_str("\\end{scope}\n");
+        }
+        out.push_str("\\end{tikzpicture}\n");
+        out
+    }
+
     /// The size of the letters as SVG counts it: [`TEXT`] is the height of a line.
     fn em(&self) -> f32 {
         let units = self.font.units_per_em().unwrap_or(1.0);
@@ -594,6 +689,8 @@ pub struct Picture {
 pub enum Format {
     Png,
     Svg,
+    /// A `tikzpicture` for a LaTeX document.
+    Tikz,
 }
 
 impl Format {

@@ -112,8 +112,8 @@ pub(super) fn field(
     });
 }
 
-const FORMATS: [&str; 10] = [
-    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "denzo", "cif", "coll5", "d3",
+const FORMATS: [&str; 11] = [
+    "columns", "fullprof", "hklf3", "hklf4", "hklf5", "sxd", "denzo", "sca", "cif", "coll5", "d3",
 ];
 
 pub struct Reduction {
@@ -271,7 +271,7 @@ impl Reduction {
             ),
             (
                 "absences by",
-                "group of the domains; as merged if left out",
+                "group of the domains",
                 &mut self.domain_group,
             ),
             ("leave out beyond", "σ from the mean", &mut self.reject),
@@ -285,7 +285,7 @@ impl Reduction {
                 "of satellites, 1 or 1 0 in a line",
                 &mut self.orders,
             ),
-            ("twins", "h k l to those of domain 2, 3, …", &mut self.twins),
+            ("twins", "matrices of domain 2, 3, …", &mut self.twins),
         ] {
             ui.horizontal(|ui| {
                 caption(ui, desk.colors, label);

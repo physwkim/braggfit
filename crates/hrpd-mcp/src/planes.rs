@@ -139,7 +139,7 @@ impl AskedPlane {
             }
         }
         if let Some(path) = &self.angles {
-            let text = std::fs::read_to_string(path);
+            let text = hrpd_io::text(path);
             let text = text.map_err(|error| format!("{}: {error}", path.display()))?;
             own.plane.angles.extend(settings(&text)?);
         }

@@ -53,7 +53,8 @@ files are one joint refinement; a run of patterns against temperature or time be
 are kept with "Save instrument…" in a named JSON file and chosen again next time. A value that is not known stays empty (`null`
 in the file): the form names it, and does not create the refinement as long as the calculation needs it.
 "From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and a resolution file of FullProf (`.irf`), and says
-what it converted and what it left out; "Import" (`import_model`) puts such a file onto a pattern of the open project.
+what it converted and what it left out. "X-ray tube" (`tube`, such as `Cu`) enters the Kα1 and Kα2 lines of a tube. "Import"
+(`import_model`) puts such a file onto a pattern of the open project.
 
 "background points" above the curves places points of the background: a click makes one, dragging moves it, Shift+click removes
 it. The first two take the place of the polynomial. New points are fixed; their heights are the parameters
@@ -89,8 +90,8 @@ a Le Bail fit are saved with it, so that a reopened project shows its curves; a 
 `hrpd rietveld … --cycles fit.xy` writes the calculated pattern at the start and after every iteration as the refinement runs:
 `fit-0.xy`, `fit-1.xy` and so on, over all stages. Export, "Iterations of …" and `export` with the kind `cycles` write those of
 the last refinement as one table with a column for each.
-`hrpd sequence … --cycles fit.xy` does it for each file, `fit-2-0.xy` being the start of the second. Tick "keep those of
-every file" in Series, or give `run_sequence` `cycles`, to export those of a file afterwards.
+`hrpd sequence … --cycles fit.xy` does it for each file, `fit-2-0.xy` being the start of the second and `fit-0-0.xy` that of the
+stages before the files. Tick "keep those of every file" in Series, or give `run_sequence` `cycles`, to export those of a file afterwards.
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
@@ -787,7 +788,8 @@ not whole for satellites, `--twin` gives the law of a further domain, and `--rej
 its equivalents. For a rhombohedral lattice on hexagonal axes it counts what follows the obverse condition, the reverse one,
 both and neither, and gives the share of a domain in the reverse setting for each of the two twin laws, with the χ² that
 tells which one holds. The formats are those above, `sxd`, `denzo` (a `.x` file, of which
-spots that go on in the next image are left out), `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
+spots that go on in the next image are left out), `sca` (the merged list of Scalepack, with or without Friedel mates; one
+written with `no merge original index` is read as `"(3i4,25x,2f8.0)"` with `--skip` for the lines before its reflections), `cif` (`_refln_` or `_diffrn_refln_`), `coll5` (.fsq and .col of the
 ILL), `d3` and any Fortran format of h k l, the intensity and σ, `"(6x,3f7.3,2f10.2)"`; `--amplitudes` is for F. With
 `--indices 4` `columns` and a Fortran format have h k l m, as Jana writes them, with m the order of the satellite of `--wave`;
 for up to three waves there are as many orders. `d3` has the flipping ratios of D3 (.fli, .bpbres), of one temperature and
@@ -1007,7 +1009,10 @@ In the window a molecule becomes such a body from the picture of the structure: 
 drawn bonds lead to, Shift and click puts single atoms in or out. "Z-matrix" (also Tools > Fragment of a structure) then shows
 distances, angles and the torsions about bonds outside rings, with the first atom chosen by itself or by you, and "Add to the model" makes
 the rigid body with the atoms where they are. Images by symmetry are written with their operation, `O2 -x+1,y,z`; the fragment is moved to
-where most of its atoms are those of the list, and an image is a point without an atom in the body. An AI client has `fragment`.
+where most of its atoms are those of the list, and an image is a point without an atom in the body. An AI client has `fragment`, and
+`hrpd fragment pbso4.h5 S --whole --without-bonds Pb-O --body so4 --save with-so4.h5` the same on the command line: atoms by their
+labels, an image as "O3 x,-y+1/2,z", what is printed as `[[body]]` goes into an input, and `--save` writes the project with the
+body in it.
 
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
@@ -1061,7 +1066,7 @@ for which these dictionaries have no names. Over MCP it is `export` of `archive`
 `hrpd archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg` writes the same as a structure report for people:
 tables of the crystal, the measurement, the refinement, the atoms, the distances and the angles, with the plot of each fit and the
 number of points and reflections in place of their lists. The file stands alone, a picture given is put into it. An ending `.tex` gives
-the report for LaTeX: it has no plots of its own, and it names the picture (PNG, JPEG or PDF), which stays beside it. The title and the
+the report for LaTeX: the plots are drawn in it with TikZ, and it names the picture (PNG, JPEG or PDF), which stays beside it. The title and the
 authors are those of `--with`. Over MCP the picture is `picture`, in the window it is chosen together with the CIF.
 `hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments as
 arrows, bonds, and polyhedra around the centre: `.vesta`, `.fst` for FullProf Studio or `.mcif`, by the ending. The first and the last hold as many
@@ -1139,7 +1144,8 @@ background and the shares taken as exact, so it is too small where reflections o
 that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) come from the integral
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
-MCP it is `reflections`, in the window Export ▸ Reflections. The last columns are the FWHM of the Gaussian and the Lorentzian part
+MCP it is `reflections`, in the window Export ▸ Reflections, and Tools ▸ Reflections shows
+them on the screen: a click on one leads to its place in the curves. The last columns are the FWHM of the Gaussian and the Lorentzian part
 of every peak, of its low and its high side, as the `.wid` file of FullProf's Pawley program has them.
 `--out lab6.mstf` writes the reflections from moments with their magnetic structure factor ∫ M(r) exp(2πi q·r) dr of one cell and
 the magnetic interaction vector, its part across q, both complex in μB along unit vectors parallel to a, b and c; those of a
@@ -1341,7 +1347,7 @@ the ratio. With `exponential = true` they have 1 - exp(-s r) times the usual wid
 
 `hrpd pairs nacl.json --reach 5 --out pairs.txt` tells which pairs a peak is made of: their distance, the two atoms, how many
 the cell has, the area of the peak in the radial distribution function and its width, with the factor on it for near pairs.
-In the window it is "Pairs of …" under Export, over MCP `pairs` or `export`.
+In the window it is Reflections under Tools, with the distance as a field, over MCP `pairs` or `export`.
 
 The radiation gives the weights of the pairs; there is neither a wavelength, a polarization nor a background. The peaks are
 as wide as the displacement parameters of the two atoms, narrowed by `<phase>/delta1` and `/delta2` for near pairs that move
@@ -1453,7 +1459,9 @@ and β of rise and fall. After the law, "of its own for every peak" fits σ², �
 file and the pattern then get the list by d-spacing (Res = 5) in place of the law. With an "error of the places" above 0, in steps from one point to the next, the distance of every point to the curve is made
 least along both axes (orthogonal distance regression), for sharp peaks on few points or an axis that is not exact; `place_error`
 over MCP. The result goes to the pattern, to a resolution file of FullProf (`.irf`, read with Res = 1) or to the values of an
-instrument (`.json`) for new projects. An AI client has `fit_resolution`.
+instrument (`.json`) for new projects. An AI client has `fit_resolution`. On the command line
+`hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0` does the same with the peaks that it finds or, with `--keep`,
+those of a saved project; `--to-pattern` with `--save` gives the widths to the pattern.
 
 `hrpd peaks data.toml --williamson-hall sample.whp` gives the size of the crystallites and the strain in them from the
 breadths of the peaks in use, and Tools, Size and strain draws it. β* is the area of a peak over its height, in 1/d. One line is
@@ -1712,8 +1720,19 @@ Intensities of moments alone tell their size only with a known scale, so refine 
 `scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
 purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
 well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
-angles back, but none of these can be tied. `[[search.contacts]]`, `around`, `[[search.bodies]]` and a file of `intensities`
-are for atoms only, extinction is left out, and flipping ratios are refused.
+angles back, but none of these can be tied. A file of `intensities` is for atoms only, and flipping ratios are refused.
+
+`atoms = true` in it moves the atoms in the same runs, for a structure of which neither the positions nor the moments are known:
+
+```toml
+[search]
+limits = { "A/Mn1/z" = [0, 0.5], "A/Mn/mz" = [0, 5] }
+moments = { atoms = true }
+```
+
+Then `[[search.contacts]]`, `around` and `[[search.bodies]]` count too, `same_within` is in Å again, and what is known already
+is held by `fixed`. The extinction of a single crystal is searched as well where `limits` or the project give it two limits, and stays at its value
+if not; that of Sabine is left out with a warning. Without `atoms` none of these has a use.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

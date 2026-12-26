@@ -167,8 +167,8 @@ fn check(paths: &[PathBuf]) -> ExitCode {
     let mut failed = false;
     for file in &files {
         let name = file.display();
-        let text = match std::fs::read(file) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        let text = match hrpd_io::text(file) {
+            Ok(text) => text,
             Err(error) => {
                 println!("{name}: {error}");
                 failed = true;

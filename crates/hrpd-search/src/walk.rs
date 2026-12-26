@@ -40,7 +40,7 @@ struct Next {
 }
 
 impl<'a> Now<'a> {
-    fn new(problem: &'a Problem, point: Point, options: &Options) -> Result<Self, SearchError> {
+    pub fn new(problem: &'a Problem, point: Point, options: &Options) -> Result<Self, SearchError> {
         let deviations: usize = problem.rules.iter().map(crate::contacts::Rule::count).sum();
         let atoms = problem.images.len();
         let rows = problem.scattering.rows();
@@ -72,6 +72,13 @@ impl<'a> Now<'a> {
     }
 
     fn restart(&mut self) -> Result<(), SearchError> {
+        self.settle()?;
+        self.cost += self.problem.misfit(&self.total, &mut self.next.calculated);
+        Ok(())
+    }
+
+    /// Calculates all but the misfit, which the cost is without.
+    fn settle(&mut self) -> Result<(), SearchError> {
         self.xyz = self.problem.places(&self.point)?;
         self.total.fill([[0.0; 2]; 2]);
         for (atom, sums) in self.sums.iter_mut().enumerate() {
@@ -82,9 +89,93 @@ impl<'a> Now<'a> {
         for i in 0..self.penalties.len() {
             self.penalties[i] = self.penalty(i, &self.xyz);
         }
-        let misfit = self.problem.misfit(&self.total, &mut self.next.calculated);
-        self.cost = misfit + self.weight * self.penalties.iter().sum::<f64>();
+        self.cost = self.weight * self.penalties.iter().sum::<f64>();
         Ok(())
+    }
+
+    /// For a problem whose misfit is found elsewhere: what [`Self::place`] does without it.
+    pub fn settled(&mut self, point: Point) -> Result<(), SearchError> {
+        self.point = point;
+        self.settle()
+    }
+
+    /// What [`Self::attempt`] does without the misfit.
+    pub fn advance(&mut self, point: &Point, by: Move) -> Result<(), SearchError> {
+        let mut next = std::mem::replace(
+            &mut self.next,
+            Next {
+                xyz: Vec::new(),
+                moved: Vec::new(),
+                sums: Vec::new(),
+                total: Vec::new(),
+                penalties: Vec::new(),
+                calculated: Vec::new(),
+                tables: Vec::new(),
+                cost: 0.0,
+            },
+        );
+        next.xyz.clone_from(&self.xyz);
+        let units = match by {
+            Move::Variable(i) => &self.problem.variables[i].units,
+            Move::Exchange(i) => &self.problem.exchanges[i].units,
+        };
+        for &unit in units {
+            self.problem.place(unit, point, &mut next.xyz)?;
+        }
+        next.moved.clear();
+        (next.moved).extend((0..self.xyz.len()).filter(|&i| next.xyz[i] != self.xyz[i]));
+        next.total.clone_from(&self.total);
+        for &atom in &next.moved {
+            let scattering = &self.problem.scattering;
+            scattering.atom(next.xyz[atom], &mut next.tables, &mut next.sums[atom]);
+            scattering.add(atom, -1.0, &self.sums[atom], &mut next.total);
+            scattering.add(atom, 1.0, &next.sums[atom], &mut next.total);
+        }
+        next.penalties.clone_from(&self.penalties);
+        for (i, rule) in self.problem.rules.iter().enumerate() {
+            if next.moved.iter().any(|&atom| rule.concerns(atom)) {
+                next.penalties[i] = self.penalty(i, &next.xyz);
+            }
+        }
+        next.cost = self.weight * next.penalties.iter().sum::<f64>();
+        self.next = next;
+        Ok(())
+    }
+
+    pub fn total(&self) -> &[[Complex; 2]] {
+        &self.total
+    }
+
+    pub fn xyz(&self) -> &[Vector] {
+        &self.xyz
+    }
+
+    /// Of the last [`Self::advance`]: the structure factors and the cost.
+    pub fn advanced(&self) -> (&[[Complex; 2]], f64) {
+        (&self.next.total, self.next.cost)
+    }
+
+    /// The atoms that the last [`Self::advance`] moved, and where to.
+    pub fn moved_atoms(&self) -> impl Iterator<Item = (usize, Vector)> {
+        self.next.moved.iter().map(|&i| (i, self.next.xyz[i]))
+    }
+
+    /// Of the contacts, as squares to add up.
+    pub fn deviations(&self, list: &mut Vec<f64>) {
+        let problem = self.problem;
+        for (rule, weight) in problem.rules.iter().zip(&self.weights) {
+            let root = (self.weight * weight).sqrt();
+            rule.deviations(&problem.cell, &problem.images, &self.xyz, |v| {
+                list.push(root * v);
+            });
+        }
+    }
+
+    /// The mean of the contacts, as in [`Run::contacts`].
+    pub fn contacts(&self) -> f64 {
+        let rules = &self.problem.rules;
+        let deviations: usize = rules.iter().map(crate::contacts::Rule::count).sum();
+        self.penalties.iter().sum::<f64>() / deviations.max(1) as f64
     }
 
     fn penalty(&self, rule: usize, xyz: &[Vector]) -> f64 {
@@ -124,46 +215,10 @@ impl Walk for Now<'_> {
     }
 
     fn attempt(&mut self, point: &Point, by: Move) -> Result<f64, SearchError> {
-        let mut next = std::mem::replace(
-            &mut self.next,
-            Next {
-                xyz: Vec::new(),
-                moved: Vec::new(),
-                sums: Vec::new(),
-                total: Vec::new(),
-                penalties: Vec::new(),
-                calculated: Vec::new(),
-                tables: Vec::new(),
-                cost: 0.0,
-            },
-        );
-        next.xyz.clone_from(&self.xyz);
-        let units = match by {
-            Move::Variable(i) => &self.problem.variables[i].units,
-            Move::Exchange(i) => &self.problem.exchanges[i].units,
-        };
-        for &unit in units {
-            self.problem.place(unit, point, &mut next.xyz)?;
-        }
-        next.moved.clear();
-        (next.moved).extend((0..self.xyz.len()).filter(|&i| next.xyz[i] != self.xyz[i]));
-        next.total.clone_from(&self.total);
-        for &atom in &next.moved {
-            let scattering = &self.problem.scattering;
-            scattering.atom(next.xyz[atom], &mut next.tables, &mut next.sums[atom]);
-            scattering.add(atom, -1.0, &self.sums[atom], &mut next.total);
-            scattering.add(atom, 1.0, &next.sums[atom], &mut next.total);
-        }
-        next.penalties.clone_from(&self.penalties);
-        for (i, rule) in self.problem.rules.iter().enumerate() {
-            if next.moved.iter().any(|&atom| rule.concerns(atom)) {
-                next.penalties[i] = self.penalty(i, &next.xyz);
-            }
-        }
-        let misfit = self.problem.misfit(&next.total, &mut next.calculated);
-        next.cost = misfit + self.weight * next.penalties.iter().sum::<f64>();
-        self.next = next;
-        Ok(self.next.cost)
+        self.advance(point, by)?;
+        let next = &mut self.next;
+        next.cost += self.problem.misfit(&next.total, &mut next.calculated);
+        Ok(next.cost)
     }
 
     fn accept(&mut self, point: Point) {
@@ -200,12 +255,7 @@ impl Walk for Now<'_> {
         let calculated = &mut self.next.calculated;
         problem.scattering.intensities(&self.total, calculated);
         let mut list = problem.target.residuals(calculated);
-        for (rule, weight) in problem.rules.iter().zip(&self.weights) {
-            let root = (self.weight * weight).sqrt();
-            rule.deviations(&problem.cell, &problem.images, &self.xyz, |v| {
-                list.push(root * v);
-            });
-        }
+        self.deviations(&mut list);
         list
     }
 }
@@ -218,12 +268,10 @@ impl Searched for Problem {
     }
 
     fn ended(&self, now: &Now<'_>, number: usize, temperatures: usize) -> Run {
-        let contacts = now.penalties.iter().sum::<f64>();
-        let deviations: usize = self.rules.iter().map(crate::contacts::Rule::count).sum();
         Run {
             number,
-            misfit: now.cost - now.weight * contacts,
-            contacts: contacts / deviations.max(1) as f64,
+            misfit: now.cost - now.weight * now.penalties.iter().sum::<f64>(),
+            contacts: now.contacts(),
             cost: now.cost,
             temperatures,
             values: self.values(&now.point),

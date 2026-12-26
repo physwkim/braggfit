@@ -16,6 +16,8 @@ use crate::harmonics::Metric;
 use crate::modulated::Satellite;
 use crate::{EngineError, Phase, unsupported};
 
+mod images;
+
 /// Two positions are the same within this part of an axis, as in `hrpd_magnetic`.
 const TOLERANCE: f64 = 1.0e-3;
 /// Part of the largest component by which a moment may miss the site symmetry.
