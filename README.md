@@ -441,6 +441,9 @@ l², kl, hl, hk: what 1/d² gains by one unit of the component, `[1, 0, 0, 0, 0,
 deviations σ in units of 10⁻⁴, `<phase>/strain1_2`, … the correlations, 0 to start from. A value of a σ below 0 or of a
 correlation outside -1 to 1 is an error, and a fit stops at these limits. Three correlations may each be within them and
 still give a reflection a negative variance; that is an error too, and a fit stays where the variance is not negative.
+The generalised strain parameters of a FullProf file, deviations and correlations of the lengths of the cell, are such
+components, and its generalised size is `size` with the shape `"quadratic"`. Both work over 2θ and times of flight here; FullProf reads
+the first without using them, and the second over times.
 
 `directed_strain` adds up parts with a direction each. `<phase>/strain_variance1`, `strain_variance2`, … are variances of
 Δd/d in units of 10⁻⁸, times the factor of the `law`: `{ stretch = [1, 1, 0] }`, a spread of the length
