@@ -465,7 +465,9 @@ impl TryFrom<Named> for PeakShape {
             }
         }
         if instrument.is_some() && (axial.is_some() || asymmetry.is_some()) {
-            return Err("a shape with an instrument has no asymmetry and no axial".into());
+            return Err("a shape with an instrument has no asymmetry and no axial: \
+                        thompson_cox_hastings beside a resolution file has both"
+                .into());
         }
         let given =
             |key, values: Option<&[f64]>, belongs| (key, values.map(<[f64]>::to_vec), belongs);
