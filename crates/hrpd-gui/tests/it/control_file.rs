@@ -7,7 +7,7 @@ use hrpd_engine::{Extinction, ExtinctionModel};
 use hrpd_project::Project;
 use serde_json::json;
 
-use crate::common::{Client, filled, folder, project, save, setup, times};
+use crate::common::{Client, energies, filled, folder, project, save, setup};
 use crate::screen::{SIZES, Screen};
 
 fn asked(project: &Project, folder: &Path, size: [f32; 2]) -> Screen {
@@ -132,7 +132,7 @@ fn what_a_control_file_lacks_is_told_before_it_is_written() {
 #[test]
 fn a_project_without_a_control_file_says_so() {
     let folder = folder("control-file-none");
-    let mut screen = asked(&times(), &folder, SIZES[0]);
+    let mut screen = asked(&energies(), &folder, SIZES[0]);
     assert!(screen.sees("There is no such file for this project"));
     screen.picture("control-file-none");
     screen.click("Write files…");
