@@ -168,7 +168,7 @@ const PAIR: &str = "f′ f″ of an atom first/g: f′ f″";
 const WIDTHS: &str = "widths first/g: widths";
 const LE_BAIL: &str = "intensities from first/g: intensities from";
 const PARTICLES: &str = "particles (µm) first: particles";
-const SPHERE: &str = "atom on a sphere or in a body first/g: sphere";
+const SPHERE: &str = "sphere or body first/g: sphere";
 const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
