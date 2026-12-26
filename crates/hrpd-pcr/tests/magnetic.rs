@@ -1468,15 +1468,14 @@ fn a_propagation_vector_is_refined_with_a_centred_lattice_too() {
             ],
         )
     };
-    let project = project(&at("0.2"));
-    assert_eq!(
-        project.parameters()["Moments/ky"]["refine"].as_bool(),
-        Some(true)
-    );
-    let notes = &project.notes;
-    assert!(notes.contains("keep the phases"), "{notes}");
-    let reason = refusal(&at("0.5"));
-    assert!(reason.contains("its own opposite"), "{reason}");
+    let from = |k, words, is_free| {
+        let project = project(&at(k));
+        let ky = project.parameters().get("Moments/ky").cloned();
+        assert_eq!(ky.is_some_and(|ky| ky.get("refine").is_some()), is_free);
+        assert!(project.notes.contains(words), "{}", project.notes);
+    };
+    from("0.2", "keep the phases", true);
+    from("0.5", "its own opposite", false);
 }
 
 /// The first phase with moments, its operators from the symbol or from the file.

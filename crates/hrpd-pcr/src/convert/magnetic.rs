@@ -1313,8 +1313,10 @@ pub fn refine_wave(
             continue;
         }
         if is_self_opposite(start) {
-            let reason = "refined away from a point where the wave is its own opposite";
-            log.drop(param.line, axis, reason);
+            let reason = "held: from a wave that is its own opposite the satellites of k and −k \
+                          move apart by equal steps, so the fit has no slope to follow; start \
+                          beside this point to refine it";
+            log.note(param.line, axis, reason);
             continue;
         }
         if is_centred {
