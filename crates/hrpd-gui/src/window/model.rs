@@ -3,10 +3,10 @@ use std::sync::mpsc::{Receiver, channel};
 
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
-    ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation, Restraint,
-    Sampling, Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight,
-    Weighting,
+    Amount, EnergyDispersive, Experiment, Extraction, Flipping, Formula, IntensityFormat, Line,
+    ListFile, ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation,
+    Restraint, Sampling, Sphere, StackCount, StackLayer, StackTransition, Stacked, State, Tie,
+    TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::change::Layout;
@@ -1213,15 +1213,31 @@ impl Model {
             desk.json(ui, &key, &shape, set);
         }
         if phase.is_none() && axis == Axis::Angle {
-            let axial = member
-                .setup
-                .axial
-                .map(|axial| axial.map(|own| own.to_string()));
+            let axial = member.setup.axial.map(|axial| axial.map(cells::number));
             let shown = axial.map_or_else(String::new, |axial| axial.join(" "));
             let key = format!("{}: axial", member.name);
             desk.line(ui, &key, "axial divergence", &shown, |text| {
                 model::set_axial(member, text)
             });
+            let [s, h] = ["S_L", "H_L"].map(|own| format!("{}/{own}", member.name));
+            if let Some(param) = desk.view.snapshot.params.get(&h) {
+                let is_tied =
+                    matches!(&param.state, State::Tied(formula) if formula.to_string() == s);
+                let mut tied = is_tied;
+                let response = ui.checkbox(&mut tied, "H/L = S/L");
+                name(ui.ctx(), response.id, &format!("H/L = S/L {}", member.name));
+                response.on_hover_text(
+                    "Refines one number for both. The peaks show nearly only their sum, so a \
+                     refinement of both often does not converge",
+                );
+                if tied != is_tied {
+                    let state = match Formula::parse(&s) {
+                        Ok(formula) if tied => State::Tied(formula),
+                        _ => State::Fixed,
+                    };
+                    desk.change(vec![Command::SetState { name: h, state }]);
+                }
+            }
             let words = "S/L and H/L, such as 0.01 0.012: half the heights of the sample and of the \
                          receiving slit over the radius. Only with the default shape, \
                          thompson cox hastings and pseudo voigt";

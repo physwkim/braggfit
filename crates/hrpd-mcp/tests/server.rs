@@ -2861,6 +2861,18 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
             .unwrap();
     }
     let folder = place.root.join("project");
+    let report = std::fs::read_to_string(folder.join("g.txt")).unwrap();
+    let (_, model) = report.split_once("\nModel\n").unwrap();
+    let (model, _) = model.split_once("\nParameters\n").unwrap();
+    for part in [
+        "pattern: 2θ ",
+        " points; X-rays, polarization ",
+        "; wavelength ",
+        "; peak shape thompson cox hastings; background of ",
+        "\ng in pattern: ",
+    ] {
+        assert!(model.contains(part), "{model}");
+    }
     let written = Phase::from_cif("g", &folder.join("g.cif")).unwrap();
     let refined = shared.snapshot().params["g/a"].value;
     assert!(

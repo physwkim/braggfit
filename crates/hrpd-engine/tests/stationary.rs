@@ -150,7 +150,7 @@ fn a_texture_leaves_its_start_before_the_others_have_come_to_rest() {
 fn a_fit_out_of_steps_names_the_better_value() {
     let (mut setup, mut start) = made(1.6);
     set(&mut start, "pattern/W", 0.06);
-    setup.max_iterations = 5;
+    setup.max_iterations = 3;
     let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
     assert_eq!(outcome.params["main/march"].value, 1.0);
     let told = |w: &String| w.starts_with("main/march fits better at 1.");
