@@ -1004,6 +1004,15 @@ fn curve(
                       intensity, as in the program, in place of that of the data";
         log.note(setting.pattern.control.line, "Iwg", reason);
     }
+    let is_likelihood =
+        setting.pattern.control.item.iwg == 1 && data.kept.intensity.iter().all(|y| *y >= 0.0);
+    if is_likelihood && data.kept.sigma.is_some() && !holds_counters(setting) {
+        data.forget_errors();
+        let reason = "the weights are one over the calculated intensity, as in the program, which \
+                      leaves out the standard uncertainties of the data; they are left out of the \
+                      data here";
+        log.note(setting.pattern.control.line, "Iwg", reason);
+    }
     let measured = setting.file(DATA);
     let mut tables = format!(
         "[{}]\nfile = \"{measured}\"\nsampling = \"point\"\n",
@@ -1038,7 +1047,7 @@ fn curve(
         log.note(setting.pcr.control.line, "Dum", reason);
     }
     let control = &setting.pattern.control;
-    if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
+    if control.item.iwg == 1 && !is_likelihood {
         let reason = "negative intensities have no likelihood; the weights are those of the data";
         log.note(control.line, "Iwg", reason);
     }
@@ -1047,9 +1056,7 @@ fn curve(
             let weighting = list::weighting(setting.pattern, log)?;
             writeln!(tables, "weighting = {weighting}").ok()?;
         }
-        (1, _) if data.kept.intensity.iter().all(|y| *y >= 0.0) => {
-            tables.push_str("weighting = \"likelihood\"\n");
-        }
+        _ if is_likelihood => tables.push_str("weighting = \"likelihood\"\n"),
         (_, None) => tables.push_str("weighting = \"sqrt\"\n"),
         _ => {}
     }
@@ -1195,6 +1202,25 @@ impl Observed {
         for data in [&mut self.whole, &mut self.kept] {
             data.sigma = Some(vec![1.0; data.intensity.len()]);
         }
+    }
+
+    fn forget_errors(&mut self) {
+        self.whole.sigma = None;
+        self.kept.sigma = None;
+    }
+}
+
+/// Whether the data are means over counters, whose numbers the program does use in the weights of
+/// maximum likelihood. The data of GSAS have either counters or uncertainties.
+fn holds_counters(setting: &Setting) -> bool {
+    let is_whole = |number: f64| number > 0.5 && (number - number.round()).abs() < 1.0e-6;
+    match setting.pattern.output.item.ins {
+        1 | 3 | 6 => true,
+        12 => setting.input.data.as_ref().is_some_and(|data| {
+            let sigma = data.sigma.iter().flatten();
+            (data.intensity.iter().zip(sigma)).all(|(y, sigma)| is_whole(y / (sigma * sigma)))
+        }),
+        _ => false,
     }
 }
 

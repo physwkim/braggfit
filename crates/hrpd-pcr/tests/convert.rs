@@ -2781,6 +2781,52 @@ fn weights_that_follow_the_calculated_intensity() {
 }
 
 #[test]
+fn likelihood_leaves_out_the_errors_of_the_data_but_not_its_counters() {
+    let text = |ins: u8| {
+        let control = "1   1   1   0   0   0   0   0   0   1";
+        let text = with(SINGLE, control, "1   1   1   0   1   0   0   0   0   1");
+        with(
+            &text,
+            "   0   0   0   1   0   0   0   0   0   1   0   0   0   0   0   0   0",
+            &format!("0 0 0 1 0 0 0 0 0 1 {ins} 0 0 0 0 0 0"),
+        )
+    };
+    let intensity: Vec<f64> = (0..5000).map(|i| f64::from(100 + i % 7)).collect();
+    let of = |ins: u8, variance: fn(usize) -> f64| {
+        let sigma = |(i, y): (usize, &f64)| (y * variance(i)).sqrt();
+        let data = Data {
+            two_theta: (0..5000).map(|i| 5.0 + 0.03 * f64::from(i)).collect(),
+            sigma: Some(intensity.iter().enumerate().map(sigma).collect()),
+            intensity: intensity.clone(),
+            ..Data::default()
+        };
+        let input = Input {
+            data: Some(data),
+            ..Input::default()
+        };
+        let p = supplied(&text(ins), &input, &Options::default())
+            .ok()
+            .unwrap();
+        assert_eq!(p.toml["data"]["weighting"].as_str(), Some("likelihood"));
+        let first = p.file("data.xye").lines().find(|l| !l.starts_with('#'));
+        let columns = first.unwrap().split_whitespace().count();
+        let is_told = p.notes().contains("leaves out the standard uncertainties");
+        assert_eq!(is_told, columns == 2, "{}", p.notes());
+        columns
+    };
+    let counters = |i: usize| if i < 2500 { 1.0 } else { 1.0 / 3.0 };
+    let errors = |i: usize| if i < 2500 { 1.0 } else { 0.7 };
+    let columns = [
+        of(10, counters),
+        of(10, errors),
+        of(6, counters),
+        of(12, counters),
+        of(12, errors),
+    ];
+    assert_eq!(columns, [2, 2, 3, 3, 2]);
+}
+
+#[test]
 fn weights_of_several_patterns() {
     let first = "   0   7   0   0   0   0   0   0";
     let second = "   0   7   2   1   0   0   0   0";
