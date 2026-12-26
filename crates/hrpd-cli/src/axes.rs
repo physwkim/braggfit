@@ -1,4 +1,5 @@
-//! `hrpd axes`, `hrpd lower`, `hrpd random-moments` and `hrpd random-displacements`.
+//! `hrpd axes`, `hrpd lower`, `hrpd stack-layers`, `hrpd random-moments` and
+//! `hrpd random-displacements`.
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +8,7 @@ use hrpd_cli::{open, println};
 use hrpd_crystal::input;
 use hrpd_engine::Phase;
 use hrpd_mcp::conventional::{axes_for, constants};
-use hrpd_project::{Caller, Command, LowerSymmetry, Project, structures};
+use hrpd_project::{Caller, Command, LowerSymmetry, Project, StackLayers, structures};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -35,6 +36,19 @@ pub struct Lower {
     /// prints them [default: the magnetic group of the phase]
     #[arg(allow_hyphen_values = true)]
     operations: Option<String>,
+    /// The project file to write
+    #[arg(long)]
+    save: PathBuf,
+}
+
+#[derive(clap::Args)]
+pub struct Stack {
+    /// Input or project
+    input: PathBuf,
+    phase: String,
+    /// Element or label of the atoms that mark the layers: each plane of them is one, and one of
+    /// them is its origin
+    origin: String,
     /// The project file to write
     #[arg(long)]
     save: PathBuf,
@@ -99,6 +113,33 @@ pub fn lower(args: &Lower) -> Result<(), Error> {
         for site in phase.sites() {
             let [x, y, z] = site.xyz;
             println!("{:<8} {x:9.5} {y:9.5} {z:9.5}", site.label);
+        }
+    }
+    finish(&project, &args.save)
+}
+
+pub fn stack(args: &Stack) -> Result<(), Error> {
+    let (_, project) = open(&args.input)?;
+    project.execute(Command::StackLayers(Box::new(StackLayers {
+        phase: args.phase.clone(),
+        origin: args.origin.clone(),
+    })))?;
+    if let Some((_, phase)) = of_name(&project, &args.phase)?.into_iter().next() {
+        let [a, b, c, alpha, beta, gamma] = constants(&phase.cell());
+        println!("cell of a layer: a {a}  b {b}  c {c} Å  α {alpha}  β {beta}  γ {gamma} °");
+        for site in phase.sites() {
+            let [x, y, z] = site.xyz;
+            println!("{:<8} {x:9.5} {y:9.5} {z:9.5}", site.label);
+        }
+        if let Some(own) = &phase.faults {
+            for layer in &own.layers {
+                println!("layer {}: {}", layer.name, layer.atoms.join(", "));
+            }
+            for next in &own.transitions {
+                let [x, y, z] = next.shift;
+                let [from, to] = [&next.from, &next.to];
+                println!("{from} to {to}: shift {x:.5} {y:.5} {z:.5}");
+            }
         }
     }
     finish(&project, &args.save)

@@ -579,6 +579,9 @@ enum Action {
     /// Write a phase in a subgroup of its symmetry, with the atoms that are no longer equivalent one
     /// by one.
     Lower(axes::Lower),
+    /// Write a phase as layers along c that follow each other without a fault, to add stacking
+    /// faults to.
+    StackLayers(axes::Stack),
     /// Give the atoms of a magnetic phase random moments to start a refinement from.
     RandomMoments(axes::RandomMoments),
     /// Write a phase as a supercell without symmetry whose atoms are moved at random, for the
@@ -1816,6 +1819,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Cell(args) => lattice::run(args)?,
         Action::Axes(args) => axes::run(args)?,
         Action::Lower(args) => axes::lower(args)?,
+        Action::StackLayers(args) => axes::stack(args)?,
         Action::RandomMoments(args) => axes::random_moments(args)?,
         Action::RandomDisplacements(args) => axes::random_displacements(args)?,
         Action::Groups(args) => groups::find(args)?,

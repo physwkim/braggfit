@@ -12,7 +12,7 @@ use hrpd_mcp::conventional::{
 use hrpd_project::compare::Trial;
 use hrpd_project::index::{Conventional, Lattice};
 use hrpd_project::{
-    AddCell, ChangeAxes, Command, RandomDisplacements, Snapshot, random_displacements,
+    AddCell, ChangeAxes, Command, RandomDisplacements, Snapshot, StackLayers, random_displacements,
 };
 
 use super::Request;
@@ -37,6 +37,8 @@ pub struct Conversion {
     /// Of the new phase.
     phase_name: String,
     disorder: Disorder,
+    /// Element or label of the atoms that mark the layers.
+    origin: String,
 }
 
 /// Random displacements of the atoms of a phase.
@@ -63,6 +65,7 @@ impl Default for Conversion {
                 edge: "0.1".into(),
                 seed: 0,
             },
+            origin: String::new(),
         }
     }
 }
@@ -245,6 +248,7 @@ impl Conversion {
         }
         if let Some([_, phase]) = &self.phase {
             self.disorder.show(ui, desk, phase, requests);
+            layers(ui, desk, phase, &mut self.origin);
         }
         // The axes start from those of the phase, which may have changed since.
         let old = (self.asked).take_if(|(_, of)| !Arc::ptr_eq(of, &desk.view.snapshot));
@@ -295,6 +299,27 @@ impl Conversion {
         lengths(ui, &cells.found.reduced);
         matrix(ui, desk, "axes", &rows(&cells.found.axes));
     }
+}
+
+fn layers(ui: &mut Ui, desk: &Desk<'_>, phase: &str, origin: &mut String) {
+    ui.horizontal(|ui| {
+        caption(ui, desk.colors, "layers at the atoms");
+        let edit = ui.add(TextEdit::singleline(origin).desired_width(60.0));
+        name(ui.ctx(), edit.id, "atoms that mark the layers");
+        let ready = desk.view.running().is_none() && !origin.trim().is_empty();
+        let button = ui.add_enabled(ready, Button::new("Make layers"));
+        let button = button.on_hover_text(
+            "Each plane of these atoms along c becomes a layer with the atoms nearest to it, and \
+             the phase a stack of them without a fault. The part Layers then takes the faults. \
+             One undo takes it back",
+        );
+        if button.clicked() {
+            desk.change(vec![Command::StackLayers(Box::new(StackLayers {
+                phase: phase.to_owned(),
+                origin: origin.trim().to_owned(),
+            }))]);
+        }
+    });
 }
 
 fn turned(ui: &mut Ui, desk: &Desk<'_>, phase: &str, index: usize, own: &Conventional) {

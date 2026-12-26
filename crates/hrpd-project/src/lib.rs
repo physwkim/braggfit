@@ -83,7 +83,7 @@ use cut::Cuts;
 use mirror::Form;
 use peaks::{Listed, PeakEdit};
 
-pub use axes::{ChangeAxes, LowerSymmetry};
+pub use axes::{ChangeAxes, LowerSymmetry, StackLayers};
 pub use azint::Frames;
 pub use cell::AddCell;
 pub use compare::Compare;
@@ -151,6 +151,7 @@ impl Snapshot {
                 Command::AddPhase { .. }
                 | Command::ChangeAxes(_)
                 | Command::LowerSymmetry(_)
+                | Command::StackLayers(_)
                 | Command::LoadPairs { .. }
                 | Command::TakeCalibration { .. },
             ) => &self.notes,
@@ -573,6 +574,11 @@ pub enum Command {
     /// it. Atoms that are no longer equivalent become atoms of their own: `Fe` falls into `Fe_1`,
     /// `Fe_2` and so on, and the calculated pattern stays what it is. See [`Snapshot::notes`].
     LowerSymmetry(Box<LowerSymmetry>),
+    /// Writes a crystal, in every pattern that has it, as layers along c that follow each other
+    /// without a fault, for [`Self::SetFaults`] to add faults to. The phase gets the cell of one
+    /// layer without symmetry, and the calculated pattern stays what it is but for the grid that
+    /// such a phase is calculated on. See [`Snapshot::notes`].
+    StackLayers(Box<StackLayers>),
     /// Gives a phase of a pattern intensities in place of those of its atoms, or the atoms back.
     SetIntensities {
         pattern: String,
@@ -1382,6 +1388,7 @@ impl Project {
             | Command::SetSymmetry { .. }
             | Command::ChangeAxes(_)
             | Command::LowerSymmetry(_)
+            | Command::StackLayers(_)
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
             | Command::SetFormFactors { .. }
@@ -2126,6 +2133,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         Command::AddCell(add) => add.apply(&mut next, current)?,
         Command::ChangeAxes(change) => change.apply(&mut next, current)?,
         Command::LowerSymmetry(change) => change.apply(&mut next, current)?,
+        Command::StackLayers(change) => change.apply(&mut next, current)?,
         Command::SetSymmetry { phase, operations } => {
             let mut found = false;
             for member in &mut Arc::make_mut(&mut next.experiment).patterns {

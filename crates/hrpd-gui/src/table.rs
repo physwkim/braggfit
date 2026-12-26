@@ -343,6 +343,7 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         Command::AddPhase { name, path } => format!("phase {name} from {}", path.display()),
         Command::ChangeAxes(change) => format!("{} on other axes", change.phase),
         Command::LowerSymmetry(change) => format!("{} in a subgroup", change.phase),
+        Command::StackLayers(change) => format!("{} as a stack of layers", change.phase),
         Command::AddCell(add) => format!("phase {} from its cell", add.name),
         Command::SetRestraints(restraints) => match restraints.len() {
             0 => "no restraints".into(),

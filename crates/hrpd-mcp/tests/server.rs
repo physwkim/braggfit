@@ -376,6 +376,7 @@ fn the_tools_are_those_of_the_design() {
             "search",
             "set_model",
             "set_parameters",
+            "stack_layers",
             "structure",
             "superspace_groups",
             "survey_structures",
@@ -6656,6 +6657,10 @@ fn every_command_has_a_tool() {
     let lower = json!({ "base_revision": base, "phase": "g", "operations": ["x,y,z"] });
     asked("lower_symmetry", "lower_symmetry", lower);
     shared.execute(Command::Undo).unwrap();
+    let base = shared.snapshot().revision;
+    let layers = json!({ "base_revision": base, "phase": "g", "origin": "Pb" });
+    asked("stack_layers", "stack_layers", layers);
+    shared.execute(Command::Undo).unwrap();
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
         ("show", "list_parameters", json!({ "revision": 0 })),
@@ -6900,6 +6905,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             json!({ "phase": "g", "operations": ["-x,-y,-z"] }),
         ),
         ("random_displacements", json!({ "phase": "g", "edge": 0.1 })),
+        ("stack_layers", json!({ "phase": "g", "origin": "Pb" })),
         ("random_moments", json!({ "phase": "g", "size": 3.0 })),
         (
             "edit_peaks",
@@ -7932,6 +7938,29 @@ fn a_phase_becomes_a_supercell_with_displaced_atoms() {
     let places = now.params.keys().filter(|name| name.ends_with("/x"));
     // Three sites of four atoms each, in two cells.
     assert_eq!(places.count(), 24);
+}
+
+#[test]
+fn a_phase_becomes_a_stack_of_layers() {
+    let shared = project(500, 20);
+    let place = Place::new("stack-layers", Some(shared.clone()));
+    let client = place.client();
+    let ask = |origin: &str| {
+        let base = shared.snapshot().revision;
+        json!({ "base_revision": base, "phase": "g", "origin": origin })
+    };
+    let refused = client.call("stack_layers", ask("Xe")).unwrap_err();
+    assert!(
+        refused.contains("neither an atom nor an element Xe"),
+        "{refused}"
+    );
+    let c = shared.snapshot().params["g/c"].value;
+    client.call("stack_layers", ask("Pb")).unwrap();
+    let now = shared.snapshot();
+    let count = c / now.params["g/c"].value;
+    assert!(count > 1.5 && (count - count.round()).abs() < 1.0e-9);
+    let phase = &now.experiment.patterns[0].setup.phases[0];
+    assert!(phase.faults.is_some());
 }
 
 #[test]

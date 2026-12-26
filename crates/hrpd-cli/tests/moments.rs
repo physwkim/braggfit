@@ -135,6 +135,24 @@ fn random_displacements_go_to_a_project() {
 }
 
 #[test]
+fn a_structure_goes_to_a_project_as_layers() {
+    let path = input("layers.toml", "[{ real = [0, 0, 3] }]");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let from = text.find("[phase.magnetic]").or(text.find("magnetic"));
+    std::fs::write(&path, &text[..from.unwrap()]).unwrap();
+    let to = path.with_file_name("layers.json");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+    command.arg("stack-layers").arg(&path).args(["g", "Pb"]);
+    let done = command.arg("--save").arg(&to).output().unwrap();
+    let [out, error] = [done.stdout, done.stderr].map(|b| String::from_utf8(b).unwrap());
+    assert!(done.status.success(), "{error}");
+    for part in ["cell of a layer", "layer A", ": shift", "in the cell, of"] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+    assert!(to.exists());
+}
+
+#[test]
 fn random_moments_go_to_a_project() {
     let path = input("random.toml", "[{ real = [0, 0, 3] }]");
     let to = path.with_file_name("random.json");

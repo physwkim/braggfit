@@ -5,7 +5,10 @@ use hrpd_engine::Phase;
 use hrpd_project::compare::has_lattice;
 use hrpd_project::index::{Conventional, Conventionals, Lattice, conventional};
 use hrpd_project::numbers::number;
-use hrpd_project::{ChangeAxes as Changing, LowerSymmetry as Lowering, Snapshot, structures};
+use hrpd_project::{
+    ChangeAxes as Changing, LowerSymmetry as Lowering, Snapshot, StackLayers as Stacking,
+    structures,
+};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,6 +65,25 @@ impl From<LowerSymmetry> for Lowering {
         Self {
             phase: asked.phase,
             operations: asked.operations,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StackLayers {
+    pub base_revision: u64,
+    pub phase: String,
+    /// Element or label of the atoms that mark the layers: each plane of them is one, and one of
+    /// them is its origin.
+    pub origin: String,
+}
+
+impl From<StackLayers> for Stacking {
+    fn from(asked: StackLayers) -> Self {
+        Self {
+            phase: asked.phase,
+            origin: asked.origin,
         }
     }
 }

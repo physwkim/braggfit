@@ -1014,6 +1014,16 @@ reflections, so what acts by reflection (texture, extinction, size or strain by 
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
 marks the reflections of the crystal of transitions that repeat for ever, whose cell follows the refined one, and
 `average = { cell = [2.5, 2.5, 6.1, 90, 90, 120], group = "R -3 m" }` those of any other. The intensities do not depend on it.
+`hrpd stack-layers project.json phase Mn --save new.json` makes such layers from a structure without faults. Each plane of Mn
+along c becomes a layer with the atoms nearest to it, and one Mn of it is its origin; a label in place of the element takes the
+planes of that atom alone. Layers with the same atoms are of one kind, and where such layers are not always followed in the same
+way they are written as A1, A2 and so on. The phase then has the cell of one layer (c divided by their number) without symmetry,
+and layers that follow each other as in the crystal, with its reflections as marks. Its curve stays the same within the accuracy of
+the calculation for layers, and the probability of a fault is then yours to add. Atoms start fixed at the values of the structure. Phases
+with moments, modulation, Le Bail or own intensities are refused, and restraints or ties on the atoms have to be taken away
+first. Another stacking direction comes to c with `hrpd axes`. Over MCP this is `stack_layers`, and in the window the button Make
+layers of Tools, Conventional cell.
+
 `width = [120, 80]` in `faults` gives the layers mean widths (Å, weighted by volume) along a and in their plane normal to it, which
 widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` can be refined. The size along the normal is `count`.
 The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between

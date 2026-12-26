@@ -43,8 +43,8 @@ use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
 use crate::conventional::{
-    ChangeAxes, ConventionalCell, LowerSymmetry, RandomDisplacements, RandomMoments, axes_for,
-    conventional_cell,
+    ChangeAxes, ConventionalCell, LowerSymmetry, RandomDisplacements, RandomMoments, StackLayers,
+    axes_for, conventional_cell,
 };
 use crate::correlation::{self, Correlations};
 use crate::crystal;
@@ -4548,6 +4548,20 @@ impl Server {
         self.run(move |server| {
             let base = asked.base_revision;
             server.change(base, Command::LowerSymmetry(Box::new(asked.into())))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Write a phase, in every pattern, as layers along c that follow each other without a fault, the start for a model with stacking faults: `faults` of set_model then takes the probabilities of other shifts or layers. Each plane of the atoms that `origin` names is a layer with the atoms nearest to it, and one of those atoms is its origin; layers that hold the same are of one kind. The phase gets the cell of one layer, c divided by their number, and no symmetry; the scale follows, and the calculated pattern stays what it was within the accuracy of the calculation for faulted phases. Atoms start with the numbers of theirs and are fixed. Turn the stacking axis to c with change_axes first. Refused by name: phases with moments, waves, faults or intensities of their own, and restraints or ties on their atoms. One step of the history."
+    )]
+    async fn stack_layers(
+        &self,
+        Parameters(asked): Parameters<StackLayers>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            server.change(base, Command::StackLayers(Box::new(asked.into())))
         })
         .await
     }

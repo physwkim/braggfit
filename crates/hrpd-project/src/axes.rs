@@ -17,9 +17,11 @@ use crate::{Snapshot, renew, specs, structures};
 
 mod bodies;
 mod direction;
+mod layers;
 mod lower;
 pub(crate) mod matrix;
 
+pub use layers::StackLayers;
 pub use lower::LowerSymmetry;
 
 use matrix::{
