@@ -761,6 +761,7 @@ mod tests {
             wave: [0.0, 0.0, k],
             further_waves: Vec::new(),
             harmonics: Vec::new(),
+            satellites: Vec::new(),
             period,
             atoms: vec![hrpd_engine::ModulatedAtom {
                 site: "Mn1".into(),

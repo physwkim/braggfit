@@ -153,7 +153,7 @@ impl TrialWaves {
         squares
     }
 
-    /// How far two structures are apart, where descriptions with other origins of x4, inverted ones
+    /// How far two structures are apart, where descriptions with other origins of x4 to x6, inverted ones
     /// and those with every moment turned round are one if their intensities are: the largest
     /// difference of a coefficient against what `ranges` of the chosen parameters let it change.
     /// `None` beyond `within`.
@@ -182,26 +182,39 @@ impl TrialWaves {
             off.fold(0.0, f64::max)
         };
         let mut found: Vec<(f64, Vec<magnetic::ModulatedAtom>)> = Vec::new();
+        let model = self.sums.model();
         for (is_inverted, moments) in [(false, 1.0), (false, -1.0), (true, 1.0), (true, -1.0)] {
             let image = |shift| Image {
                 shift,
                 is_inverted,
                 moments,
+                model,
             };
-            let turned: Vec<_> = a.iter().map(|atom| image(0.0).of(atom)).collect();
-            let mut shifts = vec![0.0, 0.25, 0.5, 0.75];
+            let turned: Vec<_> = a.iter().map(|atom| image([0.0; 3]).of(atom)).collect();
+            let mut ways = Vec::new();
             for (a, b) in turned.iter().zip(&b) {
-                for ((n, from), (_, to)) in pairs(a).into_iter().zip(pairs(b)) {
-                    if from[0].hypot(from[1]) > HELD && to[0].hypot(to[1]) > HELD {
-                        let way = (from[1].atan2(from[0]) - to[1].atan2(to[0])) / TAU;
-                        shifts.extend((0..n).map(|k| (way + k as f64) / n as f64));
+                for (from, to) in pairs(a).into_iter().zip(pairs(b)) {
+                    let [a, b] = [from.parts, to.parts].map(|[c, s]| c.hypot(s));
+                    if a > HELD && b > HELD {
+                        let [a_way, b_way] = [from.parts, to.parts].map(|[c, s]| s.atan2(c) / TAU);
+                        ways.push(Way {
+                            orders: model.combination(from.place),
+                            turn: a_way - b_way,
+                            kind: from.kind,
+                            size: a.min(b),
+                        });
                     }
                 }
                 if let (Some(a), Some(b)) = (&a.window, &b.window) {
-                    shifts.push(a.centre - b.centre);
+                    ways.push(Way {
+                        orders: [1, 0, 0],
+                        turn: a.centre - b.centre,
+                        kind: Kind::Centre,
+                        size: 1.0,
+                    });
                 }
             }
-            for shift in shifts {
+            for shift in shifts(ways, model.waves.len()) {
                 let own: Vec<_> = a.iter().map(|atom| image(shift).of(atom)).collect();
                 let off = off(&own);
                 if off <= within {
@@ -244,39 +257,158 @@ pub fn wave_names(setup: &Setup, phase: &str, params: &Params) -> Result<Vec<Str
 }
 
 /// Another description of a structure, which can have the same intensities: with another origin of
-/// x4, inverted, or with every moment turned round.
+/// x4, x5 and x6, inverted, or with every moment turned round.
 #[derive(Clone, Copy)]
-struct Image {
-    shift: f64,
+struct Image<'a> {
+    shift: [f64; 3],
     is_inverted: bool,
     moments: f64,
+    model: &'a magnetic::ModulatedModel,
 }
 
-/// The coefficients of a wave of the harmonic `n` where x4 + `shift` takes the place of x4.
-fn delayed(cosine: &mut f64, sine: &mut f64, n: usize, shift: f64) {
-    let (s, c) = (TAU * n as f64 * shift).sin_cos();
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Filling,
+    Shift,
+    Moment,
+    Vibration,
+    Centre,
+}
+
+/// One component of a wave of an atom, at `place` of its list.
+struct Pair {
+    place: usize,
+    kind: Kind,
+    /// Cosine and sine.
+    parts: [f64; 2],
+}
+
+/// A wave that comes to its place where `orders` · the shift is `turn` and a whole number.
+#[derive(Clone, Copy)]
+struct Way {
+    orders: [i32; 3],
+    turn: f64,
+    kind: Kind,
+    size: f64,
+}
+
+/// The coefficients of a wave where x4 + the shift takes the place of x4; `turn` is the shift
+/// times the order.
+fn delayed(cosine: &mut f64, sine: &mut f64, turn: f64) {
+    let (s, c) = (TAU * turn).sin_cos();
     (*cosine, *sine) = (*cosine * c + *sine * s, *sine * c - *cosine * s);
 }
 
-/// The cosine and the sine of each component of the waves of an atom, with the harmonic.
-fn pairs(atom: &magnetic::ModulatedAtom) -> Vec<(usize, [f64; 2])> {
+fn pairs(atom: &magnetic::ModulatedAtom) -> Vec<Pair> {
     let mut all = Vec::new();
-    for (n, own) in (1..).zip(&atom.fillings) {
-        all.push((n, *own));
+    let mut add = |place, kind, cosine: &[f64], sine: &[f64]| {
+        let parts = cosine.iter().zip(sine).map(|(c, s)| [*c, *s]);
+        all.extend(parts.map(|parts| Pair { place, kind, parts }));
+    };
+    for (place, [cosine, sine]) in atom.fillings.iter().enumerate() {
+        add(place, Kind::Filling, &[*cosine], &[*sine]);
     }
-    let moments = atom.magnetism.iter().map(|own| &own.waves);
-    for waves in std::iter::once(&atom.shifts).chain(moments) {
-        for (n, own) in (1..).zip(waves) {
-            all.extend((0..3).map(|i| (n, [own.cosine[i], own.sine[i]])));
-        }
+    for (place, own) in atom.shifts.iter().enumerate() {
+        add(place, Kind::Shift, &own.cosine, &own.sine);
     }
-    for (n, own) in (1..).zip(&atom.vibrations) {
-        all.extend((0..6).map(|i| (n, [own.cosine[i], own.sine[i]])));
+    for (place, own) in (atom.magnetism.iter()).flat_map(|own| own.waves.iter().enumerate()) {
+        add(place, Kind::Moment, &own.cosine, &own.sine);
+    }
+    for (place, own) in atom.vibrations.iter().enumerate() {
+        add(place, Kind::Vibration, &own.cosine, &own.sine);
     }
     all
 }
 
-impl Image {
+/// Where the origin of `count` waves may have gone: a quarter of a period along each, or where as
+/// many ways with independent orders lead.
+fn shifts(mut ways: Vec<Way>, count: usize) -> Vec<[f64; 3]> {
+    /// Of one harmonic, with one wave, two and three: the choices of two and three multiply.
+    const WAYS: [usize; 3] = [usize::MAX, 4, 2];
+    /// Origins that one choice of ways may leave open.
+    const OPEN: i32 = 64;
+    let sizes = [
+        Kind::Filling,
+        Kind::Shift,
+        Kind::Moment,
+        Kind::Vibration,
+        Kind::Centre,
+    ]
+    .map(|kind| {
+        let own = ways.iter().filter(|own| own.kind == kind);
+        (kind, own.map(|own| own.size).fold(0.0, f64::max))
+    });
+    for own in &mut ways {
+        let largest = sizes.iter().find(|(kind, _)| *kind == own.kind);
+        own.size /= largest.map_or(1.0, |(_, size)| *size);
+    }
+    ways.sort_by(|a, b| b.size.total_cmp(&a.size));
+    let mut kept: Vec<Way> = Vec::new();
+    for own in ways {
+        if kept.iter().filter(|one| one.orders == own.orders).count() < WAYS[count - 1] {
+            kept.push(own);
+        }
+    }
+    // Along a wave that no atom has, any origin will do.
+    kept.extend((0..count).map(|wave| Way {
+        orders: std::array::from_fn(|i| i32::from(i == wave)),
+        turn: 0.0,
+        kind: Kind::Centre,
+        size: 0.0,
+    }));
+
+    let mut all: Vec<[f64; 3]> = (0..4_usize.pow(count as u32))
+        .map(|n| std::array::from_fn(|i| 0.25 * f64::from((n >> (2 * i)) as u32 % 4)))
+        .collect();
+    let mut chosen = vec![0; count];
+    choose(&kept, &mut chosen, 0, &mut |ways| {
+        let mut rows = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        for (row, own) in rows.iter_mut().zip(ways) {
+            *row = own.orders;
+        }
+        let across: [[i32; 3]; 3] = std::array::from_fn(|i| {
+            let [a, b] = [rows[(i + 1) % 3], rows[(i + 2) % 3]];
+            std::array::from_fn(|j| {
+                let (k, l) = ((j + 1) % 3, (j + 2) % 3);
+                a[k] * b[l] - a[l] * b[k]
+            })
+        });
+        let volume: i32 = (0..3).map(|j| rows[0][j] * across[0][j]).sum();
+        let steps = volume.abs();
+        let open = steps.checked_pow(count as u32).unwrap_or(i32::MAX);
+        if steps == 0 || open > OPEN {
+            return;
+        }
+        for n in 0..open {
+            let mut rest = n;
+            let mut turns = [0.0; 3];
+            for (turn, own) in turns.iter_mut().zip(ways) {
+                *turn = own.turn + f64::from(rest % steps);
+                rest /= steps;
+            }
+            all.push(std::array::from_fn(|j| {
+                let sum: f64 = (0..3).map(|i| turns[i] * f64::from(across[i][j])).sum();
+                sum / f64::from(volume)
+            }));
+        }
+    });
+    all
+}
+
+/// Every choice of as many of `ways` as `chosen` has places, whatever the order.
+fn choose(ways: &[Way], chosen: &mut [usize], done: usize, found: &mut dyn FnMut(&[Way])) {
+    if done == chosen.len() {
+        let own: Vec<Way> = chosen.iter().map(|i| ways[*i]).collect();
+        return found(&own);
+    }
+    let from = if done == 0 { 0 } else { chosen[done - 1] + 1 };
+    for i in from..ways.len() {
+        chosen[done] = i;
+        choose(ways, chosen, done + 1, found);
+    }
+}
+
+impl Image<'_> {
     fn of(self, atom: &magnetic::ModulatedAtom) -> magnetic::ModulatedAtom {
         let mut atom = atom.clone();
         // An inversion turns a displacement round, and neither a moment nor a tensor.
@@ -285,21 +417,23 @@ impl Image {
         } else {
             ([1.0; 2], [1.0; 2])
         };
-        let one = |own: [&mut f64; 2], n: usize, signs: [f64; 2]| {
+        let one = |own: [&mut f64; 2], place: usize, signs: [f64; 2]| {
             let [cosine, sine] = own;
             *cosine *= signs[0];
             *sine *= signs[1];
-            delayed(cosine, sine, n, self.shift);
+            let orders = self.model.combination(place).into_iter();
+            let turn = orders.zip(self.shift).map(|(n, by)| f64::from(n) * by);
+            delayed(cosine, sine, turn.sum());
         };
-        for (n, [cosine, sine]) in (1..).zip(&mut atom.fillings) {
+        for (n, [cosine, sine]) in (0..).zip(&mut atom.fillings) {
             one([cosine, sine], n, axial);
         }
-        for (n, own) in (1..).zip(&mut atom.shifts) {
+        for (n, own) in (0..).zip(&mut atom.shifts) {
             for (cosine, sine) in own.cosine.iter_mut().zip(&mut own.sine) {
                 one([cosine, sine], n, polar);
             }
         }
-        for (n, own) in (1..).zip(&mut atom.vibrations) {
+        for (n, own) in (0..).zip(&mut atom.vibrations) {
             for (cosine, sine) in own.cosine.iter_mut().zip(&mut own.sine) {
                 one([cosine, sine], n, axial);
             }
@@ -309,7 +443,7 @@ impl Image {
                 -window.centre
             } else {
                 window.centre
-            } - self.shift;
+            } - self.shift[0];
             if self.is_inverted {
                 // The Legendre polynomials from the first order on.
                 for own in window.shifts.iter_mut().skip(1).step_by(2) {
@@ -323,7 +457,7 @@ impl Image {
         if let Some(own) = &mut atom.magnetism {
             own.mean.iter_mut().for_each(|v| *v *= self.moments);
             let signs = axial.map(|sign| sign * self.moments);
-            for (n, own) in (1..).zip(&mut own.waves) {
+            for (n, own) in (0..).zip(&mut own.waves) {
                 for (cosine, sine) in own.cosine.iter_mut().zip(&mut own.sine) {
                     one([cosine, sine], n, signs);
                 }
@@ -520,5 +654,73 @@ mod tests {
             false => value,
         };
         assert_eq!(other(&apart), None);
+    }
+
+    #[test]
+    fn origins_along_several_waves_and_of_listed_harmonics_do_not_differ() {
+        let two = ([0.11, 0.23, 0.0], vec![[0.31, 0.0, 0.17]]);
+        let of_two = vec![vec![1, 1], vec![1, -1], vec![0, 1]];
+        let cases = [
+            ((two.0, two.1), of_two, vec![0.13, 0.37]),
+            (
+                ([0.0, 0.0, 0.29], Vec::new()),
+                vec![vec![2], vec![3]],
+                vec![0.13],
+            ),
+        ];
+        for ((wave, further), harmonics, shift) in cases {
+            let mut setup = modulated(Radiation::Neutron);
+            // Without an operation, any origin is as good.
+            let text = "data_made\n_cell_length_a 5.1\n_cell_length_b 6.3\n_cell_length_c 7.4\n\
+                _cell_angle_alpha 82\n_cell_angle_beta 97\n_cell_angle_gamma 108\n\
+                _symmetry_space_group_name_H-M 'P 1'\nloop_\n_atom_site_label\n\
+                _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                _atom_site_fract_z\n_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n\
+                Pb1 Pb 0 0 0 1 0.005\n";
+            let modulated = setup.phases[0].modulated.take();
+            setup.phases[0] = crate::Phase::from_cif_text("g", text.into()).unwrap();
+            setup.phases[0].modulated = modulated;
+            let own = setup.phases[0].modulated.as_mut().unwrap();
+            own.operations.clear();
+            own.wave = wave;
+            own.further_waves = further;
+            own.harmonics = harmonics.clone();
+            own.atoms.truncate(1);
+            for wave in &mut own.atoms[0].displacement {
+                wave.cosine.truncate(1);
+                wave.sine.truncate(1);
+            }
+            own.atoms[0].position.resize(
+                harmonics.len(),
+                crate::Harmonic {
+                    cosine: [0.004, 0.001, -0.007],
+                    sine: [0.002, -0.006, 0.0],
+                },
+            );
+            let params = initial_parameters(&setup).unwrap();
+            let chosen = wave_names(&setup, "g", &params).unwrap();
+            let trial = TrialWaves::new(&setup, "g", &params, &chosen).unwrap();
+            let value = |name: &str| params[name].value;
+            let here: Vec<f64> = chosen.iter().map(|name| value(name)).collect();
+            let there = chosen.iter().map(|name| {
+                let (rest, last) = name.rsplit_once('_').unwrap_or((name, ""));
+                let place = last.get(1..).and_then(|n| n.parse::<usize>().ok());
+                let Some(place) = place.filter(|_| last.starts_with(['c', 's'])) else {
+                    return value(name);
+                };
+                let [mut c, mut s] = ["c", "s"].map(|own| value(&format!("{rest}_{own}{place}")));
+                let orders = harmonics[place - 1].iter().zip(&shift);
+                delayed(
+                    &mut c,
+                    &mut s,
+                    orders.map(|(n, by)| f64::from(*n) * by).sum(),
+                );
+                if last.starts_with('c') { c } else { s }
+            });
+            let there: Vec<f64> = there.collect();
+            let ranges = vec![1.0; chosen.len()];
+            let off = trial.difference(&here, &there, &ranges, 0.2).unwrap();
+            assert!(off < 1.0e-9, "{off}");
+        }
     }
 }

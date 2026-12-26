@@ -297,6 +297,7 @@ fn a_modulated_phase_has_no_images() {
         operations: Vec::new(),
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     });

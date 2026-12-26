@@ -805,7 +805,7 @@ pub fn bodies(
             names.clone(),
             centre,
             [Unit::scale(1.0); 3],
-            &directions(site.basis()),
+            &directions::<3>(site.basis()),
             links,
             log,
         );
@@ -831,7 +831,7 @@ pub fn bodies(
                 refine_site(names, params, units, &symmetric, links, log);
             }
             let names = SCREW.map(|s| format!("{name}/{body}/{s}"));
-            let units = std::array::from_fn(|k| Unit {
+            let units: [Unit; 9] = std::array::from_fn(|k| Unit {
                 gain: LIBRATION,
                 shift: if k % 4 == 0 {
                     -tls.trace() / 3.0 * LIBRATION

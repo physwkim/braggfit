@@ -366,7 +366,7 @@ impl Model<'_> {
                 let own_waves = self.setup.phases[0].modulated.as_ref();
                 let own_waves = own_waves.expect("the waves are its");
                 let one = matches!(own_waves.period, Period::Commensurate { .. });
-                for n in 1..=own_waves.numbers().count() as i32 {
+                for n in own_waves.numbers().wanted() {
                     for (order, kind) in [(n, 2 * n - 1), (-n, 2 * n)] {
                         let kind = if one { 0 } else { kind as usize };
                         all.push((order, kind, waves.along(&satellite(0, order), &own)));

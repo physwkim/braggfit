@@ -169,17 +169,17 @@ fn what_is_not_followed_is_refused_by_name() {
         ("Mn1 x 1", "Mn1 x 3", "does not list wave 3"),
         ("Mn1 y 1", "Mn1 x 1", "given twice"),
         ("\nb 0.02", "\nc 0.02", "a wave of F1 has no"),
-        ("2 -2", "2 -2.5", "not 1 to 12"),
+        ("2 -2", "2 -2.5", "not a whole number up to 12"),
         (
             "1 0 0 0.21(1)",
             "1 0 0 0.21(1)\n2 0 0.1 0",
-            "one wave vector",
+            "the wave vectors are 2",
         ),
         ("1 0 0 0.21(1)", "1 0 0 0", "is zero"),
         (
             "x3,x4+1/3",
             "x3,x4+1/3,x5",
-            "2 coordinates beyond the third",
+            "2 coordinates beyond the third, and the wave vectors are 1",
         ),
         ("1 x1,x2,x3,x4,+1\n2 -x2", "2 -x2", "lists no identity"),
         (
@@ -189,6 +189,106 @@ fn what_is_not_followed_is_refused_by_name() {
         ),
     ] {
         let said = all_of("helix", &text.replacen(from, to, 1))
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains(words), "{to}: {said}");
+    }
+}
+
+/// Two wave vectors that a fourfold axis exchanges, with Mn on it.
+const TWO: &str = "data_two
+_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 6
+_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90
+_cell_modulation_dimension 2
+loop_
+_cell_wave_vector.seq_id\n_cell_wave_vector.x\n_cell_wave_vector.y\n_cell_wave_vector.z
+2 0 0.21 0\n1 0.21 0 0
+loop_
+_space_group_symop_magn_ssg_operation.id\n_space_group_symop_magn_ssg_operation.algebraic
+1 x1,x2,x3,x4,x5,+1
+2 -x2,x1,x3,-x5,x4,+1
+3 -x1,-x2,x3,-x4,-x5,+1
+4 x2,-x1,x3,x5,-x4,+1
+loop_
+_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y
+_atom_site_fract_z\n_atom_site_U_iso_or_equiv\n_atom_site_occupancy
+Mn1 Mn 0 0 0 0.004 1
+F1 F 0.3 0.1 0.25 0.01 1
+loop_
+_atom_site_Fourier_wave_vector.seq_id\n_atom_site_Fourier_wave_vector.x
+_atom_site_Fourier_wave_vector.y\n_atom_site_Fourier_wave_vector.z
+1 0.21 0 0\n2 0 0.21 0\n3 -0.21 -0.21 0
+loop_
+_atom_site_moment_Fourier.atom_site_label\n_atom_site_moment_Fourier.axis
+_atom_site_moment_Fourier.wave_vector_seq_id
+_atom_site_moment_Fourier_param.cos\n_atom_site_moment_Fourier_param.sin
+Mn1 x 1 0 2.001
+Mn1 y 1 0 1
+Mn1 x 2 0 -1
+Mn1 y 2 0 2
+loop_
+_atom_site_displace_Fourier.atom_site_label\n_atom_site_displace_Fourier.axis
+_atom_site_displace_Fourier.wave_vector_seq_id
+_atom_site_displace_Fourier_param.cos\n_atom_site_displace_Fourier_param.sin
+F1 z 3 0.01 0.02
+";
+
+#[test]
+fn two_wave_vectors_that_the_symmetry_exchanges() {
+    let by_place = waves(TWO);
+    assert_eq!(by_place.wave, [0.21, 0.0, 0.0]);
+    assert_eq!(by_place.further_waves, [[0.0, 0.21, 0.0]]);
+    // 1 −1 has no wave in the file, but the axis takes that of 1 1 there.
+    assert_eq!(
+        by_place.harmonics,
+        [vec![1, 0], vec![0, 1], vec![1, 1], vec![1, -1]]
+    );
+    assert_eq!(by_place.period, Period::Incommensurate { order: 4 });
+    let moment = by_place.atoms[0].moment.as_ref().unwrap();
+    assert_eq!(moment.waves.len(), 2);
+    assert!(is_close(moment.waves[0].sine, [2.0005, 1.0, 0.0], 1e-9));
+    assert!(is_close(moment.waves[1].sine, [-1.0, 2.0005, 0.0], 1e-9));
+    let shift = &by_place.atoms[1].position;
+    assert_eq!(shift.len(), 3);
+    // Given along −k₁ − k₂.
+    assert_eq!(shift[2].cosine, [0.0, 0.0, 0.01]);
+    assert_eq!(shift[2].sine, [0.0, 0.0, -0.02]);
+
+    let by_number = TWO
+        .replace(
+            "_atom_site_Fourier_wave_vector.x
+_atom_site_Fourier_wave_vector.y\n_atom_site_Fourier_wave_vector.z",
+            "_atom_site_Fourier_wave_vector.q1_coeff
+_atom_site_Fourier_wave_vector.q2_coeff",
+        )
+        .replace(
+            "1 0.21 0 0\n2 0 0.21 0\n3 -0.21 -0.21 0",
+            "1 1 0\n2 0 1\n3 -1 -1",
+        );
+    assert_eq!(waves(&by_number), by_place);
+}
+
+#[test]
+fn several_wave_vectors_against_the_symmetry_or_beyond_it_are_refused() {
+    let crenel = format!("{TWO}{CRENEL}");
+    for (text, from, to, words) in [
+        (
+            TWO,
+            "Mn1 y 2 0 2",
+            "Mn1 y 2 2 0",
+            "do not keep its moment, harmonic 1 0",
+        ),
+        (TWO, "3 -0.21 -0.21 0", "3 0.1 0 0", "no sum of multiples"),
+        (TWO, "2 0 0.21 0\n1", "1 0 0.21 0\n1", "a wave vector twice"),
+        (
+            TWO,
+            "2 0 0.21 0\n1 0.21",
+            "1 0.21",
+            "the wave vectors are 1",
+        ),
+        (&crenel, "F1 0.1 0.4", "F1 0.1 0.4", "a crenel"),
+    ] {
+        let said = all_of("two", &text.replacen(from, to, 1))
             .unwrap_err()
             .to_string();
         assert!(said.contains(words), "{to}: {said}");

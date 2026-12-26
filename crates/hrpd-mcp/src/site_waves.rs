@@ -22,8 +22,8 @@ pub struct AskModulatedSite {
     pub atom: Option<String>,
     /// x y z of the average position, needed with `group`; with a phase instead of its atoms.
     pub point: Option<[f64; 3]>,
-    /// Orders of the waves, `1; 2`, or with two wave vectors `1 0; 1 1` [default: 1, or up to the
-    /// highest that the phase has].
+    /// Orders of the waves, `1; 2`, or with two wave vectors `1 0; 1 1` [default: 1, or
+    /// those that the phase has].
     pub harmonics: Option<String>,
     /// Amplitudes to be brought to what the site allows and to the other atoms of its orbit, each
     /// as kind, number of the harmonic in the list, cosines, sines: `D 1 0.01 0 0 0 0 0; M 1 1 0
@@ -86,24 +86,33 @@ pub fn modulated_sites(
             phase.name
         )
     })?;
-    if !modulated.further_waves.is_empty() {
-        let name = &phase.name;
-        return Err(format!(
-            "{name} has several wave vectors: the waves that a site allows are found for one"
-        ));
-    }
+    let waves = 1 + modulated.further_waves.len();
     // An operation without its last item leaves time as it is.
     let whole = modulated
         .operations
         .iter()
         .map(|own| match own.split(',').count() {
-            4 => format!("{own},1"),
+            items if items == 3 + waves => format!("{own},1"),
             _ => own.clone(),
         });
     let group = whole.collect::<Vec<_>>().join("; ");
     let own = |label: &str| modulated.atoms.iter().find(|own| own.site == label);
     let highest = modulated.atoms.iter().map(highest).max();
-    let orders = (1..=highest.unwrap_or(0).max(1)).map(|order| order.to_string());
+    let harmonics: Vec<Vec<i32>> = if !modulated.harmonics.is_empty() {
+        modulated.harmonics.clone()
+    } else if waves > 1 {
+        let once = |wave: usize| (0..waves).map(|own| i32::from(own == wave)).collect();
+        (0..waves).map(once).collect()
+    } else {
+        (1..)
+            .take(highest.unwrap_or(0).max(1))
+            .map(|n| vec![n])
+            .collect()
+    };
+    let orders = harmonics.iter().map(|own| {
+        let own: Vec<String> = own.iter().map(ToString::to_string).collect();
+        own.join(" ")
+    });
     let orders = orders.collect::<Vec<_>>().join("; ");
     let ask = |atom: Option<String>, point, amplitudes| {
         let waves = found(&AskWaves {

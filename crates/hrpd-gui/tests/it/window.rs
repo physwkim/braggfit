@@ -2169,6 +2169,12 @@ fn a_phase_gets_two_wave_vectors_and_their_sum() {
     screen.reach(field);
     takes(&mut screen, |s| s.enter(field, "1 0; 0 1; 1 1; 1 -1"));
     assert_eq!(waves(&screen).harmonics, [[1, 0], [0, 1], [1, 1], [1, -1]]);
+    let field = "satellites g: satellites";
+    screen.reach(field);
+    takes(&mut screen, |s| s.enter(field, "0 1"));
+    assert_eq!(waves(&screen).satellites, [[0, 1]]);
+    takes(&mut screen, |s| s.enter(field, ""));
+    assert!(waves(&screen).satellites.is_empty());
     let field = "wave vectors g: modulation k";
     screen.reach(field);
     takes(&mut screen, |s| s.enter(field, "0 0 0.31; 0 0.24 0"));

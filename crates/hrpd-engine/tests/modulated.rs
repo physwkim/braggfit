@@ -262,6 +262,7 @@ fn is_a_supercell(
         wave: [0.0, 0.0, 1.0 / 3.0],
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Commensurate { phase: PHASE },
         atoms: waves.clone(),
     });
@@ -356,6 +357,7 @@ fn along_c(operations: &[&str], atoms: Vec<ModulatedAtom>) -> Modulated {
         wave: [0.0, 0.0, 0.29],
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 2 },
         atoms,
     }
@@ -453,6 +455,7 @@ fn a_wave_of_moments_alone_is_that_of_a_magnetic_phase() {
         wave,
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![ModulatedAtom {
             moment: Some(ModulatedMoment {
@@ -511,6 +514,7 @@ fn a_wave_of_moments_has_the_symmetry_of_a_magnetic_phase() {
             wave,
             further_waves: Vec::new(),
             harmonics: Vec::new(),
+            satellites: Vec::new(),
             period: Period::Incommensurate { order: 1 },
             atoms: vec![ModulatedAtom {
                 moment: Some(ModulatedMoment {
@@ -727,6 +731,7 @@ fn a_coordinate_that_would_turn_the_phase_is_held() {
         wave: [0.0, 0.31, 0.5],
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![ModulatedAtom {
             occupancy: vec![[-0.1, 0.0]],
@@ -752,6 +757,7 @@ fn two_waves_with_their_sum_are_a_supercell() {
         wave: [1.0 / N as f64, 0.0, 0.0],
         further_waves: vec![[0.0, 1.0 / N as f64, 0.0]],
         harmonics: vec![vec![1, 0], vec![0, 1], vec![1, 1]],
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 2 },
         atoms: vec![
             ModulatedAtom {
@@ -840,6 +846,7 @@ fn tetragonal(atoms: Vec<ModulatedAtom>, harmonics: Vec<Vec<i32>>) -> Phase {
         wave: [0.23, 0.11, 0.0],
         further_waves: vec![[-0.11, 0.23, 0.0]],
         harmonics,
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 2 },
         atoms,
     });

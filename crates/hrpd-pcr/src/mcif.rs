@@ -2,7 +2,7 @@
 //! reversal, and moments in μ_B along unit vectors parallel to the axes, in a cell that holds the
 //! whole magnetic structure, in the cell of the OG setting, or modulated.
 
-mod superspace;
+pub(crate) mod superspace;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -178,7 +178,7 @@ pub(crate) fn after(second: &Operation, first: &Operation) -> Operation {
     }
 }
 
-fn determinant(m: &[[i32; 3]; 3]) -> i32 {
+pub(crate) fn determinant(m: &[[i32; 3]; 3]) -> i32 {
     m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
@@ -689,7 +689,7 @@ _space_group_symop_magn_OG_centering.id\n_space_group_symop_magn_OG_centering.xy
             (
                 "magn_operation.xyz",
                 "magn_ssg_operation.algebraic",
-                "coordinates beyond the third",
+                "_cell_wave_vector_x is missing",
             ),
             (
                 "_cell_length_c",

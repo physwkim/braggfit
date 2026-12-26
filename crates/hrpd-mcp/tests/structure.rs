@@ -8,6 +8,7 @@ use hrpd_engine::{
     Moments, Period, Phase, RadialTerm,
 };
 use hrpd_mcp::drawing::Arrows;
+use hrpd_mcp::site_waves::{AskModulatedSite, modulated_sites};
 use hrpd_mcp::structure::{Along, Choice, Eye, Part, Structure, structure};
 
 fn phase(group: &str, [a, b, c, alpha, beta, gamma]: [f64; 6], sites: &str) -> Phase {
@@ -341,6 +342,7 @@ fn waves_move_the_atoms_or_are_drawn_as_arrows() {
         wave: [1.0 / 3.0, 0.0, 0.0],
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Commensurate { phase: 0.15 },
         atoms: vec![ModulatedAtom {
             site: "M".into(),
@@ -432,4 +434,51 @@ fn a_direction_and_the_planes_of_the_same_indices_differ_in_an_oblique_cell() {
     // c is not up when the eye looks along it.
     assert!(near(found.eye(Eye::Direction([0.0, 0.0, -2.0])).1, b));
     assert!(Eye::Plane([0.0; 3]).check().is_err());
+}
+
+#[test]
+fn a_site_is_told_the_waves_of_a_phase_with_two_wave_vectors() {
+    let mut own = phase(
+        "P -1",
+        [4.0, 5.0, 6.0, 80.0, 95.0, 100.0],
+        "M Mn 0 0 0 1 0.004\n",
+    );
+    let sines = |y| Harmonic {
+        cosine: [0.0; 3],
+        sine: [0.0, y, 0.0],
+    };
+    own.modulated = Some(Modulated {
+        operations: vec!["x1,x2,x3,x4,x5".into(), "-x1,-x2,-x3,-x4,-x5".into()],
+        wave: [0.31, 0.0, 0.0],
+        further_waves: vec![[0.0, 0.23, 0.0]],
+        harmonics: vec![vec![1, 0], vec![0, 1], vec![1, 1]],
+        satellites: Vec::new(),
+        period: Period::Incommensurate { order: 2 },
+        atoms: vec![ModulatedAtom {
+            site: "M".into(),
+            occupancy: Vec::new(),
+            position: vec![sines(0.02), sines(0.01), sines(0.03)],
+            displacement: Vec::new(),
+            crenel: None,
+            moment: None,
+        }],
+    });
+    let told = |own: &Phase| {
+        let found = modulated_sites(&AskModulatedSite::default(), Some(own)).unwrap();
+        found.sites[0].waves.clone()
+    };
+    let site = told(&own);
+    assert_eq!(site.harmonics, [[1, 0], [0, 1], [1, 1]]);
+    assert!(!site.changed);
+    let position = site.allowed[0].waves.iter();
+    let position: Vec<_> = position.map(|own| (&*own.cosine, &*own.sine)).collect();
+    let free = ["x_s1, y_s1, z_s1", "x_s2, y_s2, z_s2", "x_s3, y_s3, z_s3"];
+    assert_eq!(position, free.map(|sine| ("0, 0, 0", sine)));
+    assert_eq!(site.taken[0].waves[2].sine, "0, 0.03, 0");
+
+    // Without a list, wave n of several.
+    let modulated = own.modulated.as_mut().unwrap();
+    modulated.harmonics.clear();
+    modulated.atoms[0].position.pop();
+    assert_eq!(told(&own).harmonics, [[1, 0], [0, 1]]);
 }

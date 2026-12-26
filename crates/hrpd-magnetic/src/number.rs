@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::Operation;
 use crate::modulated::{MOST_WAVES, half};
 use crate::operation::among_waves;
@@ -11,6 +13,8 @@ pub struct SatelliteNumbers {
     /// Which of the list the symmetry takes to each other: the place of the first of them.
     sets: Vec<usize>,
     count: usize,
+    /// The only numbers that a pattern has, or nothing for all.
+    chosen: BTreeSet<i32>,
 }
 
 impl SatelliteNumbers {
@@ -22,6 +26,7 @@ impl SatelliteNumbers {
                 list: Vec::new(),
                 sets: Vec::new(),
                 count: order as usize,
+                chosen: BTreeSet::new(),
             };
         }
         let most = i32::try_from(order).unwrap_or(i32::MAX);
@@ -60,7 +65,38 @@ impl SatelliteNumbers {
             next += 1;
         }
         let count = list.len();
-        Self { list, sets, count }
+        Self {
+            list,
+            sets,
+            count,
+            chosen: BTreeSet::new(),
+        }
+    }
+
+    /// The same numbers, but a pattern has only the satellites with these orders, their opposites
+    /// and those that the symmetry takes them to; all of them if the list is empty. The orders that
+    /// are not there are the error.
+    pub fn choose(mut self, chosen: &[[i32; MOST_WAVES]]) -> Result<Self, [i32; MOST_WAVES]> {
+        for &orders in chosen {
+            let number = self.number(orders).unwrap_or(0);
+            if !(1..=self.count).contains(&(number.unsigned_abs() as usize)) {
+                return Err(orders);
+            }
+            let all = self.equivalent(number);
+            self.chosen.extend(all.iter().map(|n| n.abs()));
+        }
+        Ok(self)
+    }
+
+    /// The numbers above 0 of the satellites that a pattern has.
+    pub fn wanted(&self) -> impl Iterator<Item = i32> + '_ {
+        let is_wanted = |n: &i32| self.chosen.is_empty() || self.chosen.contains(n);
+        (1..=self.count as i32).filter(is_wanted)
+    }
+
+    pub(crate) fn is_wanted(&self, orders: [i32; MOST_WAVES]) -> bool {
+        let number = self.number(orders).map(i32::abs);
+        self.chosen.is_empty() || number.is_some_and(|n| n == 0 || self.chosen.contains(&n))
     }
 
     /// The highest number.
@@ -136,5 +172,24 @@ mod tests {
         assert_eq!(own.equivalent(-2), [-2, 1, 3]);
         assert_eq!(alone.equivalent(2), [2]);
         assert_eq!(own.orders(0), Some([0; 3]));
+    }
+
+    #[test]
+    fn chosen_satellites_keep_their_numbers() {
+        let wanted = |own: &SatelliteNumbers| own.wanted().collect::<Vec<_>>();
+        let all = SatelliteNumbers::new(&[], 1, 3);
+        assert_eq!(wanted(&all), [1, 2, 3]);
+        assert_eq!(all.clone().choose(&[[4, 0, 0]]), Err([4, 0, 0]));
+        assert_eq!(all.clone().choose(&[[0, 0, 0]]), Err([0, 0, 0]));
+        let own = all.choose(&[[-3, 0, 0], [1, 0, 0]]).unwrap();
+        assert_eq!((own.count(), wanted(&own)), (3, vec![1, 3]));
+        let turn = Operation::parse("-x2,x1,x3,-x5,x4").unwrap();
+        let own = SatelliteNumbers::new(&[turn], 2, 2);
+        let sum = own.number([1, 1, 0]).unwrap();
+        let difference = own.number([1, -1, 0]).unwrap();
+        let own = own.choose(&[[1, 1, 0]]).unwrap();
+        let mut both = [sum, difference];
+        both.sort_unstable();
+        assert_eq!(wanted(&own), both);
     }
 }

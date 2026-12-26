@@ -7302,6 +7302,7 @@ mod tests {
             wave: [0.0, 0.0, 0.29],
             further_waves: Vec::new(),
             harmonics: Vec::new(),
+            satellites: Vec::new(),
             period: crate::Period::Incommensurate { order: 2 },
             atoms: vec![one, two],
         });

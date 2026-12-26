@@ -14,7 +14,7 @@ use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
     BackgroundPeak, Crystal, Folded, MagneticOperations, RefinedWidth, SampleWidth, SampleWidths,
     SizeShare, asked_for, average, constants, in_space, listed_image, members, quartic_terms,
-    space_group, standard,
+    space_group, standard, wave_directions,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -100,7 +100,13 @@ const SPLIT_PEAK: [&str; 5] = [
     "BCKSPV_ETA_R",
 ];
 const PEAK_AREA: &str = "BCK_AREA";
-const WAVE: [&str; 3] = ["KX", "KY", "KZ"];
+/// The components of each wave vector.
+const WAVES: [[&str; 3]; 3] = [
+    ["KX", "KY", "KZ"],
+    ["KX_2", "KY_2", "KZ_2"],
+    ["KX_3", "KY_3", "KZ_3"],
+];
+const WAVE: [&str; 3] = WAVES[0];
 const EDGES: [&str; 6] = ["A", "B", "C", "ALPHA", "BETA", "GAMMA"];
 /// What stands for one number of the file with a unit of its own in the control file.
 const SIZE: &str = "ISO_SIZE";
@@ -285,15 +291,15 @@ struct Special {
 }
 
 /// That of a superspace group whose satellites the phase has.
-struct Wave {
-    /// The highest of its satellites.
-    order: i32,
+struct Waves {
+    /// How often each wave vector is in its satellites, without the opposite ones.
+    satellites: Vec<Vec<i32>>,
     /// With their lines, separated by commas.
     generators: Vec<At<String>>,
-    /// By component: whether the group leaves it to itself.
-    is_free: [bool; 3],
+    /// By component of one vector after the other: whether the group leaves it to itself.
+    is_free: Vec<bool>,
     /// Whether the group holds it.
-    is_still: [bool; 3],
+    is_still: Vec<bool>,
 }
 
 struct Phase<'a> {
@@ -302,7 +308,7 @@ struct Phase<'a> {
     patterns: Vec<usize>,
     group: SpaceGroup,
     symbol: String,
-    wave: Option<Wave>,
+    waves: Option<Waves>,
     cell: [f64; 6],
     /// By edge or angle and free parameter.
     slopes: Vec<[f64; 6]>,
@@ -665,7 +671,7 @@ impl<'a> Maker<'a> {
             .line("CELL")
             .ok_or_else(|| Issue::new(block.head.line, "Cell", "missing"))?;
         let [a, b, c, alpha, beta, gamma]: [f64; 6] = line.numbers(0, "a b c alpha beta gamma")?;
-        let (group, symbol, wave) = if let Some((group, symbol, own)) = magnetic(block)? {
+        let (group, symbol, waves) = if let Some((group, symbol, own)) = magnetic(block)? {
             if let Some(line) = block.line("SHUB")
                 && let Some(text) = other_name(line)
             {
@@ -673,11 +679,11 @@ impl<'a> Maker<'a> {
             }
             self.made.magnetic_operations.insert(index + 1, own);
             (group, symbol, None)
-        } else if let Some((group, symbol, own, wave)) = superspace(block)? {
-            if let Some(own) = own.filter(|_| wave.is_none()) {
+        } else if let Some((group, symbol, own, waves)) = superspace(block)? {
+            if let Some(own) = own.filter(|_| waves.is_none()) {
                 self.made.magnetic_operations.insert(index + 1, own);
             }
-            (group, symbol, wave)
+            (group, symbol, waves)
         } else {
             let (group, symbol) = named_group(block)?;
             (group, symbol, None)
@@ -708,19 +714,19 @@ impl<'a> Maker<'a> {
             let key = (Place::Cell(index), i.to_string());
             self.model.values.insert(key, free[i]);
         }
-        let wave = wave.map(|(wave, vector)| {
-            for (name, value) in WAVE.into_iter().zip(vector) {
-                let key = (Place::Cell(index), name.to_owned());
+        let waves = waves.map(|(waves, vectors)| {
+            for (name, value) in WAVES.iter().flatten().zip(vectors.into_iter().flatten()) {
+                let key = (Place::Cell(index), (*name).to_owned());
                 self.model.values.insert(key, value);
             }
-            wave
+            waves
         });
         let mut phase = Phase {
             block,
             patterns,
             group,
             symbol,
-            wave,
+            waves,
             cell: constants(own),
             slopes: slopes.collect(),
             strains: BTreeMap::new(),
@@ -752,7 +758,7 @@ impl<'a> Maker<'a> {
                 | "FIXED_INTENSITIES" => {}
                 "REFLECTIONS" => {
                     let kind = line.word(0, "which reflections")?.to_uppercase();
-                    let has_wave = phase.wave.is_some();
+                    let has_wave = phase.waves.is_some();
                     match self.made.magnetic_operations.get(&(index + 1)) {
                         None if kind == "MAGNETIC" && has_wave => {
                             let reason = "magnetic reflections alone are not converted";
@@ -1049,7 +1055,12 @@ impl<'a> Maker<'a> {
             let of_times = |p: &usize| self.patterns[*p].profile.is_timed();
             let block = phase.block;
             let at = Place::Cell(index);
-            let wave = (phase.wave.as_ref()).map(|_| WAVE.map(|name| self.model.value(at, name)));
+            let waves = (phase.waves.as_ref()).map(|own| {
+                let vectors = WAVES[..own.is_free.len() / 3].iter();
+                vectors
+                    .map(|names| names.map(|name| self.model.value(at, name)))
+                    .collect::<Vec<_>>()
+            });
             let cause = (self.made.magnetic_operations.get(&(index + 1)))
                 .map_or(Cause::Nuclear, |own| own.cause);
             let is_mixed =
@@ -1063,7 +1074,7 @@ impl<'a> Maker<'a> {
                     "PAWLEY_REGION" => own.region = Some(line.numbers(0, "xmin xmax")?),
                     "PAWLEY_ONLY" => {
                         let kind = line.word(0, "which reflections")?.to_uppercase();
-                        match (kind.as_str(), wave) {
+                        match (kind.as_str(), &waves) {
                             ("NUCLEAR", None) if cause == Cause::Nuclear => {}
                             ("MAGNETIC", None) if cause == Cause::Magnetic => {}
                             ("NUCLEAR", None) if cause == Cause::Both => {
@@ -1084,7 +1095,7 @@ impl<'a> Maker<'a> {
                         let name = line.word(0, "the name of the file")?;
                         let text = beside(name)
                             .ok_or_else(|| line.refuse(format!("the file {name} is missing")))?;
-                        own.held = held(line, name, &text, wave)?;
+                        own.held = held(line, name, &text, waves.as_deref())?;
                     }
                     _ => {}
                 }
@@ -1255,11 +1266,11 @@ type Modulated = (
     SpaceGroup,
     String,
     Option<MagneticOperations>,
-    Option<(Wave, [f64; 3])>,
+    Option<(Waves, Vec<[f64; 3]>)>,
 );
 
-/// The average group with its symbol, or its operators where it has none, and the wave unless its
-/// satellites are left out, of a group given by operators on x, y, z and t.
+/// The average group with its symbol, or its operators where it has none, and the waves unless
+/// all satellites are left out, of a group given by operators on x, y, z, t, u and v.
 fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     let is_symbol = |line: &Statement| matches!(line.keyword.as_str(), "SPGR" | "SPACEG" | "HALL");
     if block.lines().any(is_symbol) {
@@ -1279,18 +1290,24 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
     let count = |keyword: &str| -> Result<Option<Vec<f64>>, Issue> {
         block.line(keyword).map(|line| every(line, 0)).transpose()
     };
-    if count("NKVECT")?.is_none_or(|own| own.first() != Some(&1.0)) {
-        return Err(refuse(
-            "only those of a superspace group with one wave are converted",
-        ));
+    let waves = match count("NKVECT")?.as_deref() {
+        Some([1.0, ..]) => 1,
+        Some([2.0, ..]) => 2,
+        Some([3.0, ..]) => 3,
+        _ => {
+            return Err(refuse(
+                "only those of a superspace group with one to three waves are converted",
+            ));
+        }
+    };
+    let all_of = |keyword: &'static str| block.lines().filter(move |line| line.keyword == keyword);
+    let mut vectors: Vec<[f64; 3]> = Vec::new();
+    for line in all_of("KVECT") {
+        vectors.push(line.numbers(0, "kx ky kz")?);
     }
-    let line = block
-        .line("KVECT")
-        .ok_or_else(|| refuse("the wave vector is missing"))?;
-    let vector: [f64; 3] = std::array::from_fn(|i| line.number(i, WAVE[i]).unwrap_or(f64::NAN));
-    if vector.iter().any(|value| value.is_nan()) {
-        return Err(line.refuse("needs kx ky kz"));
-    }
+    let Some(line) = block.line("KVECT").filter(|_| vectors.len() == waves) else {
+        return Err(refuse("needs one line KVECT for each wave"));
+    };
     if let Some(line) = named {
         if !generators.is_empty() {
             return Err(line.refuse("a symbol beside operators says the group twice"));
@@ -1299,24 +1316,14 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
             line: line.line,
             item,
         };
-        let own = bns::superspace(&line.words.concat(), vector);
+        if waves > 1 {
+            return Err(line.refuse("the symbol is read with one wave; write the operators"));
+        }
+        let own = bns::superspace(&line.words.concat(), vectors[0]);
         let own = own.map_err(|reason| line.refuse(reason))?;
         generators = own.into_iter().map(place).collect();
     }
-    let mut order = 0.0_f64;
-    for line in block.lines().filter(|line| line.keyword == "Q_COEFF") {
-        order = order.max(line.number(0, "a harmonic")?.abs());
-    }
-    for keyword in ["SATELLITES", "MMAX"] {
-        order = count(keyword)?
-            .and_then(|own| own.first().copied())
-            .unwrap_or(order);
-    }
-    if !(0.0..=12.0).contains(&order) || order.fract() != 0.0 {
-        return Err(refuse(
-            "satellites up to an order from 0 to 12 are converted",
-        ));
-    }
+    let satellites = satellites(block, waves)?;
     let group = Superspace {
         generators,
         kinds: At {
@@ -1324,14 +1331,14 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
             item: String::new(),
         },
         harmonics: Vec::new(),
-        orders: At {
-            line: first,
-            item: 1,
-        },
-        limit: At {
-            line: first,
-            item: Number::default(),
-        },
+        orders: vec![
+            At {
+                line: first,
+                item: 1
+            };
+            waves
+        ],
+        limits: Vec::new(),
     };
     let all = members(&group)?;
     let (triclinic, own) = average(&group, "the operators")?;
@@ -1347,40 +1354,88 @@ fn superspace(block: &Block) -> Result<Option<Modulated>, Issue> {
             (own.group, triclinic.hm_symbol, Some(given))
         }
     };
-    if order == 0.0 {
+    if satellites.is_empty() {
         return Ok(Some((average, symbol, operators, None)));
     }
-    let turned = |o: &Operation, j: usize| -> f64 {
-        (0..3)
-            .map(|i| vector[i] * f64::from(o.rotation[i][j]))
-            .sum()
-    };
     let keeps = |o: &Operation| {
-        let moved = |j: usize| turned(o, j) - f64::from(o.extra[0].waves[0]) * vector[j];
-        (0..3).all(|j| (moved(j) - moved(j).round()).abs() < 1.0e-4)
+        (vectors.iter().zip(&o.extra)).all(|(vector, own)| {
+            (0..3).all(|j| {
+                let turned = (0..3).map(|i| vector[i] * f64::from(o.rotation[i][j]));
+                let wanted = (own.waves.iter().zip(&vectors)).map(|(n, k)| f64::from(*n) * k[j]);
+                let moved = turned.sum::<f64>() - wanted.sum::<f64>();
+                (moved - moved.round()).abs() < 1.0e-4
+            })
+        })
     };
     if !all.iter().all(keeps) {
         return Err(line.refuse("the operators make another wave of it"));
     }
-    // What the group makes of a change of each component, in the mean of its operations.
-    let mut mean = [[0.0; 3]; 3];
-    for operation in &all {
-        for (own, row) in mean.iter_mut().zip(operation.rotation) {
-            for (value, entry) in own.iter_mut().zip(row) {
-                *value += f64::from(entry * operation.extra[0].waves[0]) / all.len() as f64;
+    let free = wave_directions(&all, waves);
+    let moves = |direction: &[f64], i: usize| direction[i].abs() > 1.0e-9;
+    let is_free = |i: usize| {
+        let of_it = |(_, own): &&(usize, Vec<f64>)| moves(own, i);
+        let mut own = free.iter().filter(of_it);
+        let alone = |(_, own): &(usize, Vec<f64>)| (0..own.len()).all(|j| j == i || !moves(own, j));
+        own.next().is_some_and(alone) && own.next().is_none()
+    };
+    let waves = Waves {
+        satellites,
+        generators: group.generators,
+        is_free: (0..3 * waves).map(is_free).collect(),
+        is_still: (0..3 * waves)
+            .map(|i| !free.iter().any(|(_, own)| moves(own, i)))
+            .collect(),
+    };
+    Ok(Some((average, symbol, operators, Some((waves, vectors)))))
+}
+
+/// Those of the lines `Q_COEFF`, or all up to `SATELLITES` times each wave vector; of a satellite and
+/// its opposite the one whose first number other than 0 is positive.
+fn satellites(block: &Block, waves: usize) -> Result<Vec<Vec<i32>>, Issue> {
+    let read = |line: &Statement| -> Result<Vec<i32>, Issue> {
+        let own = (0..waves).map(|i| {
+            let value = line.number(i, "a number for each wave")?;
+            if value.fract() != 0.0 || value.abs() > 12.0 {
+                return Err(line.refuse("satellites up to an order from 0 to 12 are converted"));
+            }
+            Ok(value as i32)
+        });
+        own.collect()
+    };
+    let limit = block.line("MMAX").or(block.line("SATELLITES"));
+    let mut made: Vec<Vec<i32>> = Vec::new();
+    let mut own = Vec::new();
+    match limit {
+        Some(line) => {
+            let most = read(line)?;
+            if most.iter().any(|n| *n < 0) || most.iter().sum::<i32>() > 12 {
+                return Err(line.refuse("satellites up to an order from 0 to 12 are converted"));
+            }
+            own.push(Vec::new());
+            for n in most {
+                let longer = |start: Vec<i32>| {
+                    (-n..=n).map(move |next| start.iter().copied().chain([next]).collect())
+                };
+                own = own.into_iter().flat_map(longer).collect();
+            }
+            own.sort_by_key(|orders| orders.iter().map(|n| n.abs()).sum::<i32>());
+        }
+        None => {
+            for line in block.lines().filter(|line| line.keyword == "Q_COEFF") {
+                own.push(read(line)?);
             }
         }
     }
-    let is = |value: f64, wanted: i32| (value - f64::from(wanted)).abs() < 1.0e-9;
-    let is_free = std::array::from_fn(|i| (0..3).all(|j| is(mean[i][j], i32::from(i == j))));
-    let is_still: [bool; 3] = std::array::from_fn(|i| mean.iter().all(|row| is(row[i], 0)));
-    let wave = Wave {
-        order: order as i32,
-        generators: group.generators,
-        is_free,
-        is_still,
-    };
-    Ok(Some((average, symbol, operators, Some((wave, vector)))))
+    for orders in own {
+        let Some(first) = orders.iter().find(|n| **n != 0) else {
+            continue;
+        };
+        let upright: Vec<i32> = orders.iter().map(|n| n * first.signum()).collect();
+        if !made.contains(&upright) {
+            made.push(upright);
+        }
+    }
+    Ok(made)
 }
 
 fn named_group(block: &Block) -> Result<(SpaceGroup, String), Issue> {
@@ -1413,20 +1468,22 @@ fn held(
     line: &Statement,
     name: &str,
     text: &str,
-    wave: Option<[f64; 3]>,
+    waves: Option<&[[f64; 3]]>,
 ) -> Result<Vec<Held>, Issue> {
     let mut all = Vec::new();
     for own in statements(text) {
         let odd =
             |issue: Issue| line.refuse(format!("{name}, line {}: {}", own.line, issue.reason));
-        let Some(wave) = wave else {
-            let [h, k, l, area]: [f64; 4] = own.numbers(0, "h k l I").map_err(odd)?;
-            let hkl = [h, k, l];
-            all.push(Held { hkl, area });
-            continue;
-        };
-        let [h, k, l, m, area]: [f64; 5] = own.numbers(0, "h k l m I").map_err(odd)?;
-        let hkl = [h + m * wave[0], k + m * wave[1], l + m * wave[2]];
+        let mut hkl: [f64; 3] = own.numbers(0, "h k l I").map_err(odd)?;
+        let waves = waves.unwrap_or_default();
+        for (n, wave) in waves.iter().enumerate() {
+            let order = own.number(3 + n, "h k l, an order for each wave, I");
+            let order = order.map_err(odd)?;
+            for (value, own) in hkl.iter_mut().zip(wave) {
+                *value += order * own;
+            }
+        }
+        let area = own.number(3 + waves.len(), "I").map_err(odd)?;
         all.push(Held { hkl, area });
     }
     Ok(all)
@@ -1914,30 +1971,34 @@ impl<'a> Maker<'a> {
         Ok(())
     }
 
-    /// `VARY` or `FIX` of the wave vector.
+    /// `VARY` or `FIX` of the wave vectors: the program knows a component only in all of them.
     fn wave(&mut self, line: &Statement, name: &str, scope: Scope) -> Result<(), Issue> {
         let own = match scope {
-            Scope::Phase(index) => self.phases[index].wave.as_ref().map(|wave| (index, wave)),
+            Scope::Phase(index) => (self.phases[index].waves.as_ref()).map(|waves| (index, waves)),
             Scope::Pattern(_) => None,
         };
-        let Some((index, wave)) = own else {
+        let Some((index, waves)) = own else {
             return Err(line.refuse(format!("{name}: no such parameter here")));
         };
         let named: Vec<usize> = match (name, WAVE.iter().position(|own| *own == name)) {
             ("KVECT", _) => vec![0, 1, 2],
             (_, Some(i)) => vec![i],
-            _ => return Err(line.refuse(format!("{name}: the phase has one wave"))),
+            _ => {
+                let reason = "KVECT, KX, KY and KZ stand for all wave vectors of the phase";
+                return Err(line.refuse(format!("{name}: {reason}")));
+            }
         };
+        let named = (0..waves.is_free.len()).filter(|i| named.contains(&(i % 3)));
         // The program leaves alone what the group holds.
-        let named = named.into_iter().filter(|&i| !wave.is_still[i]);
+        let named = named.filter(|&i| !waves.is_still[i]);
         let named: Vec<usize> = named.collect();
-        if named.iter().any(|&i| !wave.is_free[i]) {
+        if named.iter().any(|&i| !waves.is_free[i]) {
             let reason = "components that the group ties to each other are not converted";
             return Err(line.refuse(reason));
         }
         for key in named
             .iter()
-            .map(|&i| (Place::Cell(index), WAVE[i].to_owned()))
+            .map(|&i| (Place::Cell(index), WAVES[i / 3][i % 3].to_owned()))
         {
             if line.keyword == "VARY" {
                 self.model.free(&[key], false);
@@ -2689,8 +2750,8 @@ impl Maker<'_> {
             },
         );
         let strain = self.phases[index].generalised();
-        let is_modulated = self.phases[index].wave.is_some();
-        let (isy, nvk) = if is_modulated { (2, 1) } else { (0, 0) };
+        let waves = (self.phases[index].waves.as_ref()).map_or(0, |own| own.is_free.len() / 3);
+        let (isy, nvk) = (if waves > 0 { 2 } else { 0 }, waves);
         self.push(line, format!("0 0 0 2 {isy} {strain} 0 0.0 {nvk} 0"));
         let own = self.phases[index].patterns.clone();
         let flags = (0..self.patterns.len()).map(|p| if own.contains(&p) { "1" } else { "0" });
@@ -2714,20 +2775,23 @@ impl Maker<'_> {
         }
         let symbol = self.phases[index].symbol.clone();
         self.push(line, symbol);
-        if let Some(wave) = &self.phases[index].wave {
-            let (generators, order) = (wave.generators.clone(), wave.order);
+        if let Some(own) = &self.phases[index].waves {
+            let (generators, satellites) = (own.generators.clone(), own.satellites.clone());
             for own in generators {
                 self.push(own.line, format!("GENR {}", own.item));
             }
-            for text in ["N_qc 1", "Q_coeff", &order.to_string()] {
-                self.push(line, text);
+            self.push(line, format!("N_qc {}", satellites.len()));
+            self.push(line, "Q_coeff");
+            for orders in satellites {
+                let orders: Vec<String> = orders.iter().map(ToString::to_string).collect();
+                self.push(line, orders.join(" "));
             }
         }
         for p in own {
             self.write_contribution(index, p, line)?;
         }
-        if is_modulated {
-            let mut row = self.row(Place::Cell(index), &WAVE);
+        for names in &WAVES[..waves] {
+            let mut row = self.row(Place::Cell(index), names);
             row.fixed(&[1.0, 0.0]);
             self.push(line, Row::joined(&row.values));
             self.push(line, Row::joined(&row.codes[..3]));
