@@ -1354,9 +1354,13 @@ fn general_size(
     let first = active(&params)?;
     let owner = &member.name;
     let model = member.contribution.size_model.item;
-    let reason = if kind == -1 && member.size_share.is_none() {
-        "the program makes no use of the generalised size beside a strain model"
-    } else if model != 0 {
+    if kind == -1 && (member.size_share.is_none() || member.contribution.flight.is_some()) {
+        let reason = "the program makes no use of the generalised size beside this strain model; \
+                      it is left out";
+        log.note(first.line, SIZE, reason);
+        return None;
+    }
+    let reason = if model != 0 {
         "a generalised size beside a size model"
     } else {
         let (gain, mixing) = shapes(member);

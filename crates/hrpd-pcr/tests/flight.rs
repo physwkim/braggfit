@@ -716,6 +716,30 @@ fn directions_of_orientation_stand_before_the_absorption() {
         FIRST_ABSORPTION,
         &format!("{poles}{FIRST_ABSORPTION}"),
     );
+#[test]
+fn a_general_size_beside_a_general_strain_is_left_out_over_times() {
+    let text = with(
+        BANKS,
+        "Nickel in both\n!Nat Dis Ang Jbt Isy Str Furth        ATZ     Nvk More\n   1   0   0   0   0   0   0",
+        "Nickel in both\n   1   0   0   0   0  -1   0",
+    );
+    let sizes = "0.2 0.2 0.2 0 0 0\n0 0 0 0 0 0\n0 0\n";
+    let text = with(
+        &text,
+        FIRST_ABSORPTION,
+        &format!("{FIRST_ABSORPTION}{sizes}"),
+    );
+    let second = "    0.06000  131.00  0.00000    0.00\nCubic";
+    let sized = second.replace("Cubic", &format!("{sizes}Cubic"));
+    let p = project(&with(&text, second, &sized));
+    assert!(
+        p.notes().contains("no use of the generalised size"),
+        "{}",
+        p.notes()
+    );
+    assert!(!p.conversion.files[0].1.contains("Nickel_in_both/size"));
+}
+
     let pcr = read(&text);
     let own = pcr.phases[0].contributions[0].as_ref().unwrap();
     assert_eq!(own.poles.as_ref().unwrap().parts.len(), 1);
