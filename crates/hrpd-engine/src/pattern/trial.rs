@@ -358,7 +358,10 @@ impl Model<'_> {
         };
         let satellites: Vec<_> = phase.satellites.iter().map(of_crate).collect();
         let s: Vec<f64> = satellites.iter().map(|own| 0.5 / own.spacing).collect();
-        let lengths = phase.amplitudes(&s, &phase.anomalous[phase.set[0]])?;
+        let lengths = phase.amplitudes(
+            (&s, self.last_peak(params)?),
+            &phase.anomalous[phase.set[0]],
+        )?;
         let shells = self.shell_values(p, params)?;
         let cell = self.cell(p, params)?;
         let metric = Metric::new(cell);

@@ -469,9 +469,11 @@ impl Model<'_> {
         let phase = &self.phases[p];
         let (stacking, of_atoms) = self.stacking(p, own, params)?;
         let of_atoms: Vec<usize> = of_atoms.concat();
+        let seen = self.last_peak(params)?;
         let factors = move |s: &[f64]| -> Result<Factors, String> {
             let s: Vec<f64> = s.iter().map(|s| s.max(LEAST_S)).collect();
-            let all = (phase.amplitudes(&s, anomalous)).map_err(|error| error.to_string())?;
+            let all =
+                (phase.amplitudes((&s, seen), anomalous)).map_err(|error| error.to_string())?;
             let at = |r: usize, site: usize| {
                 let i = r * all.site_count + site;
                 Factor {

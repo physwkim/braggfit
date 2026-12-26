@@ -5,11 +5,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Crenel, DisplacementWave, FourierMoment, Harmonic, Line, Magnetic, MagneticAtom,
-    MagneticCurve, MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment, Moments,
-    Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, RadialTerm, Radiation,
-    Sampling, Setup, SlaterMultipole, State, Weighting, calculate, initial_parameters, lebail,
-    observed_intensities, rietveld,
+    Control, Crenel, DisplacementWave, FormFactor, FourierMoment, Harmonic, Line, Magnetic,
+    MagneticAtom, MagneticCurve, MagneticFormFactor, Modulated, ModulatedAtom, ModulatedMoment,
+    Moments, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, RadialTerm,
+    Radiation, Sampling, Setup, SlaterMultipole, State, Weighting, calculate, initial_parameters,
+    lebail, observed_intensities, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -944,4 +944,48 @@ fn a_phase_without_a_reflection_in_the_data_adds_nothing() {
     params.get_mut("pattern/X").unwrap().value = 0.0;
     let calculated = calculate(&setup, &params).unwrap().calculated;
     assert_eq!(calculated, [0.0; 50]);
+}
+
+/// Whether the cell and the wave are fixed or free, satellites beyond 1/λ belong to the phase.
+#[test]
+fn a_table_of_a_form_factor_can_end_with_the_wavelength() {
+    let phase = |end: f64, beside: bool| {
+        let mut phase = average();
+        // Straight lines, so that a longer table is the same one.
+        let table = |top: f64| FormFactor::Table(vec![[0.0, top], [end, top * (1.0 - end)]]);
+        phase.form_factors = LABELS.map(|label| (label.to_owned(), table(20.0))).into();
+        if beside {
+            phase.modulated = Some(along_c(&[], waves()));
+        }
+        phase
+    };
+    let limit = 1.0 / 1.8;
+    for beside in [false, true] {
+        let own = pattern(phase(limit, beside), &X_RAYS, 1.0);
+        let longer = pattern(phase(3.0 * limit, beside), &X_RAYS, 1.0);
+        compare(&own, &longer, 1.0e-9);
+
+        let mut setup = setup(phase(limit, beside), &X_RAYS);
+        setup.max_iterations = 3;
+        let mut data = Pattern::clone(&setup.data);
+        data.intensity = own.iter().map(|y| y + 1.0).collect();
+        setup.data = Arc::new(data);
+        let mut params = initial_parameters(&setup).unwrap();
+        params.get_mut("pattern/W").unwrap().value = 0.02;
+        for (name, param) in &mut params {
+            let free = ["g/scale", "g/a", "g/b", "g/c", "g/kz"].contains(&name.as_str());
+            param.state = match free {
+                true => State::Free {
+                    min: None,
+                    max: None,
+                },
+                false => State::Fixed,
+            };
+        }
+        rietveld(&setup, &params, &Control::default()).unwrap();
+    }
+    let short = setup(phase(0.8 * limit, true), &X_RAYS);
+    let params = initial_parameters(&short).unwrap();
+    let error = calculate(&short, &params).unwrap_err().to_string();
+    assert!(error.contains("does not reach"), "{error}");
 }

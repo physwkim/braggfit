@@ -209,12 +209,12 @@ enum Scattering {
 }
 
 impl Scattering {
-    fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
+    fn evaluate(&self, s: &[f64], seen: f64) -> Result<ScatteringBatch, EngineError> {
         match self {
-            Self::XRay(factors) => factors.evaluate(s),
-            Self::Electron(factors) => factors.evaluate(s),
+            Self::XRay(factors) => factors.evaluate(s, seen),
+            Self::Electron(factors) => factors.evaluate(s, seen),
             Self::EnergyDispersive(factors, dispersion) => {
-                let mut batch = factors.evaluate(s)?;
+                let mut batch = factors.evaluate(s, seen)?;
                 let sites = batch.site_count;
                 for (r, &s) in s.iter().enumerate() {
                     for (i, [[f1, f2], [slope1, slope2]]) in dispersion.at(s).enumerate() {
@@ -817,7 +817,7 @@ pub(crate) struct Memory(Mutex<HashMap<usize, Remembered>>);
 
 struct Remembered {
     /// The bits of all they were calculated from.
-    of: [Vec<u64>; 2],
+    of: [Vec<u64>; 3],
     structures: Shared<Vec<Structure>>,
 }
 
@@ -3197,6 +3197,17 @@ impl<'a> Model<'a> {
         Ok(phases)
     }
 
+    /// The largest sin θ/λ (Å⁻¹) with a peak of some line. The lists go beyond it, by the ranges
+    /// of the cell, the wavelength and the waves, fixed ones too.
+    fn last_peak(&self, params: &Params) -> Result<f64, EngineError> {
+        if self.terms.bank().is_some() || self.terms.list().is_some() {
+            return Ok(f64::INFINITY);
+        }
+        let lines = self.lines(params)?.into_iter().map(|l| l.wavelength);
+        let shortest = lines.fold(f64::INFINITY, f64::min);
+        Ok((0.5 * HIGHEST).to_radians().sin() / shortest)
+    }
+
     /// The same as [`Self::structures`], from `memory` where nothing they follow has changed.
     fn remembered(
         &self,
@@ -3216,9 +3227,15 @@ impl<'a> Model<'a> {
         let own: Params = own
             .map(|(name, param)| (name.clone(), param.clone()))
             .collect();
+        let seen = self.last_peak(params)?;
         let of = [
             own.values().map(|param| param.value.to_bits()).collect(),
             d.iter().map(|d| d.to_bits()).collect(),
+            // Of a table alone, so that a refined wavelength keeps the others.
+            match self.setup.phases[p].form_factors.is_empty() {
+                true => Vec::new(),
+                false => vec![seen.to_bits()],
+            },
         ];
         // Only whole results are ever in it, whatever another thread did.
         let known = || memory.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3228,7 +3245,7 @@ impl<'a> Model<'a> {
         {
             return Ok(last.structures.clone());
         }
-        let structures = Shared::new(self.calculated(p, d, &own)?);
+        let structures = Shared::new(self.calculated(p, (d, seen), &own)?);
         let last = Remembered {
             of,
             structures: structures.clone(),
@@ -3287,19 +3304,19 @@ impl<'a> Model<'a> {
             return self.polarized(p, d, params, flipping);
         }
         self.check_tables_of_moments(p, d, params)?;
-        self.calculated(p, d, params)
+        self.calculated(p, (d, self.last_peak(params)?), params)
     }
 
     /// From the atoms and the moments, by the structural parameters of the phase alone.
     fn calculated(
         &self,
         p: usize,
-        d: &[f64],
+        (d, seen): (&[f64], f64),
         params: &Params,
     ) -> Result<Vec<Structure>, EngineError> {
         let nuclear = &d[..self.phases[p].hkl.len()];
         let sets = self.phases[p].anomalous.iter();
-        let sets = sets.map(|set| self.structure(p, nuclear, params, set));
+        let sets = sets.map(|set| self.structure(p, (nuclear, seen), params, set));
         let mut structures = sets.collect::<Result<Vec<_>, _>>()?;
         if let Some(now) = self.waves(p, params)? {
             let phase = &self.phases[p];
@@ -3311,7 +3328,7 @@ impl<'a> Model<'a> {
             let metric = Metric::new(cell);
             let domains = self.terms.domains(p);
             for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
-                let lengths = phase.amplitudes(&s, set)?;
+                let lengths = phase.amplitudes((&s, seen), set)?;
                 let strengths = execution().map_ordered(satellites.len(), 16, |r| {
                     let length = |site, _| {
                         let at = r * lengths.site_count + site;
@@ -3389,7 +3406,7 @@ impl<'a> Model<'a> {
     fn structure(
         &self,
         p: usize,
-        d: &[f64],
+        (d, seen): (&[f64], f64),
         params: &Params,
         anomalous: &[[f64; 2]],
     ) -> Result<Structure, EngineError> {
@@ -3402,7 +3419,7 @@ impl<'a> Model<'a> {
         let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
         let mates_apart =
             (self.terms.list()).is_some_and(|list| list.kind == crate::ListKind::Crystal);
-        let mut scattering = phase.amplitudes(&s, anomalous)?;
+        let mut scattering = phase.amplitudes((&s, seen), anomalous)?;
         let xyz = self.coordinates(p, params)?;
         let occupancy = self.site_values(p, params, "occ")?;
         let displacements = self.displacements(p, params)?;
@@ -7698,9 +7715,12 @@ mod tests {
                         at_an_edge += 1;
                         continue;
                     };
-                    (factors.evaluate(&[s]).unwrap().real, known.values)
+                    (factors.evaluate(&[s], s).unwrap().real, known.values)
                 }
-                other => (other.evaluate(&[s]).unwrap().real, phase.anomalous.clone()),
+                other => (
+                    other.evaluate(&[s], s).unwrap().real,
+                    phase.anomalous.clone(),
+                ),
             };
             for (l, structure) in structures.iter().enumerate() {
                 let square = |sign: f64| {
