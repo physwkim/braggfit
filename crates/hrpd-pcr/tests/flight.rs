@@ -403,15 +403,9 @@ fn an_absorption_the_program_does_not_have_is_noted() {
 
 #[test]
 fn terms_without_a_counterpart_are_left_out_on_request() {
-    for (old, new, item) in [(
-        "   50.000        0.0000",
-        "   50.000       -3.0000",
-        "Extinc",
-    )] {
-        let text = with(BANKS, old, new);
-        assert!(refusal(&text).contains(item), "{item}");
-        assert!(dropping(&text).notes().contains(item), "{item}");
-    }
+    let text = with(BANKS, "   50.000        0.0000", "   50.000       -3.0000");
+    assert!(refusal(&text).contains("Extinc"));
+    assert!(dropping(&text).notes().contains("Extinc"));
 }
 
 #[test]
