@@ -196,15 +196,6 @@ pub fn domains(
         log.note(last.line, ITEM, text);
         return Some(Vec::new());
     }
-    if phase
-        .symmetry
-        .as_ref()
-        .is_some_and(|s| s.header.item[1] == 2)
-    {
-        let reason = "domains beside a centre of symmetry; write its operators";
-        log.fatal(last.line, ITEM, reason);
-        return None;
-    }
     for domain in &mut own {
         domain.turns_atoms |= is_twin;
         if functions(phase).is_some() {

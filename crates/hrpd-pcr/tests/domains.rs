@@ -246,6 +246,23 @@ fn a_twin_turns_atoms_and_moments_together() {
 }
 
 #[test]
+fn the_centre_of_a_domain_carries_the_opposite_phase() {
+    let text = matrices(&[
+        "magdom u,v,w, 0.0 : 0.60 0.00",
+        "magdom -v,u,w, 0.0 : 0.40 0.00",
+    ])
+    .text();
+    let project = convert(&text.replace("   2   1   1   1", "   2   2   1   1"));
+    let project = project.unwrap_or_else(|reasons| panic!("{reasons}"));
+    let real = S.map(|v| Complex64::from(v.re));
+    for (domain, s) in [real, turned(real)].into_iter().enumerate() {
+        let [first, second] = of_operators(s);
+        let all = [first, second, conjugate(first), conjugate(second)];
+        same(moments(&project, domain), all);
+    }
+}
+
+#[test]
 fn an_operator_on_the_atom_moves_it_before_those_of_the_phase() {
     let of = |line: &str| matrices(&["magdomt x,y,z : 0.60 0.00", line]).project();
     let domains = |project: &toml::Table| project["phase"][0]["magnetic_domains"].to_string();
