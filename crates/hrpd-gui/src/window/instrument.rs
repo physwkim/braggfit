@@ -67,6 +67,13 @@ impl Source {
         Some(given)
     }
 
+    /// For a new refinement.
+    pub fn read_for_angles(&mut self) -> Option<Given> {
+        let given = self.read()?.of_angles();
+        self.reason = (given.as_ref().err()).map(|reason| briefly(&self.path, reason));
+        given.ok()
+    }
+
     /// Whether something was chosen anew.
     pub fn rows(&mut self, ui: &mut Ui, colors: &Colors) -> bool {
         let mut changed = false;
@@ -177,8 +184,8 @@ impl Onto {
                         self.source.read();
                     }
                 });
-            let words = "Wavelength, polarization, zero, widths and axial divergence of the file \
-                         take the place of those of the pattern. One undo takes it back.";
+            let words = "Wavelength, polarization, zero, widths and axial divergence of the file, \
+                         or calibration, pulse and widths of a bank of times of flight, take the place of those of the pattern. One undo takes it back.";
             ui.label(colored(words, colors.muted));
             for note in &self.source.notes {
                 ui.label(colored(format!("• {note}"), colors.muted));

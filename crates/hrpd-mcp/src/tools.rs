@@ -17,7 +17,7 @@ use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{Monochromator, New, Polarization, Structure};
 use hrpd_project::given;
 use hrpd_project::groups::{self, Group, group};
-use hrpd_project::instrument::{Choice, Given, Second};
+use hrpd_project::instrument::{Choice, Given, Second, is_of_other_program};
 use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::units::NOTE;
@@ -109,7 +109,7 @@ struct NewProject {
     /// The values of the instrument, unless they come from `instrument_file`.
     instrument: Option<InstrumentValues>,
     /// A file that the window or `save_instrument` wrote (.json), instrument parameters of GSAS-II
-    /// (.instprm) or a resolution file of FullProf (.irf). The notes say what was converted and
+    /// (.instprm) or GSAS (.prm, .ins, .inst, .iparm) or a resolution file of FullProf (.irf). The notes say what was converted and
     /// what was left out. Its wavelength is taken where nobody gave one.
     instrument_file: Option<PathBuf>,
     /// Res, the number in the control file that says how to read a resolution file (.irf).
@@ -405,9 +405,10 @@ struct ImportModel {
     /// A CIF, also a magnetic one (.mcif), whose moments come with it, a structure file of SHELX (.ins, .res) or a crystal file of the programs around
     /// FullProf (.cfl) or a file of PowderCell (.cel), whose structure is added as a phase; a control file of FullProf (.pcr) or a
     /// crystal file that says how to search for its structure (GLOpSAnn) or holds the patterns of a
-    /// Pawley refinement or a measured G(r) (MolPDF), which replace the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
+    /// Pawley refinement or a measured G(r) (MolPDF), which replace the whole model and the data; or instrument parameters of GSAS-II (.instprm) or GSAS (.prm, .ins, .inst, .iparm) or a
     /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
-    /// divergence take the place of those of a pattern.
+    /// divergence, or calibration, pulse and widths of a bank of times of flight, take the place of
+    /// those of a pattern.
     path: PathBuf,
     /// The current revision; not needed for a PCR when no project is open.
     base_revision: Option<u64>,
@@ -2686,7 +2687,7 @@ impl Server {
                     return Err("give `instrument` or `instrument_file`, not both".into());
                 }
                 (None, None) => Given::default(),
-                (None, Some(path)) => Given::read(&folders.input(path), choice)?,
+                (None, Some(path)) => Given::read(&folders.input(path), choice)?.of_angles()?,
                 (Some(values), None) => Given {
                     instrument: serde_json::from_value(json!(values)).map_err(|e| e.to_string())?,
                     ..Given::default()
@@ -2848,7 +2849,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF or magnetic CIF (.mcif) or of a SHELX file (.ins, .res) or a crystal file (.cfl) or a PowderCell file (.cel) as a phase, bring in the model of a FullProf control file (PCR) or the search, the Pawley refinement or the refinement against G(r) that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
+        description = "Add the structure of a CIF or magnetic CIF (.mcif) or of a SHELX file (.ins, .res) or a crystal file (.cfl) or a PowderCell file (.cel) as a phase, bring in the model of a FullProf control file (PCR) or the search, the Pawley refinement or the refinement against G(r) that a crystal file (.cfl) asks for, or the values of an instrument from GSAS-II (.instprm), GSAS (.prm, .ins, .inst, .iparm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -2871,7 +2872,7 @@ impl Server {
                 asked.bank.is_some(),
                 asked.resolution_function.is_some(),
             ];
-            let is_instrument = is("instprm") || is("instparm") || is("irf");
+            let is_instrument = is_of_other_program(&path);
             if !is_instrument {
                 if !["cif", "mcif", "ins", "res", "cfl", "cel"]
                     .iter()
@@ -2879,7 +2880,7 @@ impl Server {
                 {
                     let path = path.display();
                     return Err(format!(
-                        "{path}: neither .cif, .mcif, .ins, .res, .cfl, .cel, .pcr, .instprm nor .irf"
+                        "{path}: neither .cif, .mcif, .ins, .res, .cfl, .cel, .pcr, .instprm, .prm, .inst, .iparm nor .irf"
                     ));
                 }
                 if for_instrument.contains(&true) {

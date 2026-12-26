@@ -4783,7 +4783,14 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     let refused = call("load_data", wrong).unwrap_err();
     assert!(refused.contains("two_theta"), "{refused}");
     let load = json!({ "path": "times.xy", "max": 23000, "time_of_flight": bank });
+    let gsas = "INS   BANK      1\nINS   HTYPE   PNTR\nINS  1 ICONS   5000.00      0.00      0.00\n\
+                INS  1BNKPAR    1.0000     90.00\n";
+    std::fs::write(folder.join("bank.prm"), gsas).unwrap();
+    let import = json!({ "path": "bank.prm" });
+    let refused = call("import_model", import.clone()).unwrap_err();
+    assert!(refused.contains("as those of a bank first"), "{refused}");
     call("load_data", load).unwrap();
+    call("import_model", import).unwrap();
     let changes = json!([
         { "name": "pattern/zero", "value": 20.0 },
         { "name": "pattern/difA", "value": -3.0 },

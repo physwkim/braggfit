@@ -52,8 +52,10 @@ moving the view: "Go there" does that.
 files are one joint refinement; a run of patterns against temperature or time belongs in Series. The values of the instrument
 are kept with "Save instrument…" in a named JSON file and chosen again next time. A value that is not known stays empty (`null`
 in the file): the form names it, and does not create the refinement as long as the calculation needs it.
-"From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and a resolution file of FullProf (`.irf`), and says
-what it converted and what it left out; "Import" (`import_model`) puts such a file onto a pattern of the open project.
+"From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and GSAS (`.prm`, `.ins`, `.inst`, `.iparm`: profile functions 1 to 5
+for one wavelength and for times of flight) and a resolution file of FullProf (`.irf`), and says what it converted and what it
+left out; "Import" (`import_model`) puts such a file onto a pattern of the open project. A file for times of flight goes onto a
+pattern of a bank only: it sets the angle, difC, difA and zero, the pulse and the widths.
 
 "background points" above the curves places points of the background: a click makes one, dragging moves it, Shift+click removes
 it. The first two take the place of the polynomial. New points are fixed; their heights are the parameters

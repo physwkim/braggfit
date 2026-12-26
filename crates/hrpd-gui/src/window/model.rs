@@ -909,14 +909,9 @@ impl Model {
         let key = |what: &str| format!("{}: {what}", member.name);
         match axis {
             Axis::Angle => {
-                ui.horizontal(|ui| {
-                    super::desk::caption(ui, desk.colors, "instrument");
-                    let button = ui.button("Load instrument…");
-                    let about = "Wavelengths, polarization and widths of an .instprm or .irf file";
-                    if button.on_hover_text(about).clicked() {
-                        requests.push(Request::Files(Purpose::InstrumentOnto));
-                    }
-                });
+                let about =
+                    "Wavelengths, polarization and widths of an .instprm, .prm or .irf file";
+                load_instrument(ui, desk, requests, about);
                 lines(ui, desk, member);
             }
             Axis::Number => {
@@ -932,7 +927,12 @@ impl Model {
                     }])
                 });
             }
-            Axis::Time | Axis::Energy | Axis::Distance => {}
+            Axis::Time => {
+                let about =
+                    "Calibration, pulse and widths of a bank in a .prm or .ins file of GSAS";
+                load_instrument(ui, desk, requests, about);
+            }
+            Axis::Energy | Axis::Distance => {}
         }
 
         let kinds = ["X-rays", "neutrons", "electrons"].map(str::to_owned);
@@ -1606,6 +1606,16 @@ fn lines(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
     });
     let text = "wavelength, weight and width; the first line is the reference";
     ui.label(colored(text, desk.colors.muted));
+}
+
+fn load_instrument(ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>, about: &str) {
+    ui.horizontal(|ui| {
+        super::desk::caption(ui, desk.colors, "instrument");
+        let button = ui.button("Load instrument…");
+        if button.on_hover_text(about).clicked() {
+            requests.push(Request::Files(Purpose::InstrumentOnto));
+        }
+    });
 }
 
 fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {

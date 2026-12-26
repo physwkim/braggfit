@@ -315,6 +315,10 @@ const KEYS: [Key; 7] = [
 const STRUCTURES: &[&str] = &[
     "cif", "CIF", "mcif", "MCIF", "ins", "INS", "res", "RES", "cfl", "CFL", "cel", "CEL",
 ];
+/// hrpd's own, then those of other programs.
+const INSTRUMENTS_AND_OWN: &[&str] = &[
+    "json", "instprm", "instparm", "prm", "PRM", "ins", "INS", "inst", "iparm", "irf",
+];
 /// What is done sooner needs no word.
 const AT_ONCE: Duration = Duration::from_millis(400);
 const PLOT_HEIGHT: f32 = 330.0;
@@ -1229,7 +1233,7 @@ impl App {
                     self.ask(&ctx, Purpose::Pcr);
                 }
                 if ui
-                    .add_enabled(some, Button::new("Instrument (.instprm, .irf)…"))
+                    .add_enabled(some, Button::new("Instrument (.instprm, .prm, .irf)…"))
                     .clicked()
                 {
                     self.ask(&ctx, Purpose::InstrumentOnto);
@@ -2806,15 +2810,12 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Choose the structures", None)
         },
         Purpose::Instrument => Question {
-            kinds: vec![
-                ("instrument", &["json", "instprm", "instparm", "irf"]),
-                ("any file", &["*"]),
-            ],
+            kinds: vec![("instrument", INSTRUMENTS_AND_OWN), ("any file", &["*"])],
             ..ask("Open an instrument", None)
         },
         Purpose::InstrumentOnto => Question {
             kinds: vec![
-                ("instrument", &["instprm", "instparm", "irf"]),
+                ("instrument", &INSTRUMENTS_AND_OWN[1..]),
                 ("any file", &["*"]),
             ],
             ..ask("Import the values of an instrument", None)
