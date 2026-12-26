@@ -956,3 +956,96 @@ fn a_ratio_the_program_has_no_words_for_is_not_written() {
     assert!(!output.status.success() && !folder.join("c.pcr").exists());
     assert!(said.contains("polarization"), "{said}");
 }
+
+const MODULATED: &str = "[phase.modulated]\nwave = [0, 0, 0.31]\n\
+                         period = { incommensurate = { order = 2 } }\n\
+                         operations = [\"-x1,1/2+x2,1/2-x3,-x4,1\", \"-x1,-x2,-x3,-x4,1\"]\n";
+/// Waves of every kind of the iron, and an oxygen that is there for a part of the wave.
+const WAVES: &str = "[[phase.modulated.atoms]]\nsite = \"Fe1\"\noccupancy = [[-0.1, 0.05], [0.02, 0]]\n\
+                     position = [{ cosine = [0.01, 0, 0.004], sine = [0.02, -0.01, 0] }]\n\
+                     displacement = [{ cosine = [0.002], sine = [-0.001] }]\n\
+                     [[phase.modulated.atoms]]\nsite = \"O1\"\n\
+                     crenel = { centre = 0.3, width = 0.7, position = [[0, 0.01, 0]] }\n";
+
+fn is_free(project: &Snapshot, name: &str) -> bool {
+    matches!(project.params[name].state, State::Free { .. })
+}
+
+/// The project of a modulated phase, and what is read back.
+fn modulated(name: &str, head: &str, phase: &str, values: &str) -> (Arc<Snapshot>, Arc<Snapshot>) {
+    let phase = format!("[[phase]]\nname = \"c\"\ncif = \"c.cif\"\n{phase}");
+    let start = (VALUES.replace("value = 1e-3", "value = 1.0"))
+        .replace("value = 4.759, refine = true", "value = 5.2");
+    let folder = made(name, &format!("{head}{phase}{start}{values}"));
+    std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+    std::fs::write(folder.join("known.hkl"), "1 0 0.31\n0 2 0\n1 1 -0.62\n").unwrap();
+    comes_back(&folder, "capillary")
+}
+
+#[test]
+fn waves_and_a_crenel_come_back() {
+    let free = "\"c/Fe1/x_c1\" = { value = 0.012, refine = true }\n\
+                \"c/O1/crenel_width\" = { value = 0.65, refine = true }\n";
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let (ours, back) = modulated("waves", &neutrons, &format!("{MODULATED}{WAVES}"), free);
+    same_curve(&ours, &back);
+    for name in ["c/Fe1/x_c1", "c/O1/crenel_width"] {
+        assert!(is_free(&back, name), "{name}");
+        assert!((back.params[name].value - ours.params[name].value).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn waves_of_moments_and_the_size_of_their_satellites_come_back() {
+    let neutrons = HEAD.replace("polarization = 0.9", "radiation = \"neutron\"");
+    let moment = format!(
+        "satellite_widths = true\n{MODULATED}[[phase.modulated.atoms]]\nsite = \"Fe1\"\n\
+         [phase.modulated.atoms.moment]\n{ION}mean = [0, 0, 0]\n\
+         waves = [{{ cosine = [3, 0, 0], sine = [0, -2, 0.5] }}]\n"
+    );
+    let free = "\"c/Fe1/mx_c1\" = { value = 3.2, refine = true }\n\
+                \"c/satellite_size1\" = { value = 4.0, refine = true }\n\
+                \"c/satellite_size2\" = 6.0\n";
+    let (ours, back) = modulated("moment-waves", &neutrons, &moment, free);
+    same_curve(&ours, &back);
+    for name in ["c/Fe1/mx_c1", "c/satellite_size1"] {
+        assert!(is_free(&back, name), "{name}");
+    }
+}
+
+#[test]
+fn satellites_with_intensities_from_the_data_come_back() {
+    let listed = "lebail = true\nextraction = { listed = \"known.hkl\" }\n";
+    let (_, back) = modulated("satellites", HEAD, &format!("{listed}{MODULATED}"), "");
+    let phase = &back.experiment.patterns[0].setup.phases[0];
+    assert!(phase.lebail);
+    let mut listed = phase.extraction.listed.clone();
+    listed.sort_by(|a, b| a[2].total_cmp(&b[2]));
+    let expected = [[1.0, 1.0, -0.62], [0.0, 2.0, 0.0], [1.0, 0.0, 0.31]];
+    assert_eq!(listed.len(), 3);
+    for (own, other) in expected.as_flattened().iter().zip(listed.as_flattened()) {
+        assert!((own - other).abs() < 1e-9, "{listed:?}");
+    }
+}
+
+#[test]
+fn a_list_with_satellites_comes_back() {
+    let folder = folder("satellite-list");
+    let project = format!(
+        "[data]\nfile = \"d.int\"\n[data.intensities]\nformat = \"fullprof\"\n[instrument]\n\
+         wavelength = 1.2\nradiation = \"neutron\"\n[[phase]]\nname = \"c\"\ncif = \"c.cif\"\n\
+         {MODULATED}{WAVES}[parameters]\n\"c/scale\" = {{ value = 2.0, refine = true }}\n\
+         \"c/kz\" = {{ value = 0.312, refine = true }}\n"
+    );
+    let list = "Made up\n(4i4,2f10.2)\n 1.2 0 0\n 5\n 1 0 0 0.31\n 2 0 0 -0.31\n \
+                3 0 0 0.62\n 4 0 0 -0.62\n 5 0 0 0\n   \
+                1   0   0   1     12.00      0.50\n   0   2   0   5    110.00      2.00\n   \
+                1   1   2   2     15.00      0.70\n   1   1   0   3      3.00      0.40\n   \
+                2   1   1   4      2.00      0.40\n";
+    std::fs::write(folder.join("c.cif"), MOMENTS).unwrap();
+    std::fs::write(folder.join("d.int"), list).unwrap();
+    std::fs::write(folder.join("p.toml"), project).unwrap();
+    let (ours, back) = comes_back(&folder, "capillary");
+    same_curve(&ours, &back);
+    assert!(is_free(&back, "c/kz"));
+}

@@ -287,6 +287,16 @@ fn moments(plans: &[Plan], codes: &mut Codes) -> Vec<Carrier> {
                     .map(|own| (&own.name, &own.site, &own.form_factor, &own.multipoles))
                     .collect(),
             };
+            let modulated = phase.modulated.iter().flat_map(|own| &own.atoms);
+            let atoms = atoms.into_iter().chain(modulated.filter_map(|own| {
+                let moment = own.moment.as_ref()?;
+                Some((
+                    &own.site,
+                    &own.site,
+                    &moment.form_factor,
+                    &moment.multipoles,
+                ))
+            }));
             for (name, site, factor, multipoles) in atoms {
                 let what = format!("the magnetic form factor of {}/{name}", phase.name);
                 let is_density = matches!(

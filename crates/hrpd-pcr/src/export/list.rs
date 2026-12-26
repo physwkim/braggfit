@@ -367,6 +367,8 @@ fn file(
         // The program wants the vectors of the phase, and 0 for a reflection without one.
         satellites.retain(|satellite| *satellite != 0);
     }
+    // The waves of a modulated phase have their order there, and no vectors in the file.
+    let by_order = has_vectors && phases[0].modulated.is_some();
     let fourth = if has_vectors { 4 } else { 3 };
     let is_white = listing.shortest.is_some();
     let ends = match (is_white, listing.has_partial) {
@@ -403,7 +405,7 @@ fn file(
         };
         let _ = writeln!(text, "{:?} {:?}", optics[0], optics[1]);
     }
-    if has_vectors {
+    if has_vectors && !by_order {
         let _ = writeln!(text, "{}", satellites.len());
         for (place, satellite) in satellites.iter().enumerate() {
             let vector = vector(&phases[0], *satellite)
@@ -417,7 +419,9 @@ fn file(
         text += &indices(of);
         if has_vectors {
             let place = satellites.binary_search(&of.satellite);
-            let _ = write!(text, "{:5}", place.map_or(0, |place| place + 1));
+            let place = place.map_or(0, |place| place as i32 + 1);
+            let number = if by_order { of.satellite } else { place };
+            let _ = write!(text, "{number:5}");
         }
         text += &line.values;
         let code = match is_powder {

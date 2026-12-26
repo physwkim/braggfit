@@ -11,6 +11,7 @@ mod pattern;
 mod phase;
 mod scattering;
 mod shape;
+mod superspace;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

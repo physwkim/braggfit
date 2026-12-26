@@ -98,7 +98,7 @@ fn is_same(a: &Operation, b: &Operation) -> bool {
 }
 
 /// All products of the generators, if they come to an end.
-fn group(generators: &[Operation]) -> Option<Vec<Operation>> {
+pub fn group(generators: &[Operation]) -> Option<Vec<Operation>> {
     let mut members = vec![Operation {
         rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
         translation: [0.0; 3],
@@ -148,13 +148,13 @@ pub fn members(superspace: &Superspace) -> Result<Vec<Operation>, Issue> {
 }
 
 /// The operations that keep one site.
-struct Keepers<'a> {
+pub struct Keepers<'a> {
     members: Vec<&'a Operation>,
     position: [f64; 3],
 }
 
 impl<'a> Keepers<'a> {
-    fn new(members: &'a [Operation], position: [f64; 3]) -> Self {
+    pub fn new(members: &'a [Operation], position: [f64; 3]) -> Self {
         let keeps = |member: &&Operation| {
             (0..3).all(|i| {
                 let to = along(member.rotation[i], position) + member.translation[i];
@@ -170,7 +170,7 @@ impl<'a> Keepers<'a> {
     /// What they leave free of a mean, or with `order` of a coefficient of that Legendre polynomial,
     /// where `matrix` is what an operation makes of N components. Where one turns x₄ round, odd
     /// polynomials change their sign.
-    fn still<const N: usize>(&self, order: usize, matrix: Matrix) -> Vec<(usize, [f64; N])> {
+    pub fn still<const N: usize>(&self, order: usize, matrix: Matrix) -> Vec<(usize, [f64; N])> {
         let mut sum = vec![0.0; N * N];
         for member in &self.members {
             let is_odd = member.extra[0].sign < 0 && order % 2 == 1;
@@ -183,7 +183,7 @@ impl<'a> Keepers<'a> {
     }
 
     /// The same of a harmonic, whose M components are its cosines before its sines.
-    fn wave<const M: usize>(&self, harmonic: u32, matrix: Matrix) -> Vec<(usize, [f64; M])> {
+    pub fn wave<const M: usize>(&self, harmonic: u32, matrix: Matrix) -> Vec<(usize, [f64; M])> {
         let half = M / 2;
         let mut sum = vec![0.0; M * M];
         for member in &self.members {
@@ -222,9 +222,48 @@ impl<'a> Keepers<'a> {
 }
 
 /// What an operation makes of a component, by row and column.
-type Matrix<'a> = &'a dyn Fn(&Operation, usize, usize) -> f64;
+pub type Matrix<'a> = &'a dyn Fn(&Operation, usize, usize) -> f64;
 
-fn axial(member: &Operation, i: usize, j: usize) -> f64 {
+pub fn scalar(_: &Operation, _: usize, _: usize) -> f64 {
+    1.0
+}
+
+pub fn polar(member: &Operation, i: usize, j: usize) -> f64 {
+    f64::from(member.rotation[i][j])
+}
+
+/// Of the components by `INDICES`, along axes of the reciprocal cell with these lengths.
+pub fn tensor(edges: [f64; 3]) -> impl Fn(&Operation, usize, usize) -> f64 {
+    move |member, row, column| {
+        let r = |i: usize, j: usize| polar(member, i, j) * edges[j] / edges[i];
+        let [(i, j), (k, l)] = [INDICES[row], INDICES[column]];
+        let crossed = if k == l { 0.0 } else { r(i, l) * r(j, k) };
+        r(i, k) * r(j, l) + crossed
+    }
+}
+
+/// What they make of the vector of the wave, added up.
+pub fn turning(members: &[Operation]) -> [f64; 9] {
+    let mut sum = [0.0; 9];
+    for member in members {
+        let sign = f64::from(member.extra[0].sign);
+        for (at, value) in sum.iter_mut().enumerate() {
+            *value += sign * f64::from(member.rotation[at % 3][at / 3]);
+        }
+    }
+    sum
+}
+
+/// How often the program adds up every atom: once for each operation that moves the wave alone.
+pub fn repeats(members: &[Operation]) -> f64 {
+    let stays = |o: &&Operation| {
+        o.rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+            && o.translation.iter().all(|t| is_whole(*t))
+    };
+    members.iter().filter(stays).count() as f64
+}
+
+pub fn axial(member: &Operation, i: usize, j: usize) -> f64 {
     let r = member.rotation;
     let determinant: i32 = (0..3)
         .map(|j| {
@@ -390,16 +429,16 @@ fn places(
         "\n[phase.modulated]\nwave = {k:?}\nperiod = {{ incommensurate = {{ order = {order} }} }}\n\
          operations = {texts:?}\n"
     );
-    let mut sum = [0.0; 9];
-    for member in &members {
-        let sign = f64::from(member.extra[0].sign);
-        for (at, value) in sum.iter_mut().enumerate() {
-            *value += sign * f64::from(member.rotation[at % 3][at / 3]);
-        }
-    }
     let same = [Unit::scale(1.0); 3];
     let names = ["kx", "ky", "kz"].map(|axis| format!("{name}/{axis}"));
-    refine_site(names, wave, same, &directions(&sum), links, log);
+    refine_site(
+        names,
+        wave,
+        same,
+        &directions(&turning(&members)),
+        links,
+        log,
+    );
     Some(Places {
         head,
         members,
@@ -618,13 +657,8 @@ impl Modulated {
         format!("{}{none}{}", self.head, self.atoms)
     }
 
-    /// How often the program adds up every atom: once for each operation that moves the wave alone.
     pub fn repeats(&self) -> f64 {
-        let stays = |o: &&Operation| {
-            o.rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-                && o.translation.iter().all(|t| is_whole(*t))
-        };
-        self.members.iter().filter(stays).count() as f64
+        repeats(&self.members)
     }
 
     /// Adds an atom, if it has waves or a moment.
@@ -653,15 +687,7 @@ impl Modulated {
 
     fn waves(&self, waves: &Modulation, site: &Site, links: &mut Links, log: &mut Log) -> String {
         let keepers = Keepers::new(&self.members, site.position);
-        let polar = |m: &Operation, i: usize, j: usize| f64::from(m.rotation[i][j]);
-        let scalar = |_: &Operation, _: usize, _: usize| 1.0;
-        let edges = site.edges;
-        let tensor = |m: &Operation, row: usize, column: usize| {
-            let r = |i: usize, j: usize| f64::from(m.rotation[i][j]) * edges[j] / edges[i];
-            let [(i, j), (k, l)] = [INDICES[row], INDICES[column]];
-            let crossed = if k == l { 0.0 } else { r(i, l) * r(j, k) };
-            r(i, k) * r(j, l) + crossed
-        };
+        let tensor = tensor(site.edges);
         let prefix = site.prefix;
         let name = |part: &str, term: usize, harmonic: u32| {
             format!("{prefix}/{part}_{}{harmonic}", ["c", "s"][term])

@@ -10,6 +10,7 @@ use hrpd_io::Pattern as Curve;
 
 use super::codes::Codes;
 use super::list::Listing;
+use super::superspace::has_widths;
 use super::{ExportError, Files, Loss, Source, at, flight, list, number};
 use crate::convert::{NEUTRON, TIMES, VARIANCE};
 use crate::model::{
@@ -335,6 +336,7 @@ pub fn pattern<'a>(
             TermSpec::ModeAmplitudes { .. } => {
                 leave_term(codes, scope, setup, &spec, "displacement modes");
             }
+            TermSpec::SatelliteSize { phase } if has_widths(setup, *phase) => terms.push(spec),
             TermSpec::MagneticDomains { .. }
             | TermSpec::MagneticLines { .. }
             | TermSpec::SatelliteSize { .. } => {

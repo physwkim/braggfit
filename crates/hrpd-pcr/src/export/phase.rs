@@ -10,11 +10,12 @@ use phasesmith_workflows::SiteCoordinateModel;
 use super::codes::Codes;
 use super::crystallite::{Listed, crystallite, kinds as of_crystallites};
 use super::density::{self, Table};
-use super::group::named;
+use super::group::{Named, named};
 use super::magnetic;
 use super::pattern::{Plan, Scope, leave_term};
 use super::scattering::Kinds;
 use super::shape::{limit, shape};
+use super::superspace::Space;
 use super::{ExportError, Files, Loss, at, constant, flight, list, number};
 use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, repeats, tensors};
 use crate::model::{
@@ -133,8 +134,9 @@ fn phase(
         let reason = "a Le Bail fit in one pattern and a structure in another";
         codes.leave(name, reason, Loss::Curve);
     }
+    let space = Space::new(first_plan.scope, first, codes);
     leave_parts(first, codes);
-    let list = listed(first, codes);
+    let list = listed(first, space.as_ref(), codes);
     let of_places = places.iter().zip(plans);
     let mut known = of_places.filter_map(|(at, plan)| Some(&plan.phases[(*at)?]));
     if known.any(|other| other.extraction != first.extraction) {
@@ -143,21 +145,48 @@ fn phase(
     }
 
     let group = first.space_group();
-    let Some(known) = named(group) else {
+    let of_space = space.as_ref().map(|own| Named {
+        symbol: own.symbol().into(),
+        symmetry: None,
+    });
+    let Some(known) = of_space.or_else(|| named(group)) else {
         let reason = "no symbol and no list of operators says it";
         codes.leave(format!("space group of {name}"), reason, Loss::File);
         return Err(ExportError::Left(codes.left.clone()));
     };
     let gamma = first.cell()[5];
     let is_rhombohedral = known.symbol.starts_with('R') && (gamma - 120.0).abs() > 1.0e-3;
-    let points = if is_rhombohedral { 9.0 } else { 1.0 };
+    let points = match &space {
+        Some(space) => space.points(),
+        None if is_rhombohedral => 9.0,
+        None => 1.0,
+    };
 
-    let (atoms, atz) = if is_lebail {
+    let (mut atoms, atz) = if is_lebail {
         claim_atoms(first_plan, first, codes);
         (Vec::new(), 0.0)
     } else {
         atoms(first_plan, first, kinds, codes)?
     };
+    let mut superspace = None;
+    let mut waves = Vec::new();
+    if let Some(space) = &space {
+        let there = || {
+            let of_places = plans.iter().zip(&places);
+            of_places.filter_map(|(plan, place)| place.map(|_| plan))
+        };
+        let modulated = first.modulated.iter().flat_map(|own| &own.atoms);
+        let has_moments = modulated.into_iter().any(|own| own.moment.is_some());
+        let seeing = there().find(|plan| plan.is_neutron);
+        if has_moments && seeing.is_some() && there().any(|plan| !plan.is_neutron) {
+            let reason = "moments and a pattern of X-rays of one phase";
+            codes.leave(name, reason, Loss::File);
+        }
+        space.dress(seeing.unwrap_or(first_plan), &mut atoms, kinds, codes)?;
+        let limits = there().map(|plan| largest_s(plan, codes));
+        superspace = Some(space.header(limits.fold(0.0, f64::max)));
+        waves.push(space.wave(codes));
+    }
     let mut commands = Vec::new();
     let mut contributions = Vec::new();
     let mut has_more = false;
@@ -189,20 +218,35 @@ fn phase(
         below[i].push(limit);
         contributions.push(Some(own));
     }
+    if let Some(space) = &space {
+        space.widths(plans, &mut contributions, codes);
+    }
     let is_alone = plans.len() == 1;
     let domains = domains(plans, &places, name, codes);
+    // Without it the program makes no list of the satellites of its own.
+    let jvi = if is_lebail && space.is_some() { 13 } else { 0 };
     let made = Phase {
         name: at(name.into()),
         commands,
         control: at(PhaseControl {
-            jbt: if is_lebail { 2 } else { 0 },
+            jbt: match space {
+                _ if is_lebail => 2,
+                Some(_) => 7,
+                None => 0,
+            },
             str: strain,
-            isy: -i32::from(known.symmetry.is_some()),
+            isy: if space.is_some() {
+                2
+            } else {
+                -i32::from(known.symmetry.is_some())
+            },
+            nvk: i32::from(space.is_some()),
             ..PhaseControl::default()
         }),
         atz: number(atz),
-        extra: (by_class != 0 || domains != 0 || is_alone && has_more).then(|| {
+        extra: (by_class != 0 || domains != 0 || jvi != 0 || is_alone && has_more).then(|| {
             at(PhaseExtra {
+                jvi,
                 sol: by_class,
                 domains,
                 ..PhaseExtra::default()
@@ -214,15 +258,29 @@ fn phase(
         symmetry: known.symmetry,
         group: None,
         time_reversal: None,
-        superspace: None,
+        superspace,
         atoms,
         modes: None,
         user: Vec::new(),
-        waves: Vec::new(),
+        waves,
         restraints: Vec::new(),
         sizes: Vec::new(),
     };
     Ok((made, list.map(|(_, text)| text)))
+}
+
+/// Of sin θ/λ in a pattern, a little more than there is.
+fn largest_s(plan: &Plan, codes: &Codes) -> f64 {
+    let wavelengths = plan.setup.lines.iter().map(|line| line.wavelength);
+    let shortest = wavelengths.fold(f64::INFINITY, f64::min);
+    let times = &plan.setup.data.two_theta;
+    let s = if plan.flight.is_some() {
+        let first = times.iter().copied().fold(f64::INFINITY, f64::min);
+        0.6 * codes.value(&plan.scope.name(codes, "pattern/difC")) / first
+    } else {
+        1.0 / shortest
+    };
+    (s * 1.0e4).ceil() / 1.0e4
 }
 
 fn leave_parts(phase: &Known, codes: &mut Codes) {
@@ -232,7 +290,6 @@ fn leave_parts(phase: &Known, codes: &mut Codes) {
             "the magnetic structure",
             phase.magnetic.is_some() && phase.lebail,
         ),
-        ("the modulation", phase.modulated.is_some()),
         ("the stacking faults", phase.faults.is_some()),
         ("the shells of the atoms", !phase.shells.is_empty()),
         ("the listed intensities", phase.intensities.is_some()),
@@ -263,7 +320,7 @@ pub fn domains(plans: &[Plan], places: &[Option<usize>], name: &str, codes: &mut
 }
 
 /// `Irf` and the file of the reflections of a Le Bail fit.
-fn listed(phase: &Known, codes: &mut Codes) -> Option<(i32, String)> {
+fn listed(phase: &Known, space: Option<&Space>, codes: &mut Codes) -> Option<(i32, String)> {
     let own = &phase.extraction;
     let what = format!("the extraction of {}", phase.name);
     if own.region.is_some() || own.only.is_some() || !own.held.is_empty() {
@@ -280,17 +337,20 @@ fn listed(phase: &Known, codes: &mut Codes) -> Option<(i32, String)> {
     if own.listed.is_empty() {
         return None;
     }
+    if let Some(space) = space {
+        return Some((2, space.listed(&own.listed, &areas, (&what, codes))));
+    }
     let rotations = phase.space_group().rotations();
     let mut text = format!("Reflections of {}\n   h   k   l  mult\n", phase.name);
     for (hkl, area) in own.listed.iter().zip(areas) {
+        let area = area.filter(|_| has_areas);
+        let area = area.map_or_else(String::new, |area| format!(" {area:?}"));
         let [h, k, l] = hkl.map(|v| v.round() as i32);
         let mut family = BTreeSet::new();
         for by in rotations.iter().map(|r| r.map(|row| row.map(i32::from))) {
             let turned = [0, 1, 2].map(|j| h * by[0][j] + k * by[1][j] + l * by[2][j]);
             family.extend([turned, turned.map(|v| -v)]);
         }
-        let area = area.filter(|_| has_areas);
-        let area = area.map_or_else(String::new, |area| format!(" {area:?}"));
         text += &format!("{h:4}{k:4}{l:4}{:6}{area}\n", family.len());
     }
     Some((if has_areas { 2 } else { 1 }, text))

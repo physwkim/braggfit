@@ -71,8 +71,11 @@ pub(crate) use rigid::{Matrix, Vector, apply, between, cross, dot, sum, times, t
 use specimen::Specimen;
 use spline::Corners;
 pub(crate) use spline::Spline;
+pub(crate) use superspace::{
+    Keepers, average, axial, group as group_of, in_space, members, polar, repeats as repeats_of,
+    scalar, standard, tensor, turning,
+};
 use superspace::{Site, superspace};
-pub(crate) use superspace::{average, in_space, members, standard};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
