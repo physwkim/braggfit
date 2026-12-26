@@ -115,9 +115,13 @@ impl Given<'_> {
 }
 
 fn convert(text: &str) -> Result<toml::Table, String> {
+    convert_with_list(text, LIST)
+}
+
+fn convert_with_list(text: &str, list: &str) -> Result<toml::Table, String> {
     let pcr = Pcr::parse(text).unwrap().pcr;
     let input = Input {
-        list: Some(LIST.into()),
+        list: Some(list.into()),
         magnetic_form_factors: Some(TABLE.into()),
         ..Input::default()
     };
@@ -237,6 +241,18 @@ fn a_twin_turns_atoms_and_moments_together() {
     assert_eq!(last["turns_atoms"].as_bool(), Some(true));
     assert_eq!(last["amplitudes"].as_integer(), Some(2));
     same(moments(&by_word, 2), of_operators(conjugate(S)));
+}
+
+#[test]
+fn a_list_of_powder_lines_has_the_same_domains() {
+    let text = matrices(&["magdom u,v,w, 0.1 : 0.30 0.70 0.0 0.0"]).text();
+    let powder = LIST.replace("1.5000 0 0", "1.5000 0 2");
+    let project = convert_with_list(&text, &powder).unwrap_or_else(|e| panic!("{e}"));
+    let of_crystal = convert(&text).unwrap();
+    let domains = |project: &toml::Table| project["phase"][0]["magnetic_domains"].to_string();
+    assert_eq!(domains(&project), domains(&of_crystal));
+    let share = entry(&project, "Wave/domain2");
+    assert_eq!(share["value"].as_float(), Some(0.7));
 }
 
 #[test]

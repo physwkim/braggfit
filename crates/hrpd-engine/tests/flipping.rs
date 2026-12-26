@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     BasisVector, Component, Control, EngineError, Extinction, ExtinctionModel, Flipping,
-    FourierMoment, IntensityList, Line, ListKind, Magnetic, MagneticAtom, MagneticCurve,
+    FourierMoment, IntensityList, Line, ListFile, ListKind, Magnetic, MagneticAtom, MagneticCurve,
     MagneticFormFactor, MagneticSite, Moments, Multipole, OrbitalCoefficient, OrbitalRadial,
     Orbitals, Param, Params, Phase, RadialTerm, Radiation, SOrbital, Sampling, Setup,
     SlaterDensity, SlaterMultipole, State, Status, TermSpec, Weighting, calculate,
     initial_parameters, rietveld,
 };
-use hrpd_io::Pattern;
+use hrpd_io::{Intensities, IntensityFormat, Pattern};
 use hrpd_magnetic::Complex64;
 
 /// γr₀/2 (fm), from the constants of CODATA 2018.
@@ -52,7 +52,7 @@ fn phase() -> Phase {
                 real,
                 imaginary: [0.0; 3],
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         });
     phase.magnetic = Some(Magnetic {
         nuclear: true,
@@ -116,6 +116,7 @@ fn beam(polarization: f64, flipper: f64) -> Flipping {
         field: FIELD,
         polarization,
         flipper,
+        listed_nuclei: false,
     }
 }
 
@@ -215,7 +216,7 @@ fn intensity(hkl: [i32; 3], p: f64, y: impl Fn(f64) -> f64) -> f64 {
 
 #[test]
 fn ratios_are_those_of_spins_on_the_moments() {
-    for (polarization, flipper) in [(1.0, 1.0), (0.93, 0.96)] {
+    for (polarization, flipper) in [(1.0, 1.0), (0.93, 0.96), (0.9, 1.0 / 0.9)] {
         let setup = setup(beam(polarization, flipper));
         let found = calculate(&setup, &started(&setup)).unwrap().calculated;
         let mut spread = 0.0_f64;
@@ -550,7 +551,7 @@ fn a_ratio_that_makes_no_sense_is_refused() {
         ),
         (
             &|_, list| flipping(list, |own| own.polarization = 1.1),
-            "a polarization and a flipper",
+            "a polarization above 0",
         ),
         (
             &|setup, _| setup.phases[0].magnetic = None,
@@ -567,4 +568,113 @@ fn a_ratio_that_makes_no_sense_is_refused() {
         let said = refusal(change);
         assert!(said.contains(reason), "{said} for {reason}");
     }
+}
+
+/// The nuclei of the truth, half of them for a list that takes them times two.
+fn listed(across: bool) -> String {
+    let direct = edges();
+    let along = unit(sum(direct, FIELD));
+    let mut text = String::from("made up\n(3i4,2f16.10,i4,3f14.8)\n");
+    let switches = if across { "0 0 1" } else { "1 0 1" };
+    text += &format!(" 0.8 2 0 0.93 0.8928 {switches}\n");
+    if !across {
+        let [x, y, z] = FIELD.map(|v| 0.1 * v);
+        text += &format!(" 1 0 0 0 1 0 {x} {y} {z}\n");
+    }
+    for hkl in hkls() {
+        let q = sum(reciprocal(), hkl.map(f64::from));
+        let square = dot(q, q);
+        let mut n = Complex64::ZERO;
+        for site in 0..3 {
+            let turns: f64 = (0..3).map(|a| f64::from(hkl[a]) * PLACES[site][a]).sum();
+            let damped = (-2.0 * PI * PI * U_ISO[site] * square).exp();
+            n += Complex64::from_polar(damped, TAU * turns)
+                * Complex64::new(LENGTHS[site][0], LENGTHS[site][1]);
+        }
+        let of = |p: f64| intensity(hkl, p, |_| 1.0);
+        let ratio = of(0.93) / of(-0.93 * 0.96);
+        let [h, k, l] = hkl;
+        text += &format!("{h:4}{k:4}{l:4}{ratio:16.10}{:16.10}   1", 0.01 * ratio);
+        if across {
+            text += &format!("{:14.8}", 1.0 - dot(q, along).powi(2) / square);
+        }
+        text += &format!("{:14.8}{:14.8}\n", n.re / 2.0, n.im / 2.0);
+    }
+    text
+}
+
+fn taken(phase: &Phase, list: &ListFile, text: &str) -> Result<(TermSpec, Pattern), EngineError> {
+    let file = Intensities::parse(text, IntensityFormat::Fullprof).unwrap();
+    let (list, data) = list.take(&file, std::slice::from_ref(phase))?;
+    Ok((TermSpec::Intensities(list), data))
+}
+
+#[test]
+fn listed_nuclei_stand_for_those_of_the_atoms() {
+    let own = ListFile {
+        partial: Some(2.0),
+        ..ListFile::new(IntensityFormat::Fullprof)
+    };
+    for across in [true, false] {
+        let text = listed(across);
+        let mut setup = setup(beam(1.0, 1.0));
+        // Not the lengths that the list has.
+        for length in setup.phases[0].lengths.values_mut() {
+            *length = [3.0, 0.0].into();
+        }
+        let (list, data) = taken(&setup.phases[0], &own, &text).unwrap();
+        setup.terms = vec![list.build(&setup.phases).unwrap()];
+        setup.data = Arc::new(data);
+        setup.weighting = None;
+        let truth = started(&setup);
+        let found = calculate(&setup, &truth).unwrap().calculated;
+        for (found, truth) in found.iter().zip(&setup.data.intensity) {
+            assert!((found / truth - 1.0).abs() < 1.0e-4, "{found} for {truth}");
+        }
+
+        let mut params = truth.clone();
+        for part in ["mx", "my", "mz"] {
+            let one = params.get_mut(&format!("g/mPb1/{part}")).unwrap();
+            one.value += 0.2;
+            one.state = State::Free {
+                min: Some(-20.0),
+                max: Some(20.0),
+            };
+        }
+        let fitted = rietveld(&setup, &params, &Control::default()).unwrap();
+        assert_eq!(fitted.status, Status::Converged);
+        for part in ["mx", "my", "mz"] {
+            let name = format!("g/mPb1/{part}");
+            let found = fitted.values.iter().find(|v| v.name == name).unwrap();
+            let off = found.value - truth[&name].value;
+            assert!(off.abs() < 1.0e-3, "{name}: {off}");
+        }
+    }
+}
+
+#[test]
+fn the_beam_of_the_file_gives_way_to_one_that_is_given() {
+    let phase = phase();
+    let text = listed(true);
+    let flipping = |list: &ListFile| match taken(&phase, list, &text).unwrap().0 {
+        TermSpec::Intensities(list) => list.flipping.unwrap(),
+        _ => unreachable!(),
+    };
+    let mut own = ListFile::new(IntensityFormat::Fullprof);
+    let read = flipping(&own);
+    assert_eq!((read.polarization, read.listed_nuclei), (0.93, false));
+    assert!((read.flipper - 0.96).abs() < 1.0e-12);
+    own.flipping = Some(beam(0.5, 0.6));
+    assert_eq!(flipping(&own), beam(0.5, 0.6));
+
+    own.flipping = None;
+    let stronger = text.replace("0.93 0.8928", "0.7 1.0");
+    let read = match taken(&phase, &own, &stronger).unwrap().0 {
+        TermSpec::Intensities(list) => list.flipping.unwrap(),
+        _ => unreachable!(),
+    };
+    assert!((read.polarization * read.flipper - 1.0).abs() < 1.0e-12);
+    let odd = text.replace("0.93 0.8928", "0.8 1.93");
+    let said = taken(&phase, &own, &odd).unwrap_err().to_string();
+    assert!(said.contains("polarizations"), "{said}");
 }

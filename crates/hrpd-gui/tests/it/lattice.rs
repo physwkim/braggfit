@@ -152,6 +152,54 @@ fn a_typed_cell_needs_no_project() {
 }
 
 #[test]
+fn the_atoms_of_a_phase_are_displaced_in_a_supercell() {
+    let path = folder("lattice-disorder").join("p.json");
+    let made = project(2500);
+    let a = made.snapshot().params["g/a"].value;
+    save(&made, &path);
+    let mut screen = Screen::opened("lattice-disorder", &path, SIZES[0]);
+    screen.tool("Conventional cell");
+    screen.settle();
+    screen.click("source of the lattice");
+    screen.settle();
+    screen.take("g");
+    screen.settle();
+    screen.enter("supercell of random displacements", "2 1");
+    screen.click("Displace at random");
+    screen.until("the reason", |s| s.sees("is no supercell"));
+    screen.enter("supercell of random displacements", "2 1 1");
+    let before = screen.session().view().snapshot.revision;
+    screen.click("Displace at random");
+    screen.until("the supercell", |s| {
+        s.session().view().snapshot.revision > before
+    });
+    let now = screen.session().view().snapshot.clone();
+    assert!((now.params["g/a"].value - 2.0 * a).abs() < 1.0e-9);
+}
+
+#[test]
+fn a_phase_becomes_a_stack_of_layers() {
+    let path = folder("lattice-layers").join("p.json");
+    save(&project(2500), &path);
+    let mut screen = Screen::opened("lattice-layers", &path, SIZES[0]);
+    screen.tool("Conventional cell");
+    screen.settle();
+    screen.click("source of the lattice");
+    screen.settle();
+    screen.take("g");
+    screen.settle();
+    screen.enter("atoms that mark the layers", "Pb");
+    let before = screen.session().view().snapshot.revision;
+    screen.click("Make layers");
+    screen.until("the layers", |s| {
+        s.session().view().snapshot.revision > before
+    });
+    let now = screen.session().view().snapshot.clone();
+    let phase = &now.experiment.patterns[0].setup.phases[0];
+    assert!(phase.faults.is_some());
+}
+
+#[test]
 fn a_phase_goes_to_the_standard_setting_and_back() {
     let path = folder("lattice-standard").join("p.json");
     let odd = project(2500);

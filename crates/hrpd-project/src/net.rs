@@ -200,7 +200,7 @@ mod tests {
                 real: *real,
                 ..FourierMoment::default()
             }],
-            spherical: false,
+            form: hrpd_engine::MomentForm::Components,
         });
         phase.magnetic = Some(Magnetic {
             nuclear: true,

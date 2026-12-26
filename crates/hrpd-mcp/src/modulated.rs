@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use hrpd_engine::{Modulated, Phase, Radiation};
 use hrpd_magnetic::Satellite;
 use hrpd_project::Snapshot;
-use hrpd_project::magnetic::form_factor;
+use hrpd_project::magnetic::{form_factor, resolve_axes};
 use serde_json::{Value, json};
 
 use hrpd_project::structures;
@@ -33,6 +33,7 @@ pub fn phases(snapshot: &Snapshot) -> BTreeSet<String> {
 /// "none", or a structure whose form factors may be ions of a file that `table` reads.
 pub fn read(
     mut given: Value,
+    phase: &Phase,
     table: impl Fn(&str) -> Result<String, String>,
 ) -> Result<Option<Modulated>, String> {
     if given == "none" {
@@ -40,8 +41,10 @@ pub fn read(
     }
     let atoms = given.get_mut("atoms").and_then(Value::as_array_mut);
     for atom in atoms.into_iter().flatten() {
+        let label = atom["site"].as_str().unwrap_or_default().to_owned();
         if let Some(factor) = atom.pointer_mut("/moment/form_factor") {
-            let read = form_factor(factor.take(), &table);
+            let read = resolve_axes(factor, phase, &label);
+            let read = read.and_then(|()| form_factor(factor.take(), &table));
             *factor = json!(read.map_err(|error| format!("modulated: {error}"))?);
         }
     }

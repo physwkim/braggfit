@@ -1,11 +1,13 @@
 //! Magnetic structure of a phase in terms of the sites of its nuclear one. The intensity itself
 //! is that of `hrpd_magnetic`.
 
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use hrpd_magnetic as magnetic;
 use magnetic::{
-    Aspherical, Complex64, ModeParameter, Operation, Part, SitePart, Spherical, SphericalAxes,
+    Aspherical, Complex64, Helix, ModeParameter, Operation, Part, SitePart, Spherical,
+    SphericalAxes,
 };
 use serde::{Deserialize, Serialize};
 
@@ -114,13 +116,53 @@ pub struct MagneticAtom {
     pub multipoles: Vec<Multipole>,
     /// One per propagation vector.
     pub moments: Vec<FourierMoment>,
-    /// The parameters are the size and the angles θ and φ of `real` and of `imaginary` in place of
-    /// their components: `size`, `theta` and `phi`, and `isize`, `itheta` and `iphi`. x is along
-    /// a, y in the plane of a and b, z across it; θ is from z and φ from x towards y, in degrees.
-    /// Where the symmetry leaves one axis there is a size alone, negative for a moment against the
-    /// axis, and where it leaves a plane, one angle.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub spherical: bool,
+    /// What the parameters of the moments are.
+    #[serde(
+        default,
+        alias = "spherical",
+        deserialize_with = "form",
+        skip_serializing_if = "MomentForm::is_plain"
+    )]
+    pub form: MomentForm,
+}
+
+/// x is along a, y in the plane of a and b, z across it; θ is from z and φ from x towards y, in
+/// degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MomentForm {
+    /// `mx`, `my`, `mz` of `real` and `ix`, `iy`, `iz` of `imaginary`.
+    #[default]
+    Components,
+    /// The size and the angles θ and φ of `real` and of `imaginary`: `size`, `theta` and `phi`, and
+    /// `isize`, `itheta` and `iphi`. Where the symmetry leaves one axis there is a size alone,
+    /// negative for a moment against the axis, and where it leaves a plane, one angle.
+    Spherical,
+    /// `real` and `imaginary` stay at right angles: `size` and `isize`, the angles `theta` and
+    /// `phi` of the axis across both, and `chi`, by which both are turned about it. From k·R = 0
+    /// on the moment goes from `real` to `imaginary`.
+    Helix,
+}
+
+impl MomentForm {
+    fn is_plain(&self) -> bool {
+        *self == Self::Components
+    }
+}
+
+/// Older files have `spherical`, true or false.
+fn form<'de, D: serde::Deserializer<'de>>(from: D) -> Result<MomentForm, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Spherical(bool),
+        Form(MomentForm),
+    }
+    Ok(match Given::deserialize(from)? {
+        Given::Spherical(true) => MomentForm::Spherical,
+        Given::Spherical(false) => MomentForm::Components,
+        Given::Form(form) => form,
+    })
 }
 
 fn in_place() -> String {
@@ -490,6 +532,14 @@ enum Direction {
         theta: Angle,
         phi: Angle,
     },
+    /// The real or the imaginary part of a helix, whose own sizes are `sizes`.
+    Helix {
+        part: usize,
+        sizes: [usize; 2],
+        theta: Angle,
+        phi: Angle,
+        chi: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -560,6 +610,58 @@ impl Turned {
                     idle,
                 }
             }
+            Direction::Helix {
+                part,
+                sizes,
+                theta,
+                phi,
+                chi,
+            } => {
+                let helix = Helix {
+                    sizes: sizes.map(|i| own[i]),
+                    theta: theta.at(own),
+                    phi: phi.at(own),
+                    chi: own[*chi],
+                };
+                let slopes = axes.helix_slopes(helix)[*part];
+                let times = |v: [f64; 3]| v.map(|x| size * x);
+                let [no_theta, no_phi, no_chi] = idle_angles(helix);
+                let mut by = vec![(By::Own(self.size), slopes.size)];
+                let mut idle = Vec::new();
+                for (angle, slope, is_idle) in [
+                    (*theta, slopes.theta, no_theta),
+                    (*phi, slopes.phi, no_phi),
+                    (Angle::Own(*chi), slopes.chi, no_chi),
+                ] {
+                    match angle {
+                        Angle::Own(i) if is_idle => idle.push(i),
+                        Angle::Own(i) => by.push((By::Own(i), times(slope))),
+                        Angle::Symmetry(_) => {}
+                    }
+                }
+                by.extend((3..).map(By::Cell).zip(slopes.cell.map(times)));
+                Vector {
+                    components: times(slopes.size),
+                    by,
+                    idle,
+                }
+            }
+        }
+    }
+}
+
+/// Which of θ, φ and χ mean nothing: all without a moment, φ of an axis along z, where χ does the
+/// same, and one of them where a part is 0, as two angles give the direction of the other.
+fn idle_angles(helix: Helix) -> [bool; 3] {
+    let near = |sine: f64| sine.abs() < 1.0e-6;
+    let pole = near(helix.theta.to_radians().sin());
+    let (sin, cos) = helix.chi.to_radians().sin_cos();
+    match helix.sizes.map(|size| size == 0.0) {
+        [true, true] => [true; 3],
+        [false, false] => [false, pole, false],
+        [no_real, _] => {
+            let across = near(if no_real { sin } else { cos });
+            [across, pole || !across, false]
         }
     }
 }
@@ -1409,6 +1511,93 @@ impl MagneticModel {
         Ok(())
     }
 
+    /// The same for two parts at right angles.
+    fn add_helix(
+        &mut self,
+        what: &str,
+        names: Vec<String>,
+        given: &[f64],
+        directions: &[(usize, Vec<f64>)],
+        [atom, wave]: [&str; 2],
+    ) -> Result<(), EngineError> {
+        kept_by(what, &names, given, directions)?;
+        let refuse = |reason: &str| Err(unsupported(format!("{what}: no helix, as {reason}")));
+        let axes = SphericalAxes::new(self.cell).map_err(refusal)?;
+        let part_of =
+            |v: &[f64], part: usize| -> [f64; 3] { std::array::from_fn(|i| v[3 * part + i]) };
+        let across = match directions.len() {
+            6 => None,
+            4 => {
+                let ways = |part: usize| -> Vec<[f64; 3]> {
+                    (directions.iter())
+                        .map(|(_, v)| part_of(v, part))
+                        .filter(|v| v.iter().any(|x| x.abs() > 1.0e-7))
+                        .collect()
+                };
+                let normal = |part: usize| match ways(part)[..] {
+                    [one, two] => normal_of(&axes, one, two),
+                    _ => None,
+                };
+                match (normal(0), normal(1)) {
+                    (Some(one), Some(two)) if one == two => Some(one),
+                    _ => {
+                        return refuse(
+                            "the symmetry does not leave both parts one plane, that of a and b or \
+                             one across it; give it by components or by size and angles",
+                        );
+                    }
+                }
+            }
+            _ => {
+                return refuse(
+                    "the symmetry itself gives directions to its two parts; give it by components \
+                     or by size and angles",
+                );
+            }
+        };
+        let Some(helix) = axes.helix([part_of(given, 0), part_of(given, 1)], across) else {
+            return refuse("its real and imaginary parts are not at right angles");
+        };
+        let named = |last: &str| format!("{atom}/{last}{wave}");
+        let mut add = |last: &str, value: f64| {
+            self.own.push(Own {
+                name: named(last),
+                default: tidy(value),
+                kind: Kind::Coefficient,
+                limits: UNBOUNDED,
+            });
+            self.own.len() - 1
+        };
+        let sizes = [add("size", helix.sizes[0]), add("isize", helix.sizes[1])];
+        let [theta, phi] = match across {
+            None => [
+                Angle::Own(add("theta", helix.theta)),
+                Angle::Own(add("phi", helix.phi)),
+            ],
+            Some(across) => across.map(Angle::Symmetry),
+        };
+        let chi = add("chi", helix.chi);
+        if let Some([theta, phi]) = across {
+            self.set.push((named("theta"), theta));
+            self.set.push((named("phi"), phi));
+        }
+        for (n, name) in names.into_iter().enumerate() {
+            let (vector, axis) = (self.turned.len() + n / 3, n % 3);
+            self.raw.push(Raw::Turned { name, vector, axis });
+        }
+        self.turned.extend([0, 1].map(|part| Turned {
+            size: sizes[part],
+            direction: Direction::Helix {
+                part,
+                sizes,
+                theta,
+                phi,
+                chi,
+            },
+        }));
+        Ok(())
+    }
+
     fn vectors(&self, cell: [f64; 6], own: &[f64]) -> Result<Vec<Vector>, EngineError> {
         if self.turned.is_empty() {
             return Ok(Vec::new());
@@ -1479,8 +1668,8 @@ impl MagneticModel {
     /// Angles that mean nothing at these values: both of a moment of size 0, φ of one along z.
     pub(crate) fn idle(&self, cell: [f64; 6], own: &[f64]) -> Result<Vec<&Own>, EngineError> {
         let vectors = self.vectors(cell, own)?;
-        let idle = vectors.iter().flat_map(|vector| &vector.idle);
-        Ok(idle.map(|&i| &self.own[i]).collect())
+        let idle: BTreeSet<usize> = vectors.into_iter().flat_map(|vector| vector.idle).collect();
+        Ok(idle.into_iter().map(|i| &self.own[i]).collect())
     }
 
     fn add_atom(
@@ -1534,11 +1723,13 @@ impl MagneticModel {
                 .collect();
             let given = [moment.real, moment.imaginary].concat();
             let directions = allowed(rows, 6);
-            if atom.spherical {
-                let last = [atom.name.as_str(), &suffix(w)];
-                self.add_turned(&what, names, &given, &directions, last)?;
-            } else {
-                self.add_raw(&what, names, &given, &directions)?;
+            let last = [atom.name.as_str(), &suffix(w)];
+            match atom.form {
+                MomentForm::Components => self.add_raw(&what, names, &given, &directions)?,
+                MomentForm::Spherical => {
+                    self.add_turned(&what, names, &given, &directions, last)?;
+                }
+                MomentForm::Helix => self.add_helix(&what, names, &given, &directions, last)?,
             }
         }
         self.add_density(&atom.name, &atom.form_factor, &atom.multipoles, nuclear)
@@ -2048,6 +2239,31 @@ impl MagneticModel {
     }
 }
 
+/// θ and φ of the axis across two directions, the same for all pairs of one plane, where it is
+/// along z or across it.
+fn normal_of(axes: &SphericalAxes, one: [f64; 3], two: [f64; 3]) -> Option<[f64; 2]> {
+    let helix = |two| axes.helix([one, two], None);
+    // At right angles to the first in the same plane.
+    let (size, along) = (axes.spherical(one).size, axes.product(one, two));
+    let two = std::array::from_fn(|i| two[i] - one[i] * along / (size * size));
+    let Helix { theta, phi, .. } = helix(two)?;
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0e-4;
+    if near(theta, 0.0) || near(theta, 180.0) {
+        return Some([0.0, 0.0]);
+    }
+    near(theta, 90.0).then(|| {
+        let phi = tidy(phi);
+        let half = if phi > 90.0 {
+            phi - 180.0
+        } else if phi <= -90.0 {
+            phi + 180.0
+        } else {
+            phi
+        };
+        [90.0, half]
+    })
+}
+
 /// Refuses values that the directions left by the symmetry do not make up.
 /// A wave vector by what may move of it: along the directions that every rotation, given with its
 /// sign, keeps or turns around, or not at all where it is `still`.
@@ -2241,7 +2457,7 @@ mod tests {
                 form_factor: made_up(),
                 multipoles: Vec::new(),
                 moments: moments.to_vec(),
-                spherical: false,
+                form: MomentForm::Components,
             }]),
         }
     }
@@ -2341,6 +2557,14 @@ mod tests {
             [0.3, 0.3, 0.0],
             2,
         ),
+        (
+            ORTHORHOMBIC,
+            &["x,y,z", "-x,-y,z"],
+            [0.0, 0.0, 0.21],
+            &["-x,-y,z,-1"],
+            [0.0, 0.0, 0.2],
+            4,
+        ),
         // A helix: the threefold axis turns the moment and delays the wave by a third.
         (
             HEXAGONAL,
@@ -2415,6 +2639,20 @@ mod tests {
     /// Of every case that has them, with the cell bent where it would hide its slopes.
     #[test]
     fn components_have_their_slopes_by_size_angles_and_cell() {
+        let seen = slopes_in(MomentForm::Spherical);
+        let has = |wanted: &[&str]| seen.iter().any(|names| names == wanted);
+        assert!(has(&["Fe/size"]));
+        assert!(has(&["Fe/size", "Fe/phi"]));
+        assert!(has(&["Fe/size", "Fe/theta", "Fe/phi"]));
+        let seen = slopes_in(MomentForm::Helix);
+        let has = |wanted: &[&str]| seen.iter().any(|names| names == wanted);
+        assert!(has(&["Fe/size", "Fe/isize", "Fe/chi"]), "{seen:?}");
+        let all = ["Fe/size", "Fe/isize", "Fe/theta", "Fe/phi", "Fe/chi"];
+        assert!(has(&all), "{seen:?}");
+    }
+
+    /// The names of the parameters of the cases that take this form.
+    fn slopes_in(form: MomentForm) -> Vec<Vec<String>> {
         let names = |spec: &Magnetic, nuclear: &Nuclear| -> Vec<String> {
             let model = MagneticModel::new(spec, nuclear).unwrap();
             let own = model.own.iter().filter(|own| own.kind == Kind::Coefficient);
@@ -2439,19 +2677,31 @@ mod tests {
             let Moments::Atoms(list) = &mut spec.moments else {
                 unreachable!()
             };
+            if form == MomentForm::Helix {
+                let axes = SphericalAxes::new(cell).unwrap();
+                let FourierMoment { real, imaginary } = &mut list[0].moments[0];
+                let along = axes.product(*real, *imaginary) / axes.product(*real, *real);
+                for (part, by) in imaginary.iter_mut().zip(*real) {
+                    *part -= along * by;
+                }
+            }
             let given = list[0].moments[0];
-            list[0].spherical = true;
+            list[0].form = form;
             let model = match MagneticModel::new(&spec, &nuclear) {
                 Ok(model) => model,
                 Err(error) => {
                     let error = error.to_string();
-                    assert!(error.contains("by components"), "case {n}: {error}");
+                    // Where the symmetry gives one part from the other they are not across.
+                    let is_tied = form == MomentForm::Helix && error.contains("which leaves");
+                    let is_told = is_tied || error.contains("by components");
+                    assert!(is_told, "case {n}: {error}");
                     continue;
                 }
             };
             let now = names(&spec, &nuclear);
-            assert_eq!(now.len(), count, "case {n}: {now:?}");
-            seen.push((n, now));
+            let less = usize::from(form == MomentForm::Helix);
+            assert_eq!(now.len(), count - less, "case {n}: {now:?}");
+            seen.push(now);
             let own: Vec<f64> = model.own.iter().map(|own| own.default).collect();
             let Moments::Atoms(back) = model.refined(&spec, cell, &own).unwrap().moments else {
                 unreachable!()
@@ -2495,11 +2745,7 @@ mod tests {
                 }
             }
         }
-        println!("{seen:?}");
-        let has = |wanted: &[&str]| seen.iter().any(|(_, names)| names == wanted);
-        assert!(has(&["Fe/size"]));
-        assert!(has(&["Fe/size", "Fe/phi"]));
-        assert!(has(&["Fe/size", "Fe/theta", "Fe/phi"]));
+        seen
     }
 
     #[test]

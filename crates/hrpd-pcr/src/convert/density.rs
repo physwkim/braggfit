@@ -6,20 +6,30 @@
 
 use std::f64::consts::PI;
 
+use hrpd_engine::{cell_axes, field_of};
+use hrpd_io::Ratios;
 use phasesmith_crystallography::SpaceGroup;
 
-use super::flipping::Flipping;
 use super::links::{Links, Unit};
 use super::magnetic::{Rotation, TABLE, check_ion};
 use super::objects::rotations_at;
-use super::rigid::axes;
 use super::{Log, Member, Setting, species};
-use crate::model::{Atom, Axes, Density, Param};
+use crate::model::{Atom, Axes, Density, Param, SimulatedList};
 use crate::text::{Issue, Number};
 
 type Matrix = [[f64; 3]; 3];
 
 const BOHR: f64 = 0.529_177_21;
+
+/// The field of a list to calculate, vertical in the laboratory.
+fn vertical(own: &SimulatedList) -> Option<Ratios> {
+    Some(Ratios {
+        wavelength: own.wavelength.get(),
+        polarizations: own.polarizations.map(Number::get),
+        vertical: Some(own.orientation?[2].map(Number::get)),
+        reflections: Vec::new(),
+    })
+}
 /// Functions with less than this of a coefficient are those the symmetry forbids.
 const NOTHING: f64 = 1.0e-6;
 
@@ -72,8 +82,8 @@ pub fn entry(
     let line = atom.numbers.line;
     let simulated = setting.simulated().map(|own| own.item);
     let field = match &simulated {
-        Some(own) => Flipping::simulated(own),
-        None => setting.input.list.as_deref().and_then(Flipping::read),
+        Some(own) => vertical(own),
+        None => (setting.input.list.as_deref()).and_then(|own| Ratios::parse(own).ok()?),
     };
     let Some(field) = field else {
         let reason = match simulated {
@@ -88,8 +98,8 @@ pub fn entry(
     };
     let cell = member.contribution.cell.values();
     let cell: [f64; 6] = std::array::from_fn(|i| cell[i].item.value.get());
-    let (to, _) = axes(cell);
-    let field = match field.direction(cell) {
+    let (to, _) = cell_axes(cell);
+    let field = match field_of(&field, cell) {
         Ok((field, _)) => field,
         Err(reason) => {
             log.fatal(line, label, reason);
@@ -283,7 +293,7 @@ impl Shape<'_> {
             return self.finished(moment, (toml, parts, exponents), links, log);
         }
         let site = rotations_at(self.group, self.place.xyz);
-        let (to, back) = axes(self.cell);
+        let (to, back) = cell_axes(self.cell);
         let ours = frame(&site, &to);
         let local = self.frame(&to, &back, log)?;
         for (l, (from, zeta)) in (1_i32..).zip(places) {
@@ -460,7 +470,7 @@ impl Shape<'_> {
         let power = |n: usize| if s.is_some() { powers[n] } else { model.abs() };
         let radial = self.radial(l, (model, power(0)), zeta, "zeta", links, log)?;
 
-        let (to, back) = axes(self.cell);
+        let (to, back) = cell_axes(self.cell);
         let local = self.frame(&to, &back, log)?;
         let hand = dot(local[2], cross(local[0], local[1])).signum();
         let is_there = |t: &Term| value(t.size) != 0.0 || links.can_move(t.size);

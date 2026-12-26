@@ -15,6 +15,30 @@ pub struct Observed {
     pub reflections: Vec<Reflection>,
     /// Of the phases that `reflections` has.
     pub phases: Vec<PhaseFit>,
+    /// Of a list of integrated intensities that has more than one kind; empty else.
+    pub kinds: Vec<KindFit>,
+}
+
+/// What an observation of a list has a calculated intensity from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Nuclear,
+    Magnetic,
+    /// Both together.
+    Mixed,
+}
+
+/// How the observations of one kind agree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KindFit {
+    pub kind: Kind,
+    pub observations: usize,
+    /// Σ|Io − Ic| / ΣIo
+    pub squares: Option<f64>,
+    /// √(Σw(Io − Ic)² / ΣwIo²); `None` too without σ.
+    pub weighted: Option<f64>,
+    /// Σ|Fo − Fc| / ΣFo
+    pub amplitudes: Option<f64>,
 }
 
 /// How a structure agrees with the integrated intensities, each as far as it was measured and those
@@ -26,8 +50,13 @@ pub struct PhaseFit {
     pub bragg: Option<f64>,
     /// Σ|Fo − Fc| / ΣFo; also `None` for a phase given as a list of areas.
     pub structure_factor: Option<f64>,
+    /// `bragg` of the nuclear reflections alone, of a phase that has magnetic ones too.
+    pub nuclear: Option<f64>,
     /// `bragg` of the magnetic reflections alone.
     pub magnetic: Option<f64>,
+    /// `bragg` of the magnetic reflections without a nuclear one of the phase at their place, where
+    /// others have one.
+    pub purely_magnetic: Option<f64>,
     /// Of ΣIo of the pattern, which has all reflections and where the phases with extracted intensities count too.
     pub share: Option<f64>,
 }
@@ -57,6 +86,8 @@ pub struct Reflection {
     pub hkl: [f64; 3],
     pub multiplicity: usize,
     pub magnetic: bool,
+    /// Whether the phase has one of the other kind, nuclear or magnetic, at the same place.
+    pub mixed: bool,
     pub d: f64,
     /// On the axis of the pattern, as the FWHM is.
     pub position: f64,

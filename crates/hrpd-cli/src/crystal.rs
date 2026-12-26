@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::{print, println};
 use hrpd_crystal::{
-    FindTwins, Given, Matrix, Orientations, Reduce, Vector, domain_laws, find_twins, input, reduce,
+    FindTwins, Given, Matrix, Orientations, Reduce, Vector, domain_laws, find_twins, input,
 };
-use hrpd_io::{CrystalData, CrystalFile};
+use hrpd_io::CrystalFile;
 
 /// Under a name, for clap takes a list of lists for one value.
 type Orders = Vec<i32>;
@@ -36,7 +36,7 @@ pub struct Reduction {
     #[arg(long, value_parser = input::cell, allow_hyphen_values = true)]
     cell: Option<[f64; 6]>,
     /// A space group or a point group to merge by, or operations of a magnetic group or of one of
-    /// superspace: "x,-y,z,-1; x,y,z+1/2,-1", "x1,-x2,x3,x4+1/2" [default: the highest Laue class
+    /// superspace: "x,-y,z,-1; x,y,z+1/2,-1", "x1,-x2,x3,x4+1/2", or their symbols, "Pn'ma'", "Pnma(0,0,γ)ss0" [default: the highest Laue class
     /// of the cell in which equivalents agree]
     #[arg(long, allow_hyphen_values = true)]
     group: Option<String>,
@@ -104,7 +104,7 @@ pub fn reduction(args: &Reduction) -> Result<(), Error> {
         domain_group: args.domain_group.clone(),
         reject: args.reject,
     };
-    let found = reduce(&CrystalData::read(&args.file, &file)?, &asked)?;
+    let found = hrpd_mcp::crystal::reduction(&args.file, &file, &asked)?;
     print!("{}", found.text());
     let list = (args.out.as_ref()).map(|path| Ok::<_, Error>((path, found.list_text()?)));
     let powder = (args.powder.as_ref()).map(|path| Ok::<_, Error>((path, found.powder_text()?)));

@@ -42,7 +42,7 @@ pub fn atom(name: &str, image: &str, real: [f64; 3], imaginary: [f64; 3]) -> Mag
             constant: 0.0,
         }]),
         moments: vec![FourierMoment { real, imaginary }],
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     }
 }
 

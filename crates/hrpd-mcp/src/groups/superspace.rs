@@ -215,6 +215,70 @@ pub(crate) fn of_phase(phase: &Phase) -> String {
     all.collect::<Vec<_>>().join("; ")
 }
 
+/// `Pnma(0,0,γ)0s0` as `Pnma(00g)0s0`.
+fn plain(symbol: &str) -> String {
+    let kept = symbol
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, ',' | '_'));
+    let latin = kept.map(|c| match c {
+        'α' => 'a',
+        'β' => 'b',
+        'γ' => 'g',
+        other => other,
+    });
+    latin.collect()
+}
+
+/// The generators of the group with this symbol, if it is one of superspace.
+pub fn by_symbol(text: &str) -> Result<Option<String>, String> {
+    let Some((average, rest)) = text.split_once('(') else {
+        return Ok(None);
+    };
+    let is_wave = |own: &str| own.contains(['α', 'β', 'γ', 'a', 'b', 'g']);
+    if average.trim().is_empty() || !rest.split(')').next().is_some_and(is_wave) {
+        return Ok(None);
+    }
+    let asked = AskSuperspace {
+        group: Some(average.trim().to_owned()),
+        count: Some(rest.matches(')').count().clamp(1, 3)),
+        ..AskSuperspace::default()
+    };
+    let all = superspaces(&asked, None)?.groups;
+    let after = |own: &str| own.split_once('(').map(|own| plain(own.1));
+    let wanted = after(text);
+    // Letters that are all 0 may be left out.
+    let bare = |own: &SuperspaceGroup| {
+        let own = after(&own.symbol)?;
+        let least = own.rfind(')')? + 1;
+        own[least..]
+            .chars()
+            .all(|c| c == '0')
+            .then(|| own[..least].to_owned())
+    };
+    let mut found: Vec<&SuperspaceGroup> = all
+        .iter()
+        .filter(|own| after(&own.symbol) == wanted)
+        .collect();
+    if found.is_empty() {
+        found.extend(all.iter().filter(|own| bare(own) == wanted));
+    }
+    match found[..] {
+        [own] => Ok(Some(own.operations.join("; "))),
+        [] => {
+            let known: Vec<&str> = all.iter().map(|own| own.symbol.as_str()).collect();
+            Err(format!(
+                "{text} is no group of superspace known here; with this average there are {}",
+                known.join(", ")
+            ))
+        }
+        _ => Err(format!(
+            "{text} may be any of {} groups: give the operations, as the list of superspace \
+             groups has them",
+            found.len()
+        )),
+    }
+}
+
 /// `phase` for a question without a group.
 pub fn superspaces(
     asked: &AskSuperspace,
@@ -346,6 +410,25 @@ mod tests {
             ]
         );
         assert_eq!(symbols(&of("P 1 21/c 1")), symbols(&of("14")));
+    }
+
+    #[test]
+    fn a_symbol_stands_for_its_operations() {
+        let made = |text: &str| by_symbol(text).unwrap().unwrap();
+        for (number, asked) in [("62", of("62")), ("62.442", of("62.442"))] {
+            for own in superspaces(&asked, None).unwrap().groups {
+                let latin = own.symbol.replace('γ', "g").replace('β', "b");
+                let latin = latin.replace('α', "a").replace(',', "");
+                for text in [&own.symbol, &latin] {
+                    assert_eq!(made(text), own.operations.join("; "), "{number} {text}");
+                }
+            }
+        }
+        assert_eq!(made("Pnma(00g)"), made("Pnma(0,0,γ)000"));
+        assert_eq!(by_symbol("P 2 (0 0 1)").unwrap(), None);
+        assert_eq!(by_symbol("P n m a").unwrap(), None);
+        let refused = by_symbol("Pnma(0,0,γ)0s0").unwrap_err();
+        assert!(refused.contains("Pnma(0,0,γ)ss0"), "{refused}");
     }
 
     #[test]

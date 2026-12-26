@@ -243,11 +243,21 @@ fn sum_of_angles(project: &Project, gamma: f64, wave: usize, q: [f64; 3]) -> Vec
     };
     let mut sum = [Complex64::ZERO; 3];
     for atom in project.atoms() {
-        assert_eq!(atom["spherical"].as_bool(), Some(true));
+        let form = atom["form"].as_str().unwrap();
         let [name, site, image] =
             ["name", "site", "image"].map(|key| atom[key].as_str().unwrap().to_owned());
         let occ = project.value(&format!("Moments/{site}/occ"));
         let factor = occ * cis(dot(q, place(&image, X)));
+        if form == "helix" {
+            let [size, isize, theta, phi, chi] = ["size", "isize", "theta", "phi", "chi"]
+                .map(|last| project.value(&format!("Moments/{name}/{last}{suffix}")));
+            let parts = helical_parts([size, isize, chi], [phi, theta], gamma);
+            for (i, sum) in sum.iter_mut().enumerate() {
+                *sum += factor * Complex64::new(parts[0][i], parts[1][i]);
+            }
+            continue;
+        }
+        assert_eq!(form, "spherical");
         for (letter, unit) in [("", Complex64::ONE), ("i", Complex64::I)] {
             let of = |last: &str| format!("Moments/{name}/{letter}{last}{suffix}");
             if project.parameters().get(&of("size")).is_none() {
@@ -260,6 +270,20 @@ fn sum_of_angles(project: &Project, gamma: f64, wave: usize, q: [f64; 3]) -> Vec
         }
     }
     sum
+}
+
+/// `Hel` 2 of the program: Mr·u and Mi·v, by its three rotations.
+fn helical_parts([mr, mi, chi]: [f64; 3], [phi, theta]: [f64; 2], gamma: f64) -> [[f64; 3]; 2] {
+    let [sp, cp] = [phi.to_radians().sin(), phi.to_radians().cos()];
+    let [st, ct] = [theta.to_radians().sin(), theta.to_radians().cos()];
+    let [sc, cc] = [chi.to_radians().sin(), chi.to_radians().cos()];
+    let u = [cp * ct * cc - sp * sc, sp * ct * cc + cp * sc, -st * cc];
+    let v = [-sp * cc - cp * ct * sc, cp * cc - sp * ct * sc, st * sc];
+    let [sg, cg] = [gamma.to_radians().sin(), gamma.to_radians().cos()];
+    [(mr, u), (mi, v)].map(|(size, [x, y, z])| {
+        let along_b = size * y / sg;
+        [size * x - along_b * cg, along_b, size * z]
+    })
 }
 
 fn along_axes([size, phi, theta]: [f64; 3], gamma: f64) -> [f64; 3] {
@@ -1167,6 +1191,154 @@ fn the_phase_of_a_helix_turns_it() {
             .get("modes")
             .is_some()
     );
+}
+
+/// One wave along c, with `Hel` and an atom by its values and codes.
+fn helical(kind: i32, jbt: i32, operators: [&str; 2], atoms: &str) -> String {
+    let count = atoms.matches("MFE3").count();
+    let of_file = control(-1, -1, -1, count);
+    let more = format!(
+        "{}1\n   0   0   {kind}   0   0   0   1.0   1.0   0.0   0.0   1   0   0",
+        control(jbt, -1, -1, count).strip_suffix('0').unwrap()
+    );
+    let text = turning("120.000000", operators, atoms, -1);
+    with(
+        &text,
+        &[(&of_file, &more), (VECTOR, &vectors(&[[0.0, 0.0, 0.31]]))],
+    )
+    .replace("7.400000", "5.200000")
+}
+
+const UPSIDE_DOWN: [&str; 2] = ["SYMM x-y,-y,-z+1/2", "MSYM u-v,-v,-w,0.25"];
+
+fn upside_down() -> [Operator; 2] {
+    let over = Operator {
+        position: "x-y,-y,-z+1/2",
+        moment: [[1.0, -1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+        phase: 0.25,
+    };
+    [diagonal("x,y,z", [1.0; 3], 0.0), over]
+}
+
+#[track_caller]
+fn helix_as_given(project: &Project, parts: [[f64; 3]; 2], phase: f64) {
+    for h in NODES {
+        let q = plus(h, [0.0, 0.0, 0.31]);
+        let expected = program(&upside_down(), parts, phase, q);
+        same(sum_of_angles(project, 120.0, 0, q), expected);
+    }
+}
+
+#[test]
+fn a_helix_keeps_its_right_angle_and_its_codewords() {
+    for (sizes, codes, phase) in [
+        // Two sizes and all angles.
+        ([3.0, 2.0], [[21.0, 31.0, 41.0], [51.0, 61.0, 0.0]], 0.0),
+        // A circle by one codeword, its axis tilted, turned by the phase of the atom.
+        ([3.0, -3.0], [[21.0, -21.0, 0.0], [51.0, 61.0, 0.0]], 0.13),
+        // The axis turns by φ alone.
+        ([3.0, 2.0], [[21.0, 31.0, 0.0], [51.0, 0.0, 0.0]], 0.0),
+        // Sizes alone.
+        ([3.0, 2.0], [[21.0, 31.0, 0.0], [0.0; 3]], 0.0),
+    ] {
+        let [mr, mi] = sizes;
+        let atom = coded("Fe", [mr, mi, 25.0], [35.0, 65.0, 0.0], phase, codes);
+        let project = project(&helical(2, -1, UPSIDE_DOWN, &atom));
+        let turns = codes[1][0] != 0.0;
+        let parts = helical_parts([mr, mi, 25.0], [35.0, 65.0], 120.0);
+        if turns {
+            for atom in project.atoms() {
+                assert_eq!(atom["form"].as_str(), Some("helix"), "{codes:?}");
+            }
+            helix_as_given(&project, parts, phase);
+        } else {
+            // Two sizes along directions that stay.
+            assert_eq!(project.sites()[0]["modes"].as_array().unwrap().len(), 2);
+            for h in NODES {
+                let q = plus(h, [0.0, 0.0, 0.31]);
+                same(project.sum(0, q), program(&upside_down(), parts, phase, q));
+            }
+        }
+        let free = (project.parameters().iter())
+            .filter(|(name, entry)| name.starts_with("Moments/Fe") && entry.get("refine").is_some())
+            .count();
+        let numbers = codes.as_flattened().iter().filter(|c| **c > 0.0).count();
+        assert_eq!(free, numbers, "{codes:?}");
+    }
+}
+
+#[test]
+fn the_axis_of_a_helix_follows_an_operator() {
+    let codes = [[21.0, 31.0, 41.0], [51.0, 61.0, 0.0]];
+    let given = |chi: f64, phi: f64, theta: f64| {
+        let atom = coded("Fe", [3.0, 2.0, chi], [phi, theta, 0.0], 0.0, codes);
+        project(&helical(2, -1, UPSIDE_DOWN, &atom))
+    };
+    // What the ties make of other values is what the program makes of them.
+    let (first, second) = (given(25.0, 35.0, 65.0), given(31.0, 47.0, 58.0));
+    for name in ["size", "isize", "theta", "phi", "chi"] {
+        let tied = format!("Moments/Fe_2/{name}");
+        let (master, factor, offset) = first.tie(&tied);
+        let master = second.value(master.trim_matches(['{', '}']));
+        let off = factor * master + offset - second.value(&tied);
+        assert!(
+            (off - 360.0 * (off / 360.0).round()).abs() < 1.0e-7,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_helix_of_components_is_closed_as_the_program_does() {
+    let all = [[21.0, 31.0, 41.0], [51.0, 61.0, 0.0]];
+    let (r, i) = ([2.0, 0.5, 1.5], [-0.4, 1.8, 0.0]);
+    let project_of = |codes, i| {
+        let atom = coded("Fe", r, i, 0.0, codes);
+        project(&helical(1, 1, UPSIDE_DOWN, &atom))
+    };
+    // R·I with a·b = −½ for unit vectors.
+    let across = r[0] * i[0] + r[1] * i[1] - 0.5 * (r[0] * i[1] + r[1] * i[0]);
+    let computed = [i[0], i[1], -across / r[2]];
+    let refined = project_of(all, i);
+    helix_as_given(&refined, [r, computed], 0.0);
+    for name in ["size", "isize", "theta", "phi", "chi"] {
+        let entry = refined.entry(&format!("Moments/Fe/{name}"));
+        assert!(entry.get("refine").is_some(), "{name}");
+    }
+    // The program leaves the values alone where none is refined.
+    let fixed = project_of([[0.0; 3]; 2], i);
+    for h in NODES {
+        let q = plus(h, [0.0, 0.0, 0.31]);
+        same(fixed.sum(0, q), program(&upside_down(), [r, i], 0.0, q));
+    }
+}
+
+#[test]
+fn a_helix_that_cannot_be_kept_is_refused() {
+    let codes = [[21.0, 31.0, 41.0], [51.0, 61.0, 0.0]];
+    let atom = |codes| coded("Fe", [3.0, 2.0, 25.0], [35.0, 65.0, 0.0], 0.1, codes);
+    let with_phase = with(&atom(codes), &[("0 0 0 0\n", "0 0 0 71.0\n")]);
+    let part = coded(
+        "Fe",
+        [2.0, 0.5, 1.5],
+        [-0.4, 1.8, 0.0],
+        0.0,
+        [[21.0, 31.0, 41.0], [0.0; 3]],
+    );
+    for (kind, jbt, atom, reason) in [
+        (
+            2,
+            -1,
+            atom(codes),
+            "phase of its own between two different sizes",
+        ),
+        (2, -1, with_phase, "one and the same turn"),
+        (1, 1, part, "all five of its values refined"),
+        (3, 1, atom([[0.0; 3]; 2]), "3: not supported"),
+    ] {
+        let said = refusal(&helical(kind, jbt, UPSIDE_DOWN, &atom));
+        assert!(said.contains(reason), "{said}");
+    }
 }
 
 /// The lattice of the symbol multiplies the sum; translations among the operators are terms of it.

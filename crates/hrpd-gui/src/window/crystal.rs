@@ -260,7 +260,7 @@ impl Reduction {
             ("cell", "a b c α β γ", &mut self.cell),
             (
                 "group",
-                "found if left out; or x,-y,z,-1; …",
+                "found if left out; or Pn'ma', Pnma(0,0,γ)ss0",
                 &mut self.group,
             ),
             ("new axes", "0 1 0; 1 0 0; 0 0 -1", &mut self.transform),

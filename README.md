@@ -615,7 +615,10 @@ form_factor = { orbitals = { degree = 2, radial = { hydrogen = { shell = 3, zeta
 ```
 
 `degree` is 1, 2 or 3; m > 0 has cos mφ, m < 0 sin |m|φ, so 0, 1, −1, 2, −2 of degree 2 are z², xz, yz, x²−y², xy. `axes`
-are lattice vectors along z and towards x. `radial` is `{ table = "…", ion = "…" }`, `{ hydrogen = { shell, zeta } }` with
+are lattice vectors along z and towards x, or the labels of the atoms that they point to, `axes = ["O1", "O2"]`: the nearest O1, and
+the nearest O2 more than 30° from the line of z; of several as near the first by the operations of the group, and
+`axes = ["O1 x,y,z+1", "O2"]` names another one. The vectors are taken once from the positions given, and stay when the atoms
+are refined. `radial` is `{ table = "…", ion = "…" }`, `{ hydrogen = { shell, zeta } }` with
 ζ = Z/(n a₀), or `{ slater = { power, zeta } }`, R going as rⁿ exp(−ζr). `s = { radial = …, real = 0.2 }` mixes an s orbital
 in. The first coefficient sets the scale; the others are the parameters `orbital_<m>`, `orbital_i_<m>` (only with
 `imaginary`), `orbital_s`, `orbital_i_s`, `zeta` and `zeta_s`. The mean over the orientations that the symmetry of the site
@@ -624,13 +627,23 @@ orbitals, typed by their names (`z² 1, xz 0.5 0.1`), and "add function" for mor
 
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with
-`spherical = true` beside `moments`, the parameters are the size and the angles in degrees instead:
+`form = "spherical"` (or `spherical = true`) beside `moments`, the parameters are the size and the angles in degrees instead:
 `<phase>/<name>/size`, `theta` and `phi`, and `isize`, `itheta` and `iphi` of the imaginary part. x is along a, y in the
 plane of a and b and z across it; θ is from z, φ from x towards y. So a size can be fixed and the angles of two atoms
 tied. Where the operations leave an axis there is a size alone, negative for a moment against it, and where they leave a
 plane one angle. An angle that means nothing, φ of a moment along z or both of a moment of size 0, stays where it is,
 without an esd, and the fit says so; one that the powder does not tell, as φ in a uniaxial crystal, ends the fit as not
-determined by the data. By components, the parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with `_2` for the
+determined by the data.
+
+`moments = [{ size = 3, isize = 2, theta = 60, phi = 30, chi = 0 }]`, or `form = "helix"` beside moments by components, is
+a moment that goes round: the real part has the length `size`, the imaginary part `isize`, and the two stay at right
+angles in the refinement. `theta` and `phi` are the angles of the axis across both, `chi` turns both about it; a negative
+`isize` goes round the other way. Tie `isize` to `size` for a circular helix. There `chi` is only the phase of the wave: with
+one atom, or the same one for all, keep it fixed. A moment whose parts are not at right angles is refused, and so is a
+site whose operations leave neither all six components nor one plane for both parts. The search for moments
+(`hrpd search`) takes components or sizes and angles, not a helix.
+
+By components, the parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with `_2` for the
 second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`, `modes` takes
 basis vectors: `images`, and `modes = [{ amplitudes = […], real = 1 }]` with [re, im] of three components for each
 image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. The project file keeps the
@@ -649,10 +662,12 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 - **Window:** the step Phases has "Magnetic structure of …" under each phase of a neutron pattern. Enter k, then take a
   representation of an atom's site with "Use this representation", or give moments by atom. Choose the table of form
   factors and enter the ion: until then it is 1 at every angle and the moment
-  comes out wrong, which the window says beside the field. "given by" changes an atom between components and size and
-  angles at the moment that it has; its new parameters start fixed. Atoms that are tied to it change with it and get
+  comes out wrong, which the window says beside the field. "given by" changes an atom between components, size and
+  angles, and helix at the moment that it has; its new parameters start fixed. Atoms that are tied to it change with it and get
   ties that say the same. Where no such ties exist, only this atom changes and a note names the ties that were lost.
   Free the coefficients in the step Atoms and refine.
+  "Random moments" gives the atoms moments of random directions to start from, up to the size beside it; each click gives
+  others.
 - **Command line:** put `[phase.magnetic]` in the input and free the moments after the scale:
 
   ```toml
@@ -663,13 +678,17 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   ```
 
   `hrpd params` lists the components that the operations leave free, `hrpd rietveld … --save fit.h5` keeps the result.
+  `hrpd random-moments fit.h5 phase --size 4 --save start.json` gives the atoms random moments between a half of this
+  size (μB) and all of it, others with another `--seed`. The refined parameters of the moments change, or where none is
+  refined all that are not tied; atoms tied to others follow them.
 - **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
-  folder that the server was given. An atom takes `"spherical": true`, and a moment
-  `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
-  changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
-  `"refine": true`, `refine` and `get_result`.
+  folder that the server was given. An atom takes `"form": "spherical"` or `"form": "helix"`, and a moment
+  `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }` or `{ "size": 3, "isize": 2, "theta": 60 }`; another `form`
+  (`"components"` for neither) in the structure that `list_models` shows keeps the moment and changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
+  `"refine": true`, `refine` and `get_result`. `random_moments` with `{ "phase": "A", "size": 4, "seed": 2 }` gives a random
+  start.
 
 The numbers and phases follow a paper if you give what it has. A table of irreducible representations is a JSON file
 `{ "operations": ["x,y,z", "-x,-y,-z"], "representations": [[[[1]], [[-1]]]] }`: the operations that keep k, and for each
@@ -703,8 +722,10 @@ components along a, b and c, for a structure given by its atoms the share of one
 occupancies and the cell. A wave with another period leaves nothing over the crystal and is not listed.
 
 Result and `get_result` also have the Bragg R of each phase, the unweighted misfit of its reflection intensities where the
-data of overlapping lines are shared as the model has them; there is none for Le Bail. Beside it stand the same of F, that
-of the magnetic reflections alone and the share of the phase in the observed intensity. "More statistics" in the window and
+data of overlapping lines are shared as the model has them; there is none for Le Bail. Beside it stand the same of F, those
+of the nuclear and of the magnetic reflections, that of the magnetic ones without a nuclear one at their place, and the share
+of the phase in the observed intensity. The reflection list tells by `magnetic` and `mixed` which is which. A list of
+intensities has R(F²), wR(F²) and R(F) for its nuclear, magnetic and mixed observations instead. "More statistics" in the window and
 `statistics` of `get_result` have R values without background and of the points that a reflection reaches, Durbin-Watson d with
 the range that noise allows, for counts the deviance with the Akaike and Schwarz criteria (the latter with ln n of the n
 points), and the effective number of reflections, where those that overlap count as one. A problem leads to what it names:
@@ -773,7 +794,7 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # domain_scales = true               # a scale for each domain, <phase>/scale2, …3, instead of shares
 # flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
-# partial = 1                        # adds the partial structure factors of a FullProf file, times this
+# partial = 1                        # adds the partial structure factors of a FullProf file, times this; for ratios see below
 # transmission = true                # multiplies the calculated values by the absorption column of a "white" file
 ```
 
@@ -805,7 +826,14 @@ coordinates, has to keep the cell and turns the moments; with `turns_atoms = tru
 vector never. `conjugate` gives a helix its other sense. Where neither says it, as for a helix of several atoms
 with basis vectors, each basis vector has `domains = […]` beside `amplitudes`, with an entry of the same form for every
 further domain, and `{ amplitudes = 1 }` in `magnetic_domains` takes the first of them; the coefficients are shared.
-What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists of a crystal without flipping ratios.
+What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists without flipping ratios; in one of a powder every line is the sum over the domains, each with its share.
+FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
+and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
+reflections; a `flipping` of your own goes before them. `flipper` is the polarization with the flipper on over that with it
+off, and may be above 1. The structure factors of the nuclei come from the atoms. With `partial`
+those of the list (Nreal and Nimag) stand in their place, as in FullProf, and only the moments follow the model. FullProf means by them the
+sum over a primitive cell, and in a centrosymmetric group half of it, in 10⁻¹² cm: `partial` is 10, times the lattice
+points in the cell, times 2 with a centre of symmetry.
 `white` is FullProf's file of a crystal in a white beam (Laue or time of flight): each reflection has its own wavelength,
 which its extinction follows, and the number of its scale becomes the domain. It names no phases: with several, give each its own
 list in its own `[[pattern]]`, with `phase` in `[pattern.data.intensities]` and `patterns` under the `[[phase]]`. Its equivalents are not averaged, and it is
@@ -838,8 +866,9 @@ phase takes in the place of its atoms: `intensities = { path = "powder.int", amo
 `--group`, and look at the shells for reflections that were not measured, for the pattern lacks them. An AI
 client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 
-`--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them, or a magnetic
-Hall symbol.
+`--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them, a magnetic
+Hall symbol, or the symbols that `hrpd magnetic-group` and `hrpd superspace-groups` know: `--group "Pn'ma'"`, `--group 62.448`,
+`--group "Pnma(0,0,g)ss0"` with a, b, g for α, β, γ. Those of superspace are in the axes of the tables, for one wave.
 `--group "x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1"` has 1 or -1 for the time as the last item: only what neither the nuclei
 nor the moments may give is absent, and the list tells what comes from the nuclei alone, the moments alone and both, with
 the mean I/σ of each. `--group "-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4"` with `--wave "0 0 0.31"` has one more coordinate for each
@@ -1000,6 +1029,16 @@ reflections, so what acts by reflection (texture, extinction, size or strain by 
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
 marks the reflections of the crystal of transitions that repeat for ever, whose cell follows the refined one, and
 `average = { cell = [2.5, 2.5, 6.1, 90, 90, 120], group = "R -3 m" }` those of any other. The intensities do not depend on it.
+`hrpd stack-layers project.json phase Mn --save new.json` makes such layers from a structure without faults. Each plane of Mn
+along c becomes a layer with the atoms nearest to it, and one Mn of it is its origin; a label in place of the element takes the
+planes of that atom alone. Layers with the same atoms are of one kind, and where such layers are not always followed in the same
+way they are written as A1, A2 and so on. The phase then has the cell of one layer (c divided by their number) without symmetry,
+and layers that follow each other as in the crystal, with its reflections as marks. Its curve stays the same within the accuracy of
+the calculation for layers, and the probability of a fault is then yours to add. Atoms start fixed at the values of the structure. Phases
+with moments, modulation, Le Bail or own intensities are refused, and restraints or ties on the atoms have to be taken away
+first. Another stacking direction comes to c with `hrpd axes`. Over MCP this is `stack_layers`, and in the window the button Make
+layers of Tools, Conventional cell.
+
 `width = [120, 80]` in `faults` gives the layers mean widths (Å, weighted by volume) along a and in their plane normal to it, which
 widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` can be refined. The size along the normal is `count`.
 The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between
@@ -1509,6 +1548,13 @@ shows where the planes under the pointer, or of the chosen peak, reflect Kα2, K
 Ni, Cu, Ga, Mo, Rh and Ag, and any wavelength typed there; `other_lines` gives the same places over MCP. A weak peak there is not of the
 sample. A new search replaces the list, and none of this changes the model or its refinement.
 
+To let another program look for the cell, `hrpd peaks data.toml --table found.dic` writes the peaks that are used as an input file of DICVOL. The
+ending says for which program: `.dic` DICVOL, `.tre` TREOR, `.ito` ITO, `.mcm` McMaille (which wants the file renamed to `.dat`) and
+`.cdt` CRYSFIRE. The shifts of the pattern are taken off, and the settings are the usual ones of the program, to be changed in the file. Times of
+flight and energies go as d, for CRYSFIRE as the angles they have at 1.5406 Å. ITO wants 20 lines at least and McMaille 12. The
+window's Export… in the same tool and `export` with the kind `peaks` over MCP write the same files. The first three were tried in
+their programs, McMaille and CRYSFIRE only against the published description and examples.
+
 An unknown sample needs no `[[phase]]` for either command; this is a complete `data.toml`:
 
 ```toml
@@ -1610,6 +1656,9 @@ and general vectors have none there.
 With `--supercell 4`, or `--supercell 2,2,6` for each edge, it looks for a multiple of the cell instead: each is judged by R, the sum
 over the peaks of the distance in 1/d to the nearest reflection as a part of 1/d, and by the figure of merit 100/(R · reflections). Only how
 far the first is ahead of the second says something. If no multiple explains the peaks, the vector is no simple fraction.
+A cell that is a little off hides the right multiple. `--cell-within 0.02` lets the edges move by so many Å, `--cell-within 0.02,0.1` the
+angles too, by degrees, and six numbers each constant on its own; what the symmetry ties stays tied. Cells spread over this room are
+tried, and for each multiple the best of them are refined on the peaks, so there must be clearly more peaks than free constants.
 Over MCP this is `propagation_vector`, followed by `set_magnetic`. In the window: Tools, Propagation vector; from there the vector goes to
 the phase, as satellites of a Le Bail fit or on to the moments of its atoms; two vectors that belong together go on together.
 
@@ -1647,6 +1696,13 @@ moments as a whole. A subgroup keeps the cell: for one that loses translations g
 name are modulated phases, layers with faults, rigid bodies, moments with another wave vector than 0, and anything whose pattern would
 change, such as a texture or a strain by direction with terms that the subgroup writes otherwise. Over MCP this is `lower_symmetry`, and
 in the window the button Write in it below the subgroups of the phase.
+
+`hrpd random-displacements model.toml phase --box 0.2 --supercell 4,4,4 --seed 1 --save disorder.json` makes a model of disorder: the
+phase becomes a supercell without symmetry, and each atom goes anywhere in a cube with an edge of 0.2 Å round its place. `hrpd simulate`
+then writes the pattern, with the weaker reflections and with the diffuse scattering between them, on a grid that is finer the larger
+the supercell is. The mean square displacement along any direction is a twelfth of the square of the edge, on top of the displacement
+parameters. Phases that `hrpd lower` refuses are refused, and more than 20000 atoms. Over MCP this is `random_displacements`, and in
+the window the button Displace at random of Tools, Conventional cell.
 
 In the window, Tools, Trial cell moves a cell by hand: a phase's own or one with a space group that you type. There is a slider for each
 constant that the space group leaves free, and the last row under the curves shows where the reflections go. With a list of peaks it

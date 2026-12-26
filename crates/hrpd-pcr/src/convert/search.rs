@@ -2,9 +2,8 @@
 
 use std::fmt::Write;
 
-use hrpd_io::{Intensities, IntensityFormat};
+use hrpd_io::{Intensities, IntensityFormat, Ratios};
 
-use super::flipping::Flipping;
 use super::links::{Links, Searched};
 use super::magnetic::is_magnetic;
 use super::{Log, Setting, list};
@@ -54,7 +53,7 @@ fn is_powder(setting: &Setting, files: &[(String, String)]) -> Result<bool, &'st
     let name = setting.file(list::FILE);
     let text = files.iter().find(|(own, _)| *own == name);
     let text = text.map_or("", |(_, text)| text);
-    if Flipping::read(text).is_some() {
+    if matches!(Ratios::parse(text), Ok(Some(_))) {
         return Err("flipping ratios");
     }
     match Intensities::parse(text, IntensityFormat::Fullprof) {

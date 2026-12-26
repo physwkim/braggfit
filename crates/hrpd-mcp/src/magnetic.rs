@@ -5,15 +5,16 @@
 
 use hrpd_engine::{
     BasisVector, FourierMoment, Harmonic, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite,
-    Moments, Multipole, Phase, Spherical, SphericalAxes,
+    MomentForm, Moments, Multipole, Phase, Spherical, SphericalAxes,
 };
 pub use hrpd_magnetic::Quantity;
 use hrpd_magnetic::{
-    Amplitudes, Complex64, ModeStructure, Operation, Orbit, Reflection, SpaceGroup, Structure,
+    Amplitudes, Complex64, Helix, ModeStructure, Operation, Orbit, Reflection, SpaceGroup,
+    Structure,
 };
 use hrpd_project::Snapshot;
 pub use hrpd_project::magnetic::{Moment, constant, moments, site, size};
-use hrpd_project::magnetic::{applied, form_factor, mode_model, multipoles};
+use hrpd_project::magnetic::{applied, form_factor, mode_model, multipoles, resolve_axes};
 use std::f64::consts::TAU;
 use std::fmt::Write;
 
@@ -468,7 +469,7 @@ pub fn with_atom(
         form_factor: form_factor.unwrap_or_else(constant),
         multipoles: Vec::new(),
         moments,
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     });
     magnetic.moments = Moments::Atoms(atoms);
     Ok(magnetic)
@@ -493,7 +494,7 @@ pub fn as_components(phase: &Phase, magnetic: &Magnetic) -> Result<Magnetic, Str
                 form_factor: own.form_factor.clone(),
                 multipoles: own.multipoles.clone(),
                 moments: one.moments,
-                spherical: false,
+                form: hrpd_engine::MomentForm::Components,
             });
         }
     }
@@ -670,7 +671,7 @@ pub fn examples() -> Vec<Value> {
             "waves": [[0.0, 0.0, 0.5]],
             "moments": { "atoms": [{
                 "name": "Mn", "site": "Mn1", "image": "x,y,z", "form_factor": own,
-                "spherical": true,
+                "form": "spherical",
                 "moments": [{ "real": { "size": 3.8, "theta": 90.0, "phi": 30.0 } }],
             }] },
         }),
@@ -718,22 +719,82 @@ struct SizeAndAngles {
     phi: f64,
 }
 
-/// An atom with its moments by size and angles is refined by them.
+/// A moment that goes round: the real and the imaginary part at right angles.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GivenHelix {
+    size: f64,
+    isize: f64,
+    #[serde(default)]
+    theta: f64,
+    #[serde(default)]
+    phi: f64,
+    #[serde(default)]
+    chi: f64,
+}
+
+impl GivenHelix {
+    /// The real and the imaginary part.
+    pub fn components(&self, axes: &SphericalAxes) -> Result<[[f64; 3]; 2], String> {
+        // Components do not keep the plane of a helix with one part alone.
+        if self.size <= 0.0 || self.isize == 0.0 || !(0.0..=180.0).contains(&self.theta) {
+            return Err(
+                "the size of a helix is above 0, isize is not 0, and theta is from 0 to 180".into(),
+            );
+        }
+        Ok(axes.helix_components(Helix {
+            sizes: [self.size, self.isize],
+            theta: self.theta,
+            phi: self.phi,
+            chi: self.chi,
+        }))
+    }
+}
+
+/// Where the moments are helices, their components.
+fn helices(name: &str, moments: &mut [Value], axes: &SphericalAxes) -> Result<bool, String> {
+    let is_helix = |moment: &Value| moment.get("size").is_some();
+    if !moments.iter().any(is_helix) {
+        return Ok(false);
+    }
+    if !moments.iter().all(is_helix) {
+        return Err(format!("{name}: give all its moments as a helix or none"));
+    }
+    for moment in moments {
+        let read = serde_json::from_value::<GivenHelix>(moment.take());
+        let read = read.map_err(|error| error.to_string());
+        let parts = read.and_then(|helix| helix.components(axes));
+        let [real, imaginary] = parts.map_err(|error| format!("{name}: {error}"))?;
+        *moment = json!({ "real": real, "imaginary": imaginary });
+    }
+    Ok(true)
+}
+
+/// An atom with its moments by size and angles, or as a helix, is refined by them.
 fn to_components(atom: &mut Value, axes: &SphericalAxes) -> Result<(), String> {
     let name = atom["name"].as_str().unwrap_or("atom").to_owned();
     let Some(atom) = atom.as_object_mut() else {
         return Ok(());
     };
+    // The older name.
+    if let Some(form) = atom.remove("spherical") {
+        atom.entry("form").or_insert(form);
+    }
+    if atom.get("form") == Some(&json!(MomentForm::Components)) {
+        atom.remove("form");
+    }
+    if let Some(moments) = atom.get_mut("moments").and_then(Value::as_array_mut)
+        && helices(&name, moments, axes)?
+    {
+        atom.insert("form".into(), json!(MomentForm::Helix));
+        return Ok(());
+    }
     let moments = atom.get_mut("moments").and_then(Value::as_array_mut);
     let parts = (moments.into_iter().flatten())
         .filter_map(Value::as_object_mut)
         .flat_map(|moment| moment.values_mut());
     let (by_angles, by_components): (Vec<_>, Vec<_>) = parts.partition(|part| part.is_object());
     if by_angles.is_empty() {
-        // A structure is stored and shown without it.
-        if atom.get("spherical") == Some(&Value::Bool(false)) {
-            atom.remove("spherical");
-        }
         return Ok(());
     }
     if !by_components.is_empty() {
@@ -760,7 +821,7 @@ fn to_components(atom: &mut Value, axes: &SphericalAxes) -> Result<(), String> {
         }
         *part = json!(axes.components(Spherical { size, theta, phi }));
     }
-    atom.insert("spherical".into(), true.into());
+    atom.insert("form".into(), json!(MomentForm::Spherical));
     Ok(())
 }
 
@@ -782,7 +843,9 @@ pub fn read(
         let entries = entries.and_then(Value::as_array_mut).into_iter().flatten();
         let told = |error| format!("magnetic: {error}");
         for entry in entries {
+            let label = entry["site"].as_str().unwrap_or_default().to_owned();
             if let Some(factor) = entry.get_mut("form_factor") {
+                resolve_axes(factor, phase, &label).map_err(told)?;
                 *factor = json!(form_factor(factor.take(), &table).map_err(told)?);
             }
             if let Some(own) = entry.get_mut("multipoles") {

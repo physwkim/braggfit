@@ -5,11 +5,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, BasisVector, Control, Experiment, FourierMoment, Line, Listed, Listing, Magnetic,
-    MagneticAtom, MagneticFormFactor, MagneticSite, Member, Moments, Params, Phase, Quantity,
-    RadialTerm, Radiation, Restraint, Sampling, Setup, Single, SmallestMagneticSpacing,
-    SmallestSpacing, State, Status, Weighting, calculate, initial_parameters, observed_intensities,
-    rietveld,
+    Amount, BasisVector, Component, Control, Experiment, FourierMoment, IntensityList, Kind, Line,
+    ListKind, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite, Member,
+    Moments, Params, Phase, Quantity, RadialTerm, Radiation, Restraint, Sampling, Setup, Single,
+    SmallestMagneticSpacing, SmallestSpacing, State, Status, TermSpec, Weighting, calculate,
+    initial_parameters, observed_intensities, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -270,7 +270,7 @@ fn atom(name: &str, site: &str, image: &str, [real, imaginary]: [[f64; 3]; 2]) -
         form_factor: form_factor(),
         multipoles: Vec::new(),
         moments: vec![FourierMoment { real, imaginary }],
-        spherical: false,
+        form: hrpd_engine::MomentForm::Components,
     }
 }
 
@@ -527,7 +527,9 @@ fn the_size_of_a_moment_and_its_slopes_are_those_of_its_vector() {
     };
     let mut turned = plain.clone();
     if let Moments::Atoms(atoms) = &mut turned.moments {
-        atoms.iter_mut().for_each(|atom| atom.spherical = true);
+        atoms
+            .iter_mut()
+            .for_each(|atom| atom.form = hrpd_engine::MomentForm::Spherical);
     }
     // The first gives 0.75 m, along b and c by i·(−0.75 i).
     let sites = own.iter().map(|atom| {
@@ -791,4 +793,133 @@ fn a_moment_that_starts_at_nothing_is_found() {
         let off = (own.value.abs() - truth.abs()).abs() / own.esd.unwrap();
         assert!(off < 0.01, "{name}: {} for {truth}, {off} esd", own.value);
     }
+}
+
+/// The satellites have 1.25 times their calculated intensity, so that R is 0.25 / 1.25.
+#[test]
+fn nuclear_and_magnetic_reflections_have_r_values_of_their_own() {
+    let phase = with_magnetic_axes([0.0, 0.5, 0.0], &[]);
+    let mut alone = phase.clone();
+    alone.magnetic.as_mut().unwrap().nuclear = false;
+    let mut setup = setup(phase);
+    let mut params = initial_parameters(&setup).unwrap();
+    params.get_mut("pattern/W").unwrap().value = 1.0e-3;
+    let mut magnetic = setup.clone();
+    magnetic.phases = vec![alone];
+    let own = calculate(&magnetic, &params).unwrap().calculated;
+    let mut data = Pattern::clone(&setup.data);
+    data.intensity = calculate(&setup, &params).unwrap().calculated;
+    for (y, own) in data.intensity.iter_mut().zip(own) {
+        *y += 0.25 * own;
+    }
+    setup.data = Arc::new(data);
+    let found = observed_intensities(&setup, &params, &[])
+        .unwrap()
+        .remove(0);
+    let own = &found.phases[0];
+    let low = |hkl: [f64; 3]| {
+        let mut all = found.reflections.iter();
+        all.find(|own| own.hkl.map(f64::abs) == hkl).unwrap()
+    };
+    let (main, satellite) = (low([1.0, 1.0, 0.0]), low([0.0, 0.5, 0.0]));
+    assert!(!main.magnetic && satellite.magnetic);
+    assert!((satellite.observed.unwrap() / satellite.calculated - 1.25).abs() < 1.0e-3);
+    // Where lines overlap, the partition brings some of the misfit to the others.
+    let (nuclear, magnetic) = (own.nuclear.unwrap(), own.magnetic.unwrap());
+    assert!(nuclear < 0.05 && nuclear < own.bragg.unwrap(), "{own:?}");
+    assert!((0.1..=0.2 + 1.0e-6).contains(&magnetic), "{own:?}");
+    assert_eq!(own.purely_magnetic, None);
+    assert!(found.reflections.iter().all(|own| !own.mixed));
+}
+
+#[test]
+fn a_magnetic_reflection_without_a_nuclear_one_is_purely_magnetic() {
+    let own = ["-x+1/2,-y,z+1/2,-1", "-x,y+1/2,-z+1/2,1"];
+    let mut setup = setup(with_magnetic_axes([0.0; 3], &own));
+    let params = initial_parameters(&setup).unwrap();
+    let mut data = Pattern::clone(&setup.data);
+    data.intensity = calculate(&setup, &params).unwrap().calculated;
+    data.intensity.iter_mut().for_each(|y| *y *= 1.25);
+    setup.data = Arc::new(data);
+    let found = observed_intensities(&setup, &params, &[])
+        .unwrap()
+        .remove(0);
+    let kinds = |hkl: [f64; 3]| -> Vec<(bool, bool)> {
+        let own = found
+            .reflections
+            .iter()
+            .filter(|own| own.hkl.map(f64::abs) == hkl);
+        own.map(|own| (own.magnetic, own.mixed)).collect()
+    };
+    assert_eq!(kinds([0.0, 1.0, 0.0]), [(true, false)]);
+    assert_eq!(kinds([1.0, 1.0, 0.0]), [(false, true), (true, true)]);
+    let own = &found.phases[0];
+    for r in [own.bragg, own.nuclear, own.magnetic, own.purely_magnetic] {
+        assert!((r.unwrap() - 0.2).abs() < 1.0e-3, "{own:?}");
+    }
+}
+
+#[test]
+fn the_kinds_of_a_list_have_r_values_of_their_own() {
+    let of = |satellite: i32| Component {
+        hkl: [1, 2, 1],
+        satellite,
+        ..Component::default()
+    };
+    let list = |observations: Vec<Vec<Component>>| {
+        let mut setup = setup(with_magnetic_axes([0.0, 0.5, 0.0], &[]));
+        let numbers: Vec<f64> = (1..=observations.len()).map(|n| n as f64).collect();
+        setup.data = Arc::new(Pattern {
+            intensity: vec![1.0; numbers.len()],
+            sigma: Some(vec![1.0; numbers.len()]),
+            two_theta: numbers,
+        });
+        let list = TermSpec::Intensities(IntensityList {
+            kind: ListKind::Crystal,
+            half_wavelength: false,
+            domain_scales: false,
+            flipping: None,
+            observations: Arc::new(observations),
+        });
+        setup.terms = vec![list.build(&setup.phases).unwrap()];
+        setup
+    };
+    let kinds = |observations, times: &[f64]| {
+        let mut setup = list(observations);
+        let params = initial_parameters(&setup).unwrap();
+        let mut data = Pattern::clone(&setup.data);
+        let calculated = calculate(&setup, &params).unwrap().calculated;
+        data.intensity = calculated
+            .iter()
+            .zip(times)
+            .map(|(y, times)| y * times)
+            .collect();
+        setup.data = Arc::new(data);
+        observed_intensities(&setup, &params, &[])
+            .unwrap()
+            .remove(0)
+            .kinds
+    };
+    let found = kinds(
+        vec![vec![of(0)], vec![of(1)], vec![of(0), of(1)], vec![of(-1)]],
+        &[1.0, 1.25, 2.0, 1.25],
+    );
+    let expected = [
+        (Kind::Nuclear, 1, 0.0),
+        (Kind::Magnetic, 2, 0.2),
+        (Kind::Mixed, 1, 0.5),
+    ];
+    assert_eq!(found.len(), expected.len());
+    for (own, (kind, observations, misfit)) in found.iter().zip(expected) {
+        assert_eq!((own.kind, own.observations), (kind, observations));
+        let of_f = 1.0 - f64::sqrt(1.0 - misfit);
+        for (own, expected) in [
+            (own.squares, misfit),
+            (own.weighted, misfit),
+            (own.amplitudes, of_f),
+        ] {
+            assert!((own.unwrap() - expected).abs() < 1.0e-9, "{found:?}");
+        }
+    }
+    assert!(kinds(vec![vec![of(0)]; 2], &[1.0; 2]).is_empty());
 }

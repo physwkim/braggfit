@@ -16,6 +16,11 @@ use serde::{Deserialize, Serialize};
 use crate::index::{all_lines, pattern};
 use crate::{ProjectError, Snapshot, structures};
 
+mod around;
+
+pub use around::Around;
+use around::supercells_around;
+
 /// What [`crate::Command::Waves`] looks for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +43,10 @@ pub struct Waves {
     /// long. Of the options only the impurities count then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supercell: Option<[i32; 3]>,
+    /// By how much a, b, c (Å), α, β and γ (degrees) of the cell may be off in the search for a
+    /// multiple. What the symmetry ties stays tied. The cell is as given if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_within: Option<[f64; 6]>,
     /// 0 for all processors.
     #[serde(default)]
     pub threads: usize,
@@ -60,6 +69,7 @@ impl Default for Waves {
             lines: Self::LINES,
             options: Options::default(),
             supercell: None,
+            cell_within: None,
             threads: 0,
             minutes: None,
         }
@@ -75,6 +85,8 @@ pub struct Found {
     pub solutions: Vec<Solution>,
     /// The best first, if a multiple of the cell was asked for.
     pub supercells: Option<Vec<Supercell>>,
+    /// If the cell was free to move.
+    pub around: Option<Around>,
     /// Places of the peaks that the vectors had to explain.
     pub extra: Vec<f64>,
     /// How many of them may belong to something else.
@@ -107,7 +119,7 @@ impl Found {
                  only points and lines of the zone"
             ));
         }
-        if self.known == 0 {
+        if self.known == 0 && self.around.is_none() {
             doubts.push(format!(
                 "no peak is at a reflection of a phase: refine the cell of {} first, or the shift \
                  of the pattern",
@@ -166,6 +178,18 @@ impl Found {
                  propagation vector, which need not be a fraction",
                 self.extra.len()
             ));
+        }
+        if let Some(Around { free, at_limit }) = self.around {
+            if best.explained <= free {
+                doubts.push(format!(
+                    "{} extra peaks are explained with {free} free constants of the cell: more \
+                     peaks are needed than constants",
+                    best.explained
+                ));
+            }
+            if at_limit {
+                doubts.push("the best cell is at the limit of how far it may move".into());
+            }
         }
         // A multiple of the best cell explains the same peaks in any case.
         let holds = |cell: &Supercell| {
@@ -261,6 +285,22 @@ impl Waves {
     /// Of a search that says nothing about its time.
     pub const MINUTES: f64 = 5.0;
     pub const LINES: usize = 24;
+    /// Å and degrees.
+    pub const MOST_WITHIN: f64 = 5.0;
+
+    /// One number for the edges, two for edges and angles, or one for each constant of the cell.
+    pub fn within(given: &[f64]) -> Result<[f64; 6], String> {
+        match *given {
+            [edge] => Ok([edge, edge, edge, 0.0, 0.0, 0.0]),
+            [edge, angle] => Ok([edge, edge, edge, angle, angle, angle]),
+            [a, b, c, alpha, beta, gamma] => Ok([a, b, c, alpha, beta, gamma]),
+            _ => Err(
+                "how far the cell may move is one number for the edges (Å), two for edges and \
+                 angles (degrees), or six"
+                    .into(),
+            ),
+        }
+    }
 
     fn sought<'a>(&'a self, snapshot: &'a Snapshot) -> Result<Sought<'a>, String> {
         let pattern = pattern(self.pattern.as_deref(), snapshot)?;
@@ -313,6 +353,19 @@ impl Waves {
             {
                 return Err(format!("an edge can be multiplied by 1 to {MOST_TIMES}"));
             }
+            if let Some(within) = self.cell_within {
+                if self.supercell.is_none() {
+                    return Err("only the search for a supercell moves the cell".into());
+                }
+                let is_far = |own: &f64| !(0.0..=Self::MOST_WITHIN).contains(own);
+                if within.iter().any(is_far) || within == [0.0; 6] {
+                    return Err(format!(
+                        "a constant of the cell can move by 0 to {} Å or degrees, and one of them \
+                         has to",
+                        Self::MOST_WITHIN
+                    ));
+                }
+            }
             if !(1..=Options::MOST_LINES).contains(&self.lines) {
                 return Err(format!(
                     "from 1 to {} extra peaks can be used",
@@ -362,12 +415,22 @@ impl Waves {
         let options = &self.options;
         let spare = options.left(sought.extra.len());
         let words = |error: hrpd_index::IndexError| error.to_string();
-        let (solutions, cells) = match self.supercell {
-            None => {
+        let mut around = None;
+        let (solutions, cells) = match (self.supercell, self.cell_within) {
+            (None, _) => {
                 let all = search(&basic, &sought.extra, options, threads, &count, &stop);
                 (all.map_err(words)?, None)
             }
-            Some(most) => {
+            (Some(most), Some(within)) => {
+                let lines = (&*sought.extra, spare);
+                let (phase, asked) = (&sought.phase, (most, within));
+                let (mut all, own) =
+                    supercells_around(phase, lines, asked, threads, &count, &stop)?;
+                all.truncate(TOLD);
+                around = Some(own);
+                (Vec::new(), Some(all))
+            }
+            (Some(most), None) => {
                 let cell = sought.phase.cell();
                 let mut all =
                     supercells(cell, &sought.extra, spare, most, &count, &stop).map_err(words)?;
@@ -380,6 +443,7 @@ impl Waves {
             phase: sought.phase.name.clone(),
             solutions,
             supercells: cells,
+            around,
             spare,
             extra: sought.extra.iter().map(|own| own.place).collect(),
             known: sought.known,

@@ -1,7 +1,7 @@
 //! Changes of the magnetic structure of a phase, as they are typed.
 
 use hrpd_engine::{
-    FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Multipole,
+    FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, MomentForm, Moments, Multipole,
     OrbitalCoefficient, OrbitalRadial, Orbitals, Params, RadialTerm, SOrbital, SlaterDensity,
     SlaterMultipole,
 };
@@ -47,11 +47,10 @@ pub fn moved(phase: &str, numbers: &[Number]) -> Vec<Command> {
     moved.collect()
 }
 
-/// The structure with an atom refined by a size and angles, or by components, at the moment that
-/// it has.
-pub fn with_spherical(mut magnetic: Magnetic, index: usize, spherical: bool) -> Magnetic {
+/// The structure with an atom refined in another form at the moment that it has.
+pub fn with_form(mut magnetic: Magnetic, index: usize, form: MomentForm) -> Magnetic {
     if let Moments::Atoms(atoms) = &mut magnetic.moments {
-        atoms[index].spherical = spherical;
+        atoms[index].form = form;
     }
     magnetic
 }
@@ -319,15 +318,21 @@ pub fn read_mixed(text: &str, of: &Orbitals) -> Result<Option<SOrbital>, String>
     }))
 }
 
-/// `0 0 1, 1 0 0`: along z and towards x; empty where the site decides.
-pub fn read_axes(text: &str) -> Result<Option<[[f64; 3]; 2]>, String> {
+/// `0 0 1, 1 0 0` or `O1; O2 x,y,z+1`: along z and towards x; empty where the site decides.
+pub fn read_axes(text: &str) -> Result<Option<[shared::Toward; 2]>, String> {
     if text.trim().is_empty() {
         return Ok(None);
     }
-    match text.split(',').collect::<Vec<_>>()[..] {
-        [z, x] => Ok(Some([vector(z)?, vector(x)?])),
+    // An operation after an atom has commas of its own.
+    let between = if text.contains(';') { ';' } else { ',' };
+    let read = |text: &str| match text.trim().starts_with(|c: char| c.is_alphabetic()) {
+        true => Ok(shared::Toward::Atom(text.trim().to_owned())),
+        false => vector(text).map(shared::Toward::Vector),
+    };
+    match text.split(between).collect::<Vec<_>>()[..] {
+        [z, x] => Ok(Some([read(z)?, read(x)?])),
         _ => Err(format!(
-            "“{text}” is not two directions, such as 0 0 1, 1 0 0"
+            "“{text}” is not two directions, such as 0 0 1, 1 0 0 or O1; O2"
         )),
     }
 }
@@ -580,10 +585,15 @@ mod tests {
                 zeta: 8.0
             }
         );
-        assert_eq!(read_axes("").unwrap(), None);
-        assert_eq!(
+        assert!(read_axes("").unwrap().is_none());
+        assert!(matches!(
             read_axes("0 0 1, 1 0 0").unwrap(),
-            Some([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
-        );
+            Some([shared::Toward::Vector(z), shared::Toward::Vector(x)])
+                if z == [0.0, 0.0, 1.0] && x == [1.0, 0.0, 0.0]
+        ));
+        assert!(matches!(
+            read_axes("O1 x,y,z+1; 1 0 0").unwrap(),
+            Some([shared::Toward::Atom(z), shared::Toward::Vector(_)]) if z == "O1 x,y,z+1"
+        ));
     }
 }

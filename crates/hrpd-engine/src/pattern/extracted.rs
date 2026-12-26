@@ -1,12 +1,13 @@
 //! What a structure solution needs of a pattern: the amplitudes its model scatters with, and the
 //! intensities a Le Bail fit leaves.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::LN_2;
 
 use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
+use super::listed::NOTHING;
 use super::shelled::Sums;
 use super::{
     Atoms, Column, Evaluation, Intensities, Model, PhaseModel, Values, listed, spacing, value,
@@ -27,6 +28,35 @@ const CORRELATION: f64 = 1.0e-3;
 /// rounding alone.
 pub(super) fn key(hkl: [f64; 3]) -> [i64; 3] {
     hkl.map(|v| (v * 1.0e6).round() as i64)
+}
+
+/// The same for all that these rotations and the opposite make equal.
+pub(super) fn place(rotations: &[[[i32; 3]; 3]], q: [f64; 3]) -> [i64; 3] {
+    let turned = rotations.iter().flat_map(|rotation| {
+        let q: [f64; 3] =
+            std::array::from_fn(|j| (0..3).map(|i| q[i] * f64::from(rotation[i][j])).sum());
+        [q, q.map(|c| -c)]
+    });
+    let all = turned.map(|q| q.map(|c| (c * 1.0e5).round() as i64));
+    all.max().unwrap_or_default()
+}
+
+/// Tells the reflections of one phase that have a nuclear and a magnetic one at their place, or at
+/// one that `rotations` make equal, each with an intensity.
+pub(super) fn mix(all: &mut [Reflection], rotations: &[[[i32; 3]; 3]]) {
+    let key = |hkl: [f64; 3]| place(rotations, hkl);
+    let least = NOTHING * all.iter().map(|own| own.calculated).fold(0.0, f64::max);
+    let of = |magnetic: bool| -> HashSet<[i64; 3]> {
+        (all.iter().filter(|own| own.magnetic == magnetic))
+            .filter(|own| own.calculated > least)
+            .map(|own| key(own.hkl))
+            .collect()
+    };
+    let (nuclear, magnetic) = (of(false), of(true));
+    for own in all {
+        let place = key(own.hkl);
+        own.mixed = nuclear.contains(&place) && magnetic.contains(&place);
+    }
 }
 
 /// What gives a reflection its intensity, by the groups of the phase.
@@ -352,6 +382,7 @@ impl Model<'_> {
             return Ok(Observed {
                 reflections: Vec::new(),
                 phases: Vec::new(),
+                kinds: self.kinds(params)?,
             });
         }
         let whole = self.evaluate(params, &Intensities::Extracted(areas), &[])?;
@@ -370,6 +401,7 @@ impl Model<'_> {
         let mut found = Observed {
             reflections: Vec::new(),
             phases: Vec::new(),
+            kinds: Vec::new(),
         };
         let least = LeastMeasured::of(self.setup);
         let (mut first, mut taken, mut everything) = (0, 0, 0.0);
@@ -395,7 +427,9 @@ impl Model<'_> {
                     phase: name.clone(),
                     bragg: None,
                     structure_factor: None,
+                    nuclear: None,
                     magnetic: None,
+                    purely_magnetic: None,
                     share: (total > 0.0).then_some(total),
                 });
                 continue;
@@ -407,7 +441,8 @@ impl Model<'_> {
             let strengths = &structures[phase.set[0]].intensity;
             let factors = self.factors(p, &d, params)?;
             let moments = self.magnetic_factors(p, &indices, params)?;
-            let [mut bragg, mut amplitudes, mut magnetic] = [Misfit::default(); 3];
+            let [mut bragg, mut amplitudes] = [Misfit::default(); 2];
+            let start = found.reflections.len();
             let mut total = 0.0;
             for (r, (&hkl, d)) in indices.iter().zip(d).enumerate() {
                 let kind = self.kind(p, r);
@@ -432,9 +467,6 @@ impl Model<'_> {
                 let counts = measured >= least;
                 if let Some(observed) = observed.filter(|_| counts) {
                     bragg.add(measured, observed, area);
-                    if kind.magnetic {
-                        magnetic.add(measured, observed, area);
-                    }
                 }
                 let position = placed.position;
                 let sample = self.terms.sample(&placed.ray, &at.terms);
@@ -447,6 +479,7 @@ impl Model<'_> {
                     hkl,
                     multiplicity: phase.multiplicity[r],
                     magnetic: kind.magnetic,
+                    mixed: false,
                     d,
                     position,
                     voigt: self.voigt(&placed.ray, &at)?,
@@ -470,11 +503,31 @@ impl Model<'_> {
                 found.reflections.push(one);
             }
             everything += total;
+            let own = &mut found.reflections[start..];
+            mix(own, phase.lattice.space_group().rotations());
+            let of = |wanted: fn(&Reflection) -> bool| {
+                let mut misfit = Misfit::default();
+                for own in own
+                    .iter()
+                    .filter(|own| own.measured >= least && wanted(own))
+                {
+                    if let Some(observed) = own.observed {
+                        misfit.add(own.measured, observed, own.calculated);
+                    }
+                }
+                misfit.ratio()
+            };
+            let magnetic = of(|own| own.magnetic);
+            let is_mixed = own.iter().any(|own| own.mixed);
             found.phases.push(PhaseFit {
                 phase: name.clone(),
                 bragg: bragg.ratio(),
                 structure_factor: amplitudes.ratio(),
-                magnetic: magnetic.ratio(),
+                nuclear: magnetic.and_then(|_| of(|own| !own.magnetic)),
+                magnetic,
+                purely_magnetic: is_mixed
+                    .then(|| of(|own| own.magnetic && !own.mixed))
+                    .flatten(),
                 share: (total > 0.0).then_some(total),
             });
         }

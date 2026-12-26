@@ -131,6 +131,18 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("project.json phase", "pbso4.h5 PbSO4")],
     ),
     (
+        "hrpd stack-layers project.json phase Mn --save new.json",
+        &[("project.json phase Mn", "pbso4.h5 PbSO4 Pb")],
+    ),
+    (
+        "hrpd random-displacements model.toml phase --box 0.2 --supercell 4,4,4 --seed 1 --save disorder.json",
+        &[("model.toml phase", "pbso4.h5 PbSO4"), ("4,4,4", "2,1,1")],
+    ),
+    (
+        "hrpd random-moments fit.h5 phase --size 4 --save start.json",
+        &[("fit.h5 phase", "domains.toml A")],
+    ),
+    (
         "hrpd axes new.json phase standard --save usual.json",
         &[("phase", "PbSO4")],
     ),
@@ -223,6 +235,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5",
         &[],
     ),
+    ("hrpd peaks data.toml --table found.dic", &[]),
     ("hrpd peaks data.toml --williamson-hall sample.whp", &[]),
     (
         "hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0",
@@ -498,6 +511,14 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--supercell 4", "hrpd propagation cold.toml @"),
     ("--supercell 2,2,6", "hrpd propagation cold.toml @"),
     (
+        "--cell-within 0.02",
+        "hrpd propagation cold.toml --supercell 2 @",
+    ),
+    (
+        "--cell-within 0.02,0.1",
+        "hrpd propagation cold.toml --supercell 2 @",
+    ),
+    (
         "--origin \"0 0 0.25\"",
         "hrpd axes pbso4.h5 PbSO4 \"1 0 0; 0 1 0; 0 0 1\" --save moved.h5 @",
     ),
@@ -551,6 +572,18 @@ const OPTIONS: &[(&str, &str)] = &[
     (
         "--group \"x,-y,z,-1; x+1/2,y+1/2,z,1; x,y,z+1/2,-1\"",
         REDUCE_BY,
+    ),
+    (
+        "--group \"Pn'ma'\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" @ --out merged.txt",
+    ),
+    (
+        "--group 62.448",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" @ --out merged.txt",
+    ),
+    (
+        "--group \"Pnma(0,0,g)ss0\"",
+        "hrpd reduce crystal.hkl --format hklf4 --cell \"5 6 7 90 90 90\" --wave \"0 0 0.31\" @ --out merged.txt",
     ),
     (
         "--group \"-x1,x2,x3,x4+1/2; -x1,-x2,-x3,-x4\"",
