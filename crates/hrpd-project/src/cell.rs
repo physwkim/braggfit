@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::axis::Axis;
 use crate::compare::{Trial, has_lattice, settings, symbol};
-use crate::{Snapshot, index, member, renew, set_background, specs};
+use crate::{Snapshot, index, member, mirror, renew, set_background, specs};
 
 /// What [`crate::Command::AddCell`] adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -151,6 +151,7 @@ impl AddCell {
         current: &Snapshot,
         pattern: &str,
     ) -> Result<(), EngineError> {
+        let owner = mirror::owner(&current.experiment, pattern);
         let setup = &member(next, pattern)?.setup;
         let angles = Axis::of(setup) == Axis::Angle;
         let shape = (setup.shape.as_ref())
@@ -160,10 +161,10 @@ impl AddCell {
             let least = setup.background_least;
             set_background(next, current, pattern, terms, Vec::new(), (None, least))?;
             for i in 0..terms {
-                free(next, &format!("{pattern}/background/{i}"), None);
+                free(next, &format!("{owner}/background/{i}"), None);
             }
         }
-        let zero = format!("{pattern}/zero");
+        let zero = format!("{owner}/zero");
         if let Some(own) = next.params.get_mut(&zero) {
             own.value += self.cell.zero;
         }
@@ -182,7 +183,7 @@ impl AddCell {
                 ("Y", 0.0, most),
             ];
             for (width, value, most) in starts {
-                let width = format!("{pattern}/{width}");
+                let width = format!("{owner}/{width}");
                 if let Some(own) = next.params.get_mut(&width) {
                     own.value = value;
                     own.state = State::Fixed;

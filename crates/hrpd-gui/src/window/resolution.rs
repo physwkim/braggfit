@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use egui::{Checkbox, DragValue, Grid, Ui, vec2};
 use hrpd_project::peaks::Listed;
-use hrpd_project::resolution::{Asked, Constant, Kind, PART_NAMES, Resolution};
+use hrpd_project::resolution::{Asked, Constant, Kind, PART_NAMES, Resolution, present as now};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
 use super::crystal::Answer;
@@ -63,11 +63,7 @@ impl Resolving {
     }
 
     fn constants(ui: &mut Ui, desk: &Desk<'_>, asked: &mut Asked) {
-        let params = &desk.view.snapshot.params;
-        let of = |name: &str| {
-            let own = params.get(&format!("{}/{name}", asked.pattern));
-            own.map_or(0.0, |own| own.value)
-        };
+        let of = |name: &str| now(&desk.view.snapshot, &asked.pattern, name);
         let kind = asked.kind;
         let names = kind.names();
         let words = match kind {

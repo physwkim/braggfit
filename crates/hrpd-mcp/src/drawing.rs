@@ -5,10 +5,11 @@
 mod schakal;
 mod struplo;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use hrpd_engine::{Coordination, FourierMoment, Image, MagneticDomain, Phase};
+use hrpd_engine::{Coordination, FourierMoment, Image, Phase};
 use hrpd_project::Project;
 use hrpd_project::arrows::{self, Arrow};
 use hrpd_project::numbers::number;
@@ -17,6 +18,7 @@ use serde::Deserialize;
 
 use crate::cif::{data_name, element, quoted};
 use crate::structure::shapes::turning;
+use crate::structure::{Alone, Mode, alone};
 use crate::view::shown;
 use crate::{magnetic, polyhedra};
 
@@ -66,6 +68,8 @@ pub struct Look {
     pub envelopes: bool,
     /// The magnetic domain whose moments are drawn, from 1; the first if left out.
     pub domain: Option<usize>,
+    /// What this alone does to the atoms, in place of the structure of the model.
+    pub mode: Option<Mode>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -770,10 +774,22 @@ pub fn drawing(
     path: &Path,
 ) -> Result<Drawing, String> {
     let snapshot = shown(project, revision)?;
-    let phase = magnetic::phase(&snapshot, phase)?;
-    let domain = (look.domain).map(|number| arrows::domain(&snapshot, &phase.name, number));
-    let domain = domain.transpose()?;
-    let (text, about) = drawn(&phase, look, domain.as_ref(), path, |asked| {
+    let own = match &look.mode {
+        None => {
+            let phase = magnetic::phase(&snapshot, phase)?;
+            let domain = (look.domain).map(|number| arrows::domain(&snapshot, &phase.name, number));
+            Alone::model(phase, domain.transpose()?.as_ref())?
+        }
+        Some(_) if look.bonds.is_some() || look.map.is_some() => {
+            return Err(
+                "bonds, polyhedra and maps are of the structure of the model, not of one mode"
+                    .into(),
+            );
+        }
+        Some(mode) => alone(&snapshot, &BTreeMap::new(), phase, mode)?,
+    };
+    let phase = &own.phase;
+    let (text, about) = drawn(&own, look, path, |asked| {
         polyhedra::polyhedra(project, revision, Some(&phase.name), asked, None)
     })?;
     Ok(Drawing {
@@ -783,11 +799,10 @@ pub fn drawing(
     })
 }
 
-/// The text of the file, and what it shows. `domain` is that of `look`; `coordination` finds the bonds that are asked for.
+/// The text of the file, and what it shows. `coordination` finds the bonds that are asked for.
 pub(crate) fn drawn(
-    phase: &Phase,
+    own: &Alone,
     look: &Look,
-    domain: Option<&MagneticDomain>,
     path: &Path,
     coordination: impl Fn(Coordination) -> Result<polyhedra::Shown, String>,
 ) -> Result<(String, String), String> {
@@ -801,11 +816,20 @@ pub(crate) fn drawn(
     {
         return Err("the length of the arrows must be above 0".into());
     }
-    let moments = arrows::moments_in(phase, domain.unwrap_or(&MagneticDomain::FIRST))?;
-    let shifts = arrows::displacements(phase)?;
+    let Alone {
+        phase,
+        moments,
+        shifts,
+    } = own;
     let wanted = match look.arrows {
         Some(_) if !kind.has_arrows() => {
             return Err("a drawing for SCHAKAL or STRUPLO has no arrows".into());
+        }
+        None if look.mode.is_some() && kind == Kind::MagneticCif => {
+            return Err("a magnetic CIF has no arrows but those of moments".into());
+        }
+        None if look.mode.is_some() && kind.has_arrows() && !shifts.is_empty() => {
+            Some(Arrows::Displacements)
         }
         None if moments.is_empty() || !kind.has_arrows() => None,
         None => Some(Arrows::Moments),
@@ -820,7 +844,7 @@ pub(crate) fn drawn(
         }
         given => given,
     };
-    if domain.is_some() && wanted != Some(Arrows::Moments) {
+    if look.domain.is_some() && wanted != Some(Arrows::Moments) {
         return Err("a magnetic domain is seen in a drawing of moments alone".into());
     }
     if look.envelopes {
@@ -836,12 +860,12 @@ pub(crate) fn drawn(
             ));
         }
     }
-    let atoms = atoms(phase, &moments, &shifts);
+    let atoms = atoms(phase, moments, shifts);
     if atoms.is_empty() {
         return Err(format!("{} has no atoms to draw", phase.name));
     }
-    let told: &[Arrow] = if kind.has_arrows() { &moments } else { &[] };
-    let waves: Vec<&Arrow> = told.iter().chain(&shifts).collect();
+    let told: &[Arrow] = if kind.has_arrows() { moments } else { &[] };
+    let waves: Vec<&Arrow> = told.iter().chain(shifts).collect();
     let cells = look.cells.unwrap_or_else(|| match look.map {
         Some(_) => [1; 3],
         None => [0, 1, 2].map(|axis| repeat(&waves, axis)),

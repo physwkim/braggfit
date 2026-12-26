@@ -6,6 +6,7 @@ mod anneal;
 mod contacts;
 mod data;
 mod geometry;
+mod held;
 mod joint;
 mod knobs;
 mod moments;
@@ -13,19 +14,24 @@ mod problem;
 mod random;
 mod same;
 mod scattering;
+mod several;
+mod shares;
 mod target;
 mod walk;
 
-pub use anneal::{Options, Report, Run, Solution, search};
+pub use anneal::{Options, Report, Run, Solution, Start, search};
 pub use contacts::{Contact, Weights};
 pub use data::{
     Observed, Overlap, ProfilePoint, Reflection, Sum, clusters, group, observed_points,
     read_intensities, read_points, sums, write_intensities,
 };
+pub use held::HeldSum;
 pub use joint::{JointProblem, beside_positions, search_joint};
-pub use moments::{Intensities, MomentProblem, Scale, moments, search_moments};
+pub use moments::{Intensities, MomentProblem, Scale, domain_shares, moments, search_moments};
 pub use problem::{Around, Problem, positions};
 pub use random::Random;
+pub use several::{search_several, search_several_joint, search_several_moments};
+pub use target::Cost;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {

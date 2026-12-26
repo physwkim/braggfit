@@ -78,7 +78,7 @@ impl Source {
         let counts = axis != Axis::Distance;
         let mut source = Self::new(pattern.into(), Some(axis), Pattern::clone(data), counts);
         if axis.has_places() {
-            let places = Places::of(&member.setup, &snapshot.params, pattern)?;
+            let places = Places::of(&snapshot.experiment, &snapshot.params, pattern)?;
             source.places = Some(Arc::new(places));
         }
         Ok(source)

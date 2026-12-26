@@ -359,7 +359,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `lower_symmetry` | 상을 같은 격자의 부분군으로 다시 쓰기: 더 이상 같지 않은 원자는 `Fe_1`, `Fe_2`로 나뉘고 모멘트, 변위, 상태, 묶임, 제한 조건이 따라가며 계산 패턴이 그대로인지 확인 |
 | `compare_cells`, `add_cell` | 격자와 공간군을 전체 패턴으로 비교, 고른 격자를 원자 없는 상으로 더하기 |
 | `search`, `take_solution` | 구조 탐색 시작(진행과 해는 `job_status`), 찾은 해를 모델로 |
-| `export` | CIF, 정련 전체를 담은 보관용 CIF, CaRIne·PowderCell·STRUCTURE TIDY·SIR97의 입력, xye, 보고서, 계수 잡음을 넣은 모의 데이터(분말 패턴, 단결정 반사 목록과 뒤집기 비) |
+| `export` | CIF, 정련 전체를 담은 보관용 CIF, CaRIne·PowderCell·STRUCTURE TIDY·SIR97·XLENS의 입력, xye, 보고서, 계수 잡음을 넣은 모의 데이터(분말 패턴, 단결정 반사 목록과 뒤집기 비) |
 
 규칙:
 

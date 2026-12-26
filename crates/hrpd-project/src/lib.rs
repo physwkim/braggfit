@@ -23,6 +23,7 @@ mod crystal;
 mod cut;
 pub mod emission;
 mod file;
+mod file_list;
 pub mod forms;
 pub mod given;
 pub mod groups;
@@ -88,6 +89,7 @@ pub use cell::AddCell;
 pub use compare::Compare;
 pub use crystal::{CrystalSimulation, FieldAt, Polarized};
 pub use file::{VERSION, is_project};
+pub use file_list::FileList;
 pub use guard::{Panicked, guarded};
 pub use index::Index;
 pub use job::{End, Job, JobStatus, Kind, Reached};
@@ -2342,6 +2344,10 @@ fn rescale(
 ) -> Result<(), EngineError> {
     let experiment = Arc::clone(&next.experiment);
     for (i, member) in experiment.patterns.iter().enumerate() {
+        // Ratios are the same at every scale.
+        if IntensityList::of(&member.setup).is_some_and(|list| list.flipping.is_some()) {
+            continue;
+        }
         let name = match experiment.patterns.len() {
             1 => format!("{phase}/scale"),
             _ => format!("{}/{phase}/scale", member.name),

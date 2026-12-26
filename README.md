@@ -1120,6 +1120,12 @@ cells as the waves need to repeat (`--cells 1 1 4` for others), the second holds
 of a modulated phase do to its atoms. `--envelopes` adds to `.fst` the ellipses that moments go round from cell to cell, which FullProf Studio
 draws for atoms with one wave only; in the window it is a box beside that button. `--domain 2` draws the moments of that magnetic domain of the phase,
 1 being the first; in the window it is the field "domain" above. Occupancies are averages over the waves. Over MCP it is `export` of `drawing`, in the window "Export a drawing…" under the polyhedra.
+What symmetry lets the atoms do is drawn one part at a time, with the model as it is: `--amplitudes Q1` shows what this mode alone does,
+from where all amplitudes are 0, and is drawn for 1 where the amplitude is 0. `--wave 0,0,0.5 --representation 2` shows the displacements of
+one representation of a wave vector, numbered as `hrpd representations` does with `--displacements`, with the coefficient 1 for the first basis
+vector of each orbit, or for `--atoms Pb --vectors 1,3`. Over MCP `structure` and `export` of `drawing` take it as `mode`. In the window
+"Draw this representation" stands under the basis vectors, and the 3D view has a list of the amplitudes beside the name of the phase;
+"Export these arrows…" writes the file.
 `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the folder of the
 drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is the field "map".
 Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it leaves out is printed.
@@ -1141,7 +1147,11 @@ turned to a direction [uvw] or to the normal of the planes (hkl). "Surface of" d
 one value: yellow at the level and blue at the same level below 0, green for a bond valence map. The balls have 0.35 of their size beside it
 unless you chose one, so that they do not hide it.
 "Save picture…" writes what is seen in twice the size on white, as `.png` or `.bmp`. Over MCP it is `structure`, and `export` of `picture` writes the file; both
-give a picture only from a server that runs in the window.
+give a picture only from a server that runs in the window. `hrpd-gui picture model.toml model.png` writes it without a window, with the same
+renderer, also of a CIF. Its options are named after the list beside the view, as in
+`hrpd-gui picture lab6.h5 lab6.png --plane 1,1,0 --cells 2 2 1 --without-bonds La-B --surface difference --level 0.4`, and `hrpd-gui picture --help`
+lists them: the eye along an axis or a direction, polyhedra, ellipsoids, arrows, the surface of a map in a file, and one mode as for `hrpd draw`.
+It needs a graphics card or a driver that stands in for one.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit. A CIF does in place of a project or an input,
 `hrpd geometry pbso4.cif`, as it does for `restraints`, `polyhedra`, `valences`, `charges`, `valence-map`, `draw` and `groups`. Without a fit the
 esds come from those of the cell and the positions in the CIF, taken as independent since a CIF has no correlations; a phase
@@ -1224,6 +1234,11 @@ are refused. SHELXS itself has not read them.
 the SIR programs. The group goes by its symbol, as before 1992, so it has to be a setting of the tables, a monoclinic one with the axis
 b. Data of neutrons or electrons are marked by a word that the manual of Sir2019 has; the older programs may not know it, and lengths of
 your own are not passed on. SIR97 itself has not read the file.
+`--out lab6.cdr` and `--out lab6.pow` write the crystal and the intensities of a pattern by angle for XLENS, direct methods for
+powders, by its manual. Reflections that overlap, as in the .int file, are one group: the first has NGRUP 1 and the others 0, and all
+have the square root of the group's Σ m|F|², on a scale of its own. The strongest scatterer comes first, with −1 for deuterium and −5 for
+boron 11 in neutron data. FullProf (Jvi = 12) writes another .pow: the sum without the root, groups numbered through
+and no width; here the manual is followed. XLENS itself has not read the files.
 `hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
@@ -1440,6 +1455,11 @@ A click on a file in Series shows its curves and its result, with its own refine
 What the files do not say, such as the temperature of a `.xye` file, is pasted under "X axis" with its name and unit, one value
 for each file in their order (`x_axis` in `run_sequence`). It is a column of the table, and the parameters can be plotted
 against it. The command line takes it as `--x-name temperature --x-unit K --x-values "300 290 280"`.
+
+A text file can name the data files with their temperatures, one in each line: `run_1.xye T=5K`, or `run_1.xye 5`, as a
+number alone is a temperature in K; `run_1.xye P=2GPa` names another quantity. The files are looked for beside the list, a name
+with blanks stands in quotes, and what follows `#` or `!` is a remark. For several patterns together a line names a file of each.
+`hrpd sequence lab6.h5 --list run.txt` takes such a list, as "List…" in Series and `list` in `run_sequence` do.
 
 "Side by side" in the lower part "Series" shows the files of a series together, before or after they are refined: as lines one behind the
 other, as a surface, or from above with the intensity as colour. A drag turns the first two; in the third the pattern under the
@@ -1726,9 +1746,12 @@ fixed = ["A/Pb/y"]                            # stay where they are
 limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
 # around = { distance = 0.4, angle = 30 }     # Å and degrees on either side of the present values, where there are no limits
 periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
-options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
+options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within and what is told below
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 # overlap = { equal = true }                  # every intensity counts alike, whatever its σ
+# overlap = { first = 50 }                    # only that many intensities count, from the start of the list
+# cost = "absolute"                           # Σ|obs − calc| / Σ obs whatever the σ, the usual R; otherwise squares over σ
+# scale = "kept"                              # compares at the scale of the project instead of the best one of each trial
 intensities = "list.int"                      # in place of those of the pattern
 # points = "list.spr"                         # the points of a profile as sums over the reflections of that list
 # profile = true                              # compares every point of the pattern; without the two lines above
@@ -1755,13 +1778,42 @@ in which a farther neighbour counts for less (Hoppe, 1979). Leave valence sums a
 from finding the structure. `repulsion` keeps ions of like charge apart: for each atom the sum of
 q₁q₂·(1/d − 1/reach) over its neighbours within `reach` (up to 4.5 Å) is held to 0, `sigma` in e²/Å.
 
+How a run anneals is set in `options`. Temperature n is `first_temperature` · `cooling`ⁿ⁻¹; with a first temperature of 0
+only moves for the better are taken. `start = "present"` begins at the values of the project in place of random ones. The
+steps begin at half the way between the limits, or for a parameter named in `steps = { "A/Pb/x" = 0.02 }` at that much, and
+follow the share of the moves taken unless `fixed_steps = true`. A run ends after `temperatures`, when all steps are below
+`last_step` (0.01) of the way between the limits, or where no more than the share `least_accepted` of the moves is taken;
+the first `settling` cycles of a temperature do not count in that share. `trials = 5000` takes that many random structures in
+place of annealing and refines the best one of each run.
+
+`sums = [{ sum = { "A/O1/x" = 1, "A/O2/x" = -2 }, value = 0.11, sigma = 0.001 }]` in the options holds linear sums of
+parameters that move by themselves, each like a contact. They come with the solution as restraints.
+
 With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
 left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
 A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
-the `transmission` of a white beam but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
-`intensities`.
+the `transmission` of a white beam but without extinction. One of a powder is not taken; it needs `intensities`.
+
+One structure can be searched for that explains several patterns, of powders and crystals, X-rays and neutrons:
+
+```toml
+[search]
+pattern = "x-rays"
+[[search.beside]]                             # one for each further pattern
+pattern = "neutrons"
+weight = 0.5                                  # 1 without it, as for the pattern of [search]
+profile = true                                # also intensities, points, overlap, cost and scale, each for this pattern alone
+```
+
+The cost is the mean of those of the patterns by these weights. Each of them is about 1 for a structure that explains nothing,
+whatever the number of points or reflections, so at equal weights a pattern with many points does not outvote one with few. The contacts
+count once. The result tells the cost of each pattern too: one that stays high while the others are low speaks against
+the structure or that pattern. Search for moments with several patterns in the same way; one of X-rays needs
+`atoms = true` there, and extinction stays at its value. The patterns with lines are fitted by Le Bail together, those that
+are lists are left out of this. `[[stage]]` cannot do so: where one of the patterns is a list, fit the others in an input of
+their own and enter the values. All this goes beyond FullProf, which searches with one pattern, and was checked on synthetic data only.
 
 Some lists give reflections that were not observed as a value about 0 with a tiny σ. While the model is rough such lines
 outweigh all others and lead the search astray; `equal = true` in `overlap` then lets every intensity count alike.
@@ -1792,9 +1844,16 @@ Intensities of moments alone tell their size only with a known scale, so refine 
 `scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
 purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
 well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
-angles back, but none of these can be tied. A file of `intensities` is for atoms only, and flipping ratios are refused.
+angles back, but none of these can be tied. A file of `intensities` is for atoms only. A pattern of flipping ratios gives the
+moments too, by the mean absolute deviation unless `cost = "squares"`; the atoms have to stay.
 
-`atoms = true` in it moves the atoms in the same runs, for a structure of which neither the positions nor the moments are known:
+The shares of magnetic domains stay as they are, unless `shares = true` in `[search.moments]`: then `<phase>/domain2`, `…3` move
+with the moments, in 0 to 1 or their `limits`, and never make the first share negative. Shares in `fixed` stay. Data that do
+not tell the domains apart, as those of opposite moments do not, are named in the warnings, and so are solutions that differ only
+in which domain is called the first. This goes beyond FullProf, whose search holds the shares, and was checked on
+synthetic data only.
+
+`atoms = true` in `[search.moments]` moves the atoms in the same runs, for a structure of which neither the positions nor the moments are known:
 
 ```toml
 [search]

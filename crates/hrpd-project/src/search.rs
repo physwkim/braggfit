@@ -1,5 +1,6 @@
 //! The structure of a phase searched from its intensities, without a change of the project.
 
+mod fitted;
 mod joint;
 mod moments;
 
@@ -8,19 +9,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    AreaSquares, Body, Control, EngineError, Fitted, Image, IntensityList, ListKind, Member,
-    Outcome, Params, Phase, Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
+    Body, Control, EngineError, Image, IntensityList, ListKind, Member, Outcome, Params, Phase,
+    Quantity, RFactors, Restraint, Setup, State,
 };
 use hrpd_search::{
-    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group,
-    observed_points, positions, read_intensities,
+    Around, Contact, Cost, Observed, Options, Overlap, Problem, Reflection, Run, Scale, Sum, group,
+    observed_points, positions, read_intensities, search_several,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::axis::Axis;
 pub use moments::{FoundMoment, SearchMoments, names as moment_names};
 
-use crate::{Change, Command, Content, Origin, ProjectError, Snapshot, UNEXPLAINED, changed};
+use crate::{Change, Command, Content, Origin, ProjectError, Snapshot, changed};
+use fitted::LeBail;
 
 /// What a Le Bail fit refines to put the lines where they are, next to the cell.
 const SHIFTS: [&str; 12] = [
@@ -74,7 +76,73 @@ pub struct Search {
     /// Compares the structures with every point of the pattern, not with the intensities of the
     /// fit: what overlaps needs no `overlap` then.
     pub profile: bool,
+    /// Left out: absolute deviations for flipping ratios, and otherwise squares.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
+    /// Of atoms alone: `kept` compares the intensities times the scale of the phase in the project,
+    /// where the best scale is found for each trial otherwise. For moments it is in [`Self::moments`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Scale>,
+    /// Patterns that the structure has to explain together with [`Self::pattern`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<Beside>,
     pub options: Options,
+}
+
+/// Another pattern of one search. The fields are those of [`Search`], but for this pattern.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Beside {
+    pub pattern: String,
+    /// How much it counts where [`Search::pattern`] counts 1. The misfit of each is 1 for no
+    /// structure at all, so that patterns of the weight 1 count alike, whatever their points.
+    #[serde(default = "one")]
+    pub weight: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensities: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<PathBuf>,
+    #[serde(default)]
+    pub overlap: Overlap,
+    #[serde(default)]
+    pub profile: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
+    /// In a search for moments as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Scale>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl Beside {
+    #[must_use]
+    pub fn new(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            weight: 1.0,
+            intensities: None,
+            points: None,
+            overlap: Overlap::default(),
+            profile: false,
+            cost: None,
+            scale: None,
+        }
+    }
+}
+
+/// A pattern of the search, by position, with what the search says of it.
+struct Part<'a> {
+    member: usize,
+    weight: f64,
+    intensities: Option<&'a Path>,
+    points: Option<&'a Path>,
+    overlap: Overlap,
+    profile: bool,
+    cost: Option<Cost>,
+    scale: Option<Scale>,
 }
 
 /// A structure that a search found, for [`Command::TakeSolution`].
@@ -111,24 +179,49 @@ pub struct Candidate {
     pub solved: Solved,
 }
 
+/// What the structures have to explain of one pattern.
+#[derive(Clone, Debug)]
+pub struct Explained {
+    pub pattern: String,
+    /// As it was given, 1 for that of the search.
+    pub weight: f64,
+    /// How many intensities, or sums of those that overlap.
+    pub observed: usize,
+    /// Of the Le Bail fit.
+    pub factors: Option<RFactors>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Found {
     /// The finished ones, by number.
     pub runs: Vec<Run>,
     /// The best first.
     pub candidates: Vec<Candidate>,
-    /// How many intensities, or sums of those that overlap, the structures have to explain.
-    pub observed: usize,
-    /// Of the Le Bail fit.
-    pub factors: Option<RFactors>,
+    /// In the order of [`Run::misfits`].
+    pub patterns: Vec<Explained>,
     pub warnings: Vec<String>,
+}
+
+impl Found {
+    /// The misfit of a solution to each pattern, where there are several.
+    pub fn misfits<'a>(&'a self, one: &Candidate) -> impl Iterator<Item = (&'a str, f64)> {
+        let best = one.runs.first().map(|run| &self.runs[*run].misfits);
+        let patterns = self.patterns.iter().map(|own| &*own.pattern);
+        patterns.zip(best.into_iter().flatten().copied())
+    }
+
+    /// Of all patterns, see [`Explained::observed`].
+    #[must_use]
+    pub fn observed(&self) -> usize {
+        self.patterns.iter().map(|own| own.observed).sum()
+    }
 }
 
 /// What a search goes on, once it is known to be one that can be run.
 struct Inputs<'a> {
     start: &'a Snapshot,
-    /// The pattern, by position.
-    member: usize,
+    /// The names of what is searched are those in the first.
+    parts: &'a [Part<'a>],
     /// Of the phase.
     name: &'a str,
     /// What is searched.
@@ -137,19 +230,49 @@ struct Inputs<'a> {
     finished: &'a (dyn Fn(&Run) + Sync),
 }
 
+impl Inputs<'_> {
+    fn pattern(&self, part: &Part<'_>) -> &str {
+        &self.start.experiment.patterns[part.member].name
+    }
+
+    /// `all` of the parts, each once, with the pattern where it is not of all of them.
+    fn said(&self, all: &[&[String]]) -> Vec<String> {
+        let mut told: Vec<String> = Vec::new();
+        for text in all.iter().copied().flatten() {
+            let of: Vec<&str> = (self.parts.iter().zip(all))
+                .filter(|(_, own)| own.contains(text))
+                .map(|(part, _)| self.pattern(part))
+                .collect();
+            let text = match of.len() == all.len() {
+                true => text.clone(),
+                false => format!("{}: {text}", of.join(", ")),
+            };
+            if !told.contains(&text) {
+                told.push(text);
+            }
+        }
+        told
+    }
+
+    fn of_part(&self, part: &Part<'_>, reason: String) -> String {
+        match self.parts {
+            [_] => reason,
+            _ => format!("{}: {reason}", self.pattern(part)),
+        }
+    }
+
+    fn explained(&self, part: &Part<'_>, observed: usize, fit: Option<&LeBail>) -> Explained {
+        Explained {
+            pattern: self.pattern(part).to_owned(),
+            weight: part.weight,
+            observed,
+            factors: fit.and_then(|fit| Some(fit.of(part)?.fitted.factors)),
+        }
+    }
+}
+
 /// Whether it was cancelled, and what it had found by then.
 type Ended = (bool, Found);
-
-/// The fit that gives the intensities.
-struct LeBail {
-    params: Params,
-    /// Of the pattern of the search.
-    fitted: Fitted,
-    /// For a search with the profile.
-    squares: Option<AreaSquares>,
-    /// Of the parameters that place the lines, those that were refined.
-    lines: BTreeMap<String, f64>,
-}
 
 fn places_lines(name: &str) -> bool {
     let last = name.rsplit('/').next().unwrap_or(name);
@@ -171,11 +294,11 @@ impl Solved {
         };
         let mut kept = Vec::new();
         for old in all.drain(..) {
-            let mut same = false;
+            let mut found = false;
             for new in own {
-                same = same || same_distance(&old.quantity, &new.quantity, next)?;
+                found = found || same(&old.quantity, &new.quantity, next)?;
             }
-            if !same {
+            if !found {
                 kept.push(old);
             }
         }
@@ -209,8 +332,12 @@ impl Solved {
     }
 }
 
-/// Whether symmetry makes two distances one, whichever atom of the pair comes first.
-fn same_distance(a: &Quantity, b: &Quantity, of: &Snapshot) -> Result<bool, EngineError> {
+/// Whether these are one quantity: of two distances also by symmetry, whichever atom of the pair
+/// comes first.
+fn same(a: &Quantity, b: &Quantity, of: &Snapshot) -> Result<bool, EngineError> {
+    if a == b {
+        return Ok(true);
+    }
     let (
         Quantity::Distance { phase, atoms },
         Quantity::Distance {
@@ -226,9 +353,6 @@ fn same_distance(a: &Quantity, b: &Quantity, of: &Snapshot) -> Result<bool, Engi
         labels.sort();
         labels
     };
-    if a == b {
-        return Ok(true);
-    }
     if phase != other_phase || pair(atoms) != pair(others) {
         return Ok(false);
     }
@@ -255,6 +379,19 @@ fn refuse<T>(reason: String) -> Result<T, String> {
     Err(reason)
 }
 
+/// Of the phase in the project; where the domains have their own, the largest of them.
+fn scale(start: &Snapshot, member: usize, phase: &str) -> f64 {
+    let first = joint::outside(&format!("{phase}/scale"), start, member);
+    let value = |name: &String| start.params.get(name).map(|own| own.value);
+    let list = IntensityList::of(&start.experiment.patterns[member].setup);
+    let others = (2..).map_while(|n| value(&format!("{first}{n}")));
+    let own = value(&first).unwrap_or(0.0);
+    match list.is_some_and(|list| list.domain_scales) {
+        true => others.fold(own, f64::max),
+        false => own,
+    }
+}
+
 /// The intensities that a list of a crystal has of the phase alone.
 fn listed(
     list: &IntensityList,
@@ -273,7 +410,10 @@ fn listed(
         ..
     } = &patterns[member];
     if list.flipping.is_some() {
-        return refuse("flipping ratios are no intensities".into());
+        return refuse(
+            "flipping ratios are no intensities to find atoms with: search the moments with them"
+                .into(),
+        );
     }
     let Some(sigma) = setup.data.sigma.clone().or_else(|| setup.sigma()) else {
         return refuse("the intensities of the list have no σ: choose the weights".into());
@@ -347,6 +487,13 @@ fn text(path: &Path) -> Result<String, String> {
     hrpd_io::text(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+fn named<'a>(setup: &'a Setup, name: &str) -> Result<&'a Phase, String> {
+    match setup.phases.iter().find(|phase| phase.name == name) {
+        Some(phase) => Ok(phase),
+        None => refuse(format!("no phase is named {name}")),
+    }
+}
+
 fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -356,7 +503,11 @@ impl Search {
         let patterns = &snapshot.experiment.patterns;
         match (&self.pattern, &patterns[..]) {
             (None, [_]) => Ok(0),
-            (None, _) => refuse("name the pattern that the search is for".into()),
+            (None, _) => refuse(
+                "name the pattern of the search, and in `beside` the others that the structure is \
+                 to explain with it"
+                    .into(),
+            ),
             (Some(name), patterns) => match patterns.iter().position(|m| m.name == *name) {
                 Some(position) => Ok(position),
                 None => refuse(format!("no pattern is named {name}")),
@@ -364,63 +515,116 @@ impl Search {
         }
     }
 
+    /// The phase, and the patterns: the first is the one that is asked for, or of those with
+    /// moments to search the first that has a magnetic structure.
+    fn parts(&self, snapshot: &Snapshot) -> Result<(String, Vec<Part<'_>>), String> {
+        let patterns = &snapshot.experiment.patterns;
+        let member = self.member(snapshot)?;
+        let name = self.phase(&patterns[member].setup)?.name.clone();
+        let mut all = vec![Part {
+            member,
+            weight: 1.0,
+            intensities: self.intensities.as_deref(),
+            points: self.points.as_deref(),
+            overlap: self.overlap,
+            profile: self.profile,
+            cost: self.cost,
+            scale: match &self.moments {
+                Some(moments) => moments.scale,
+                None => self.scale,
+            },
+        }];
+        for own in &self.beside {
+            let pattern = &own.pattern;
+            let Some(member) = patterns.iter().position(|m| m.name == *pattern) else {
+                return refuse(format!("no pattern is named {pattern}"));
+            };
+            if all.iter().any(|part| part.member == member) {
+                return refuse(format!("{pattern} is twice in one search"));
+            }
+            if !(own.weight > 0.0 && own.weight.is_finite()) {
+                return refuse(format!(
+                    "the weight of {pattern} is a number above 0: leave it out if it is not to \
+                     count"
+                ));
+            }
+            if !patterns[member].setup.phases.iter().any(|p| p.name == name) {
+                return refuse(format!("{pattern} does not have the phase {name}"));
+            }
+            all.push(Part {
+                member,
+                weight: own.weight,
+                intensities: own.intensities.as_deref(),
+                points: own.points.as_deref(),
+                overlap: own.overlap,
+                profile: own.profile,
+                cost: own.cost,
+                scale: own.scale,
+            });
+        }
+        if self.moments.is_some() {
+            let magnetic = |part: &Part<'_>| {
+                let phase = named(&patterns[part.member].setup, &name);
+                phase.is_ok_and(|phase| phase.magnetic.is_some())
+            };
+            if let Some(lead) = all.iter().position(magnetic) {
+                all[..=lead].rotate_right(1);
+            }
+        }
+        Ok((name, all))
+    }
+
     fn phase<'a>(&self, setup: &'a Setup) -> Result<&'a Phase, String> {
         match (&self.phase, &setup.phases[..]) {
             (None, [phase]) => Ok(phase),
             (_, []) => refuse("there is no phase to search the structure of".into()),
             (None, _) => refuse("name the phase that the search is for".into()),
-            (Some(name), phases) => match phases.iter().find(|phase| phase.name == *name) {
-                Some(phase) => Ok(phase),
-                None => refuse(format!("no phase is named {name}")),
-            },
+            (Some(name), _) => named(setup, name),
         }
     }
 
-    /// The list that the pattern of the search is, where that gives the intensities.
-    fn own_list(&self, snapshot: &Snapshot) -> Result<Option<IntensityList>, String> {
-        if self.intensities.is_some() {
+    /// The list that the pattern is, where that gives the intensities.
+    fn own_list(
+        &self,
+        snapshot: &Snapshot,
+        part: &Part<'_>,
+    ) -> Result<Option<IntensityList>, String> {
+        if part.intensities.is_some() {
             return Ok(None);
         }
-        let patterns = &snapshot.experiment.patterns;
-        let own = self.member(snapshot)?;
-        let list = IntensityList::of(&patterns[own].setup);
+        let Member { name, setup, .. } = &snapshot.experiment.patterns[part.member];
+        let list = IntensityList::of(setup);
         if list
             .as_ref()
             .is_some_and(|list| list.kind == ListKind::Powder)
             && self.moments.is_none()
         {
             return refuse(format!(
-                "{} is a list of a powder; the search takes only one of a crystal over: name a \
-                 file in `intensities`",
-                patterns[own].name
+                "{name} is a list of a powder; the search takes only one of a crystal over: name \
+                 a file in `intensities`"
             ));
         }
-        let other = (patterns.iter()).find(|member| IntensityList::of(&member.setup).is_some());
-        match (&list, other) {
-            (None, Some(other)) => refuse(format!(
-                "a Le Bail fit cannot have {} beside it, which is a list of intensities: search \
-                 with that as the pattern, or name a file in `intensities`",
-                other.name
-            )),
-            (None, None)
-                if patterns
-                    .iter()
-                    .any(|own| Axis::of(&own.setup) == Axis::Distance) =>
-            {
-                refuse(
-                    "a Le Bail fit cannot have G(r) beside it: search without it, or name a file \
-                     in `intensities`"
-                        .into(),
-                )
-            }
-            _ => Ok(list),
+        if list.is_none() && Axis::of(setup) == Axis::Distance {
+            return refuse(format!(
+                "{name} is a G(r), which gives no intensities: search without it, or name a file \
+                 in `intensities`"
+            ));
         }
+        Ok(list)
+    }
+
+    fn is_fitted(&self, snapshot: &Snapshot, part: &Part<'_>) -> Result<bool, String> {
+        Ok(part.intensities.is_none() && self.own_list(snapshot, part)?.is_none())
     }
 
     /// Whether the intensities come from a Le Bail fit, which has to fit first.
     pub fn needs_fit(&self, snapshot: &Snapshot) -> Result<bool, ProjectError> {
-        let list = self.own_list(snapshot).map_err(ProjectError::Refused)?;
-        Ok(self.intensities.is_none() && list.is_none())
+        let any = || {
+            let (_, parts) = self.parts(snapshot)?;
+            let mut own = parts.iter().map(|part| self.is_fitted(snapshot, part));
+            own.try_fold(false, |any, own| Ok(any | own?))
+        };
+        any().map_err(ProjectError::Refused)
     }
 
     /// The snapshot with the bodies of the search.
@@ -438,13 +642,27 @@ impl Search {
     /// The position parameters of the phase, or those of its moments, as they are to be searched.
     pub fn variables(&self, snapshot: &Snapshot) -> Result<Params, String> {
         let start = self.start(snapshot)?;
-        let member = self.member(&start)?;
-        let phase = self.phase(&start.experiment.patterns[member].setup)?;
-        match &self.moments {
-            Some(moments) if moments.atoms => moments.all(self, &start, member, phase),
-            Some(moments) => moments.params(self, &start, member, phase),
+        let (name, parts) = self.parts(&start)?;
+        let patterns = &start.experiment.patterns;
+        let member = parts[0].member;
+        let phase = named(&patterns[member].setup, &name)?;
+        let params = match &self.moments {
+            Some(moments) if moments.atoms => moments.all(self, &start, &parts, phase),
+            Some(moments) => moments.params(self, &start, &parts, phase),
             None => self.params(&start, phase),
+        }?;
+        for part in &parts {
+            // The solution would go to the shared one, which this pattern does not follow.
+            let name = &patterns[part.member].name;
+            let of_its_own = |key: &&String| start.params.contains_key(&format!("{name}/{key}"));
+            if let Some(own) = params.keys().find(of_its_own) {
+                return refuse(format!(
+                    "{name} has {own} of its own, but a search moves what the patterns share: \
+                     share {name}/{own} first"
+                ));
+            }
         }
+        Ok(params)
     }
 
     fn params(&self, start: &Snapshot, phase: &Phase) -> Result<Params, String> {
@@ -530,6 +748,14 @@ impl Search {
         });
         for (name, state) in free.chain(self.fixed.iter().map(|name| (name, State::Fixed))) {
             let Some(param) = params.get_mut(name) else {
+                let last = name.rsplit('/').next().unwrap_or_default();
+                let number = last.strip_prefix("domain").unwrap_or_default();
+                if number.parse::<usize>().is_ok() {
+                    return refuse(format!(
+                        "{name} is the share of a domain, which a search for moments moves only \
+                         with `shares`"
+                    ));
+                }
                 return refuse(format!("{name} is no {what}"));
             };
             if let State::Tied(formula) = &param.state {
@@ -555,29 +781,17 @@ impl Search {
             if let Some(moments) = &self.moments {
                 moments.check(self)?;
             }
-            self.own_list(snapshot)?;
-            if self.points.is_some() {
-                match &self.moments {
-                    None if self.intensities.is_none() => {
-                        return refuse(
-                            "`points` counts the reflections of `intensities`, which is missing"
-                                .into(),
-                        );
-                    }
-                    Some(_) if self.own_list(snapshot)?.is_none() => {
-                        return refuse(
-                            "`points` counts the reflections of a list, but the pattern is none"
-                                .into(),
-                        );
-                    }
-                    _ => {}
-                }
+            let parts = self.parts(snapshot)?.1;
+            for part in &parts {
+                let name = &snapshot.experiment.patterns[part.member].name;
+                (self.check_part(snapshot, part)).map_err(|reason| match parts.len() {
+                    1 => reason,
+                    _ => format!("{name}: {reason}"),
+                })?;
             }
-            if self.profile && (self.intensities.is_some() || self.own_list(snapshot)?.is_some()) {
-                return refuse("a list of intensities has no profile to search with".into());
-            }
-            if self.profile && self.overlap != Overlap::default() {
-                return refuse("a search with the whole profile has no use for `overlap`".into());
+            self.options.check().map_err(words)?;
+            if self.scale.is_some() && self.moments.is_some() {
+                return refuse("the `scale` of a search for moments is in `moments`".into());
             }
             self.variables(snapshot).map(|_| ())
         };
@@ -588,56 +802,40 @@ impl Search {
         }
     }
 
-    /// `None` if it was cancelled.
-    fn lines(
-        &self,
-        start: &mut Snapshot,
-        member: usize,
-        searched: &Params,
-        fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
-    ) -> Result<Option<LeBail>, String> {
-        let setup = &start.experiment.patterns[member].setup;
-        let phase = self.phase(setup)?;
-        let name = phase.name.clone();
-        // They have no say in a Le Bail fit, which refuses to refine them.
-        let still = searched.keys().cloned().chain(moments::names(phase));
-        for name in still.collect::<Vec<_>>() {
-            if let Some(param) = start.params.get_mut(&name)
-                && matches!(param.state, State::Free { .. })
-            {
-                param.state = State::Fixed;
+    fn check_part(&self, snapshot: &Snapshot, part: &Part<'_>) -> Result<(), String> {
+        let list = self.own_list(snapshot, part)?;
+        if part.points.is_some() {
+            match &self.moments {
+                None if part.intensities.is_none() => {
+                    return refuse(
+                        "`points` counts the reflections of `intensities`, which is missing".into(),
+                    );
+                }
+                Some(_) if list.is_none() => {
+                    return refuse(
+                        "`points` counts the reflections of a list, but the pattern is none".into(),
+                    );
+                }
+                _ => {}
             }
         }
-        let mut outcome = fit(start).map_err(words)?;
-        match &outcome.status {
-            Status::Cancelled => return Ok(None),
-            Status::NotConverged(reason) => {
-                return refuse(format!("the Le Bail fit did not converge: {reason}"));
-            }
-            Status::Converged => {}
+        if part.profile && (part.intensities.is_some() || list.is_some()) {
+            return refuse("a list of intensities has no profile to search with".into());
         }
-        let lines = (start.params.iter())
-            .filter(|(name, own)| places_lines(name) && matches!(own.state, State::Free { .. }))
-            .filter_map(|(name, _)| Some((name.clone(), outcome.params.get(name)?.value)))
-            .collect();
-        let squares = match self.profile {
-            true => Some(area_squares(&*start.experiment, &outcome, member, &name).map_err(words)?),
-            false => None,
-        };
-        let fitted = outcome.patterns.swap_remove(member);
-        if fitted.factors.unexplained > UNEXPLAINED {
-            return refuse(format!(
-                "the Le Bail fit leaves {:.0}% of the peak misfit; check the cell, the zero and \
-                 the widths",
-                100.0 * fitted.factors.unexplained
-            ));
+        if part.points.is_some() && part.overlap.first.is_some() {
+            return refuse("`first` counts intensities, not `points` of a profile".into());
         }
-        Ok(Some(LeBail {
-            params: outcome.params,
-            fitted,
-            squares,
-            lines,
-        }))
+        if part.profile && part.cost == Some(Cost::Absolute) {
+            return refuse(
+                "the points of a profile are compared by squares: absolute deviations are of \
+                 intensities"
+                    .into(),
+            );
+        }
+        if part.profile && part.overlap != Overlap::default() {
+            return refuse("a search with the whole profile has no use for `overlap`".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn run(
@@ -647,90 +845,147 @@ impl Search {
         fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
         finished: &(dyn Fn(&Run) + Sync),
     ) -> Result<Ended, String> {
-        let mut start = self.start(snapshot)?;
-        let member = self.member(&start)?;
-        let name = self.phase(&start.experiment.patterns[member].setup)?;
-        let name = name.name.clone();
+        let start = self.start(snapshot)?;
+        let (name, parts) = self.parts(&start)?;
         let params = self.variables(snapshot)?;
-        let listed = self.intensities.is_some() || self.own_list(&start)?.is_some();
-        let fitted = match listed {
+        let mut of = Vec::new();
+        let mut searched: Vec<String> = params.keys().cloned().collect();
+        for part in &parts {
+            let as_there = params.keys().map(|name| {
+                let name = joint::inside(name, &start, parts[0].member);
+                joint::outside(&name, &start, part.member)
+            });
+            searched.extend(as_there);
+            if self.is_fitted(&start, part)? {
+                of.push(part);
+            }
+        }
+        let fitted = match of.is_empty() {
             true => None,
-            false => match self.lines(&mut start, member, &params, fit)? {
+            false => match LeBail::of_parts(&start, &of, &name, &searched, fit)? {
                 None => return Ok((true, Found::default())),
                 fitted => fitted,
             },
         };
         let inputs = Inputs {
             start: &start,
-            member,
+            parts: &parts,
             name: &name,
             params: &params,
             control,
             finished,
         };
         match &self.moments {
-            Some(moments) => moments.run(self, &inputs, fitted),
-            None => self.atoms(&inputs, fitted),
+            Some(moments) => moments.run(self, &inputs, fitted.as_ref()),
+            None => self.atoms(&inputs, fitted.as_ref()),
         }
     }
 
-    fn atoms(&self, inputs: &Inputs<'_>, fitted: Option<LeBail>) -> Result<Ended, String> {
+    /// `contacts` with the sums that the runs held, for the refinement after them.
+    fn held(&self, contacts: Vec<Restraint>) -> Option<Vec<Restraint>> {
+        if self.contacts.is_empty() && self.options.sums.is_empty() {
+            return None;
+        }
+        let sums = self.options.sums.iter().map(|own| Restraint {
+            quantity: Quantity::Sum(
+                (own.sum.iter())
+                    .map(|(name, factor)| (*factor, name.clone()))
+                    .collect(),
+            ),
+            target: own.value,
+            sigma: own.sigma,
+        });
+        Some(contacts.into_iter().chain(sums).collect())
+    }
+
+    /// What one pattern asks of the atoms, and how many intensities it has.
+    fn problem(
+        &self,
+        inputs: &Inputs<'_>,
+        part: &Part<'_>,
+        fit: Option<&LeBail>,
+    ) -> Result<(Problem, usize), String> {
         let Inputs {
             start,
-            member,
             name,
             params,
-            control,
-            finished,
+            ..
         } = *inputs;
-        let mut setup = start.experiment.patterns[member].setup.clone();
-        let (mut factors, mut squares) = (None, None);
-        let mut lines = BTreeMap::new();
-        let observed: Vec<Observed> = if let Some(fitted) = fitted {
-            factors = Some(fitted.fitted.factors);
-            setup.phases = fitted.fitted.phases;
-            lines = fitted.lines;
-            squares = fitted.squares;
+        let setup = fitted::setup(start, part, name, fit)?;
+        let phase = named(&setup, name)?;
+        let of_fit = fit.and_then(|fit| fit.of(part));
+        let squares = of_fit.and_then(|own| own.squares.as_ref());
+        let observed: Vec<Observed> = if let Some(own) = of_fit {
             match squares {
                 Some(_) => Vec::new(),
-                None => group(&fitted.fitted.extracted, name, self.overlap).map_err(words)?,
+                None => group(&own.fitted.extracted, name, part.overlap).map_err(words)?,
             }
-        } else if let Some(path) = &self.intensities {
-            let list = read_intensities(&text(path)?, self.phase(&setup)?)
+        } else if let Some(path) = part.intensities {
+            let list = read_intensities(&text(path)?, phase)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            let mut list = match &self.points {
+            let mut list = match part.points {
                 Some(path) => observed_points(&text(path)?, &list)
                     .map_err(|error| format!("{}: {error}", path.display()))?,
                 None => list,
             };
-            if self.overlap.equal {
+            if part.overlap.equal {
                 list.iter_mut().for_each(|own| own.sigma = 1.0);
             }
+            part.overlap.cut(&mut list);
             list
         } else {
             let list = self
-                .own_list(start)?
+                .own_list(start, part)?
                 .ok_or("the search has no intensities")?;
-            listed(&list, start, member, name, self.overlap)?
+            let mut list = listed(&list, start, part.member, name, part.overlap)?;
+            part.overlap.cut(&mut list);
+            list
         };
         let bodies = &start.experiment.bodies;
         let contacts = &self.contacts;
-        let problem = match &squares {
+        let problem = match squares {
             Some(own) => Problem::of_profile(&setup, name, bodies, params, own, contacts),
             None => Problem::new(&setup, name, bodies, params, &observed, contacts),
         };
         let problem = problem.and_then(|own| own.joined(&self.periodic));
-        let problem = problem.map_err(words)?;
-        let report =
-            hrpd_search::search(&problem, &self.options, control, finished).map_err(words)?;
-        let cell = self.phase(&setup)?.cell();
+        let mut problem = problem.map_err(words)?;
+        if let Some(cost) = part.cost {
+            problem = problem.costing(cost).map_err(words)?;
+        }
+        if part.scale == Some(Scale::Kept) {
+            let kept = scale(start, part.member, name);
+            problem = problem.scaled(kept).map_err(words)?;
+        }
+        let count = squares.map_or(observed.len(), |own| own.reflections.len());
+        Ok((problem, count))
+    }
+
+    fn atoms(&self, inputs: &Inputs<'_>, fit: Option<&LeBail>) -> Result<Ended, String> {
+        let Inputs {
+            start, parts, name, ..
+        } = *inputs;
+        let mut lines = fit.map(|own| own.lines.clone()).unwrap_or_default();
+        let (mut problems, mut patterns) = (Vec::new(), Vec::new());
+        for part in parts {
+            let (problem, observed) =
+                (self.problem(inputs, part, fit)).map_err(|reason| inputs.of_part(part, reason))?;
+            patterns.push(inputs.explained(part, observed, fit));
+            problems.push(problem);
+            if part.scale == Some(Scale::Kept) {
+                lines.extend(kept(start, part.member, name));
+            }
+        }
+        let all: Vec<_> = (parts.iter().zip(&problems))
+            .map(|(part, problem)| (part.weight, problem))
+            .collect();
+        let report = search_several(&all, &self.options, inputs.control, inputs.finished);
+        let report = report.map_err(words)?;
+        let problem = &problems[0];
+        let cell = named(&fitted::setup(start, &parts[0], name, fit)?, name)?.cell();
         let candidates = (report.solutions.into_iter())
             .map(|solution| {
                 let values = &report.runs[solution.runs[0]].values;
-                let restraints = match self.contacts.is_empty() {
-                    true => None,
-                    false => Some(problem.restraints(values)?),
-                };
+                let restraints = self.held(problem.restraints(values)?);
                 let mut all = lines.clone();
                 all.extend(values.clone());
                 Ok(Candidate {
@@ -749,13 +1004,20 @@ impl Search {
             })
             .collect::<Result<_, hrpd_search::SearchError>>()
             .map_err(words)?;
+        let warnings: Vec<&[String]> = problems.iter().map(|own| own.warnings()).collect();
         let found = Found {
             runs: report.runs,
             candidates,
-            observed: squares.map_or(observed.len(), |own| own.reflections.len()),
-            factors,
-            warnings: problem.warnings().to_vec(),
+            patterns,
+            warnings: inputs.said(&warnings),
         };
         Ok((report.cancelled, found))
     }
+}
+
+/// The scale of the phase, for [`Command::TakeSolution`] to keep.
+fn kept(start: &Snapshot, member: usize, phase: &str) -> Option<(String, f64)> {
+    let name = joint::outside(&format!("{phase}/scale"), start, member);
+    let own = start.params.get(&name)?;
+    (!matches!(own.state, State::Tied(_))).then_some((name, own.value))
 }

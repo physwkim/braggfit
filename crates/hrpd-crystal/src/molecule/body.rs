@@ -113,10 +113,8 @@ fn input(body: &Body, phase: Option<&str>, links: &[Link]) -> String {
 fn structure(molecule: &Molecule, asked: &AskBody, cell: [f64; 6]) -> Result<String, CrystalError> {
     let refused = |error: String| CrystalError::Refused(error);
     let inverse = (read::axes(cell)?.try_inverse()).ok_or_else(|| refused("a flat cell".into()))?;
-    let group = lattice::named(asked.group.as_deref().unwrap_or("P 1"))?.1;
-    if !lattice::fits(&lattice::metric(cell)?, &group) {
-        return refuse("the cell does not have the symmetry of the group");
-    }
+    let group = asked.group.as_deref().unwrap_or("P 1");
+    let group = lattice::of_cell(group, &lattice::metric(cell)?)?.1;
     let mut text = "data_molecule\n".to_owned();
     let names = [
         "length_a",

@@ -145,6 +145,18 @@ fn a_sequence_takes_the_values_that_the_files_do_not_say() {
         let (code, text) = run(values);
         assert!(code == 1 && text.contains(reason), "{code} {text}");
     }
+    std::fs::write(folder.join("run.txt"), "frames.h5 T=5K\n").unwrap();
+    let listed = "sequence frames.toml --lebail --list run.txt";
+    let mut listed: Vec<&str> = listed.split(' ').collect();
+    let (code, text) = hrpd(&listed, &folder);
+    let reason = "temperature has 1 values for 3 patterns";
+    assert!(code == 1 && text.contains(reason), "{code} {text}");
+    listed.extend(["--frames", "2"]);
+    let (_, text) = hrpd(&listed, &folder);
+    assert!(text.contains("1 of 1  frames.h5 frame 2: "), "{text}");
+    listed.push("frames.h5");
+    let (code, text) = hrpd(&listed, &folder);
+    assert!(code == 2 && text.contains("cannot be used with"), "{text}");
     let (_, text) = run("-1.5 0.5 2");
     let table = std::fs::read_to_string(folder.join("run.csv")).expect(&text);
     // Without the commas inside quotes.

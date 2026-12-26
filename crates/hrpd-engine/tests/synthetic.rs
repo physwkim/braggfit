@@ -2240,9 +2240,10 @@ fn a_second_line_is_absorbed_where_the_first_is_not() {
     fn of(lines: &[usize], terms: Vec<Arc<dyn Term>>) -> Vec<f64> {
         let mut setup = blank_setup(RIETVELD.cif);
         (TWO_ABSORPTIONS.prepare)(&mut setup);
-        let weights = [1.0, 0.6];
-        for (i, line) in setup.lines.iter_mut().enumerate() {
-            line.weight = if lines.contains(&i) { weights[i] } else { 0.0 };
+        let all = std::mem::take(&mut setup.lines);
+        setup.lines = lines.iter().map(|&i| all[i]).collect();
+        for (line, weight) in setup.lines.iter_mut().zip([1.0, 0.6]) {
+            line.weight = weight;
         }
         setup.terms = terms;
         let experiment = Experiment::from(setup);
@@ -2266,7 +2267,7 @@ fn a_second_line_is_absorbed_where_the_first_is_not() {
     let largest = both.iter().copied().fold(0.0, f64::max);
     assert!(largest > 0.0);
     for ((both, first), second) in both.iter().zip(first).zip(second) {
-        assert!((both - first - second).abs() < 1e-9 * largest);
+        assert!((both - first - 0.6 * second).abs() < 1e-9 * largest);
     }
 }
 

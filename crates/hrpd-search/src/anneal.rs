@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use hrpd_engine::Control;
 use serde::{Deserialize, Serialize};
 
+use crate::geometry::Vector;
+use crate::held::{Held, HeldSum};
 use crate::problem::Problem;
 use crate::random::Random;
 use crate::{SearchError, Weights, input};
@@ -16,11 +18,20 @@ const TRIALS: usize = 200;
 const FIRST_ACCEPTED: f64 = 0.85;
 /// Rounds over all variables between two changes of the step sizes.
 const ROUNDS: usize = 20;
-/// Of the whole range: with all steps this small a run is over.
-const LAST_STEP: f64 = 1.0e-2;
 const POLISHING: usize = 30;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Where the runs begin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    /// Each at random within the limits.
+    #[default]
+    Anywhere,
+    /// All at the present values.
+    Present,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     pub seed: u64,
@@ -33,9 +44,30 @@ pub struct Options {
     pub cooling: f64,
     /// At most.
     pub temperatures: usize,
-    /// In units of the cost. Left out, it is where 85 % of the moves for the worse are taken.
+    /// In units of the cost; with 0 no move for the worse is taken. Left out, it is where 85 % of
+    /// the moves for the worse are taken.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_temperature: Option<f64>,
+    pub start: Start,
+    /// Not 0: a run is no annealing but this many points at random, of which the best is refined.
+    /// The best of the runs are then the solutions.
+    pub trials: usize,
+    /// The largest first change of a parameter, in its own unit; of the others it is half the way
+    /// between their limits.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub steps: BTreeMap<String, f64>,
+    /// Held by the runs, each as a contact is by `contact_weight`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sums: Vec<HeldSum>,
+    /// The steps stay as they are at first. Otherwise they follow the share of the moves taken.
+    pub fixed_steps: bool,
+    /// Of the way between the limits: a run whose steps have all become this small is over.
+    pub last_step: f64,
+    /// A run is over at a temperature where no more than this share of the changes of single
+    /// parameters is taken. With 0 that is so for `fixed_steps` alone.
+    pub least_accepted: f64,
+    /// Of the cycles at one temperature, how many first ones do not count in that share.
+    pub settling: usize,
     /// Of the mean squared deviation of the contacts, against the misfit of the data.
     pub contact_weight: f64,
     pub weights: Weights,
@@ -54,6 +86,14 @@ impl Default for Options {
             cooling: 0.95,
             temperatures: 400,
             first_temperature: None,
+            start: Start::Anywhere,
+            trials: 0,
+            steps: BTreeMap::new(),
+            sums: Vec::new(),
+            fixed_steps: false,
+            last_step: 1.0e-2,
+            least_accepted: 0.0,
+            settling: 0,
             contact_weight: 0.05,
             weights: Weights::default(),
             same_within: 0.3,
@@ -62,15 +102,33 @@ impl Default for Options {
 }
 
 impl Options {
-    fn check(&self) -> Result<(), SearchError> {
+    pub fn check(&self) -> Result<(), SearchError> {
         if self.runs == 0 || self.cycles == 0 || self.temperatures == 0 {
             return Err(input("a search needs runs, cycles and temperatures"));
         }
         if !(self.cooling > 0.0 && self.cooling < 1.0) {
             return Err(input("the cooling has to be between 0 and 1"));
         }
-        if (self.first_temperature).is_some_and(|own| !(own > 0.0 && own.is_finite())) {
-            return Err(input("the first temperature has to be above 0"));
+        if (self.first_temperature).is_some_and(|own| !(own >= 0.0 && own.is_finite())) {
+            return Err(input("the first temperature cannot be below 0"));
+        }
+        let steps = self.steps.values();
+        if !(steps.chain([&self.last_step])).all(|own| *own > 0.0 && own.is_finite()) {
+            return Err(input("the steps have to be above 0"));
+        }
+        self.sums.iter().try_for_each(HeldSum::check)?;
+        if !(0.0..1.0).contains(&self.least_accepted) {
+            return Err(input(
+                "the least share of accepted moves has to be from 0 to below 1",
+            ));
+        }
+        if self.settling >= self.cycles {
+            return Err(input(
+                "the cycles that do not count have to be fewer than those at one temperature",
+            ));
+        }
+        if self.trials > 0 && self.start == Start::Present {
+            return Err(input("trials at random do not start at the present values"));
         }
         let fits = |v: f64| v.is_finite() && v >= 0.0;
         if !self.weights.all().into_iter().all(fits) {
@@ -93,13 +151,20 @@ pub struct Run {
     /// Σw(Iₒ − kI_c)² / ΣwIₒ², w = 1/σ²; of a whole profile the same of its points, without the
     /// background and the other phases.
     pub misfit: f64,
-    /// Mean squared deviation of the contacts, in σ, each with the weight of its kind.
+    /// Of each pattern, where there are several: [`Self::misfit`] is their mean by the weights.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub misfits: Vec<f64>,
+    /// Mean squared deviation of the contacts, in σ, each with the weight of its kind, and that of
+    /// the sums held.
     pub contacts: f64,
     /// What the search makes small: the misfit and the weighted contacts.
     pub cost: f64,
     pub temperatures: usize,
     /// Of the free parameters, as a `Set` of each takes them into a project.
     pub values: BTreeMap<String, f64>,
+    /// The shares of domains that the data do not tell where the run ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undetermined: Vec<String>,
 }
 
 /// Runs that found one structure.
@@ -146,6 +211,8 @@ pub(crate) trait Walk {
     fn exchanges(&self) -> usize;
     fn point(&self) -> &Self::Point;
     fn cost(&self) -> f64;
+    /// Of the parameter that [`Searched::place_of`] says.
+    fn value(&self, point: &Self::Point, at: usize) -> f64;
     /// A point `by` away from the present one; of a variable at most `step`, a part of its whole
     /// range.
     fn moved(&self, by: Move, step: f64, random: &mut Random) -> Self::Point;
@@ -168,13 +235,27 @@ pub(crate) trait Searched: Sync {
     where
         Self: 'a;
 
-    /// Anywhere.
+    /// Where the options say.
     fn start<'a>(
         &'a self,
         random: &mut Random,
         options: &Options,
     ) -> Result<Self::Walk<'a>, SearchError>;
-    fn ended(&self, now: &Self::Walk<'_>, number: usize, temperatures: usize) -> Run;
+    fn anywhere(&self, random: &mut Random) -> <Self::Walk<'_> as Walk>::Point;
+    /// Of the atoms at [`Self::anywhere`], where they move.
+    fn places_tried(&self, _: &mut Random) -> Result<Vec<Vector>, SearchError> {
+        Ok(Vec::new())
+    }
+    /// Of each variable the names and the ways between the limits, in the order of the moves.
+    fn ranges(&self) -> Vec<Vec<(String, f64)>>;
+    /// Of a parameter that moves by itself.
+    fn place_of(&self, name: &str) -> Option<usize>;
+    fn ended<'a>(&'a self, now: &Self::Walk<'a>, number: usize, temperatures: usize) -> Run;
+    /// Variables of which it is told whether the data determine them: the place among those of
+    /// [`Walk::shifted`], the name and the way between the limits.
+    fn watched(&self) -> Vec<(usize, String, f64)> {
+        Vec::new()
+    }
     /// How far apart two solutions are, if they are the same one.
     fn difference(
         &self,
@@ -233,6 +314,49 @@ fn first_temperature(now: &mut impl Walk, random: &mut Random) -> Result<f64, Se
     Ok(sum / f64::from(count.max(1)) / -FIRST_ACCEPTED.ln())
 }
 
+/// The first steps, each a part of the way between the limits.
+fn first_steps(
+    problem: &impl Searched,
+    given: &BTreeMap<String, f64>,
+) -> Result<Vec<f64>, SearchError> {
+    let ranges = problem.ranges();
+    let mut names = given.keys();
+    if let Some(name) = names.find(|name| !ranges.iter().flatten().any(|(own, _)| own == *name)) {
+        return Err(input(format!("{name} has a step, but does not move")));
+    }
+    let step = |own: &Vec<(String, f64)>| {
+        let steps = own
+            .iter()
+            .filter_map(|(name, range)| Some(2.0 * given.get(name)? / range));
+        steps.reduce(f64::max).map_or(1.0, |step| step.min(1.0))
+    };
+    Ok(ranges.iter().map(step).collect())
+}
+
+/// The best of points anywhere.
+fn tried(
+    problem: &impl Searched,
+    options: &Options,
+    number: usize,
+    control: &Control,
+) -> Result<Option<Run>, SearchError> {
+    let mut random = Random::new(options.seed, number as u64 + 1);
+    let mut now = problem.start(&mut random, options)?;
+    let mut best = Best {
+        cost: now.cost(),
+        point: now.point().clone(),
+    };
+    for _ in 1..options.trials {
+        if control.is_cancelled() {
+            return Ok(None);
+        }
+        now.place(problem.anywhere(&mut random))?;
+        best.keep(&now);
+    }
+    now.place(best.point)?;
+    ended(problem, &mut now, number, 0).map(Some)
+}
+
 /// Metropolis steps of one variable at a time, their size kept so that about half are taken, and
 /// as many exchanges of two places as there are atoms and bodies.
 fn anneal(
@@ -243,19 +367,25 @@ fn anneal(
 ) -> Result<Option<Run>, SearchError> {
     let mut random = Random::new(options.seed, number as u64 + 1);
     let mut now = problem.start(&mut random, options)?;
+    let first = now.point().clone();
     let found = first_temperature(&mut now, &mut random)?;
+    if options.start == Start::Present {
+        now.place(first)?;
+    }
     let mut temperature = options.first_temperature.unwrap_or(found);
     let [count, others] = now.moves();
-    let mut steps = vec![1.0_f64; count];
+    let mut steps = first_steps(problem, &options.steps)?;
     let mut best = Best {
         cost: now.cost(),
         point: now.point().clone(),
     };
     let mut done = 0;
-    while done < options.temperatures && steps.iter().any(|step| *step > LAST_STEP) {
+    while done < options.temperatures
+        && (options.fixed_steps || steps.iter().any(|step| *step > options.last_step))
+    {
         now.place(now.point().clone())?;
         let mut taken = vec![0_usize; count];
-        let mut tried = 0;
+        let (mut tried, mut all) = (0, 0);
         for cycle in 0..options.cycles {
             if control.is_cancelled() {
                 return Ok(None);
@@ -264,6 +394,7 @@ fn anneal(
                 let by = Move::Variable(i);
                 if step(&mut now, by, steps[i], temperature, &mut random)? {
                     taken[i] += 1;
+                    all += usize::from(cycle >= options.settling);
                     best.keep(&now);
                 }
             }
@@ -275,19 +406,25 @@ fn anneal(
             }
             tried += 1;
             if tried == ROUNDS || cycle + 1 == options.cycles {
-                for (step, taken) in steps.iter_mut().zip(&mut taken) {
-                    *step = resized(*step, *taken as f64 / tried as f64);
-                    *taken = 0;
+                if !options.fixed_steps {
+                    for (step, taken) in steps.iter_mut().zip(&taken) {
+                        *step = resized(*step, *taken as f64 / tried as f64);
+                    }
                 }
+                taken.fill(0);
                 tried = 0;
             }
         }
         temperature *= options.cooling;
         done += 1;
+        let share = all as f64 / ((options.cycles - options.settling) * count) as f64;
+        let ends = options.fixed_steps || options.least_accepted > 0.0;
+        if ends && share <= options.least_accepted {
+            break;
+        }
     }
     now.place(best.point)?;
-    polish(&mut now)?;
-    Ok(Some(problem.ended(&now, number, done)))
+    ended(problem, &mut now, number, done).map(Some)
 }
 
 /// Corana, Marchesi, Martini & Ridella, ACM Trans. Math. Softw. 13 (1987) 262, step 3, c = 2.
@@ -302,32 +439,91 @@ fn resized(step: f64, accepted: f64) -> f64 {
     step.min(1.0)
 }
 
+fn ended<'a, S: Searched>(
+    problem: &'a S,
+    now: &mut S::Walk<'a>,
+    number: usize,
+    temperatures: usize,
+) -> Result<Run, SearchError> {
+    polish(now)?;
+    Ok(Run {
+        undetermined: undetermined(now, &problem.watched())?,
+        ..problem.ended(now, number, temperatures)
+    })
+}
+
+/// The derivatives of the residuals by each variable, whose range is 1.
+fn slopes(now: &mut impl Walk) -> Result<Vec<Vec<f64>>, SearchError> {
+    const STEP: f64 = 1.0e-6;
+    let (start, count) = (now.point().clone(), now.freedom());
+    let mut slopes = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut ends = [Vec::new(), Vec::new()];
+        for (end, sign) in ends.iter_mut().zip([-1.0, 1.0]) {
+            let mut by = vec![0.0; count];
+            by[i] = sign * STEP;
+            now.place(now.shifted(&start, &by))?;
+            *end = now.residuals();
+        }
+        let [low, high] = &ends;
+        let pairs = low.iter().zip(high);
+        slopes.push(pairs.map(|(a, b)| (b - a) / (2.0 * STEP)).collect());
+    }
+    now.place(start)?;
+    Ok(slopes)
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// Of `watched` those whose standard deviation, all other variables following, is that of a value
+/// anywhere between 0 and 1.
+fn undetermined(
+    now: &mut impl Walk,
+    watched: &[(usize, String, f64)],
+) -> Result<Vec<String>, SearchError> {
+    /// 1 / √12.
+    const ANYWHERE: f64 = 0.289;
+    /// Below this misfit the rest is rounding.
+    const EXACT: f64 = 1.0e-6;
+    if watched.is_empty() {
+        return Ok(Vec::new());
+    }
+    let slopes = slopes(now)?;
+    let count = now.residuals().len();
+    let Some(over) = count.checked_sub(slopes.len()).filter(|over| *over > 0) else {
+        return Ok(watched.iter().map(|own| own.1.clone()).collect());
+    };
+    let variance = now.cost().max(EXACT) / over as f64;
+    let is_open = |(at, _, range): &&(usize, String, f64)| {
+        let own = &slopes[*at];
+        let others: Vec<&Vec<f64>> = (slopes.iter().enumerate())
+            .filter_map(|(i, slope)| (i != *at).then_some(slope))
+            .collect();
+        let normal: Vec<Vec<f64>> = (others.iter())
+            .map(|a| others.iter().map(|b| dot(a, b)).collect())
+            .collect();
+        let right: Vec<f64> = others.iter().map(|a| dot(a, own)).collect();
+        let by = solve(&normal, &right, 0.0);
+        let mut rest = own.clone();
+        for (by, other) in by.iter().zip(&others) {
+            rest.iter_mut().zip(*other).for_each(|(v, o)| *v -= by * o);
+        }
+        let left = dot(&rest, &rest) / range.powi(2);
+        variance > ANYWHERE.powi(2) * left
+    };
+    let open = watched.iter().filter(is_open);
+    Ok(open.map(|own| own.1.clone()).collect())
+}
+
 /// Least squares from the end of a run: Levenberg–Marquardt with numerical derivatives.
 fn polish(now: &mut impl Walk) -> Result<(), SearchError> {
-    const STEP: f64 = 1.0e-6;
-    let count = now.freedom();
     let mut damping = 1.0e-3;
     for _ in 0..POLISHING {
         let (start, cost) = (now.point().clone(), now.cost());
         let residuals = now.residuals();
-        let mut slopes = Vec::with_capacity(count);
-        for i in 0..count {
-            let mut ends = [Vec::new(), Vec::new()];
-            for (end, sign) in ends.iter_mut().zip([-1.0, 1.0]) {
-                let mut by = vec![0.0; count];
-                by[i] = sign * STEP;
-                now.place(now.shifted(&start, &by))?;
-                *end = now.residuals();
-            }
-            let [low, high] = &ends;
-            let pairs = low.iter().zip(high);
-            slopes.push(
-                pairs
-                    .map(|(a, b)| (b - a) / (2.0 * STEP))
-                    .collect::<Vec<_>>(),
-            );
-        }
-        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let slopes = slopes(now)?;
         let normal: Vec<Vec<f64>> = (slopes.iter())
             .map(|a| slopes.iter().map(|b| dot(a, b)).collect())
             .collect();
@@ -387,8 +583,8 @@ fn solve(normal: &[Vec<f64>], right: &[f64], damping: f64) -> Vec<f64> {
     x
 }
 
-/// Simulated annealing (Kirkpatrick, Gelatt & Vecchi, Science 220 (1983) 671) from as many random
-/// starts as there are runs. `finished` is told of each run as it ends, in any order. A panic in
+/// Simulated annealing (Kirkpatrick, Gelatt & Vecchi, Science 220 (1983) 671) as often as there
+/// are runs, or as many choices of the best of [`Options::trials`]. `finished` is told of each run as it ends, in any order. A panic in
 /// a run goes on in the caller, and no further run is started.
 pub fn search(
     problem: &Problem,
@@ -406,6 +602,18 @@ pub(crate) fn runs(
     finished: &(dyn Fn(&Run) + Sync),
 ) -> Result<Report, SearchError> {
     options.check()?;
+    match options.sums.is_empty() {
+        true => all_runs(problem, options, control, finished),
+        false => all_runs(&Held::new(problem, options)?, options, control, finished),
+    }
+}
+
+fn all_runs(
+    problem: &impl Searched,
+    options: &Options,
+    control: &Control,
+    finished: &(dyn Fn(&Run) + Sync),
+) -> Result<Report, SearchError> {
     let threads = match options.threads {
         0 => std::thread::available_parallelism().map_or(1, usize::from),
         threads => threads,
@@ -418,7 +626,11 @@ pub(crate) fn runs(
             if number >= options.runs || control.is_cancelled() {
                 break;
             }
-            let run = anneal(problem, options, number, control).transpose();
+            let run = match options.trials {
+                0 => anneal(problem, options, number, control),
+                _ => tried(problem, options, number, control),
+            };
+            let run = run.transpose();
             if let Some(Ok(run)) = &run {
                 finished(run);
             }

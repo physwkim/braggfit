@@ -5,6 +5,7 @@ mod change;
 mod common;
 mod create;
 mod crystal;
+mod draw;
 mod energies;
 mod groups;
 mod index;
