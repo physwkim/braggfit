@@ -666,6 +666,7 @@ fn modulated() -> Modulated {
                 sine: vec![0.002],
             }],
             crenel: Some(Crenel {
+                along: Vec::new(),
                 centre: 0.1 + 0.2,
                 width: 0.7,
                 position: vec![[0.0, 0.01 / 3.0, 0.0]],

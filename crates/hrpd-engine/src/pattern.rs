@@ -7445,6 +7445,7 @@ mod tests {
                 sine: vec![-0.002],
             }],
             crenel: Some(crate::Crenel {
+                along: Vec::new(),
                 centre: 0.23,
                 width: 0.6,
                 position: vec![[0.010, -0.004, 0.006], [0.002, 0.005, -0.003]],

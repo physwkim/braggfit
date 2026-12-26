@@ -4,7 +4,7 @@ use hrpd_engine::{IntensityList, Setup, State, TermSpec, Weighting};
 
 use crate::common::{folder, project, save};
 use crate::list;
-use crate::reach::{changes, chooses, enters, load_list, loads};
+use crate::reach::{changes, chooses, enters, load_list, loads, moments};
 use crate::screen::{SIZES, Screen};
 use crate::search::search;
 
@@ -188,6 +188,74 @@ fn the_kinds_of_reflections_of_a_list_have_r_values() {
     }
     screen.settle();
     screen.picture("list-kinds");
+}
+
+#[test]
+fn the_beam_of_flipping_ratios_is_typed_and_changed() {
+    let folder = folder("flipping-ratios");
+    let (path, file) = (folder.join("start.json"), folder.join("list.txt"));
+    save(&project(60), &path);
+    std::fs::write(&file, "1 1 1 1.2 0.01\n2 1 1 0.9 0.01\n").unwrap();
+    let mut screen = Screen::opened("flipping-ratios", &path, SIZES[0]);
+    screen.click("1 Data");
+    chooses(&mut screen, "radiation pattern: radiation", "neutrons");
+    moments(&mut screen, "0 0 0");
+    screen.reach("Load a list of intensities…");
+    screen.click("Load a list of intensities…");
+    screen.settle();
+    screen.reach("format of the list");
+    screen.click("format of the list");
+    screen.click("columns h k l F² σ");
+    screen.settle();
+    assert!(!screen.sees("field along a, b, c"));
+    let tick = "flipping ratios of a polarized beam";
+    screen.reach(tick);
+    screen.click(tick);
+    screen.settle();
+    for (field, text) in [
+        ("field along a, b, c of the list", "0 1 0"),
+        ("polarization of the list", "0.95"),
+        ("flipper of the list", "0.98"),
+    ] {
+        screen.reach(field);
+        screen.typed(field, text);
+    }
+    screen.settle();
+    screen.picture("flipping-ratios-form");
+    loads(&mut screen, "Choose the list…", &file);
+    let beam = |screen: &Screen| {
+        let list = IntensityList::of(&setup(screen)).unwrap().clone();
+        list.flipping
+    };
+    let loaded = beam(&screen).unwrap();
+    assert_eq!(loaded.field, [0.0, 1.0, 0.0]);
+    assert_eq!((loaded.polarization, loaded.flipper), (0.95, 0.98));
+    let name = screen.session().view().snapshot.experiment.patterns[0]
+        .name
+        .clone();
+    let of = |field: &str| format!("{name}: correction 1/intensities/flipping/{field}");
+    let polarization = format!("polarization {}", of("polarization"));
+    enters(&mut screen, &polarization, "0.9");
+    enters(
+        &mut screen,
+        &format!("field along a, b, c {}", of("field")),
+        "0 0 1",
+    );
+    let changed = beam(&screen).unwrap();
+    assert_eq!(
+        (changed.polarization, changed.field),
+        (0.9, [0.0, 0.0, 1.0])
+    );
+    screen.reach("No flipping ratios");
+    screen.settle();
+    screen.picture("flipping-ratios");
+    changes(&mut screen, "no beam", |s| s.click("No flipping ratios"));
+    assert_eq!(beam(&screen), None);
+    changes(&mut screen, "a beam", |s| {
+        s.reach("Flipping ratios");
+        s.click("Flipping ratios");
+    });
+    assert_eq!(beam(&screen).unwrap().field, [0.0, 0.0, 1.0]);
 }
 
 #[test]

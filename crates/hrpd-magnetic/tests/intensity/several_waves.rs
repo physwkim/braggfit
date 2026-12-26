@@ -1,8 +1,8 @@
-use crate::modulated::{check_derivatives, check_sums, general, harmonic, lengths};
+use crate::modulated::{check_derivatives, check_sums, general, harmonic, lengths, windowed};
 use crate::support::{M, V, assert_same, axes, combine, cross, dot, factor, merge, of, reciprocal};
 use hrpd_magnetic::{
     Complex64, Displacement, Error, Harmonic, LENGTH_PER_MAGNETON, Magnetism, ModulatedAtom,
-    ModulatedModel, ModulatedStructure, Operation, Period, Vibration, Window,
+    ModulatedModel, ModulatedStructure, Operation, Period, Satellite, Vibration, Window,
 };
 use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
@@ -533,6 +533,217 @@ fn the_filled_cell_scatters_as_the_structure() {
     }
 }
 
+/// One atom without symmetry, in a window along this combination of two waves.
+fn crenel(along: [i32; 3]) -> ModulatedModel {
+    let mut atom = rich(1.0);
+    let window = windowed(1.0).window.unwrap();
+    atom.window = Some(Window { along, ..window });
+    ModulatedModel {
+        atoms: vec![atom],
+        ..fourfold(2).model
+    }
+}
+
+fn close(list: impl IntoIterator<Item = (Satellite, f64, f64)>) {
+    let list: Vec<_> = list.into_iter().collect();
+    let strongest = list.iter().fold(0.0, |most: f64, own| most.max(own.1));
+    assert!(strongest > 0.0);
+    for (r, expected, found) in list {
+        let away = (found - expected).abs();
+        assert!(away < 1.0e-9 * strongest, "{r:?}: {found} {expected}");
+    }
+}
+
+/// By Simpson's rule across the window and equal steps along it.
+#[test]
+fn a_window_along_a_combination_gives_its_integral() {
+    const ACROSS: u32 = 1000;
+    const STEPS: u32 = 48;
+    for along in [[1, 0, 0], [0, -1, 0], [1, 1, 0], [2, -1, 0]] {
+        let mut model = crenel(along);
+        let waves = [model.waves[0], model.waves[1]];
+        let harmonics = model.harmonics.clone();
+        model.atoms[0].magnetism = None;
+        let atom = model.atoms[0].clone();
+        let window = atom.window.as_ref().unwrap();
+        let stars = reciprocal(&axes(model.cell));
+        let structure = ModulatedStructure::new(model).unwrap();
+        let Displacement::Anisotropic(mean) = atom.displacement else {
+            panic!("written for tensors");
+        };
+        let axis = usize::from(along[0].abs() != 1);
+        let list = structure.reflections(1.8).unwrap();
+        close(list.into_iter().step_by(9).map(|r| {
+            let h: V = std::array::from_fn(|a| {
+                let orders = r.orders.map(f64::from);
+                f64::from(r.hkl[a]) + orders[0] * waves[0][a] + orders[1] * waves[1][a]
+            });
+            let long: V = std::array::from_fn(|a| h[a] * dot(stars[a], stars[a]).sqrt());
+            let mut sum = Complex64::ZERO;
+            for n in 0..(ACROSS + 1) * STEPS {
+                let (i, j) = (n / STEPS, n % STEPS);
+                let t = 2.0 * f64::from(i) / f64::from(ACROSS) - 1.0;
+                let weight = match i {
+                    0 | ACROSS => 1.0,
+                    i if i % 2 == 1 => 4.0,
+                    _ => 2.0,
+                };
+                let mut x = [0.0; 3];
+                x[1 - axis] = f64::from(j) / f64::from(STEPS);
+                let rest = window.centre + 0.5 * window.width * t
+                    - f64::from(along[1 - axis]) * x[1 - axis];
+                x[axis] = rest / f64::from(along[axis]);
+                let polynomials = [t, 1.5 * t * t - 0.5, 2.5 * t.powi(3) - 1.5 * t];
+                let parts: Vec<(f64, f64)> = (harmonics.iter())
+                    .map(|own| (TAU * dot(own.map(f64::from), x)).sin_cos())
+                    .collect();
+                let mut filling = atom.occupancy;
+                for ([c, s], (sin, cos)) in atom.fillings.iter().zip(&parts) {
+                    filling += c * cos + s * sin;
+                }
+                let shift: V = std::array::from_fn(|a| {
+                    let waves = (atom.shifts.iter().zip(&parts))
+                        .map(|(own, (sin, cos))| own.cosine[a] * cos + own.sine[a] * sin);
+                    let within = window.shifts.iter().zip(polynomials);
+                    waves.sum::<f64>() + within.map(|(own, p)| own[a] * p).sum::<f64>()
+                });
+                let u: [f64; 6] = std::array::from_fn(|c| {
+                    let waves = (atom.vibrations.iter().zip(&parts))
+                        .map(|(own, (sin, cos))| own.cosine[c] * cos + own.sine[c] * sin);
+                    let within = window.vibrations.iter().zip(polynomials);
+                    mean[c] + waves.sum::<f64>() + within.map(|(own, p)| own[c] * p).sum::<f64>()
+                });
+                let full = [[u[0], u[5], u[4]], [u[5], u[1], u[3]], [u[4], u[3], u[2]]];
+                let damping = (-2.0 * PI * PI * dot(long, of(&full, long))).exp();
+                let turns = dot(r.orders.map(f64::from), x) + dot(h, shift);
+                sum += weight * filling * damping * Complex64::cis(TAU * turns);
+            }
+            sum *= window.width / f64::from(3 * ACROSS * STEPS);
+            let q = combine(&stars, h);
+            let length = lengths(0, dot(q, q) / 4.0).0;
+            let expected = (sum * length).norm_sqr() * f64::from(r.multiplicity);
+            let found = structure.evaluate(&r, lengths).intensity;
+            (r, expected, found)
+        }));
+    }
+}
+
+/// With k₁ + k₂ in the place of k₁, a window along x₄ + x₅ is one along the first wave.
+#[test]
+fn a_window_along_a_sum_is_one_along_the_wave_of_the_sum() {
+    let sum = crenel([1, 1, 0]);
+    let mut single = crenel([1, 0, 0]);
+    let [first, second] = [single.waves[0], single.waves[1]];
+    single.waves[0] = std::array::from_fn(|a| first[a] + second[a]);
+    let other = |[m, n, _]: [i32; 3]| [m, n - m, 0];
+    single.harmonics = PAIRS.map(other).to_vec();
+    single.period = Period::Incommensurate { order: 6 };
+    let [sum, single] = [sum, single].map(|model| ModulatedStructure::new(model).unwrap());
+    let list = sum.reflections(1.8).unwrap();
+    close(list.into_iter().map(|r| {
+        let turned = Satellite {
+            orders: other(r.orders),
+            ..r
+        };
+        let [a, b] = [(&sum, &r), (&single, &turned)].map(|(s, r)| s.evaluate(r, lengths));
+        (r, b.intensity, a.intensity)
+    }));
+}
+
+/// The four operations take the window to four others, each with a quarter of the atom.
+#[test]
+fn a_window_that_a_fourfold_axis_moves_is_four_atoms() {
+    for (text, shift) in [
+        ("-y,x,z,-x5,x4", [0.0; 3]),
+        ("-y,x,z,-x5+0.15,x4-0.35", [0.15, -0.35, 0.0]),
+    ] {
+        let mut case = on_a_fourfold(2);
+        case.text = text;
+        case.ops = powers(
+            Op {
+                shift,
+                ..case.ops[1]
+            },
+            4,
+        );
+        let mut atom = on_the_axis();
+        if shift != [0.0; 3] {
+            // Its waves are for an axis through the origin of x₄ and x₅.
+            atom.fillings.clear();
+            atom.shifts.clear();
+            atom.vibrations.clear();
+            atom.magnetism = None;
+        }
+        let window = windowed(1.0).window.unwrap();
+        let along = [2, 1, 0];
+        atom.window = Some(Window { along, ..window });
+        let images = case.ops.iter().map(|op| {
+            let back = inverse(&op.waves);
+            let mut image = atom.clone();
+            image.occupancy /= 4.0;
+            image
+                .fillings
+                .iter_mut()
+                .flatten()
+                .for_each(|part| *part /= 4.0);
+            let own = image.window.as_mut().unwrap();
+            let turned: V =
+                std::array::from_fn(|j| (0..3).map(|i| f64::from(along[i]) * back[i][j]).sum());
+            own.along = turned.map(|n| n.round() as i32);
+            own.centre += dot(turned, op.shift);
+            for shift in &mut own.shifts {
+                *shift = of(&op.rotation, *shift);
+            }
+            for u in &mut own.vibrations {
+                let full = [[u[0], u[5], u[4]], [u[5], u[1], u[3]], [u[4], u[3], u[2]]];
+                let turned = product(&product(&op.rotation, &full), &inverse(&op.rotation));
+                *u = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)].map(|(i, j)| turned[i][j]);
+            }
+            image
+        });
+        let apart = ModulatedStructure::new(ModulatedModel {
+            atoms: images.collect(),
+            ..case.model.clone()
+        });
+        let apart = apart.unwrap();
+        case.model.atoms = vec![atom.clone()];
+        let together = case.structure();
+        let list = together.reflections(1.8).unwrap();
+        close(list.into_iter().map(|r| {
+            let expected = apart.evaluate(&r, |_, square| lengths(0, square));
+            let found = together.evaluate(&r, lengths).intensity;
+            (r, expected.intensity, found)
+        }));
+    }
+}
+
+/// An atom of its own and one on the axis, each in a window.
+fn crenels(order: u32) -> ModulatedModel {
+    let mut model = on_a_fourfold(order).model();
+    for (atom, along) in model.atoms.iter_mut().zip([[2, -1, 0], [0, 1, 0]]) {
+        let window = windowed(1.0).window.unwrap();
+        atom.window = Some(Window { along, ..window });
+    }
+    model
+}
+
+#[test]
+fn derivatives_with_windows_along_combinations() {
+    check_derivatives(&crenels(2));
+}
+
+#[test]
+fn the_sums_for_a_search_with_windows_along_combinations() {
+    let model = crenels(1);
+    let mut from = model.clone();
+    for atom in &mut from.atoms {
+        atom.fillings.fill([0.0; 2]);
+        atom.shifts.fill(Harmonic::default());
+        atom.vibrations.fill(Vibration::default());
+    }
+    check_sums(&from, &model.atoms);
+}
+
 #[test]
 fn what_several_waves_do_not_allow_is_refused() {
     let refused = |change: &dyn Fn(&mut ModulatedModel)| {
@@ -573,16 +784,20 @@ fn what_several_waves_do_not_allow_is_refused() {
         refused(&|m| m.period = fixed),
         several("a commensurate structure")
     );
-    let window = Window {
+    let window = |along| Window {
+        along,
         centre: 0.0,
         width: 0.5,
         shifts: Vec::new(),
         vibrations: Vec::new(),
     };
-    assert_eq!(
-        refused(&|m| m.atoms[0].window = Some(window.clone())),
-        several("a window")
-    );
+    let within = |along| refused(&|m| m.atoms[0].window = Some(window(along)));
+    for good in [[1, 0, 0], [0, -1, 0], [2, 1, 0]] {
+        assert_eq!(within(good), None);
+    }
+    for bad in [[0, 0, 0], [2, 0, 0], [0, 0, 1], [1, 0, 1]] {
+        assert_eq!(within(bad), Some(Error::WindowAlong(bad)));
+    }
     assert_eq!(refused(&|m| m.waves.clear()), Some(Error::Waves(0)));
     assert_eq!(
         refused(&|m| m.waves[1] = [0.0, 0.2, 0.0]),

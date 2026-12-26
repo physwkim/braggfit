@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Covariance, EngineError, Experiment, FourierMoment, Harmonic, Line, Magnetic,
+    Covariance, Crenel, EngineError, Experiment, FourierMoment, Harmonic, Line, Magnetic,
     MagneticFormFactor, Modulated, ModulatedMoment, MomentForm, Moments, Outcome, Params, Period,
     Phase, Radiation, Sampling, Setup, Value, Weighting, parameters, phases_at,
 };
@@ -300,7 +300,8 @@ fn largest_of_waves(phase: &Phase, modulated: &Modulated) -> Result<Vec<f64>, St
                     let [a, b, c] = [n % steps, n / steps % steps, n / steps / steps];
                     [part(a), part(b), part(c)]
                 });
-                all.collect()
+                all.map(|x| crenel.map_or(x, |own| inside(own, x, steps)))
+                    .collect()
             }
             Period::Incommensurate { .. } => (0..=steps)
                 .map(|step| centre + width * (f64::from(step) / f64::from(steps) - 0.5))
@@ -337,6 +338,23 @@ fn largest_of_waves(phase: &Phase, modulated: &Modulated) -> Result<Vec<f64>, St
         Ok(places.into_iter().map(there).fold(0.0, f64::max))
     });
     all.collect()
+}
+
+/// A point of the unit cube, in `steps` parts, taken into the part of it where a crenel has its
+/// atom.
+fn inside(crenel: &Crenel, mut x: [f64; 3], steps: u32) -> [f64; 3] {
+    let along: [i32; 3] = match &*crenel.along {
+        [] => [1, 0, 0],
+        own => std::array::from_fn(|i| own.get(i).copied().unwrap_or(0)),
+    };
+    let axis = along.iter().position(|n| n.abs() == 1).unwrap_or(0);
+    let part = x[axis] * f64::from(steps) / f64::from(steps - 1);
+    let mut wanted = crenel.centre + crenel.width * (part - 0.5);
+    for i in (0..3).filter(|i| *i != axis) {
+        wanted -= f64::from(along[i]) * x[i];
+    }
+    x[axis] = f64::from(along[axis]) * wanted;
+    x
 }
 
 /// The values of x₄ − k·r in a commensurate structure, for all atoms of an orbit as seen from the
@@ -835,7 +853,8 @@ mod tests {
             (halves, 0.5, 0.4, 0.2, 0.0),
         ] {
             let mut phase = waving(period, k, &[], 0.0, &[sine]);
-            phase.modulated.as_mut().unwrap().atoms[0].crenel = Some(hrpd_engine::Crenel {
+            phase.modulated.as_mut().unwrap().atoms[0].crenel = Some(Crenel {
+                along: Vec::new(),
                 centre,
                 width,
                 position: Vec::new(),
@@ -843,6 +862,22 @@ mod tests {
             });
             let found = largest(&phase).unwrap()[0];
             assert!((found - size).abs() < 1.0e-4, "{found} {size}");
+        }
+        // cos x₄ + cos x₅ is at most 2 |cos(π(x₄ + x₅))|, and x₅ or the sum here from 0.3 to 0.4.
+        let sum = 6.0 * (0.5 * TAU * 0.3).cos();
+        for (along, size) in [([1, 1], sum), ([0, 1], 3.0 + at(0.4))] {
+            let mut phase = waving(endless, 0.31, &[], 0.0, &[sine, sine]);
+            let own = phase.modulated.as_mut().unwrap();
+            own.further_waves = vec![[0.0, 0.23, 0.0]];
+            own.atoms[0].crenel = Some(Crenel {
+                along: along.to_vec(),
+                centre: 0.35,
+                width: 0.1,
+                position: Vec::new(),
+                displacement: Vec::new(),
+            });
+            let found = largest(&phase).unwrap()[0];
+            assert!((found - size).abs() < 1.0e-3, "{along:?} {found} {size}");
         }
     }
 

@@ -212,6 +212,7 @@ fn waves() -> Vec<ModulatedAtom> {
         },
         ModulatedAtom {
             crenel: Some(Crenel {
+                along: Vec::new(),
                 centre: 0.4,
                 width: 0.6,
                 position: vec![[0.010, -0.004, 0.006], [0.002, 0.005, -0.003]],
@@ -679,6 +680,93 @@ fn symmetry_leaves_the_free_part_of_a_wave() {
     );
 }
 
+/// Of k₁ and k₂ a crenel along x₄ + x₅ knows the sum alone, order n of which is n of each.
+#[test]
+fn a_crenel_along_a_sum_of_waves_is_that_of_one_wave() {
+    let of = |further: &[[f64; 3]], along: &[i32], order| {
+        let own = ModulatedAtom {
+            crenel: Some(Crenel {
+                along: along.to_vec(),
+                centre: 0.4,
+                width: 0.35,
+                position: vec![[0.012, -0.004, 0.006]],
+                displacement: vec![Vec::from(LINEAR)],
+            }),
+            ..atom("Pb1")
+        };
+        let mut phase = average();
+        phase.modulated = Some(Modulated {
+            operations: Vec::new(),
+            wave: if further.is_empty() {
+                [0.31, 0.17, 0.0]
+            } else {
+                [0.31, 0.0, 0.0]
+            },
+            further_waves: further.to_vec(),
+            harmonics: Vec::new(),
+            satellites: Vec::new(),
+            period: Period::Incommensurate { order },
+            atoms: vec![own],
+        });
+        pattern(phase, &Radiation::Neutron, 1.0)
+    };
+    compare(
+        &of(&[[0.0, 0.17, 0.0]], &[1, 1], 4),
+        &of(&[], &[], 2),
+        1.0e-9,
+    );
+}
+
+/// On the axis, which takes it to three others, and off it.
+#[test]
+fn crenels_along_combinations_are_refined() {
+    let own = |site: &str, along: &[i32]| ModulatedAtom {
+        crenel: Some(Crenel {
+            along: along.to_vec(),
+            centre: 0.23,
+            width: 0.6,
+            position: vec![[0.01, 0.005, 0.015]],
+            displacement: Vec::new(),
+        }),
+        ..atom(site)
+    };
+    let of = |along: &[i32]| {
+        let atoms = vec![own("Fe1", &[0, 1]), own("O1", along)];
+        setup(tetragonal(atoms, Vec::new()), &Radiation::Neutron)
+    };
+    let mut setup = of(&[1, -1]);
+    setup.max_iterations = 30;
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("pattern/W").unwrap().value = 0.02;
+    let mut data = Pattern::clone(&setup.data);
+    data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    data.sigma = Some(vec![1.0e-3; data.two_theta.len()]);
+    setup.data = Arc::new(data);
+    setup.weighting = None;
+    let mut start = truth.clone();
+    let names = own_names(&setup);
+    let ends = names.iter().filter(|name| name.contains("crenel_")).count();
+    assert_eq!(ends, 4, "{names:?}");
+    // One turn of both waves is that of an origin along x₄ and x₅, which the axis fixes.
+    for name in &names {
+        let param = start.get_mut(name).unwrap();
+        param.value += if name.contains("/k") { 1.0e-4 } else { 2.0e-3 };
+        param.state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+    for name in &names {
+        let (found, truth) = (outcome.params[name].value, truth[name].value);
+        assert!((found - truth).abs() < 1.0e-5, "{name}: {found} {truth}");
+    }
+    for bad in [&[1][..], &[2, 0], &[0, 0], &[1, 0, 0]] {
+        let error = initial_parameters(&of(bad)).unwrap_err().to_string();
+        assert!(error.contains("one number for each of the 2"), "{error}");
+    }
+}
+
 /// A centre at Fe1 turns the wave round, and none at O1.
 #[test]
 fn symmetry_leaves_a_crenel_its_centres() {
@@ -691,6 +779,7 @@ fn symmetry_leaves_a_crenel_its_centres() {
     let of = |site: &str, centre: f64| ModulatedAtom {
         displacement: vec![DisplacementWave::default()],
         crenel: Some(Crenel {
+            along: Vec::new(),
             centre,
             width: 0.4,
             position: vec![[0.0; 3]; 2],
@@ -708,8 +797,11 @@ fn symmetry_leaves_a_crenel_its_centres() {
         let error = initial_parameters(&setup(phase.clone(), &X_RAYS)).unwrap_err();
         error.to_string()
     };
-    let centres = with(0.0).crenel_centres(&phase, "Fe1").unwrap().unwrap();
-    assert_eq!(with(0.0).crenel_centres(&phase, "O1").unwrap(), None);
+    let centres = with(0.0)
+        .crenel_centres(&phase, "Fe1", &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(with(0.0).crenel_centres(&phase, "O1", &[]).unwrap(), None);
     phase.modulated = Some(with(0.0));
     // Off them the inversion makes a second one, and all that is in the first is free.
     let names = own_names(&setup(phase.clone(), &X_RAYS));
@@ -1006,6 +1098,7 @@ fn magnetic_wave(period: Period, crenel: Option<[f64; 2]>) -> Phase {
     let mut phase = average();
     let iron = ModulatedAtom {
         crenel: crenel.map(|[centre, width]| Crenel {
+            along: Vec::new(),
             centre,
             width,
             position: Vec::new(),

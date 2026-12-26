@@ -845,8 +845,7 @@ Entry n of `occupancy`, `position`, `displacement` and the `waves` of a moment i
 with X the sum of x₄, x₅ and x₆ that entry n of `harmonics` counts. Where the operations exchange wave vectors, one of them
 follows from the other and only its components are parameters; else those of the second and third are `<phase>/kx_2`, `kx_3`
 and so on. An atom whose site exchanges two harmonics needs both of them, and they are refined as one. Reflection lists
-number the satellites by the sum |m| + |n|, −1 being the opposite of 1. Such a phase has no crenel and cannot be
-commensurate.
+number the satellites by the sum |m| + |n|, −1 being the opposite of 1. Such a phase cannot be commensurate.
 
 `satellites = [[1, 0], [0, 1]]`, with one wave vector `[[1], [3]]`, leaves a pattern of the satellites up to `order` only
 these, their opposites and those that the operations take them to. They keep their numbers.
@@ -863,6 +862,10 @@ crenel (Petříček, van der Lee and Evain, Acta Cryst. A51 (1995) 529). Its par
 crenel in steps. Where the symmetry of the site moves the crenel, the site is the mean over the operations that keep it: with x₄
 reversed about 0 and a centre of 0.2 that is one atom of half the occupancy at 0.2 and one at −0.2, and where the two overlap they add
 up. On the few centres that the symmetry leaves in place there is one crenel, and `crenel_centre` is no parameter.
+
+With `further_waves` a crenel goes by x₄ too, or by the sum that its `along` counts, `along = [1, 1]` for x₄ + x₅: the atom is
+there where that sum is within `centre` ± `width`/2, whatever the rest is. One of the numbers has to be 1 or −1. FullProf
+stops at a crenel in a phase with several wave vectors.
 
 Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
 

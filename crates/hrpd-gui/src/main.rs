@@ -15,7 +15,7 @@ struct Cli {
     action: Option<Action>,
     /// Project, input file, CIF or control file of FullProf (.pcr) to open.
     input: Option<PathBuf>,
-    /// Folder where files are looked for until a project is opened.
+    /// Folder where files are looked for, `input` too, until a project is opened.
     #[arg(long, default_value = ".")]
     folder: PathBuf,
 }

@@ -174,11 +174,16 @@ const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
 pub fn magnetic(screen: &mut Screen) {
+    moments(screen, "0 0 1/2");
+}
+
+/// Moments of the phase g with the wave vector `k`.
+pub fn moments(screen: &mut Screen, k: &str) {
     screen.settle();
     screen.reach("Magnetic structure of g");
     screen.click("Magnetic structure of g");
     screen.reach("wave vector k g");
-    screen.typed("wave vector k g", "0 0 1/2");
+    screen.typed("wave vector k g", k);
     enters(
         screen,
         "moment of an atom g: moment of an atom",
@@ -186,8 +191,8 @@ pub fn magnetic(screen: &mut Screen) {
     );
 }
 
-/// A wave of the occupancy of an atom of the phase g, and away again to make room for a moment.
-fn modulated(screen: &mut Screen) {
+/// A wave of the occupancy of an atom of the phase g.
+fn first_wave(screen: &mut Screen) {
     screen.settle();
     screen.reach("Modulation of g");
     let k = "wave vector k of the waves of g";
@@ -200,6 +205,11 @@ fn modulated(screen: &mut Screen) {
         s.click("Add wave g");
     };
     changes(screen, "wave", add);
+}
+
+/// The first wave, and away again to make room for a moment.
+fn modulated(screen: &mut Screen) {
+    first_wave(screen);
     enters(screen, "satellites to order g: satellite order", "2");
     let remove = "Remove the modulation of g";
     changes(screen, "removal", |s| {
@@ -872,7 +882,8 @@ fn every_correction_shape_and_background_has_a_widget() {
     ] {
         for example in examples {
             let kind = kind(&example);
-            // These come with their data; an anisotropic extinction needs a crystal, magnetic domains a list.
+            // These come with their data; an anisotropic extinction needs a crystal, magnetic domains a list,
+            // satellites a modulated phase.
             let of_crystal = example["extinction"]["model"] == "anisotropic";
             if matches!(
                 kind,
@@ -883,6 +894,7 @@ fn every_correction_shape_and_background_has_a_widget() {
                     | "debye_over_time"
                     | "debye_over_energy"
                     | "magnetic_domains"
+                    | "smallest_satellite_spacing"
             ) || of_crystal
             {
                 continue;
@@ -981,6 +993,12 @@ fn every_correction_shape_and_background_has_a_widget() {
     let file = folder.join("distances.xy");
     std::fs::write(&file, lines.collect::<String>()).unwrap();
     load_pairs(&mut screen, &file);
+    note(&screen);
+    let mut screen = Screen::opened("kinds", &path, SIZES[0]);
+    screen.click("1 Data");
+    first_wave(&mut screen);
+    let spacing = "Leave out small d of the satellites";
+    chooses(&mut screen, "Add correction", spacing);
     note(&screen);
     let file = folder.join("list.txt");
     std::fs::write(&file, "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
