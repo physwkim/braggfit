@@ -231,6 +231,28 @@ fn own_changes_follow_each_other_and_those_of_others_do_not() {
 }
 
 #[test]
+fn a_stage_that_fails_is_the_last() {
+    let session = opened("last-stage", 50);
+    let start = session.view().snapshot.revision;
+    let set = |state| Command::SetState {
+        name: "g/scale".to_owned(),
+        state,
+    };
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    let stages = vec![vec![set(State::Fixed)], vec![set(free)]];
+    act(&session, Action::Stages(stages, Method::Rietveld), start)
+        .result
+        .unwrap();
+    let answer = until("end", || session.answers().pop());
+    let refused = answer.result.unwrap_err();
+    assert!(refused.starts_with("stage 1 of 2 gave no"), "{refused}");
+    assert_eq!(session.view().snapshot.revision, start + 1);
+}
+
+#[test]
 fn a_fit_is_followed_and_its_curves_are_shown() {
     let session = opened("fit", 1500);
     let base = session.view().snapshot.revision;

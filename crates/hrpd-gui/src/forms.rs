@@ -120,6 +120,9 @@ pub fn read_at(pointer: &str, text: &str, now: &Value) -> Result<Value, String> 
             false => read(text, &json!([0])),
         };
     }
+    if pointer.ends_with("/flipping/twin_fields") {
+        return read(text, &json!([[0.0, 0.0, 0.0]]));
+    }
     if !matches!(of_peak(pointer), Some((_, "fwhm" | "eta"))) {
         return read(text, now);
     }
@@ -333,6 +336,15 @@ mod tests {
         assert_eq!(read_at(place, "all", &all), Ok(all.clone()));
         let some = json!(["C1", "O1 -x, -y, z"]);
         assert_eq!(read_at(place, "C1 | O1 -x, -y, z", &all), Ok(some));
+    }
+
+    #[test]
+    fn the_first_field_of_a_twin_is_read_into_an_empty_list() {
+        let read = |text| read_at("/intensities/flipping/twin_fields", text, &json!([]));
+        assert_eq!(read(""), Ok(json!([])));
+        assert_eq!(read("0 0 1"), Ok(json!([[0.0, 0.0, 1.0]])));
+        let two = json!([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]);
+        assert_eq!(read("0 0 1; 0 1 0"), Ok(two));
     }
 
     #[test]

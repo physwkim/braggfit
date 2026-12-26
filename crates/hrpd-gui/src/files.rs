@@ -42,6 +42,15 @@ pub fn dialog() -> Chooser {
     })
 }
 
+/// `input` of the command line: from where the program was started, or else in `folder`.
+pub fn to_open(folder: &Path, input: PathBuf) -> PathBuf {
+    let there = folder.join(&input);
+    match !input.exists() && there.exists() {
+        true => there,
+        false => input,
+    }
+}
+
 fn absolute(folder: &Path) -> PathBuf {
     std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned())
 }
@@ -118,5 +127,12 @@ mod tests {
         }
         assert_eq!(new_name(Some(Path::new("a/lab6.toml")), ".h5"), "lab6.h5");
         assert_eq!(as_project("a/b.c".into()), Ok("a/b.c.h5".into()));
+    }
+    #[test]
+    fn an_input_is_also_found_in_the_folder() {
+        let folder = Path::new("tests");
+        assert_eq!(to_open(folder, "it".into()), folder.join("it"));
+        assert_eq!(to_open(folder, "src".into()), Path::new("src"));
+        assert_eq!(to_open(folder, "none.toml".into()), Path::new("none.toml"));
     }
 }

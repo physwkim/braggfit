@@ -161,6 +161,8 @@ pub enum Action {
     Refine(Method),
     /// Changes the model and refines.
     Stage(Vec<Command>, Method),
+    /// One stage after the other, as long as each converges.
+    Stages(Vec<Vec<Command>>, Method),
     Sequence(Sequence),
     Search(Box<Search>),
     Index(Box<Index>),
@@ -618,6 +620,12 @@ impl Shared {
         self.pending.fetch_sub(1, Ordering::SeqCst);
         (self.repaint)();
     }
+
+    /// Without a request that waits for it.
+    fn tell(&self, answer: Answer) {
+        locked(&self.answers).push(answer);
+        (self.repaint)();
+    }
 }
 
 enum Wake {
@@ -633,11 +641,24 @@ struct Request {
     subject: Subject,
 }
 
+enum Asked {
+    Do(Request),
+    /// The job of the stage before has ended.
+    Next(Stages, JobStatus),
+    Stop,
+}
+
+struct Stages {
+    left: std::vec::IntoIter<Vec<Command>>,
+    count: usize,
+    method: Method,
+}
+
 pub struct Session {
     /// `None` once closed.
     project: Option<Project>,
     shared: Arc<Shared>,
-    requests: Option<Sender<Request>>,
+    requests: Option<Sender<Asked>>,
     wake: Sender<Wake>,
     /// The worker is the last.
     threads: Vec<JoinHandle<()>>,
@@ -719,6 +740,7 @@ impl Session {
                 painter: painter.map(Lent::new),
                 own: BTreeSet::new(),
                 http: None,
+                requests: requests.clone(),
             };
             spawn("work", Box::new(move || worker.run(&asked)))?;
         }
@@ -779,7 +801,7 @@ impl Session {
         if let Some(requests) = &self.requests {
             self.shared.pending.fetch_add(1, Ordering::SeqCst);
             // The worker only ends with this session.
-            let _ = requests.send(request);
+            let _ = requests.send(Asked::Do(request));
         }
     }
 
@@ -854,7 +876,9 @@ impl Session {
             return;
         };
         self.shared.closing.store(true, Ordering::Relaxed);
-        self.requests = None;
+        if let Some(requests) = self.requests.take() {
+            let _ = requests.send(Asked::Stop);
+        }
         let cancelled = project.job().inspect(|job| job.cancel());
         // The server ends with the worker; after that nobody can start another job.
         if let Some(worker) = self.threads.pop() {
@@ -1216,6 +1240,8 @@ struct Worker {
     /// The snapshots that this window made.
     own: BTreeSet<u64>,
     http: Option<Http>,
+    /// To itself, for the stages that are left.
+    requests: Sender<Asked>,
 }
 
 /// Said to a person who has the window in front of them.
@@ -1233,11 +1259,26 @@ fn words(error: ProjectError) -> String {
 }
 
 impl Worker {
-    fn run(mut self, asked: &Receiver<Request>) {
-        for request in asked {
+    fn run(mut self, asked: &Receiver<Asked>) {
+        for asked in asked {
             if self.shared.closing.load(Ordering::Relaxed) {
                 break;
             }
+            let request = match asked {
+                Asked::Do(request) => request,
+                Asked::Next(stages, before) => {
+                    let result = guarded(|| self.next_stage(stages, &before));
+                    self.shared.refresh(&self.project);
+                    if result.is_err() {
+                        self.shared.tell(Answer {
+                            subject: Subject::Window,
+                            result,
+                        });
+                    }
+                    continue;
+                }
+                Asked::Stop => break,
+            };
             let result = guarded(|| self.act(request.action, request.base));
             // Whoever has the answer sees what it did.
             self.shared.refresh(&self.project);
@@ -1330,6 +1371,54 @@ impl Worker {
     fn start(&self, command: Command, base: u64) -> Result<Done, String> {
         let started = self.project.execute_as(self.caller(base), command);
         started.map(|_| Done::default()).map_err(words)
+    }
+
+    fn stage(&mut self, mut stages: Stages, caller: Caller) -> Result<Done, String> {
+        let Some(commands) = stages.left.next() else {
+            return Ok(Done::default());
+        };
+        let method = stages.method;
+        let done = self.change(commands, caller)?;
+        let base = self.project.snapshot().revision;
+        let started = self
+            .project
+            .execute_as(self.caller(base), Command::Refine { method });
+        let Reply::Started(job) = started.map_err(words)? else {
+            unreachable!("a refinement starts a job");
+        };
+        // `close` only cancels the job that it finds.
+        if self.shared.closing.load(Ordering::Relaxed) {
+            job.cancel();
+        }
+        if stages.left.len() > 0 {
+            let requests = self.requests.clone();
+            let next = move || {
+                let status = job.wait();
+                let _ = requests.send(Asked::Next(stages, status));
+            };
+            let thread = std::thread::Builder::new().name("stages".into());
+            thread.spawn(next).map_err(|error| error.to_string())?;
+        }
+        Ok(done)
+    }
+
+    fn next_stage(&mut self, stages: Stages, before: &JobStatus) -> Result<Done, String> {
+        let number = stages.count - stages.left.len();
+        let Some(End::Refined {
+            committed: Some(snapshot),
+            ..
+        }) = &before.end
+        else {
+            return Err(format!(
+                "stage {number} of {} gave no new values: the stages after it were not run",
+                stages.count
+            ));
+        };
+        let caller = Caller {
+            base: Some(snapshot.revision),
+            ..Caller::default()
+        };
+        self.stage(stages, caller)
     }
 
     fn act(&mut self, action: Action, base: u64) -> Result<Done, String> {
@@ -1433,6 +1522,14 @@ impl Worker {
             Action::Stage(commands, method) => {
                 self.change(commands, self.caller(base))?;
                 return self.start(Command::Refine { method }, base);
+            }
+            Action::Stages(stages, method) => {
+                let stages = Stages {
+                    count: stages.len(),
+                    left: stages.into_iter(),
+                    method,
+                };
+                return self.stage(stages, self.caller(base));
             }
             Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
             Action::Search(search) => return self.start(Command::Search(search), base),

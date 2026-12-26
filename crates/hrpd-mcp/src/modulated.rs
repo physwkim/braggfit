@@ -2,6 +2,8 @@
 //! crenels, as tools and window take and show them, and where their satellites are. With r the average position of an atom, its cell
 //! included, harmonic n is cosine·cos(2πn x₄) + sine·sin(2πn x₄), x₄ = k·r.
 
+pub mod vectors;
+
 use std::collections::BTreeSet;
 
 use hrpd_engine::{Modulated, Phase, Radiation};

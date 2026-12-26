@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use egui::{CollapsingHeader, Grid, TextEdit, Ui};
 use hrpd_engine::{Crenel, Harmonic, Member, Modulated, Period, Phase, Radiation};
 use hrpd_mcp::modulated as shared;
+use hrpd_mcp::modulated::vectors::{self, combination, combinations};
 use hrpd_mcp::view::Axis;
 use hrpd_project::Snapshot;
 
@@ -36,6 +37,8 @@ pub struct Waves {
 struct State {
     /// For a phase without waves.
     k: String,
+    /// For a phase that has waves.
+    further: String,
     operations: String,
     period: usize,
     site: usize,
@@ -66,7 +69,8 @@ impl Waves {
             }
             Ok(None) => state.start(ui, desk, phase, requests),
             Ok(Some(now)) => {
-                structure(ui, desk, &phase.name, &now);
+                state.vectors(ui, desk, &phase.name, &now, requests);
+                structure(ui, desk, phase, &now, requests);
                 convention(ui, &now);
                 if now.atoms.iter().any(|atom| atom.moment.is_some()) {
                     table_choice(ui, desk, &phase.name, table, requests);
@@ -103,6 +107,88 @@ impl State {
                 now
             }
         }
+    }
+
+    /// Each wave vector with a field of its own.
+    fn vectors(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        phase: &str,
+        now: &Modulated,
+        requests: &mut Vec<Request>,
+    ) {
+        let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+        let all: Vec<[f64; 3]> = now.waves().collect();
+        for (wave, was) in all.iter().enumerate() {
+            let own = match all.len() {
+                1 => String::new(),
+                _ => (wave + 1).to_string(),
+            };
+            let key = format!("{phase}: modulation k{own}");
+            let title = format!("wave vector k{own}");
+            let read = |text: &str| {
+                let [wanted] = waves(text)?[..] else {
+                    return Err("one wave vector goes here; Add wave vector takes another".into());
+                };
+                let wanted = kept(*was, wanted);
+                let name = |i: usize| format!("k{}{}", AXES[i], typed::suffix(wave));
+                let mut changed = now.clone();
+                match wave.checked_sub(1) {
+                    None => changed.wave = wanted,
+                    Some(further) => changed.further_waves[further] = wanted,
+                }
+                let whole = set(phase, Some(changed));
+                let numbers = numbers(name, *was, wanted);
+                Ok(typed::values(&snapshot.params, phase, &numbers, whole))
+            };
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, &title);
+                let shown = typed::shown(*was);
+                desk.edit(ui, &key, &format!("{title} {key}"), &shown, 150.0, read);
+                if all.len() > 1 {
+                    let button = ui.small_button("Remove");
+                    name(ui.ctx(), button.id, &format!("Remove {title} {phase}"));
+                    if button.clicked() {
+                        match vectors::without_vector(now.clone(), wave) {
+                            Ok(left) => desk.change(vec![set(phase, Some(left))]),
+                            Err(reason) => requests.push(Request::Refuse(reason)),
+                        }
+                    }
+                }
+            });
+            desk.reason(ui, &key);
+        }
+        let has_crenel = now.atoms.iter().any(|atom| atom.crenel.is_some());
+        let is_free = matches!(now.period, Period::Incommensurate { .. }) && !has_crenel;
+        if all.len() >= 3 || !is_free {
+            return;
+        }
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "another one");
+            let edit = TextEdit::singleline(&mut self.further).desired_width(150.0);
+            let response = ui.add(edit.hint_text("0 0.23 0"));
+            name(
+                ui.ctx(),
+                response.id,
+                &format!("another wave vector of {phase}"),
+            );
+            let button = ui.button("Add wave vector");
+            name(ui.ctx(), button.id, &format!("Add wave vector {phase}"));
+            if button.clicked() {
+                let made = waves(&self.further).and_then(|own| match own[..] {
+                    [k] => vectors::with_vector(now.clone(), k),
+                    _ => Err("add one wave vector at a time".into()),
+                });
+                match made {
+                    Ok(made) => {
+                        self.further.clear();
+                        desk.change(vec![set(phase, Some(made))]);
+                    }
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+        });
     }
 
     fn start(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &Phase, requests: &mut Vec<Request>) {
@@ -187,7 +273,7 @@ fn waves(text: &str) -> Result<Vec<[f64; 3]>, String> {
 
 const PERIODS: [&str; 2] = ["incommensurate", "commensurate"];
 const OPERATIONS: &str = "generators such as -x1,x2+1/2,-x3,-x4+1/2 with a semicolon between them, \
-                          a fifth item −1 for time reversal; without x4 they are the space group \
+                          a last item −1 for time reversal; without x4 they are the space group \
                           of the average structure";
 
 fn seen_by_neutrons(desk: &Desk<'_>, phase: &str) -> bool {
@@ -206,56 +292,49 @@ fn remove(ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
 }
 
 /// What holds for all atoms.
-fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
-    let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
-    let key = format!("{phase}: modulation k");
-    let was: Vec<[f64; 3]> = now.waves().collect();
-    let shown: Vec<String> = was.iter().map(|k| typed::shown(*k)).collect();
-    let title = if was.len() > 1 {
-        "wave vectors"
-    } else {
-        "wave vector k"
-    };
-    desk.line(ui, &key, title, &shown.join("; "), |text| {
-        let mut wanted = waves(text)?;
-        let pairs = wanted.iter_mut().zip(&was).enumerate();
-        let mut all = Vec::new();
-        for (wave, (wanted, was)) in pairs {
-            *wanted = kept(*was, *wanted);
-            let name = |i: usize| format!("k{}{}", AXES[i], typed::suffix(wave));
-            all.extend(numbers(name, *was, *wanted));
-        }
-        let changed = Modulated {
-            wave: wanted[0],
-            further_waves: wanted[1..].to_vec(),
-            ..now.clone()
-        };
-        let whole = set(phase, Some(changed));
-        Ok(match wanted.len() == was.len() {
-            true => typed::values(&snapshot.params, phase, &all, whole),
-            false => vec![whole],
-        })
-    });
-    if was.len() > 1 || !now.harmonics.is_empty() {
+fn structure(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    average: &Phase,
+    now: &Modulated,
+    requests: &mut Vec<Request>,
+) {
+    let phase = average.name.as_str();
+    let count = now.waves().count();
+    if count > 1 || !now.harmonics.is_empty() {
         let key = format!("{phase}: harmonics");
-        desk.line(ui, &key, "harmonics", &listed(&now.harmonics), |text| {
-            let changed = Modulated {
-                harmonics: orders(text)?,
-                ..now.clone()
-            };
-            Ok(vec![set(phase, Some(changed))])
+        let shown = listed(&vectors::harmonics(now));
+        desk.line(ui, &key, "harmonics", &shown, |text| {
+            let made = vectors::with_harmonics(now.clone(), combinations(text, count)?)?;
+            Ok(vec![set(phase, Some(made))])
         });
         ui.label(colored(HARMONICS, desk.colors.muted));
     }
+    let with_operations = |operations: Vec<String>| {
+        let changed = Modulated {
+            operations,
+            ..now.clone()
+        };
+        vec![set(phase, Some(changed))]
+    };
     let key = format!("{phase}: superspace group");
     let shown = now.operations.join("; ");
     desk.line(ui, &key, "superspace group", &shown, |text| {
-        let changed = Modulated {
-            operations: modulated::operations(text),
-            ..now.clone()
-        };
-        Ok(vec![set(phase, Some(changed))])
+        Ok(with_operations(modulated::operations(text)))
     });
+    let button = ui.button("From the space group");
+    name(
+        ui.ctx(),
+        button.id,
+        &format!("From the space group {phase}"),
+    );
+    if button.clicked() {
+        let waves: Vec<[f64; 3]> = now.waves().collect();
+        match modulated::suggested(average, &waves) {
+            Ok(text) => desk.change(with_operations(modulated::operations(&text))),
+            Err(reason) => requests.push(Request::Refuse(reason)),
+        }
+    }
     ui.label(colored(OPERATIONS, desk.colors.muted));
     let with = |period: Period| {
         let changed = Modulated {
@@ -286,10 +365,18 @@ fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
                     with(Period::Incommensurate { order })
                 },
             );
+            if let Some(own) = vectors::beyond(now) {
+                let words = format!(
+                    "⚠ the satellites of the wave {} are of order {} and are left out",
+                    combination(&own),
+                    own.iter().map(|n| n.abs()).sum::<i32>()
+                );
+                ui.label(colored(words, desk.colors.warning));
+            }
             let key = format!("{phase}: satellites");
             desk.line(ui, &key, "satellites", &listed(&now.satellites), |text| {
                 let changed = Modulated {
-                    satellites: orders(text)?,
+                    satellites: combinations(text, count)?,
                     ..now.clone()
                 };
                 Ok(vec![set(phase, Some(changed))])
@@ -306,28 +393,15 @@ fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
     }
 }
 
-const HARMONICS: &str = "how often each wave vector is in harmonic 1, 2, …, such as 1 0; 0 1; 1 1 \
-                         for the first, the second and their sum; empty: each wave vector by itself";
+const HARMONICS: &str = "of wave 1, 2, … of each atom, such as k1; k2; k1 + k2 for each wave vector \
+                         by itself and their sum; empty: each wave vector by itself";
 
-const SATELLITES: &str = "only these of them, by the order in each wave vector, such as 1 0; 0 1, \
-                          and those that symmetry takes them to; empty: all";
+const SATELLITES: &str = "only these of them, such as k1; k2, and those that symmetry takes them \
+                          to; empty: all";
 
 fn listed(all: &[Vec<i32>]) -> String {
-    let all = all.iter().map(|own| {
-        let own = own.iter().map(|n| n.to_string());
-        own.collect::<Vec<_>>().join(" ")
-    });
-    all.collect::<Vec<_>>().join("; ")
-}
-
-fn orders(text: &str) -> Result<Vec<Vec<i32>>, String> {
-    let parts = text.split(';').filter(|part| !part.trim().is_empty());
-    let all = parts.map(|part| {
-        let numbers = part.split_whitespace().map(|n| n.parse::<i32>());
-        let numbers = numbers.collect::<Result<_, _>>();
-        numbers.map_err(|_| format!("“{}” has something else than whole numbers", part.trim()))
-    });
-    all.collect()
+    let all: Vec<String> = all.iter().map(|own| combination(own)).collect();
+    all.join("; ")
 }
 
 fn convention(ui: &mut Ui, now: &Modulated) {
@@ -373,6 +447,11 @@ fn atom(
             desk.change(vec![set(phase, left)]);
         }
     });
+    // A single wave vector has harmonic n in wave n.
+    let harmonic = |n: usize| match now.further_waves.is_empty() && now.harmonics.is_empty() {
+        true => n.to_string(),
+        false => format!("{n}, {}", combination(&vectors::harmonics(now)[n - 1])),
+    };
     let title = |ui: &mut Ui, desk: &Desk<'_>, words: &str, of: Of, last: bool| {
         ui.horizontal(|ui| {
             ui.label(words);
@@ -390,7 +469,7 @@ fn atom(
     let prefix = site.replace('/', "_");
     for (at, pair) in own.occupancy.iter().enumerate() {
         let n = at + 1;
-        let words = format!("occupancy, wave {n}");
+        let words = format!("occupancy, wave {}", harmonic(n));
         title(ui, desk, &words, Of::Occupancy, n == own.occupancy.len());
         let names = [("cosine", 'c'), ("sine", 's')];
         let names = names.map(|(title, letter)| (title, format!("{prefix}/occ_{letter}{n}")));
@@ -407,7 +486,7 @@ fn atom(
     };
     for (at, wave) in own.position.iter().enumerate() {
         let n = at + 1;
-        let words = format!("position, wave {n} (fractions of a, b, c)");
+        let words = format!("position, wave {} (fractions of a, b, c)", harmonic(n));
         title(ui, desk, &words, Of::Position, n == own.position.len());
         both(ui, desk, Of::Position, n, wave);
     }
@@ -420,7 +499,7 @@ fn atom(
     };
     for (at, wave) in own.displacement.iter().enumerate() {
         let n = at + 1;
-        let words = format!("displacement parameter, wave {n} (Å²)");
+        let words = format!("displacement parameter, wave {} (Å²)", harmonic(n));
         let last = n == own.displacement.len();
         title(ui, desk, &words, Of::Displacement, last);
         for (part, letter, values) in [("cosine", 'c', &wave.cosine), ("sine", 's', &wave.sine)] {
@@ -466,7 +545,7 @@ fn atom(
     free(ui, desk, phase, &key, "mean", &names, &moment.mean);
     for (at, wave) in moment.waves.iter().enumerate() {
         let n = at + 1;
-        let words = format!("moment, wave {n} (μB along a, b, c)");
+        let words = format!("moment, wave {} (μB along a, b, c)", harmonic(n));
         title(ui, desk, &words, Of::Moment, n == moment.waves.len());
         both(ui, desk, Of::Moment, n, wave);
     }
@@ -508,12 +587,16 @@ fn window(
     let site = &now.atoms[index].site;
     if now.waves().count() > 1 || !crenel.along.is_empty() {
         let key = format!("{phase}/{site}: crenel along");
-        let was = listed(std::slice::from_ref(&crenel.along));
-        desk.line(ui, &key, "times x4, x5, x6 in its place", &was, |text| {
-            let along = match &mut *orders(text)? {
+        let was = match crenel.along.is_empty() {
+            true => String::new(),
+            false => combination(&crenel.along),
+        };
+        let words = "which it goes by, such as k1 + k2; empty: k1";
+        desk.line(ui, &key, words, &was, |text| {
+            let along = match &mut *combinations(text, now.waves().count())? {
                 [] => Vec::new(),
                 [own] => std::mem::take(own),
-                _ => return Err("one number for each wave vector".into()),
+                _ => return Err("a crenel goes by one sum of the wave vectors".into()),
             };
             let mut changed = now.clone();
             if let Some(own) = &mut changed.atoms[index].crenel {
@@ -599,11 +682,14 @@ fn reflections(ui: &mut Ui, desk: &Desk<'_>, member: &Member, phase: &Phase) {
         let mut marks: Vec<_> = marks.flat_map(|row| &row.marks).collect();
         marks.sort_by(|a, b| b.d.total_cmp(&a.d));
         let axis = Axis::of(&member.setup);
-        let words = format!(
-            "{} from the largest spacing on; + k and − k are satellites of the first order, + 2k of \
-             the second",
-            marks.len()
-        );
+        let several = (phase.modulated.as_ref()).is_some_and(|own| !own.further_waves.is_empty());
+        let orders = match several {
+            true => {
+                "+ k1 and − k2 are satellites of the first order, + k1 + k2 and + 2k1 of the second"
+            }
+            false => "+ k and − k are satellites of the first order, + 2k of the second",
+        };
+        let words = format!("{} from the largest spacing on; {orders}", marks.len());
         ui.label(colored(words, desk.colors.muted));
         let high = ui.text_style_height(&egui::TextStyle::Body);
         egui::ScrollArea::vertical()

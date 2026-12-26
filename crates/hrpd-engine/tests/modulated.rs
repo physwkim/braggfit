@@ -1098,6 +1098,7 @@ fn magnetic_wave(period: Period, crenel: Option<[f64; 2]>) -> Phase {
     let mut phase = average();
     let iron = ModulatedAtom {
         crenel: crenel.map(|[centre, width]| Crenel {
+            along: Vec::new(),
             centre,
             width,
             position: Vec::new(),
