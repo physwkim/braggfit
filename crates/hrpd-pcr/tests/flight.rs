@@ -883,9 +883,17 @@ fn rates_of_a_resolution_file_are_left_out_of_a_symmetric_peak() {
     let written = &written.unwrap().1;
     assert!(!written.contains("ALFBE") && written.contains("SIGMA 1 2 3 4"));
     assert!(p.notes().contains("ALFBE of the resolution file"));
-    let list = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nEND\n";
-    let refused = with_file(&symmetric(&naming("one.irf", "two.irf")), list).err();
-    assert!(refused.unwrap().contains("list of rates"));
+    let list = "Made up\nTWOTH 150\nLISTALFBET 1\n1 0.2 0.1\nSIGMA 1 2 3 4\nEND\nTWOTH 90\nEND\n";
+    let p = with_file(&symmetric(&naming("one.irf", "one.irf")), list).unwrap();
+    let written = &p.conversion.files.iter().find(|f| f.0.ends_with(".irf"));
+    assert_eq!(
+        written.unwrap().1,
+        "Made up\nTWOTH 150\nSIGMA 1 2 3 4\nEND\nTWOTH 90\nEND\n"
+    );
+    assert!(
+        p.notes()
+            .contains("LISTALFBET of the resolution file: left out")
+    );
 }
 
 #[test]
