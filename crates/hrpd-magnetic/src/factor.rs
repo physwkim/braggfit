@@ -3,7 +3,8 @@ use crate::operation::{Member, Rotation, is_self_opposite, turn, turn_moment};
 use crate::reflection::vector;
 use crate::structure::{amplitude, fits};
 use crate::{
-    Atom, Displacement, Error, Operation, Parameter, Part, Reflection, Strength, Structure,
+    Atom, Displacement, Error, FormFactor, Operation, Parameter, Part, Reflection, Strength,
+    Structure,
 };
 use num_complex::Complex64;
 use std::f64::consts::{PI, TAU};
@@ -246,30 +247,32 @@ impl Structure {
         let mut total = [Complex64::ZERO; 3];
         let mut first = square_by.len();
         let mut total_by = vec![[Complex64::ZERO; 3]; first + counts.iter().sum::<usize>()];
+        let lengths = self.cell.lengths;
+        let places: Vec<Place> = (self.members.iter())
+            .map(|member| Place::new(member, seen, lengths))
+            .collect();
+        // The atoms of one site follow each other.
+        let mut factor: Option<(&FormFactor, (f64, f64))> = None;
         for (number, atom) in self.model.atoms.iter().enumerate() {
-            let own: Vec<(usize, Part)> = self
-                .parameters()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, parameter)| match *parameter {
-                    Parameter::Atom { atom, part } if atom == number => Some((i, part)),
-                    _ => None,
-                })
-                .collect();
-            for member in &self.members {
+            let of_atom = match factor {
+                Some((form_factor, value)) if *form_factor == atom.form_factor => value,
+                _ => atom.form_factor.at(0.25 * square),
+            };
+            factor = Some((&atom.form_factor, of_atom));
+            for (member, place) in self.members.iter().zip(&places) {
                 let turned = turn(seen.q, &member.rotation);
                 self.add_image(
                     &Image {
+                        number,
                         atom,
+                        factor: of_atom,
                         turned,
                         density: density(number, turned),
                         first,
                         member,
-                        share: self.shares[number],
+                        place,
                         seen,
-                        square,
                     },
-                    &own,
                     square_by,
                     &mut total,
                     &mut total_by,
@@ -283,34 +286,33 @@ impl Structure {
     fn add_image(
         &self,
         image: &Image,
-        own: &[(usize, Part)],
         square_by: &[f64],
         total: &mut Moments,
         total_by: &mut [Moments],
     ) {
         let &Image {
+            number,
             atom,
+            factor: (factor, slope),
             turned,
             ref density,
             first,
             member,
-            share,
+            place,
             seen,
-            square,
         } = image;
         let &Seen {
             wave,
             q,
             moved,
-            coefficient,
             conjugate,
+            ..
         } = seen;
         let k = self.model.waves[wave];
         let action = member.actions[wave];
         let turns = dot(turned, atom.position) + dot(q, member.translation) - member.delay(wave, k);
-        let (factor, slope) = atom.form_factor.at(0.25 * square);
         let damping = damping(&self.cell, &atom.displacement, turned);
-        let unit = share * damping.value * Complex64::cis(TAU * turns);
+        let unit = self.shares[number] * damping.value * Complex64::cis(TAU * turns);
         let added = density.as_ref().map_or(Complex64::ZERO, |d| d.value);
         let scattered = (factor + added) * unit;
         let lengths = self.cell.lengths;
@@ -318,51 +320,41 @@ impl Structure {
             (given, false) => (given, Complex64::I),
             (given, true) => (given.map(|c| c.conj()), -Complex64::I),
         };
-        // The change of `turned` with a component of the propagation vector.
-        let turned_by = |axis: usize| turn(moved[axis].map(f64::from), &member.rotation);
-        let place = |given| {
-            let own = turn_moment(&coefficient, given, lengths);
-            member.moment(wave, own, lengths)
-        };
-        let moment = place(given);
+        let turned_by = &place.turned_by;
+        let moment = place.of(given);
         let full = atom.occupancy * scattered;
         add(total, full, &moment);
 
-        for (i, parameter) in self.parameters().iter().enumerate() {
-            let phase = match *parameter {
-                Parameter::Cell(_) => 0.0,
-                Parameter::WaveVector { wave: w, axis } if w == wave => {
-                    let along = dot(turned_by(axis), atom.position)
-                        + dot(moved[axis].map(f64::from), member.translation);
-                    TAU * (along - action.along[axis])
-                }
-                _ => continue,
-            };
-            let damped = match *parameter {
-                Parameter::Cell(p) => damping.by_reciprocal(&self.cell.reciprocal_derivatives[p]),
-                Parameter::WaveVector { axis, .. } => damping.by_index(turned_by(axis)),
-                Parameter::Atom { .. } => 0.0,
-            };
-            let added = match (density, *parameter) {
-                (Some(density), Parameter::Cell(p)) => density.by_cell[p],
-                (Some(density), Parameter::WaveVector { axis, .. }) => {
-                    let by = turned_by(axis);
-                    (0..3).map(|a| by[a] * density.by_index[a]).sum()
-                }
-                _ => Complex64::ZERO,
-            };
-            let change = atom.occupancy * (0.25 * slope * square_by[i] + added) * unit
-                + full * Complex64::new(damped, phase);
-            add(&mut total_by[i], change, &moment);
-            if let Parameter::Cell(edge @ 0..3) = *parameter {
-                // lengths[i]/lengths[j] in the turned moment.
-                let before = place(along(edge, given[edge]));
-                add(&mut total_by[i], -full / lengths[edge], &before);
-                total_by[i][edge] += full / lengths[edge] * moment[edge];
-            }
+        for (p, by) in self.cell.reciprocal_derivatives.iter().enumerate() {
+            let added = density.as_ref().map_or(Complex64::ZERO, |d| d.by_cell[p]);
+            let change = atom.occupancy * (0.25 * slope * square_by[p] + added) * unit
+                + full * damping.by_reciprocal(by);
+            add(&mut total_by[p], change, &moment);
         }
-        for &(i, part) in own {
-            let target = &mut total_by[i];
+        for (edge, length) in lengths.into_iter().enumerate() {
+            // lengths[i]/lengths[j] in the turned moment.
+            let before = place.along(edge, given[edge]);
+            add(&mut total_by[edge], -full / length, &before);
+            total_by[edge][edge] += full / length * moment[edge];
+        }
+        let first_wave = 6 + 3 * wave;
+        for (axis, by) in turned_by.iter().enumerate() {
+            let along =
+                dot(*by, atom.position) + dot(moved[axis].map(f64::from), member.translation);
+            let phase = TAU * (along - action.along[axis]);
+            let added = density.as_ref().map_or(Complex64::ZERO, |density| {
+                (0..3).map(|a| by[a] * density.by_index[a]).sum()
+            });
+            let i = first_wave + axis;
+            let change = atom.occupancy * (0.25 * slope * square_by[i] + added) * unit
+                + full * Complex64::new(damping.by_index(*by), phase);
+            add(&mut total_by[i], change, &moment);
+        }
+        let own = self.begins[number]..self.begins[number + 1];
+        for (parameter, target) in (self.parameters()[own.clone()].iter()).zip(&mut total_by[own]) {
+            let &Parameter::Atom { part, .. } = parameter else {
+                continue;
+            };
             match part {
                 Part::Position(a) => {
                     add(target, full * Complex64::new(0.0, TAU * turned[a]), &moment)
@@ -370,10 +362,10 @@ impl Structure {
                 Part::Occupancy => add(target, scattered, &moment),
                 Part::Displacement(c) => add(target, damping.by_component[c] * full, &moment),
                 Part::Real { wave: w, axis } if w == wave => {
-                    add(target, full, &place(along(axis, Complex64::ONE)));
+                    add(target, full, &place.along(axis, Complex64::ONE));
                 }
                 Part::Imaginary { wave: w, axis } if w == wave => {
-                    add(target, full, &place(along(axis, quarter)));
+                    add(target, full, &place.along(axis, quarter));
                 }
                 Part::Real { .. } | Part::Imaginary { .. } => {}
             }
@@ -543,16 +535,53 @@ fn polarized<'a>(
 }
 
 struct Image<'a> {
+    number: usize,
     atom: &'a Atom,
+    /// The form factor at the scattering vector and its slope by (sin θ/λ)².
+    factor: (f64, f64),
     /// `q` as the atom sees it.
     turned: [f64; 3],
     density: Option<Aspherical>,
     /// Where the parameters of the density begin.
     first: usize,
     member: &'a Member,
-    share: f64,
+    place: &'a Place,
     seen: &'a Seen,
-    square: f64,
+}
+
+/// How a member takes the coefficient given for an atom to its image.
+struct Place {
+    by: [[f64; 3]; 3],
+    conjugate: bool,
+    /// The change of the scattering vector as the atom sees it with each component of the
+    /// propagation vector.
+    turned_by: [[f64; 3]; 3],
+}
+
+impl Place {
+    fn new(member: &Member, seen: &Seen, lengths: [f64; 3]) -> Self {
+        let columns: [Moments; 3] = std::array::from_fn(|axis| {
+            let own = turn_moment(&seen.coefficient, along(axis, Complex64::ONE), lengths);
+            member.moment(seen.wave, own, lengths)
+        });
+        Self {
+            by: matrix(|i, j| columns[j][i].re),
+            conjugate: member.actions[seen.wave].sign < 0,
+            turned_by: (seen.moved).map(|row| turn(row.map(f64::from), &member.rotation)),
+        }
+    }
+
+    fn of(&self, given: Moments) -> Moments {
+        let given = given.map(|c| if self.conjugate { c.conj() } else { c });
+        self.by
+            .map(|row| row[0] * given[0] + row[1] * given[1] + row[2] * given[2])
+    }
+
+    /// Of one component alone.
+    fn along(&self, axis: usize, given: Complex64) -> Moments {
+        let given = if self.conjugate { given.conj() } else { given };
+        self.by.map(|row| row[axis] * given)
+    }
 }
 
 /// What the phases of the atoms are taken at.
