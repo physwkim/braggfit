@@ -2,6 +2,8 @@
 
 mod codes;
 mod crystallite;
+mod density;
+mod energy;
 mod flight;
 mod group;
 mod list;
@@ -10,6 +12,7 @@ mod pattern;
 mod phase;
 mod scattering;
 mod shape;
+mod superspace;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -110,6 +113,10 @@ pub fn export(source: &Source) -> Result<Written, ExportError> {
     })
 }
 
+/// Ending of the file with the ⟨j⟩ of the ions that the .pcr names alone; the program has its own,
+/// and our reader wants them.
+pub const FORM_FACTORS: &str = "_form_factors.txt";
+
 type Files = Vec<(String, String)>;
 
 fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError> {
@@ -138,7 +145,15 @@ fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError
     for (at, pattern) in patterns.iter_mut().enumerate() {
         pattern.scattering = kinds.lines(at, &plans[at], codes);
     }
-    let (phases, settled) = phase::phases(&plans, &kinds, codes, source.stem, &mut files)?;
+    let mut table = density::Table::new();
+    let (phases, settled) =
+        phase::phases(&plans, &kinds, codes, source.stem, &mut files, &mut table)?;
+    if !table.is_empty() {
+        files.push((
+            format!("{}{FORM_FACTORS}", source.stem),
+            density::lines(&table),
+        ));
+    }
     for (pattern, settled) in patterns.iter_mut().zip(settled) {
         pattern.control.item.nor = settled.nor.unwrap_or(1);
         pattern.optics.item.asy_lim = settled.asy_lim;

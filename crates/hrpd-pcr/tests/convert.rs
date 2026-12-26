@@ -1819,11 +1819,13 @@ fn microabsorption_is_the_roughness_of_a_plate() {
 
 #[test]
 fn microabsorption_without_effect_in_the_program_is_left_out() {
-    for ilo in ["1", "5", "7"] {
+    for (ilo, table) in [("1", "plate"), ("5", "film"), ("7", "plate")] {
         let p = project(&seen("0.0", ilo, "0.0", true));
         assert!(p.toml.get("specimen").is_none(), "{ilo}");
         let told = format!("no effect in the program with Ilo = {ilo}");
         assert!(p.notes().contains(&told), "{}", p.notes());
+        let table = format!("under [specimen.{table}] takes it up");
+        assert!(p.notes().contains(&table), "{}", p.notes());
     }
     let p = project(&seen("0.0", "3", "0.0", true));
     assert!(p.toml["specimen"]["plate"].get("roughness").is_some());

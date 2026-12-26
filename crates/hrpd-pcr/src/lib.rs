@@ -25,7 +25,7 @@ pub use convert::{
 };
 pub use data::Data;
 pub use elements::{atomic_number, covalent_radius, element};
-pub use export::{ExportError, Left, Loss, Source, Written, export};
+pub use export::{ExportError, FORM_FACTORS, Left, Loss, Source, Written, export};
 pub use mcif::magnetic_cif;
 pub use model::*;
 pub use representations::{Irrep, LittleGroup, little_group};

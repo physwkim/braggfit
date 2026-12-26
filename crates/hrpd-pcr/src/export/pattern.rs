@@ -2,14 +2,16 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use hrpd_engine::{
-    BackgroundSpec, IntensityList, Interpolation, Line, LorentzLaw, Member, Phase, Radiation,
-    Setup, TermSpec, TimeOfFlight, Weighting,
+    BackgroundSpec, EnergyDispersive, IntensityList, Interpolation, Line, LorentzLaw, Member,
+    Phase, Radiation, Setup, TermSpec, TimeOfFlight, Weighting,
 };
 
 use hrpd_io::Pattern as Curve;
 
 use super::codes::Codes;
+use super::energy::{self, Scale};
 use super::list::Listing;
+use super::superspace::has_widths;
 use super::{ExportError, Files, Loss, Source, at, flight, list, number};
 use crate::convert::{NEUTRON, TIMES, VARIANCE};
 use crate::model::{
@@ -57,6 +59,7 @@ pub struct Plan<'a> {
     /// `U`, `V` and `W` of the second line are given.
     pub has_second_widths: bool,
     pub flight: Option<TimeOfFlight>,
+    pub energies: Option<Scale>,
     pub list: Option<Listing>,
 }
 
@@ -145,6 +148,7 @@ pub fn pattern<'a>(
     let mut specimens = 0;
     let bank = TimeOfFlight::of(setup);
     let is_of_times = bank.is_some();
+    let detector = EnergyDispersive::of(setup);
 
     for term in &setup.terms {
         let Some(spec) = term.spec() else {
@@ -282,12 +286,9 @@ pub fn pattern<'a>(
             | TermSpec::Size { .. }
             | TermSpec::HklShifts { .. }
             | TermSpec::Single { .. } => terms.push(spec),
-            TermSpec::TimeOfFlight(..) => {}
-            TermSpec::EnergyDispersive(..)
-            | TermSpec::Intensities(..)
-            | TermSpec::PairDistribution(..) => {
-                let reason =
-                    "patterns over energies and pair distributions are not written by this version";
+            TermSpec::TimeOfFlight(..) | TermSpec::EnergyDispersive(..) => {}
+            TermSpec::Intensities(..) | TermSpec::PairDistribution(..) => {
+                let reason = "pair distributions are not written by this version";
                 codes.leave(here("data"), reason, Loss::File);
             }
             // Among the two that stand for all lines.
@@ -335,6 +336,7 @@ pub fn pattern<'a>(
             TermSpec::ModeAmplitudes { .. } => {
                 leave_term(codes, scope, setup, &spec, "displacement modes");
             }
+            TermSpec::SatelliteSize { phase } if has_widths(setup, *phase) => terms.push(spec),
             TermSpec::MagneticDomains { .. }
             | TermSpec::MagneticLines { .. }
             | TermSpec::SatelliteSize { .. } => {
@@ -345,9 +347,7 @@ pub fn pattern<'a>(
             | TermSpec::Harmonics { .. } => {
                 leave_term(codes, scope, setup, &spec, "the texture");
             }
-            TermSpec::Turbostratic { .. } => {
-                leave_term(codes, scope, setup, &spec, "turbostratic layers");
-            }
+            TermSpec::Turbostratic { .. } => terms.push(spec),
             TermSpec::Extinction { .. } if is_of_times && flight::is_written_extinction(&spec) => {
                 terms.push(spec);
             }
@@ -365,6 +365,8 @@ pub fn pattern<'a>(
         control.job = -1;
         control.uni = 1;
         factor = TIMES;
+    } else if detector.is_some() {
+        control.uni = 2;
     } else if let Some(ilo @ (2 | 4)) = ilo {
         control.ilo = ilo;
         optics.mu_r = number(thickness);
@@ -452,9 +454,11 @@ pub fn pattern<'a>(
     }
 
     let flight = (bank.as_ref()).map(|bank| flight::law(bank, setup, scope, codes));
+    let detector = (detector.as_ref()).map(|own| energy::law(own, (setup, phases), scope, codes));
+    let (energy, energies) = detector.unzip();
     if let Some(bank) = &bank {
         control.npr = flight::npr(bank.pulse);
-    } else {
+    } else if energy.is_none() {
         shifts.zero = codes.scaled(&own(codes, "zero"), 1.0);
     }
     let displacement = own(codes, "displacement");
@@ -522,10 +526,15 @@ pub fn pattern<'a>(
         }
     };
     let with_sigma = !matches!(setup.weighting, Some(Weighting::Sqrt));
+    let unit = match () {
+        () if is_of_times => "time",
+        () if energies.is_some() => "energy",
+        () => "two-theta",
+    };
     let name = file("dat");
     files.push((
         name.clone(),
-        columns(source.title, whole, [low, high], with_sigma, is_of_times),
+        columns(source.title, whole, [low, high], with_sigma, unit),
     ));
     let excluded = source.excluded.get(&member.name);
     let excluded = (excluded.into_iter().flatten()).filter(|[from, to]| *to > low && *from < high);
@@ -547,7 +556,7 @@ pub fn pattern<'a>(
         optics: at(optics),
         ratio: Param::default(),
         flight,
-        energy: None,
+        energy,
         range: at(range),
         background,
         excluded,
@@ -567,6 +576,7 @@ pub fn pattern<'a>(
         terms,
         has_second_widths,
         flight: bank,
+        energies,
         list: None,
     };
     Ok((pattern, plan))
@@ -630,13 +640,12 @@ fn columns(
     curve: &Curve,
     [low, high]: [f64; 2],
     with_sigma: bool,
-    is_of_times: bool,
+    unit: &str,
 ) -> String {
     let title: String = title.lines().next().unwrap_or("").into();
     let mut text = format!(
-        "XYDATA\nINTER 1.0 1.0 0 0.0\nTITLE {title}\nCOLUMNS {} intensity{}\n!\n\
+        "XYDATA\nINTER 1.0 1.0 0 0.0\nTITLE {title}\nCOLUMNS {unit} intensity{}\n!\n\
          END\n",
-        if is_of_times { "time" } else { "two-theta" },
         if with_sigma { " sigma" } else { "" }
     );
     let sigma = curve.sigma.as_ref().filter(|_| with_sigma);

@@ -7,8 +7,12 @@ mod commands;
 mod cone;
 mod correction;
 mod density;
+pub(crate) use density::{
+    BOHR, cartesian, expanded, frame, harmonic, mean_size, orders, symmetrized,
+};
 mod domains;
 mod energy;
+pub(crate) use energy::{SMALLEST_ANGLE, per_wavelength, strain_unit};
 mod flight;
 pub(crate) use flight::INTENSITY as TIMES;
 mod helix;
@@ -18,6 +22,7 @@ mod list;
 mod magnetic;
 mod modes;
 mod objects;
+pub(crate) use objects::rotations_at;
 mod order;
 mod partial;
 mod peaks;
@@ -67,8 +72,11 @@ pub(crate) use rigid::{Matrix, Vector, apply, between, cross, dot, sum, times, t
 use specimen::Specimen;
 use spline::Corners;
 pub(crate) use spline::Spline;
+pub(crate) use superspace::{
+    Keepers, average, axial, fixed, group as group_of, in_space, members, polar,
+    repeats as repeats_of, scalar, standard, tensor, wave_directions,
+};
 use superspace::{Site, superspace};
-pub(crate) use superspace::{average, in_space, members, standard, wave_directions};
 pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
@@ -1540,7 +1548,28 @@ fn optics(
     let mut constant = 1.0;
     let mut rough = pattern.microabsorption.filter(|&given| is_rough(given));
     if let Some(ignored) = rough.filter(|_| !matches!(ilo, -2 | -1 | 0 | 3)) {
-        let reason = format!("has no effect in the program with Ilo = {ilo}");
+        let mut reason = format!("has no effect in the program with Ilo = {ilo}");
+        let of = match specimen {
+            Specimen::Film => Some("specimen.film"),
+            Specimen::Common | Specimen::VariableSlit if !round => Some("specimen.plate"),
+            Specimen::FixedIncidence(_) => {
+                reason += "; [specimen.fixed_incidence] has the `roughness` of Suortti, of two \
+                           other numbers";
+                None
+            }
+            _ => None,
+        };
+        let left = 1.0 - ignored.p0.item.value.get();
+        if let Some(table) = of.filter(|_| left > 0.0) {
+            let c = ignored.cp.item.value.get() / left;
+            let tau = ignored.tau.item.value.get();
+            write!(
+                reason,
+                "; `roughness = {{ c = {c}, tau = {tau} }}` under [{}] takes it up",
+                setting.table(table)
+            )
+            .expect("a String");
+        }
         log.note(ignored.p0.line, "P0 Cp Tau", reason);
         rough = None;
     }
@@ -2560,7 +2589,7 @@ pub(crate) fn asked_for(group: &SpaceGroup, cell: UnitCell) -> Option<(Lattice, 
 
 /// By how much a structure factor exceeds that over the operations without centring and inversion,
 /// which the program has in some places.
-fn repeats(group: &SpaceGroup) -> f64 {
+pub(crate) fn repeats(group: &SpaceGroup) -> f64 {
     let turned = group
         .rotations()
         .contains(&[[-1, 0, 0], [0, -1, 0], [0, 0, -1]]);
@@ -3285,6 +3314,12 @@ fn atoms(
         };
         let given = (setting.pattern.scattering.iter())
             .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
+        if let (Some(given), Some(_)) = (given, &atom.density) {
+            let reason = "scattering of a kind of density: the program leaves its moment out then; \
+                          a line for the element sets the length of the nucleus";
+            log.fatal(given.line, &given.item.name, reason);
+            continue;
+        }
         let form = given.and_then(|s| form_factor(&s.item.form));
         if let Some(Form::Table(_)) = given.map(|s| &s.item.form) {
             let reason = "FullProf joins the points of the form factor by straight lines, here a \
@@ -3450,7 +3485,7 @@ fn atoms(
         } else if setting.is_neutron() {
             // The line of a magnetic kind gives no length: that is the element's, by its own line.
             let of_length = match &of_moment {
-                Some(element) if atom.density.is_none() => (setting.pattern.scattering.iter())
+                Some(element) => (setting.pattern.scattering.iter())
                     .find(|s| s.item.name.eq_ignore_ascii_case(element)),
                 _ => given,
             };

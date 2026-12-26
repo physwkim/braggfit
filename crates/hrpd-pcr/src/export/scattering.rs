@@ -272,6 +272,10 @@ fn between(points: &[[f64; 2]], s: f64, power: i32) -> f64 {
 fn moments(plans: &[Plan], codes: &mut Codes) -> Vec<Carrier> {
     let mut made: Vec<Carrier> = Vec::new();
     for (pattern, plan) in plans.iter().enumerate().filter(|(_, plan)| plan.is_neutron) {
+        // A density along a field names its form factor by the atom.
+        if plan.list.as_ref().is_some_and(|list| list.field.is_some()) {
+            continue;
+        }
         for phase in plan.phases.iter().filter(|phase| !phase.lebail) {
             let own = phase.magnetic.as_ref().map(|magnetic| &magnetic.moments);
             let atoms: Vec<_> = match own {
@@ -283,6 +287,16 @@ fn moments(plans: &[Plan], codes: &mut Codes) -> Vec<Carrier> {
                     .map(|own| (&own.name, &own.site, &own.form_factor, &own.multipoles))
                     .collect(),
             };
+            let modulated = phase.modulated.iter().flat_map(|own| &own.atoms);
+            let atoms = atoms.into_iter().chain(modulated.filter_map(|own| {
+                let moment = own.moment.as_ref()?;
+                Some((
+                    &own.site,
+                    &own.site,
+                    &moment.form_factor,
+                    &moment.multipoles,
+                ))
+            }));
             for (name, site, factor, multipoles) in atoms {
                 let what = format!("the magnetic form factor of {}/{name}", phase.name);
                 let is_density = matches!(

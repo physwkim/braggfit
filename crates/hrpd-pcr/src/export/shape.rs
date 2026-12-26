@@ -35,7 +35,13 @@ pub fn shape(
         let of_one = scope.name(codes, &format!("{}/{name}", phase.name));
         vec![(of_all, gain), (of_one, gain)]
     };
-    let [u, v, w] = ["U", "V", "W"].map(|name| width(codes, name, WIDTH));
+    // Over energies the program has them by 1/d.
+    let per = plan.energies.map(|own| own.gain.recip());
+    let [u, v, w] = match per {
+        None => ["U", "V", "W"].map(|name| width(codes, name, WIDTH)),
+        Some(per) => [("sigma2", per * per), ("sigma1", per), ("sigma0", 1.0)]
+            .map(|(name, gain)| width(codes, name, gain * WIDTH)),
+    };
     let what = format!("the peak shape of {}/{}", scope.pattern, phase.name);
     let refuse = |codes: &mut Codes, reason: &str| codes.leave(&what, reason, Loss::Curve);
     let of_bins = match plan.setup.sampling {
@@ -90,7 +96,10 @@ pub fn shape(
         }
         PeakShape::Split(_) | PeakShape::Folded(_) => (None, None, None),
     };
-    let [x, y] = ["X", "Y"].map(|name| width(codes, name, 1.0));
+    let [x, y] = match per {
+        None => ["X", "Y"].map(|name| width(codes, name, 1.0)),
+        Some(per) => [width(codes, "gamma0", 1.0), width(codes, "gamma1", per)],
+    };
     let of_lines = width_of_lines(plan.setup);
     let is_lorentzian = form.is_some_and(is_thompson);
     if of_lines != 0.0 {

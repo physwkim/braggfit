@@ -100,7 +100,7 @@ fn is_same(a: &Operation, b: &Operation) -> bool {
 }
 
 /// All products of the generators, if they come to an end.
-fn group(generators: &[Operation], waves: usize) -> Option<Vec<Operation>> {
+pub fn group(generators: &[Operation], waves: usize) -> Option<Vec<Operation>> {
     let mut members = vec![Operation {
         rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
         translation: [0.0; 3],
@@ -190,13 +190,13 @@ struct Harmonic {
 }
 
 /// The operations that keep one site.
-struct Keepers<'a> {
+pub struct Keepers<'a> {
     members: Vec<&'a Operation>,
     position: [f64; 3],
 }
 
 impl<'a> Keepers<'a> {
-    fn new(members: &'a [Operation], position: [f64; 3]) -> Self {
+    pub fn new(members: &'a [Operation], position: [f64; 3]) -> Self {
         let keeps = |member: &&Operation| {
             (0..3).all(|i| {
                 let to = along(member.rotation[i], position) + member.translation[i];
@@ -212,7 +212,7 @@ impl<'a> Keepers<'a> {
     /// What they leave free of a mean, or with `order` of a coefficient of that Legendre polynomial,
     /// where `matrix` is what an operation makes of N components. Where one turns x₄ round, odd
     /// polynomials change their sign.
-    fn still<const N: usize>(&self, order: usize, matrix: Matrix) -> Vec<(usize, [f64; N])> {
+    pub fn still<const N: usize>(&self, order: usize, matrix: Matrix) -> Vec<(usize, [f64; N])> {
         let mut sum = vec![0.0; N * N];
         for member in &self.members {
             let is_odd = member.extra[0].waves[0] < 0 && order % 2 == 1;
@@ -222,6 +222,12 @@ impl<'a> Keepers<'a> {
             }
         }
         directions(&sum)
+    }
+
+    /// That of one harmonic of a structure with a single wave vector.
+    pub fn of_harmonic<const M: usize>(&self, n: usize, matrix: Matrix) -> Vec<(usize, [f64; M])> {
+        let orders = [n as i32, 0, 0];
+        fixed(self.wave::<M>(&[Harmonic { orders, number: n }], matrix))
     }
 
     /// The same of harmonics that they take to each other. Each has M components, its cosines
@@ -319,10 +325,44 @@ fn of(orders: Orders, member: &Operation) -> String {
     own.join(" ")
 }
 
-/// What an operation makes of a component, by row and column.
-type Matrix<'a> = &'a dyn Fn(&Operation, usize, usize) -> f64;
+/// Directions of N components each.
+pub fn fixed<const N: usize>(free: Vec<(usize, Vec<f64>)>) -> Vec<(usize, [f64; N])> {
+    let own =
+        |(pivot, direction): (usize, Vec<f64>)| (pivot, std::array::from_fn(|i| direction[i]));
+    free.into_iter().map(own).collect()
+}
 
-fn axial(member: &Operation, i: usize, j: usize) -> f64 {
+/// What an operation makes of a component, by row and column.
+pub type Matrix<'a> = &'a dyn Fn(&Operation, usize, usize) -> f64;
+
+pub fn scalar(_: &Operation, _: usize, _: usize) -> f64 {
+    1.0
+}
+
+pub fn polar(member: &Operation, i: usize, j: usize) -> f64 {
+    f64::from(member.rotation[i][j])
+}
+
+/// Of the components by `INDICES`, along axes of the reciprocal cell with these lengths.
+pub fn tensor(edges: [f64; 3]) -> impl Fn(&Operation, usize, usize) -> f64 {
+    move |member, row, column| {
+        let r = |i: usize, j: usize| polar(member, i, j) * edges[j] / edges[i];
+        let [(i, j), (k, l)] = [INDICES[row], INDICES[column]];
+        let crossed = if k == l { 0.0 } else { r(i, l) * r(j, k) };
+        r(i, k) * r(j, l) + crossed
+    }
+}
+
+/// How often the program adds up every atom: once for each operation that moves the wave alone.
+pub fn repeats(members: &[Operation]) -> f64 {
+    let stays = |o: &&Operation| {
+        o.rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+            && o.translation.iter().all(|t| is_whole(*t))
+    };
+    members.iter().filter(stays).count() as f64
+}
+
+pub fn axial(member: &Operation, i: usize, j: usize) -> f64 {
     let r = member.rotation;
     let determinant: i32 = (0..3)
         .map(|j| {
@@ -832,13 +872,8 @@ impl Modulated {
         format!("{}{none}{}", self.head, self.atoms)
     }
 
-    /// How often the program adds up every atom: once for each operation that moves the wave alone.
     pub fn repeats(&self) -> f64 {
-        let stays = |o: &&Operation| {
-            o.rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-                && o.translation.iter().all(|t| is_whole(*t))
-        };
-        self.members.iter().filter(stays).count() as f64
+        repeats(&self.members)
     }
 
     /// Adds an atom, if it has waves or a moment.
@@ -856,15 +891,7 @@ impl Modulated {
 
     fn waves(&self, waves: &Modulation, site: &Site, links: &mut Links, log: &mut Log) -> String {
         let keepers = Keepers::new(&self.members, site.position);
-        let polar = |m: &Operation, i: usize, j: usize| f64::from(m.rotation[i][j]);
-        let scalar = |_: &Operation, _: usize, _: usize| 1.0;
-        let edges = site.edges;
-        let tensor = |m: &Operation, row: usize, column: usize| {
-            let r = |i: usize, j: usize| f64::from(m.rotation[i][j]) * edges[j] / edges[i];
-            let [(i, j), (k, l)] = [INDICES[row], INDICES[column]];
-            let crossed = if k == l { 0.0 } else { r(i, l) * r(j, k) };
-            r(i, k) * r(j, l) + crossed
-        };
+        let tensor = tensor(site.edges);
         let prefix = site.prefix;
         let mut keys = String::new();
         let mut key = |name: &str, entries: Vec<String>| {

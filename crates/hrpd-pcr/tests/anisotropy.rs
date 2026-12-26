@@ -671,6 +671,7 @@ fn generalised_strains_have_no_effect() {
             notes.contains("generalised strain: has no effect"),
             "{notes}"
         );
+        assert!(notes.contains("`correlated_strain`"), "{notes}");
         assert!(phase.keys().all(|key| !key.contains("strain")));
         assert_eq!(p.contains_key("Hexagonal/size_200"), kind == 3);
     }
