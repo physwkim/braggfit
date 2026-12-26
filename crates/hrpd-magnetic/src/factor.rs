@@ -50,9 +50,9 @@ impl NoShapes {
     };
 }
 
-/// What the spin of the neutrons brings in at k = 0, for h = k_f − k_i and F = Σ exp(2πi h·r).
+/// What the spin of the neutrons brings in, for h = k_f − k_i and F = Σ exp(2πi h·r) of h = hkl + k.
 /// The derivatives are in the order of [`Strength::intensity_by`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Polarized {
     /// F⊥ along the polarization (fm), for one reflection.
     pub along: Complex64,
@@ -60,6 +60,18 @@ pub struct Polarized {
     /// −i P·(F⊥* × F⊥) of the unit polarization P (fm²).
     pub handed: f64,
     pub handed_by: Vec<f64>,
+}
+
+/// F itself, not its part across the scattering vector, to the unit polarization P; the derivatives
+/// as in [`Polarized`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standing {
+    /// F·P (fm)
+    pub along: Complex64,
+    pub along_by: Vec<Complex64>,
+    /// |F|² (fm²)
+    pub square: f64,
+    pub square_by: Vec<f64>,
 }
 
 /// How the magnetic structure of a domain comes from the given one; nuclei, indices and
@@ -140,7 +152,7 @@ impl Structure {
     }
 
     /// As [`Self::evaluate_with`], for a polarization along `field`, a direction in the cell.
-    /// `None` where the wave of the reflection is not k = 0, or there is no such direction.
+    /// `None` where there is no such direction.
     pub fn polarized_with(
         &self,
         reflection: &Reflection,
@@ -149,12 +161,22 @@ impl Structure {
         density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
         field: [f64; 3],
     ) -> Option<(Strength, Polarized)> {
-        let is_whole = self.model.waves[reflection.wave] == [0.0; 3];
-        if !is_whole || form(&self.cell.metric, field) <= 0.0 {
-            return None;
-        }
         let (strength, polarized) = self.both(reflection, domain, own, density, Some(field));
-        polarized.map(|polarized| (strength, polarized))
+        polarized.map(|(polarized, _)| (strength, polarized))
+    }
+
+    /// As [`Self::polarized_with`], with the spacing in place of the intensity of one scattering
+    /// vector, for arrangements that keep their place to the field and not to the scattering vector.
+    pub fn standing_with(
+        &self,
+        reflection: &Reflection,
+        domain: &Domain,
+        own: &[usize],
+        density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
+        field: [f64; 3],
+    ) -> Option<Standing> {
+        let (_, polarized) = self.both(reflection, domain, own, density, Some(field));
+        polarized.map(|(_, standing)| standing)
     }
 
     /// The Fourier coefficient ∫ M(r) exp(2πi q·r) dr of the moments over one cell (μB), along unit
@@ -188,7 +210,8 @@ impl Structure {
         own: &[usize],
         density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
         field: Option<[f64; 3]>,
-    ) -> (Strength, Option<Polarized>) {
+    ) -> (Strength, Option<(Polarized, Standing)>) {
+        let field = field.filter(|field| form(&self.cell.metric, *field) > 0.0);
         let wave = reflection.wave;
         let k = self.model.waves[wave];
         let (moved, coefficient) = domain.turns();
@@ -213,24 +236,32 @@ impl Structure {
             conjugate: domain.conjugate,
         };
         let (total, total_by) = self.sum(&seen, square, &square_by, own, density);
+        let cause = |i: usize| match self.parameters().get(i) {
+            Some(&Parameter::Cell(p)) => Cause::Cell(p),
+            Some(&Parameter::WaveVector { wave: w, axis }) if w == wave => {
+                Cause::Index(moved[axis].map(f64::from))
+            }
+            _ => Cause::Structure,
+        };
+        // Of an amplitude.
+        let scale = half(k) * LENGTH_PER_MAGNETON;
         let polarized = field.map(|field| {
             // In the axes of the arrangement that is not turned.
             let field = rotate(&inverse(&moved), field);
-            let changes = total_by.iter().enumerate().map(|(i, total)| {
-                let cell = match self.parameters().get(i) {
-                    Some(&Parameter::Cell(p)) => Some(p),
-                    _ => None,
-                };
-                (cell, total)
+            let changes = total_by.iter().enumerate().map(|(i, total)| Change {
+                cause: cause(i),
+                square: square_by.get(i).copied().unwrap_or(0.0),
+                total,
             });
-            let mut own = polarized(&self.cell, q, field, &total, changes);
+            let standing = standing(&self.cell, field, &total, changes.clone(), scale);
+            let mut own = polarized(&self.cell, q, field, &total, changes, scale);
             // The moments turn as arrows, so that a mirror takes the product of two of them to the
             // opposite of its image.
             if operation::determinant(&moved) < 0 {
                 own.handed = -own.handed;
                 own.handed_by.iter_mut().for_each(|by| *by = -*by);
             }
-            own
+            (own, standing)
         });
         let (perpendicular, perpendicular_by) = perpendicular(
             &self.cell,
@@ -238,19 +269,13 @@ impl Structure {
             square,
             &total,
             total_by.iter().enumerate().map(|(i, total)| Change {
-                cause: match self.parameters().get(i) {
-                    Some(&Parameter::Cell(p)) => Cause::Cell(p),
-                    Some(&Parameter::WaveVector { wave: w, axis }) if w == wave => {
-                        Cause::Index(moved[axis].map(f64::from))
-                    }
-                    _ => Cause::Structure,
-                },
+                cause: cause(i),
                 square: square_by.get(i).copied().unwrap_or(0.0),
                 total,
             }),
         );
 
-        let scale = f64::from(reflection.multiplicity) * (half(k) * LENGTH_PER_MAGNETON).powi(2);
+        let scale = f64::from(reflection.multiplicity) * scale.powi(2);
         let spacing = square.sqrt().recip();
         let strength = Strength {
             spacing,
@@ -438,12 +463,14 @@ pub(crate) fn damping(cell: &Cell, displacement: &Displacement, h: [f64; 3]) -> 
 }
 
 /// How a parameter moves what [`perpendicular`] takes.
+#[derive(Clone)]
 pub(crate) struct Change<'a> {
     pub cause: Cause,
     pub square: f64,
     pub total: &'a Moments,
 }
 
+#[derive(Clone)]
 pub(crate) enum Cause {
     Cell(usize),
     /// The change of q in indices.
@@ -502,12 +529,12 @@ fn polarized<'a>(
     h: [f64; 3],
     u: [f64; 3],
     total: &Moments,
-    changes: impl Iterator<Item = (Option<usize>, &'a Moments)>,
+    changes: impl Iterator<Item = Change<'a>>,
+    scale: f64,
 ) -> Polarized {
     let square = cell.inverse_square(h);
     let long = form(&cell.metric, u);
     let volume = determinant(&cell.metric).sqrt();
-    let with = |v: [f64; 3], c: &Moments| -> Complex64 { (0..3).map(|a| v[a] * c[a]).sum() };
     // i a* × b, in units of the reciprocal edges times the volume.
     let cross = |a: &Moments, b: &Moments| -> [Complex64; 3] {
         std::array::from_fn(|i| {
@@ -522,36 +549,45 @@ fn polarized<'a>(
     let bare = with(across, &c) - tilt * with(h, &c) / square;
     let twist = with(turned, &own).re;
     let along = bare / long.sqrt();
-    let share = -tilt * volume / (square * long.sqrt());
+    let whole = -volume / (square * long.sqrt());
+    let share = tilt * whole;
     let handed = share * twist;
-    let scale = LENGTH_PER_MAGNETON;
     let (along_by, handed_by) = changes
-        .map(|(parameter, change)| {
-            let mut dc: Moments = std::array::from_fn(|a| change[a] / cell.lengths[a]);
-            let [mut by_across, mut by_turned] = [[0.0; 3]; 2];
-            let [mut by_square, mut by_long, mut by_volume] = [0.0; 3];
-            if let Some(p) = parameter {
-                if p < 3 {
-                    dc[p] -= c[p] / cell.lengths[p];
+        .map(|change| {
+            let mut dc: Moments = std::array::from_fn(|a| change.total[a] / cell.lengths[a]);
+            let [mut by_across, mut by_turned, mut by_h] = [[0.0; 3]; 3];
+            let [mut by_long, mut by_volume] = [0.0; 2];
+            match change.cause {
+                Cause::Cell(p) => {
+                    if p < 3 {
+                        dc[p] -= c[p] / cell.lengths[p];
+                    }
+                    let metric = &cell.metric_derivatives[p];
+                    by_across = apply(metric, u);
+                    by_turned = apply(&cell.reciprocal_derivatives[p], h);
+                    by_long = dot(u, by_across) / long;
+                    // Of the logarithm of the volume: half the trace of G⁻¹ dG.
+                    by_volume = 0.5
+                        * (0..3)
+                            .map(|a| dot(cell.reciprocal[a], metric[a]))
+                            .sum::<f64>();
                 }
-                let metric = &cell.metric_derivatives[p];
-                by_across = apply(metric, u);
-                by_turned = apply(&cell.reciprocal_derivatives[p], h);
-                by_square = dot(h, by_turned) / square;
-                by_long = dot(u, by_across) / long;
-                // Of the logarithm of the volume: half the trace of G⁻¹ dG.
-                by_volume = 0.5
-                    * (0..3)
-                        .map(|a| dot(cell.reciprocal[a], metric[a]))
-                        .sum::<f64>();
+                Cause::Index(moved) => {
+                    by_h = moved;
+                    by_turned = apply(&cell.reciprocal, moved);
+                }
+                Cause::Structure => {}
             }
+            let by_square = change.square / square;
+            let by_tilt = dot(u, by_h);
             let d_bare = with(across, &dc) + with(by_across, &c)
-                - tilt * (with(h, &dc) - by_square * with(h, &c)) / square;
+                - tilt * (with(h, &dc) + with(by_h, &c) - by_square * with(h, &c)) / square
+                - by_tilt * with(h, &c) / square;
             let d_twist = 2.0 * with(turned, &cross(&c, &dc)).re + with(by_turned, &own).re;
             let relative = by_volume - by_square - 0.5 * by_long;
             (
                 scale * (d_bare / long.sqrt() - 0.5 * by_long * along),
-                scale * scale * (share * d_twist + relative * handed),
+                scale * scale * (share * d_twist + relative * handed + by_tilt * whole * twist),
             )
         })
         .unzip();
@@ -560,6 +596,51 @@ fn polarized<'a>(
         along_by,
         handed: scale * scale * handed,
         handed_by,
+    }
+}
+
+fn with(v: [f64; 3], c: &Moments) -> Complex64 {
+    (0..3).map(|a| v[a] * c[a]).sum()
+}
+
+fn standing<'a>(
+    cell: &Cell,
+    u: [f64; 3],
+    total: &Moments,
+    changes: impl Iterator<Item = Change<'a>>,
+    scale: f64,
+) -> Standing {
+    let long = form(&cell.metric, u);
+    let c: Moments = std::array::from_fn(|a| total[a] / cell.lengths[a]);
+    let across = apply(&cell.metric, u);
+    let along = with(across, &c) / long.sqrt();
+    let product = |metric: &[[f64; 3]; 3], a: &Moments, b: &Moments| -> f64 {
+        (0..3).map(|i| (a[i].conj() * with(metric[i], b)).re).sum()
+    };
+    let (along_by, square_by) = changes
+        .map(|change| {
+            let mut dc: Moments = std::array::from_fn(|a| change.total[a] / cell.lengths[a]);
+            let (mut by_across, mut by_metric) = (Complex64::ZERO, 0.0);
+            if let Cause::Cell(p) = change.cause {
+                if p < 3 {
+                    dc[p] -= c[p] / cell.lengths[p];
+                }
+                let metric = &cell.metric_derivatives[p];
+                let own = apply(metric, u);
+                by_across = with(own, &c) / long.sqrt() - 0.5 * dot(u, own) / long * along;
+                by_metric = product(metric, &c, &c);
+            }
+            (
+                scale * (with(across, &dc) / long.sqrt() + by_across),
+                scale * scale * (2.0 * product(&cell.metric, &c, &dc) + by_metric),
+            )
+        })
+        .unzip();
+    Standing {
+        along: scale * along,
+        along_by,
+        square: scale * scale * product(&cell.metric, &c, &c),
+        square_by,
     }
 }
 

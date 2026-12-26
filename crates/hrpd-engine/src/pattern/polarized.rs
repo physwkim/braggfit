@@ -9,12 +9,13 @@ use crate::magnetic::By;
 pub(super) const CHANNELS: usize = 4;
 
 impl Model<'_> {
-    /// At k = 0 the nuclear amplitude N and the magnetic one F⊥ of a crystal interfere:
+    /// The nuclear amplitude N and the magnetic one F⊥ of a crystal interfere:
     /// |N|² + |F⊥|² + 2 Re(N* P·F⊥) − i P·(F⊥* × F⊥) (Blume, Phys. Rev. 130 (1963) 1670; Halpern
     /// & Johnson, Phys. Rev. 55 (1939) 898). A beam is a mixture of spins along the field and
     /// against it, and either leaves with its spin kept, |N ± F⊥·P|², or turned: a structure for
     /// each of the four, in this order, since each has the extinction of its own, and then those of
-    /// the next magnetic domain.
+    /// the next magnetic domain. A satellite has no N, and there P·(F⊥* × F⊥) alone tells the two
+    /// directions of the beam apart.
     pub(super) fn polarized(
         &self,
         p: usize,
@@ -25,15 +26,18 @@ impl Model<'_> {
         let field = flipping.field;
         let phase = &self.phases[p];
         let name = &self.setup.phases[p].name;
-        let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
+        let main = phase.hkl.len();
+        let s: Vec<f64> = d[..main].iter().map(|d| 0.5 / d).collect();
         self.check_magnetic_tables(p, d, params)?;
         let now = self.waves(p, params)?;
-        let wave = now.as_ref().and_then(Now::uniform);
-        let (Some(now), Some(wave)) = (now, wave) else {
+        let now = now.expect("a phase with waves");
+        let uniform = now.uniform();
+        if uniform.is_none() && phase.satellites.is_empty() {
             return Err(unsupported(format!(
-                "{name} has no moments with k = 0, so nothing of it interferes with the nuclei"
+                "{name} has no moments with k = 0, so nothing of it interferes with the nuclei, \
+                 and the list has none of its satellites"
             )));
-        };
+        }
         let scattering = phase.amplitudes(&s, &phase.anomalous[phase.set[0]])?;
         let (xyz, displacements) = (self.coordinates(p, params)?, self.displacements(p, params)?);
         let atoms = Atoms {
@@ -82,15 +86,27 @@ impl Model<'_> {
             };
             let of_atoms = own.as_ref().or(of_atoms.as_ref());
             let rows = execution().map_ordered(d.len(), 4, |r| {
-                let satellite = Satellite {
-                    hkl: phase.hkl[r],
-                    wave,
-                    order: 1,
-                    spacing: d[r],
-                    multiplicity: 1,
-                    domain: number,
+                let satellite = match r.checked_sub(main) {
+                    Some(own) => Some(Satellite {
+                        domain: number,
+                        ..phase.satellites[own]
+                    }),
+                    None => uniform.map(|wave| Satellite {
+                        hkl: phase.hkl[r],
+                        wave,
+                        order: 1,
+                        spacing: d[r],
+                        multiplicity: 1,
+                        domain: number,
+                    }),
                 };
-                let (strength, polarized) = now.polarized(&satellite, &domains, field)?;
+                let (intensity, intensity_by, polarized) = match satellite {
+                    Some(satellite) => {
+                        let (strength, own) = now.polarized(&satellite, &domains, field)?;
+                        (strength.intensity, strength.intensity_by, own)
+                    }
+                    None => Default::default(),
+                };
                 let Polarized {
                     along,
                     along_by,
@@ -98,19 +114,20 @@ impl Model<'_> {
                     handed_by,
                 } = polarized;
                 let ([re, im], nuclear_by) = match of_atoms {
+                    _ if r >= main => Default::default(),
                     Some(sums) => (sums[r].value, &sums[r].slopes[..]),
                     None => (phase.partial[r].map(Complex64::from), &[][..]),
                 };
                 let nuclear = re + i * im;
                 let kept = [nuclear + along, nuclear - along];
-                let turned = strength.intensity - along.norm_sqr();
+                let turned = intensity - along.norm_sqr();
                 let mut by = vec![[0.0; CHANNELS]; columns];
                 for (by, [re, im]) in by.iter_mut().zip(nuclear_by) {
                     let slope = re + i * im;
                     by[0] += 2.0 * (kept[0].conj() * slope).re;
                     by[2] += 2.0 * (kept[1].conj() * slope).re;
                 }
-                let slopes = strength.intensity_by.iter().zip(&along_by).zip(&handed_by);
+                let slopes = intensity_by.iter().zip(&along_by).zip(&handed_by);
                 for (targets, ((square, by_along), by_handed)) in now.targets.iter().zip(slopes) {
                     let by_turned = square - 2.0 * (along.conj() * by_along).re;
                     let slopes = [
@@ -167,6 +184,16 @@ impl Model<'_> {
 pub(super) fn shares(polarization: f64) -> [f64; CHANNELS] {
     let [along, against] = [0.5 * (1.0 + polarization), 0.5 * (1.0 - polarization)];
     [along, along, against, against]
+}
+
+/// The structure that stands in for one of the four at the opposite scattering vector, where the
+/// part that depends on the hand has the other sign.
+pub(super) fn opposite(channel: usize) -> usize {
+    match channel {
+        1 => 3,
+        3 => 1,
+        kept => kept,
+    }
 }
 
 /// The ratio of the first half of the points to the second, which is behind it.

@@ -173,19 +173,28 @@ fn inverse_spacing(hkl: [i32; 3]) -> f64 {
 /// |⟨out|A|in⟩|² for a spin along the field and one against it, each kept and turned, with
 /// A = N + σ·M⊥ and the phases of a plane wave exp(ik·r), so with exp(-2πi h·r) for h = k_f - k_i.
 fn channels(hkl: [i32; 3]) -> [[f64; 2]; 2] {
+    channels_of(hkl.map(f64::from), &[[0.0; 3]], |site, _| MOMENTS[site])
+}
+
+/// As [`channels`], for the mean of the cells at these places, each with moments of its own.
+fn channels_of(
+    hkl: Vector,
+    cells: &[Vector],
+    moments: impl Fn(usize, Vector) -> Vector,
+) -> [[f64; 2]; 2] {
     let direct = edges();
-    let q = sum(reciprocal(), hkl.map(f64::from));
+    let q = sum(reciprocal(), hkl);
     let square = dot(q, q);
     let along = unit(q);
     let f = WIDE[0] * (-WIDE[1] * square / 4.0).exp();
     let (mut n, mut m) = (Complex64::ZERO, [Complex64::ZERO; 3]);
-    for site in 0..3 {
-        let turns: f64 = (0..3).map(|a| f64::from(hkl[a]) * PLACES[site][a]).sum();
-        let wave =
-            Complex64::from_polar((-2.0 * PI * PI * U_ISO[site] * square).exp(), -TAU * turns);
+    for (site, &cell) in (0..3).flat_map(|site| cells.iter().map(move |cell| (site, cell))) {
+        let turns: f64 = (0..3).map(|a| hkl[a] * (PLACES[site][a] + cell[a])).sum();
+        let damped = (-2.0 * PI * PI * U_ISO[site] * square).exp() / cells.len() as f64;
+        let wave = Complex64::from_polar(damped, -TAU * turns);
         // An absorbing length is b - ib″ for such waves.
         n += wave * Complex64::new(LENGTHS[site][0], -LENGTHS[site][1]);
-        let moment = sum(direct.map(unit), MOMENTS[site]);
+        let moment = sum(direct.map(unit), moments(site, cell));
         let normal = dot(along, moment);
         for i in 0..3 {
             m[i] += wave * PER_MAGNETON * f * (moment[i] - normal * along[i]);
@@ -230,6 +239,106 @@ fn ratios_are_those_of_spins_on_the_moments() {
             spread = spread.max((truth - 1.0).abs());
         }
         assert!(spread > 0.5);
+    }
+}
+
+const LATE: [[f64; 3]; 3] = [[0.6, 1.4, -0.5], [-0.9, 0.2, 0.8], [1.3, -0.4, 0.0]];
+
+/// Two satellites of every reflection, hkl + k and hkl - k.
+fn with_wave(wave: Vector, imaginary: [Vector; 3]) -> Setup {
+    let mut setup = setup(beam(0.93, 0.96));
+    let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+    magnetic.waves = vec![wave];
+    let Moments::Atoms(atoms) = &mut magnetic.moments else {
+        unreachable!()
+    };
+    for (atom, late) in atoms.iter_mut().zip(imaginary) {
+        atom.moments[0].imaginary = late;
+    }
+    let mut list = IntensityList::of(&setup).unwrap();
+    let both = hkls().into_iter().flat_map(|hkl| {
+        [1, -1].map(|satellite| {
+            vec![Component {
+                hkl,
+                satellite,
+                ..Component::default()
+            }]
+        })
+    });
+    list.observations = Arc::new(both.collect());
+    let count = list.observations.len();
+    setup.data = Arc::new(Pattern {
+        two_theta: (1..=count).map(|n| n as f64).collect(),
+        intensity: vec![1.0; count],
+        sigma: None,
+    });
+    setup.terms = vec![TermSpec::Intensities(list).build(&setup.phases).unwrap()];
+    setup
+}
+
+/// The moment of the cell at l is that of R cos 2πk·l + I sin 2πk·l.
+#[test]
+fn ratios_of_satellites_are_those_of_spins_on_the_moments_of_many_cells() {
+    for (wave, late) in [([0.25, 0.0, 0.5], LATE), ([0.5, 0.0, 0.5], [[0.0; 3]; 3])] {
+        let setup = with_wave(wave, late);
+        let found = calculate(&setup, &started(&setup)).unwrap().calculated;
+        let cells = (0..4).flat_map(|a| [0.0, 1.0].map(|c| [f64::from(a), 0.0, c]));
+        let cells: Vec<_> = cells.collect();
+        let signs = hkls()
+            .into_iter()
+            .flat_map(|hkl| [1.0, -1.0].map(|n| (hkl, n)));
+        let (mut spread, mut apart) = (0.0_f64, 0.0_f64);
+        let mut last = 1.0;
+        for ((hkl, sign), found) in signs.zip(found) {
+            let q = std::array::from_fn(|i| f64::from(hkl[i]) + sign * wave[i]);
+            let [up, down] = channels_of(q, &cells, |site, cell| {
+                let (sin, cos) = (TAU * dot(wave, cell)).sin_cos();
+                std::array::from_fn(|i| MOMENTS[site][i] * cos + late[site][i] * sin)
+            })
+            .map(|parts| parts.iter().sum::<f64>());
+            let of = |p: f64| (1.0 + p) * up + (1.0 - p) * down;
+            let truth = of(0.93) / of(-0.93 * 0.96);
+            assert!(
+                (found / truth - 1.0).abs() < 1.0e-7,
+                "{hkl:?} {sign}: {found} for {truth}"
+            );
+            spread = spread.max((truth - 1.0).abs());
+            if sign < 0.0 {
+                apart = apart.max((truth - last).abs());
+            }
+            last = truth;
+        }
+        assert!(spread > 0.3 && apart > 0.1, "{spread} {apart}");
+    }
+}
+
+/// The hand of the moments, which the intensities alone leave open.
+#[test]
+fn a_fit_to_the_ratios_of_satellites_finds_the_moments() {
+    let mut setup = with_wave([0.13, 0.0, 0.21], LATE);
+    let truth = started(&setup);
+    let ratios = calculate(&setup, &truth).unwrap().calculated;
+    setup.data = Arc::new(Pattern {
+        two_theta: setup.data.two_theta.clone(),
+        sigma: Some(ratios.iter().map(|r| 0.01 * r).collect()),
+        intensity: ratios,
+    });
+    let mut params = truth.clone();
+    let freed = ["g/mS1/mx", "g/mS1/my", "g/mS1/mz", "g/mS1/ix", "g/mO1/iy"];
+    for name in freed {
+        let one = params.get_mut(name).unwrap();
+        one.value += 0.2;
+        one.state = State::Free {
+            min: Some(-20.0),
+            max: Some(20.0),
+        };
+    }
+    let fitted = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(fitted.status, Status::Converged);
+    for name in freed {
+        let found = fitted.values.iter().find(|v| v.name == name).unwrap();
+        let off = (found.value - truth[name].value) / found.esd.unwrap();
+        assert!(off.abs() < 1.0e-3, "{name}: {off} esd");
     }
 }
 
@@ -539,7 +648,7 @@ fn a_ratio_that_makes_no_sense_is_refused() {
         change(list.flipping.as_mut().unwrap());
     };
     type Change<'a> = &'a dyn Fn(&mut Setup, &mut IntensityList);
-    let cases: [(Change, &str); 6] = [
+    let cases: [(Change, &str); 9] = [
         (&|_, list| list.kind = ListKind::Powder, "not of a powder"),
         (
             &|setup, _| setup.radiation = Radiation::XRay { polarization: 0.5 },
@@ -562,6 +671,25 @@ fn a_ratio_that_makes_no_sense_is_refused() {
                 setup.phases[0].magnetic.as_mut().unwrap().waves = vec![[0.0, 0.0, 0.5]];
             },
             "no moments with k = 0",
+        ),
+        (
+            &|setup, list| {
+                setup.phases[0].magnetic.as_mut().unwrap().waves = vec![[0.0, 0.0, 1.0]];
+                Arc::make_mut(&mut list.observations)[0][0].satellite = 1;
+            },
+            "the two interfere",
+        ),
+        (
+            &|_, list| {
+                let own = &mut Arc::make_mut(&mut list.observations)[0][0];
+                (own.satellite, own.partial) = (1, [1.0, 0.0]);
+                list.flipping.as_mut().unwrap().listed_nuclei = true;
+            },
+            "for a satellite, which has none",
+        ),
+        (
+            &|_, list| Arc::make_mut(&mut list.observations)[0][0].domain = 1,
+            "are of one domain",
         ),
     ];
     for (change, reason) in cases {

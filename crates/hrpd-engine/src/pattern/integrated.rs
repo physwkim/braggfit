@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc as Shared;
 
-use super::polarized::{CHANNELS, shares};
+use super::polarized::{CHANNELS, opposite, shares};
 use super::{Arm, Model, Peaks, Structure, Weakened, listed, spacing, value};
 use crate::list::{Component, ListKind};
 use crate::model::Params;
@@ -22,6 +22,9 @@ pub(super) struct Part {
     beside: Option<usize>,
     /// At the place of `component`, by λ/2.
     pub(super) is_half: bool,
+    /// The rows are of hkl + k in the place of the opposite of a magnetic hkl - k, for which
+    /// F⊥* × F⊥ has the other sign.
+    is_opposite: bool,
 }
 
 /// The indices, the wave, the order, how often it counts, the bits of [`Component::partial`] and
@@ -34,6 +37,7 @@ struct Found {
     rows: Vec<(usize, usize)>,
     beside: Option<(usize, usize)>,
     is_half: bool,
+    is_opposite: bool,
 }
 
 impl Model<'_> {
@@ -71,10 +75,15 @@ impl Model<'_> {
             let mut own = Vec::new();
             for &component in list.components(number)? {
                 let mut add = |of: &Component, is_half: bool| -> Result<(), EngineError> {
-                    let keys = self.keys(of, list.kind, params)?.into_iter();
-                    // The two amplitudes of a flipping ratio are one line.
-                    let keys = keys.filter(|(kind, _)| list.flipping.is_none() || *kind == 0);
-                    let rows = keys.map(|(kind, key)| row(of.phase, kind, key)).collect();
+                    let mut keys = self.keys(of, list.kind, params)?;
+                    if list.flipping.is_some() {
+                        self.check_ratio(of, params)?;
+                        // Both amplitudes are one line, with the structures of all domains.
+                        let is_main = keys.iter().any(|(kind, _)| *kind == 0);
+                        keys.retain(|(kind, key)| *kind == 0 || !is_main && key.5 == 0);
+                    }
+                    let rows = keys.into_iter().map(|(kind, key)| row(of.phase, kind, key));
+                    let rows = rows.collect();
                     let beside = match self.nuclear_beside(of, params)? {
                         None => None,
                         Some(main) => (self.keys(&main, list.kind, params)?.into_iter())
@@ -86,6 +95,7 @@ impl Model<'_> {
                         rows,
                         beside,
                         is_half,
+                        is_opposite: of.satellite < 0,
                     });
                     Ok(())
                 };
@@ -135,6 +145,7 @@ impl Model<'_> {
                 rows: found.rows.into_iter().map(place).collect(),
                 beside: found.beside.map(place),
                 is_half: found.is_half,
+                is_opposite: found.is_opposite,
             }
         };
         self.observed = (parts.into_iter())
@@ -205,8 +216,41 @@ impl Model<'_> {
         })
     }
 
-    /// The main reflection at the place of a magnetic one that is listed without it.
+    /// The main reflection at the place of a magnetic one that is listed without it. Where it matters
+    /// for a ratio, `check_ratio` has refused it.
     fn nuclear_beside(
+        &self,
+        component: &Component,
+        params: &Params,
+    ) -> Result<Option<Component>, EngineError> {
+        let is_ratio = (self.terms.list()).is_some_and(|list| list.flipping.is_some());
+        match is_ratio {
+            true => Ok(None),
+            false => self.main_at(component, params),
+        }
+    }
+
+    /// The two amplitudes at one place interfere, for which both have to be in one reflection.
+    fn check_ratio(&self, component: &Component, params: &Params) -> Result<(), EngineError> {
+        let Some(main) = self.main_at(component, params)? else {
+            return Ok(());
+        };
+        let phase = &self.setup.phases[component.phase];
+        let group = &phase.structure.space_group;
+        if (group.is_systematically_absent(main.hkl)).map_err(crate::upstream)? {
+            return Ok(());
+        }
+        let ([h, k, l], [m, n, o]) = (component.hkl, main.hkl);
+        Err(unsupported(format!(
+            "{}: satellite {} of {h} {k} {l} has no flipping ratio of its own, since the nuclei have \
+             {m} {n} {o} at the same place and the two interfere: give the propagation vector as \
+             0 0 0 and list {m} {n} {o}",
+            phase.name, component.satellite,
+        )))
+    }
+
+    /// The main reflection at the place of a satellite of a phase with nuclei.
+    fn main_at(
         &self,
         component: &Component,
         params: &Params,
@@ -456,7 +500,14 @@ impl Model<'_> {
                     // A phase without moments has one structure for all spins.
                     Some(polarization) if structures[p].len() > 1 => {
                         let shares = shares(polarization).into_iter().cycle().enumerate();
-                        let of_domain = |(set, share)| (set, Some(set / CHANNELS), share);
+                        let of_domain = |(set, share)| {
+                            let (domain, channel) = (set / CHANNELS, set % CHANNELS);
+                            let channel = match part.is_opposite {
+                                true => opposite(channel),
+                                false => channel,
+                            };
+                            (domain * CHANNELS + channel, Some(domain), share)
+                        };
                         shares.map(of_domain).take(structures[p].len()).collect()
                     }
                     _ => vec![(self.phases[p].set[0], None, 1.0)],
@@ -979,6 +1030,45 @@ pub(super) mod tests {
         let own = as_ratios(own, BEAM.field);
         check(&own, &[]);
         check(&with_extinction(own, 0.02), &[("g/extinction", 0.02)]);
+    }
+
+    #[test]
+    fn derivatives_of_flipping_ratios_of_satellites_match_finite_differences() {
+        for (waves, satellites) in [
+            (&[[0.5, 0.0, 0.5]][..], &[1][..]),
+            (&[[0.13, 0.21, 0.0]], &[1, -1]),
+            (&[[0.13, 0.21, 0.0], [0.0; 3]], &[0, 1, -1]),
+        ] {
+            let all: Vec<_> = some(satellites).into_iter().map(|c| vec![c]).collect();
+            let own = list(directional(waves, true), ListKind::Crystal, all.clone());
+            let own = with_domains(as_ratios(own, BEAM.field), &DOMAINS);
+            check(&own, &SHARES);
+            let set = [("g/extinction", 0.02), (HALF, 0.05)];
+            let own = with_extinction(with_half_wavelength(own), 0.02);
+            check(&own, &[&set[..], &SHARES].concat());
+        }
+        let all: Vec<_> = some(&[1, -1]).into_iter().map(|c| vec![c]).collect();
+        let own = list(by_vectors(&[[0.13, 0.21, 0.0]]), ListKind::Crystal, all);
+        check(&as_ratios(own, BEAM.field), &[]);
+    }
+
+    #[test]
+    fn flipping_ratios_of_satellites_have_the_two_intensities_of_all_domains() {
+        let all: Vec<_> = some(&[1, -1]).into_iter().map(|c| vec![c]).collect();
+        let own = list(
+            directional(&[[0.13, 0.21, 0.0]], true),
+            ListKind::Crystal,
+            all,
+        );
+        let first = 1.0 - SHARES.iter().map(|own| own.1).sum::<f64>();
+        let mut crystals = vec![(first, own.clone())];
+        for (domain, (_, share)) in DOMAINS.iter().zip(SHARES) {
+            crystals.push((share, turned(&own, domain)));
+        }
+        let expected = by_crystals(&crystals, &[]);
+        let together = as_ratios(with_domains(own, &DOMAINS), BEAM.field);
+        same(&calculated(&together, &SHARES), &expected);
+        assert!(expected.iter().any(|ratio| (ratio - 1.0).abs() > 0.05));
     }
 
     const BEAM: crate::Flipping = crate::Flipping {

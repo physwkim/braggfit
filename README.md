@@ -837,7 +837,9 @@ further domain, and `{ amplitudes = 1 }` in `magnetic_domains` takes the first o
 What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. In a list of a powder every line is the sum over the domains, each with its share.
 A flipping ratio is the quotient of two such sums, one for each direction of the spins, and there the nuclei of a domain with
 `turns_atoms` turn as well. FullProf reads shares beside flipping ratios and leaves them out, so a converted file has none:
-write `magnetic_domains` yourself. A map of the moments (`hrpd density`) cannot be made from such ratios.
+write `magnetic_domains` yourself. Satellites take ratios too, which FullProf has none of: the nuclei give them nothing, and the
+ratio is that of the handed part of the moments alone, so a sine wave has 1 everywhere and a helix tells its sense. A
+satellite that falls on a reflection of the nuclei interferes with them and is refused; give such a wave as k = 0. A map of the moments (`hrpd density`) cannot be made from such ratios.
 FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
 and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
 reflections; a `flipping` of your own goes before them. `flipper` is the polarization with the flipper on over that with it
@@ -1303,7 +1305,7 @@ has between two angles, equivalents and satellites each for itself, as a list fo
 count too, though a powder pattern refuses both. `--wavelength` takes another than
 the pattern's, and `--phase` chooses among several. With `--counts 10000` for the strongest the values have Poisson noise
 and σ, else σ is 0, which needs `weighting = "unit"`.
-`--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios of the main reflections instead, for a field along a, b, c, and
+`--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios instead, of satellites too, for a field along a, b, c, and
 `--orientation` with the nine numbers of UB, by rows and in Å⁻¹ without 2π, takes the field along the vertical third axis;
 with `--counts` the ratios of fewer than 10 expected counts are left out. Setting angles are not written. Over MCP it is
 `export` of `simulated_crystal`, in the window the second part of Tools ▸ Simulated data.
@@ -1994,7 +1996,7 @@ Known limits:
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
 - The wavelengths of a list in a white beam are not refined. Flipping ratios
-  are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam.
+  are of a crystal without twins, with one magnetic phase that is not in superspace; powder patterns know no polarized beam.
 - The extinction of Becker and Coppens has one path for all reflections: paths of their own in a list are not read.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. A reflection centred up to one of its widths outside the data takes part, with a pulse one width beyond where 1 % of its

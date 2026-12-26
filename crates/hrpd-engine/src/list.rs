@@ -81,7 +81,8 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
 /// The beam of polarized neutrons that gives a flipping ratio: the intensity with the spins along
 /// the field over that with the flipper on. Extinction acts on each state of the spin by itself,
 /// before the mean over those of a beam that is not fully polarized. A phase with
-/// moments of k = 0 has the interference of the nuclear amplitude with the magnetic one.
+/// moments of k = 0 has the interference of the nuclear amplitude with the magnetic one, and a
+/// satellite what the hand of its moments makes of the two directions.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flipping {
@@ -148,11 +149,16 @@ impl Flipping {
                  that turns the atoms has them at others",
             ),
             (
+                (list.observations.iter().flatten())
+                    .any(|own| own.satellite != 0 && own.partial != [0.0; 2]),
+                "take no amplitude of the nuclei for a satellite, which has none",
+            ),
+            (
                 list.observations
                     .iter()
                     .flatten()
-                    .any(|own| own.satellite != 0 || own.domain != 0),
-                "are of main reflections of one domain, along whose axes the field is",
+                    .any(|own| own.domain != 0),
+                "are of one domain, along whose axes the field is",
             ),
         ];
         match refused.iter().find(|(is, _)| *is) {

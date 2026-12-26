@@ -1768,7 +1768,7 @@ struct AskedCrystal {
     counts: Option<f64>,
     /// The same seed gives the same noise; 1 if left out.
     seed: Option<u64>,
-    /// For neutrons and a magnetic phase: flipping ratios of the main reflections in place of F², with the field in
+    /// For neutrons and a magnetic phase: flipping ratios in place of F², of satellites too, with the field in
     /// components along a, b, c. Either this or `orientation`.
     field: Option<[f64; 3]>,
     /// The same with the field along the vertical, the third axis of the diffractometer: the matrix

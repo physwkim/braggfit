@@ -30,8 +30,7 @@ pub struct Generation<'a> {
     /// 2θ in degrees.
     pub from: f64,
     pub to: f64,
-    /// Only main reflections without a satellite at their place have a ratio, and only these are
-    /// given then.
+    /// A main reflection that has a satellite at its place has no ratio, and neither is given then.
     pub flipping: Option<Flipping>,
 }
 
@@ -117,7 +116,21 @@ pub fn generate<'a>(
     }
     let mut places = model.places(&params, wavelength, [from, to])?;
     if asked.flipping.is_some() {
-        places.retain(|own| own.components.iter().all(|part| part.satellite == 0));
+        let group = &setup.phases[0].structure.space_group;
+        for place in &mut places {
+            let is_alone = place.components.iter().all(|part| part.satellite == 0)
+                || place.components.iter().all(|part| part.satellite != 0);
+            if is_alone {
+                continue;
+            }
+            let main = place.components.iter().find(|part| part.satellite == 0);
+            let hkl = main.expect("one of both").hkl;
+            match (group.is_systematically_absent(hkl)).map_err(crate::upstream)? {
+                true => place.components.retain(|part| part.satellite != 0),
+                false => place.components.clear(),
+            }
+        }
+        places.retain(|own| !own.components.is_empty());
     }
     if places.is_empty() {
         return Err(unsupported(format!(
@@ -511,6 +524,37 @@ mod tests {
                 .iter()
                 .any(|own| (own.ratio.unwrap() - 1.0).abs() > 0.01)
         );
+    }
+
+    #[test]
+    fn satellites_have_flipping_ratios_where_the_nuclei_have_nothing() {
+        let asked = Generation {
+            flipping: Some(Flipping {
+                field: [0.0, 0.0, 1.0],
+                polarization: 0.95,
+                flipper: 0.98,
+                listed_nuclei: false,
+            }),
+            ..ASKED
+        };
+        let away = generated(&directional(&[[0.13, 0.21, 0.0]], true), &asked);
+        let of = |sign: i32| {
+            let own = away.spots.iter().filter(move |spot| {
+                spot.components.len() == 1 && spot.components[0].satellite == sign
+            });
+            own.map(|spot| (spot.ratio.unwrap() - 1.0).abs())
+        };
+        assert!(of(0).count() > 5 && of(0).all(|off| off < 1.0e-12));
+        assert!([1, -1].iter().all(|sign| of(*sign).any(|off| off > 0.05)));
+
+        // P 2₁2₁2₁ leaves out the odd ones of the axes alone.
+        let whole = generated(&directional(&[[0.0, 0.0, 1.0]], true), &asked);
+        assert!(!whole.spots.is_empty());
+        for spot in &whole.spots {
+            assert!(spot.components.iter().all(|part| part.satellite != 0));
+            let is_axis = spot.indices.iter().filter(|c| c.abs() > 0.5).count() == 1;
+            assert!(is_axis && spot.indices.iter().any(|c| c.abs() % 2.0 == 1.0));
+        }
     }
 
     #[test]

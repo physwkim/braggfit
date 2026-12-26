@@ -187,7 +187,7 @@ enum Action {
         /// The same seed gives the same noise
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        /// Flipping ratios of the main reflections in a field with these components along a, b, c, such as 0,0,1
+        /// Flipping ratios in a field with these components along a, b, c, such as 0,0,1
         #[arg(long, value_parser = direction, allow_hyphen_values = true)]
         field: Option<[f64; 3]>,
         /// Flipping ratios in a field along the vertical, the third axis of the diffractometer: the
