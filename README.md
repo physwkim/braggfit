@@ -263,7 +263,7 @@ One with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `
 `hrpd lebail` in the same ways, with the data file that it names beside it: angles and times of flight, several patterns
 and phases, profiles, the split one and that of Thompson, Cox and Hastings by angle also folded with that of the instrument (`IRF_`), backgrounds of Chebyshev
 terms, a refined polynomial or points, with broad peaks, isotropic size and strain with their Gaussian and Lorentzian parts, sizes and strains that
-depend on the direction (quadratic, platelet, needle, by rules with the sets of planes, axes and satellites, harmonics; quartic, along an axis, harmonics), satellites of
+depend on the direction (quadratic, platelet, needle, by rules with the sets of planes, axes and satellites, harmonics; quartic, along an axis, harmonics, another law in each pattern where the file says so), satellites of
 up to three wave vectors with the operators of a superspace group, of one also with its symbol (`Pnma(0,0,g)0s0`), magnetic space groups (`SHUB` with a symbol of Belov, Neronova and
 Smirnova or their number, a unified symbol or one of Opechowski and Guccione, or operators) and which of their reflections there are (magnetic and nuclear satellites too, where an operation reverses time and shifts the waves alone), single reflections, `Pawley_Region`, `Fixed_Intensities`, the restraint
 of overlapping reflections, and `VARY`, `FIX`, `TIE`, `CONSTRAIN` and `LIMITS`. Components of wave vectors that
@@ -471,10 +471,13 @@ times these multiples of h², k², l², kl, hl and hk (`<phase>/shift_form1`), d
 that holds is the only one that counts, and one whose sum is 0 ends the search. `extra` takes rules of that kind too,
 `{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }`: the first that holds counts alone, even if its
 `<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. With `signs = [1, 0, -1]` in it, h, k and l of that reflection
-must have these signs as well, 0 for an index of 0. They are refused where the choice of
+must have these signs as well, 0 for an index of 0. `"satellites"` among them stands for every
+satellite of a modulated phase. They are refused where the choice of
 FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
 manual gives its rules for h k l alone and says nothing of satellites. `texture_order` also works over times of
-flight and energies, at the one angle of the bank or detector; FullProf stops there. A fit with it prints the texture index and the lowest density of the
+flight and energies, at the one angle of the bank or detector; FullProf stops there. With several patterns the strains, `size` and `shifts` can be those of one alone, in place of those of the phase:
+`broadening.<phase> = { harmonic_strain = { start = 1e-3, order = 4, mixing = 0 } }` under `[[pattern]]`, where one strain replaces all
+that the phase has. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
 
@@ -693,8 +696,10 @@ a moment that goes round: the real part has the length `size`, the imaginary par
 angles in the refinement. `theta` and `phi` are the angles of the axis across both, `chi` turns both about it; a negative
 `isize` goes round the other way. Tie `isize` to `size` for a circular helix. There `chi` is only the phase of the wave: with
 one atom, or the same one for all, keep it fixed. A moment whose parts are not at right angles is refused, and so is a
-site whose operations leave neither all six components nor one plane for both parts. The search for moments
-(`hrpd search`) takes components or sizes and angles, not a helix.
+site whose operations leave neither all six components nor one plane for both parts. Beside a helix, a wave that is its
+own opposite, as `[0, 0, 0]`, has the size, `theta` and `phi` of its one part: tied to the axis of the helix, they make a
+cone. A cone of a `.pcr` file (`Jbt` 5) becomes that where its axis is refined; FullProf takes the same codewords, but its
+steps did not reach a known axis in our trials. The search for moments (`hrpd search`) takes components or sizes and angles, not a helix.
 
 By components, the parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with `_2` for the
 second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`, `modes` takes

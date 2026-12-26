@@ -110,6 +110,7 @@ pub fn corrections() -> Vec<Value> {
                 { "listed": {
                     "coefficients": [1, 0, 0], "modulus": 2, "remainder": 1, "signs": [1, 0, -1],
                 } },
+                "satellites",
             ],
         } }),
         json!({ "hkl_shifts": { "phase": 0, "shifts": [

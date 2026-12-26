@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use super::Log;
 use super::background::{Series, Term};
+use super::{Broadening, Log};
 use crate::model::{Constraint, Limit, Param};
 use crate::text::At;
 
@@ -279,8 +279,9 @@ impl Links {
         (self.known.as_deref() != Some(owner)).then_some(name)
     }
 
-    /// Give the terms that one pattern has for a phase the value without effect in the others.
-    pub fn neutral(&mut self, scopes: &[String], phase: &str) {
+    /// Give the terms that one pattern has for a phase the value without effect in the others, but
+    /// for those `apart`, which the others do not have.
+    pub fn neutral(&mut self, scopes: &[String], phase: &str, apart: &[Broadening]) {
         let is_term = |label: &str| {
             let coefficient = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
             ["march", "strain_mixing", "extinction", "b_overall"].contains(&label)
@@ -306,7 +307,7 @@ impl Links {
                 let names = self.values.keys();
                 names.filter_map(move |name| name.strip_prefix(&owner))
             })
-            .filter(|label| is_term(label))
+            .filter(|label| is_term(label) && !apart.iter().any(|own| own.has(label)))
             .map(str::to_owned)
             .collect();
         for owner in owned {

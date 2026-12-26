@@ -551,6 +551,7 @@ fn term(turn: &Turn, spec: TermSpec, index: usize) -> Result<TermSpec, EngineErr
                 match own {
                     ExtraSize::Platelet(v) | ExtraSize::Needle(v) => *v = along(*v)?,
                     ExtraSize::Rule(own) => *own = direction::rule(turn, own)?,
+                    ExtraSize::Satellites => {}
                     ExtraSize::Listed(_) => {
                         return refuse(
                             "a listed size asks the one of the equivalent reflections that \

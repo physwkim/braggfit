@@ -140,7 +140,8 @@ pub enum MomentForm {
     Spherical,
     /// `real` and `imaginary` stay at right angles: `size` and `isize`, the angles `theta` and
     /// `phi` of the axis across both, and `chi`, by which both are turned about it. From k·R = 0
-    /// on the moment goes from `real` to `imaginary`.
+    /// on the moment goes from `real` to `imaginary`. A wave to which the symmetry leaves no
+    /// `imaginary`, as to one that is its own opposite, takes `size`, `theta` and `phi` of `real`.
     Helix,
 }
 
@@ -1570,7 +1571,7 @@ impl MagneticModel {
         Ok(())
     }
 
-    /// The same for two parts at right angles.
+    /// The same for two parts at right angles, or for the one there is.
     fn add_helix(
         &mut self,
         what: &str,
@@ -1579,6 +1580,10 @@ impl MagneticModel {
         directions: &[(usize, Vec<f64>)],
         [atom, wave]: [&str; 2],
     ) -> Result<(), EngineError> {
+        let is_real = |(_, v): &(usize, Vec<f64>)| v[3..].iter().all(|x| x.abs() <= 1.0e-7);
+        if directions.iter().all(is_real) {
+            return self.add_turned(what, names, given, directions, [atom, wave]);
+        }
         kept_by(what, &names, given, directions)?;
         let refuse = |reason: &str| Err(unsupported(format!("{what}: no helix, as {reason}")));
         let axes = SphericalAxes::new(self.cell).map_err(refusal)?;
@@ -2733,6 +2738,8 @@ mod tests {
         assert!(has(&["Fe/size", "Fe/isize", "Fe/chi"]), "{seen:?}");
         let all = ["Fe/size", "Fe/isize", "Fe/theta", "Fe/phi", "Fe/chi"];
         assert!(has(&all), "{seen:?}");
+        // Waves that are their own opposite.
+        assert!(has(&["Fe/size", "Fe/theta", "Fe/phi"]), "{seen:?}");
     }
 
     /// The names of the parameters of the cases that take this form.
@@ -2783,7 +2790,8 @@ mod tests {
                 }
             };
             let now = names(&spec, &nuclear);
-            let less = usize::from(form == MomentForm::Helix);
+            let has_two = now.iter().any(|name| name == "Fe/isize");
+            let less = usize::from(form == MomentForm::Helix && has_two);
             assert_eq!(now.len(), count - less, "case {n}: {now:?}");
             seen.push(now);
             let own: Vec<f64> = model.own.iter().map(|own| own.default).collect();

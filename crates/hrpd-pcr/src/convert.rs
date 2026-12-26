@@ -190,6 +190,21 @@ pub struct SizeShare {
     pub gaussian: f64,
     /// The limits between which it is refined.
     pub refined: Option<[f64; 2]>,
+    /// The generalised size beside a strain that leaves the control file no lines for it.
+    pub form: Option<[Coded; 6]>,
+    /// The place of the rule that stands for all satellites, for which the control file has none.
+    pub satellites: Option<usize>,
+    /// The strain by direction of this pattern, where another has one of another kind.
+    pub strain: Option<OwnStrain>,
+}
+
+/// A strain by direction with its own `Str` and strain model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnStrain {
+    pub str: i32,
+    pub model: i32,
+    pub terms: [Coded; 15],
+    pub lorentzian: Coded,
 }
 
 /// What crystallites alike in all directions add to the widths of a phase.
@@ -742,9 +757,11 @@ fn files(
             (settings.iter()).partition(|setting| setting.pattern.is_list);
         for alike in [lists, others] {
             let scopes: Vec<String> = alike.iter().filter_map(|s| s.scope.clone()).collect();
-            for entry in &entries {
+            for entry in &mut entries {
                 let own = scopes.iter().filter(|scope| entry.patterns.contains(scope));
-                links.neutral(&own.cloned().collect::<Vec<_>>(), &entry.name);
+                let own: Vec<String> = own.cloned().collect();
+                let apart = entry.settle(&own, &mut toml);
+                links.neutral(&own, &entry.name, &apart);
             }
         }
     }
@@ -808,9 +825,76 @@ struct Entry {
     cell: Vec<Param>,
     /// Tables of rigid bodies and restraints.
     tables: Vec<String>,
+    /// By pattern, the keys of strain, size and shifts by direction.
+    broadening: Vec<(String, Vec<String>)>,
+}
+
+/// Keys that one pattern can have in place of those of the phase, and the labels of the parameters
+/// that belong to them.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Broadening {
+    Strain,
+    Size,
+    Shifts,
+}
+
+impl Broadening {
+    fn of_key(line: &str) -> Option<Self> {
+        match line.split(" = ").next()? {
+            "strain" | "correlated_strain" | "directed_strain" | "harmonic_strain" => {
+                Some(Self::Strain)
+            }
+            "size" => Some(Self::Size),
+            "shifts" => Some(Self::Shifts),
+            _ => None,
+        }
+    }
+
+    fn has(self, label: &str) -> bool {
+        match self {
+            Self::Strain => {
+                let of_form = label.strip_prefix('s');
+                label.starts_with("strain")
+                    || of_form.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            }
+            Self::Size => label.starts_with("size_"),
+            // Those of single reflections and of the whole phase have more than one part.
+            Self::Shifts => (label.strip_prefix("shift_")).is_some_and(|rest| !rest.contains('_')),
+        }
+    }
 }
 
 impl Entry {
+    /// Gives the phase the strain, the size and the shifts that are the same in all of `scopes`,
+    /// and the `[[pattern]]` of `toml` the others, which are returned.
+    fn settle(&mut self, scopes: &[String], toml: &mut String) -> Vec<Broadening> {
+        let all = std::mem::take(&mut self.broadening);
+        let (own, others): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|(scope, _)| scopes.contains(scope));
+        self.broadening = others;
+        let mut apart = Vec::new();
+        for family in [Broadening::Strain, Broadening::Size, Broadening::Shifts] {
+            let is_of = |key: &&String| Broadening::of_key(key) == Some(family);
+            let of = |keys: &[String]| keys.iter().filter(is_of).cloned().collect::<Vec<_>>();
+            let given: Vec<Vec<String>> = own.iter().map(|(_, keys)| of(keys)).collect();
+            if given.windows(2).all(|two| two[0] == two[1]) {
+                self.keys
+                    .extend(given.into_iter().next().unwrap_or_default());
+                continue;
+            }
+            apart.push(family);
+            for ((scope, _), keys) in own.iter().zip(given) {
+                let head = format!("[[pattern]]\nname = \"{scope}\"\n");
+                let at = toml.find(&head).map_or(toml.len(), |at| at + head.len());
+                for key in keys {
+                    toml.insert_str(at, &format!("broadening.{}.{key}\n", self.name));
+                }
+            }
+        }
+        apart
+    }
+
     /// Add what another pattern gives the phase.
     fn join(&mut self, keys: Vec<String>, line: usize, log: &mut Log) {
         // The start of a texture stands also in `[parameters]`, for each pattern.
@@ -959,7 +1043,12 @@ fn pattern_tables(
             let extinction = flight::extinction(member, converted.intensity, links, log);
             keys.extend(extinction.map(str::to_owned));
         }
-        if setting.scope.is_some() {
+        let mut broadening = Vec::new();
+        if let Some(scope) = &setting.scope {
+            if !setting.pattern.is_list {
+                let is_own = |key: &mut String| Broadening::of_key(key).is_some();
+                broadening.push((scope.clone(), keys.extract_if(.., is_own).collect()));
+            }
             // What the pattern can hold need not agree with the others.
             for own in ["anomalous", "form_factors", "intensities", "lengths"] {
                 let is_own = |key: &mut String| key.split(" = ").next() == Some(own);
@@ -1015,6 +1104,7 @@ fn pattern_tables(
             Some(place) => {
                 entries[place].patterns.extend(setting.scope.clone());
                 entries[place].join(keys, line, log);
+                entries[place].broadening.extend(broadening);
             }
             None => {
                 entries.push(Entry {
@@ -1022,6 +1112,7 @@ fn pattern_tables(
                     patterns: setting.scope.iter().cloned().collect(),
                     magnetic: converted.magnetic,
                     tables: converted.tables,
+                    broadening,
                     keys,
                     cell,
                 });

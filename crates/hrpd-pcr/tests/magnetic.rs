@@ -1,6 +1,7 @@
 use std::f64::consts::TAU;
 
 use hrpd_engine::{MagneticCurve, MagneticFormFactor};
+use hrpd_magnetic::{Helix, Spherical, SphericalAxes};
 use hrpd_pcr::{Input, IssueKind, Options, Pcr, convert_with};
 use num_complex::Complex64;
 
@@ -1069,6 +1070,92 @@ fn cones_turn_about_their_axis_from_cell_to_cell() {
     }
 }
 
+/// With a refined axis, or a phase about one that is not along c, a cone goes as a helix.
+#[test]
+fn a_cone_turns_with_its_axis_and_about_it() {
+    let k = [0.0, 0.12, 0.31];
+    let axes = SphericalAxes::new([5.0, 5.0, 5.2, 90.0, 90.0, 120.0]).unwrap();
+    for axis in [[35.0, 70.0], [35.0, 120.0]] {
+        for cone in [[3.0, 40.0, 0.2], [-2.5, 130.0, 0.1], [2.0, 150.0, 0.7]] {
+            let codes = [0.0, 0.0, 61.0];
+            let atoms = [(cone, codes), (cone, [0.0; 3])];
+            let project = project(&conical(axis, [41.0, 51.0], &atoms));
+            let of = |last: &str| project.value(&format!("Moments/Fe/{last}"));
+            let mean = axes.components(Spherical {
+                size: of("size"),
+                theta: of("theta"),
+                phi: of("phi"),
+            });
+            let [real, imaginary] = axes.helix_components(Helix {
+                sizes: [of("size_2"), of("isize_2")],
+                theta: of("theta_2"),
+                phi: of("phi_2"),
+                chi: of("chi_2"),
+            });
+            let [size, beta, phase] = cone;
+            let [phi, theta] = axis;
+            let (sin, cos) = f64::to_radians(beta).sin_cos();
+            for cell in [[0.0; 3], [0.0, 1.0, 0.0], [2.0, 0.0, 1.0]] {
+                let (s, c) = (TAU * dot(k, cell)).sin_cos();
+                let turn = TAU * (phase + dot(k, plus(X, cell)));
+                let along = along_axes([size * cos, phi, theta], 120.0);
+                let first = along_axes([size * sin, phi, theta + 90.0], 120.0);
+                let second = along_axes([size * sin, phi + 90.0, 90.0], 120.0);
+                for i in 0..3 {
+                    let own = mean[i] + c * real[i] + s * imaginary[i];
+                    let program = along[i] + turn.cos() * first[i] + turn.sin() * second[i];
+                    assert!((own - program).abs() < 1.0e-7, "{own} for {program}");
+                }
+            }
+            // One axis for both parts and both atoms.
+            let mut free = 0;
+            for angle in ["theta", "phi"] {
+                for name in ["Fe", "Ho"] {
+                    for suffix in ["", "_2"] {
+                        let entry = project.entry(&format!("Moments/{name}/{angle}{suffix}"));
+                        free += usize::from(entry.get("tie").is_none());
+                        assert!(entry.get("tie").is_some() || entry.get("refine").is_some());
+                    }
+                }
+            }
+            assert_eq!(free, 2);
+            let chi = project.entry("Moments/Fe/chi_2");
+            assert!(chi.get("refine").is_some(), "{chi}");
+            let still = project.entry("Moments/Ho/chi_2");
+            assert!(still.get("refine").is_none() && still.get("tie").is_none());
+        }
+    }
+}
+
+#[test]
+fn a_cone_has_effective_moments_and_no_operators() {
+    let text = conical([35.0, 70.0], [0.0; 2], &[([3.0, 40.0, 0.2], [0.0; 3])]);
+    let plain = project(&text);
+    let command = "\nMoments\nCOMMANDS\n eff_moment\nEND COMMANDS\n";
+    let effective = project(&with(&text, &[("\nMoments\n", command)]));
+    let more = SINGLE.replace("   1   1   1   1", "   2   1   1   1")
+        + "SYMM -x,-y,z+1/2\nMSYM -u,-v,w,0.0\n";
+    let doubled = project(&with(&text, &[(SINGLE, &more)]));
+    assert!(doubled.notes.contains("no operators"), "{}", doubled.notes);
+    // As the manual writes it.
+    let none = project(&with(&text, &[(SINGLE, "   0   1   1   0\n")]));
+    assert!(!none.notes.contains("no operators"), "{}", none.notes);
+    assert_eq!(
+        none.value("Moments/Fe/phi_2"),
+        plain.value("Moments/Fe/phi_2")
+    );
+    for name in ["size", "phi", "size_2", "theta_2", "iphi_2"] {
+        let of = |project: &Project| project.value(&format!("Moments/Fe/{name}"));
+        let by = if name.starts_with("size") {
+            2.0_f64.sqrt()
+        } else {
+            1.0
+        };
+        assert!((of(&effective) - by * of(&plain)).abs() < 1.0e-9, "{name}");
+        assert_eq!(of(&doubled), of(&plain), "{name}");
+    }
+}
+
 #[test]
 fn codewords_of_a_cone() {
     let size = |codes| conical([0.0; 2], [0.0; 2], &[([4.0, 60.0, 0.2], codes)]);
@@ -1115,12 +1202,6 @@ fn codewords_of_a_cone() {
 #[test]
 fn what_a_cone_cannot_have_is_refused() {
     let plain = conical([0.0; 2], [0.0; 2], &[([4.0, 60.0, 0.2], [0.0; 3])]);
-    let double = "   2   1   1   1
-SYMM x,y,z
-MSYM u,v,w,0.0
-SYMM -x,-y,z
-MSYM u,v,w,0.0
-";
     let one_vector = with(
         &plain.replace("\n   0.000   -1   7   0", ""),
         &[(
@@ -1128,22 +1209,7 @@ MSYM u,v,w,0.0
             "5   0  -1   0   0   0.000   1",
         )],
     );
-    let cases = [
-        (with(&plain, &[(SINGLE, double)]), "Nsym"),
-        (one_vector, "Nvk"),
-        (
-            conical([0.0; 2], [41.0, 0.0], &[([4.0, 60.0, 0.2], [0.0; 3])]),
-            "axis of a cone",
-        ),
-        (
-            conical(
-                [0.0, 90.0],
-                [0.0; 2],
-                &[([4.0, 60.0, 0.2], [0.0, 0.0, 41.0])],
-            ),
-            "not along c",
-        ),
-    ];
+    let cases = [(one_vector, "Nvk")];
     for (text, reason) in cases {
         let reasons = refusal(&text);
         assert!(reasons.contains(reason), "{reasons}");

@@ -1362,7 +1362,7 @@ fn lists_main_reflections(text: &str) -> Option<bool> {
 pub fn effective(phase: &Phase) -> Option<f64> {
     let control = phase.control.item;
     let is_given = phase.commands.iter().any(|c| is_effective(&c.item));
-    let takes_it = [1, 10].contains(&control.jbt.abs()) && control.nvk < 0;
+    let takes_it = [1, 5, 10].contains(&control.jbt.abs()) && control.nvk < 0;
     (is_given && takes_it).then(|| f64::from(-2 * control.nvk).sqrt())
 }
 

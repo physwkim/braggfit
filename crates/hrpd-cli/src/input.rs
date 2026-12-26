@@ -478,6 +478,9 @@ struct PatternFile {
     shapes: BTreeMap<String, PeakShape>,
     /// By phase, in place of those of the phase.
     #[serde(default)]
+    broadening: BTreeMap<String, Broadening>,
+    /// By phase, in place of those of the phase.
+    #[serde(default)]
     intensities: BTreeMap<String, IntensitiesEntry>,
 }
 
@@ -498,6 +501,7 @@ struct Own<'a> {
     form_factors: Option<&'a BTreeMap<String, BTreeMap<String, FormFactor>>>,
     lengths: Option<&'a BTreeMap<String, BTreeMap<String, ScatteringLength>>>,
     shapes: Option<&'a BTreeMap<String, PeakShape>>,
+    broadening: Option<&'a BTreeMap<String, Broadening>>,
     intensities: Option<&'a BTreeMap<String, IntensitiesEntry>>,
 }
 
@@ -1589,6 +1593,28 @@ impl IntensitiesEntry {
     }
 }
 
+/// What a phase has of its own in a pattern. One of the strains takes the place of all of them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Broadening {
+    strain: Option<StrainEntry>,
+    correlated_strain: Option<CorrelatedStrainEntry>,
+    directed_strain: Option<DirectedStrainEntry>,
+    harmonic_strain: Option<HarmonicStrainEntry>,
+    size: Option<SizeEntry>,
+    #[serde(default)]
+    shifts: Vec<HklShift>,
+}
+
+impl Broadening {
+    fn has_strain(&self) -> bool {
+        self.strain.is_some()
+            || self.correlated_strain.is_some()
+            || self.directed_strain.is_some()
+            || self.harmonic_strain.is_some()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StrainEntry {
@@ -2376,20 +2402,42 @@ impl Input {
                 phase.particle_um = None;
                 phase.shape = None;
             }
-            let strain = entry.strain.as_ref().filter(|_| has_lines);
+            let of_pattern = own.broadening.and_then(|given| given.get(&entry.name));
+            let of_strain = of_pattern.filter(|own| own.has_strain());
+            let (strain, correlated, directed, harmonic) = match of_strain {
+                Some(own) => (
+                    &own.strain,
+                    &own.correlated_strain,
+                    &own.directed_strain,
+                    &own.harmonic_strain,
+                ),
+                None => (
+                    &entry.strain,
+                    &entry.correlated_strain,
+                    &entry.directed_strain,
+                    &entry.harmonic_strain,
+                ),
+            };
+            let size = of_pattern.and_then(|own| own.size.as_ref());
+            let size = size.or(entry.size.as_ref());
+            let shifts = of_pattern.map(|own| &own.shifts);
+            let shifts = shifts
+                .filter(|own| !own.is_empty())
+                .unwrap_or(&entry.shifts);
+            let strain = strain.as_ref().filter(|_| has_lines);
             if let Some(&StrainEntry { start, mixing }) = strain {
                 terms.push(Arc::new(Strain::new(index, phase, start, mixing)?));
             }
-            let strain = entry.correlated_strain.as_ref().filter(|_| has_lines);
+            let strain = correlated.as_ref().filter(|_| has_lines);
             if let Some(CorrelatedStrainEntry { components, mixing }) = strain {
                 let strain = CorrelatedStrain::new(index, phase, components, *mixing)?;
                 terms.push(Arc::new(strain));
             }
-            let strain = entry.directed_strain.as_ref().filter(|_| has_lines);
+            let strain = directed.as_ref().filter(|_| has_lines);
             if let Some(DirectedStrainEntry { parts, mixing }) = strain {
                 terms.push(Arc::new(DirectedStrain::new(index, phase, parts, *mixing)?));
             }
-            let strain = entry.harmonic_strain.as_ref().filter(|_| has_lines);
+            let strain = harmonic.as_ref().filter(|_| has_lines);
             if let Some(&HarmonicStrainEntry {
                 start,
                 order,
@@ -2399,7 +2447,7 @@ impl Input {
                 let strain = HarmonicStrain::new(index, phase, start, order, mixing)?;
                 terms.push(Arc::new(strain));
             }
-            if let Some(size) = entry.size.as_ref().filter(|_| has_lines) {
+            if let Some(size) = size.filter(|_| has_lines) {
                 let SizeEntry {
                     diameter,
                     mixing,
@@ -2409,8 +2457,8 @@ impl Input {
                 let size = Size::new(index, phase, *diameter, *mixing, *shape, extra)?;
                 terms.push(Arc::new(size));
             }
-            if has_lines && !entry.shifts.is_empty() {
-                terms.push(Arc::new(HklShifts::new(index, phase, &entry.shifts)?));
+            if has_lines && !shifts.is_empty() {
+                terms.push(Arc::new(HklShifts::new(index, phase, shifts)?));
             }
             if has_lines && !entry.single.is_empty() {
                 let mut single = Single::new(index, phase, &entry.single)?;
@@ -2623,6 +2671,11 @@ impl Input {
                 return Err(format!("shapes: no phase is named {name}").into());
             }
         }
+        for name in own.broadening.into_iter().flat_map(BTreeMap::keys) {
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("broadening: no phase is named {name}").into());
+            }
+        }
         for name in own.intensities.into_iter().flat_map(BTreeMap::keys) {
             if !phases.iter().any(|phase| phase.name == *name) {
                 return Err(format!("intensities: no phase is named {name}").into());
@@ -2747,6 +2800,7 @@ impl Input {
                 form_factors: None,
                 lengths: None,
                 shapes: None,
+                broadening: None,
                 intensities: None,
             };
             return Ok(Experiment {
@@ -2777,6 +2831,7 @@ impl Input {
                 form_factors: Some(&pattern.form_factors),
                 lengths: Some(&pattern.lengths),
                 shapes: Some(&pattern.shapes),
+                broadening: Some(&pattern.broadening),
                 intensities: Some(&pattern.intensities),
             };
             let setup = self.setup(&own, &phases, directory);
@@ -5015,6 +5070,47 @@ mod tests {
             let error = alone(phase).err().unwrap().to_string();
             assert!(error.starts_with(message), "{error}");
         }
+    }
+
+    #[test]
+    fn a_pattern_has_a_strain_and_a_size_of_its_own() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let made = |own: &str| {
+            let own = format!("background_terms = 4\n{own}");
+            let text = TWO.replace("background_terms = 4", &own);
+            let of_phase =
+                "strain = { start = 1e-3, mixing = 0.5 }\nsize = { diameter = 500, mixing = 1 }";
+            let input: Input = toml::from_str(&format!("{text}\n{of_phase}")).unwrap();
+            input.project(&directory)
+        };
+        let params = |own: &str| made(own).unwrap().snapshot().params.clone();
+        let strains = |own: &str| {
+            let params = params(own);
+            ["n/g/s400", "n/g/strain_0_0", "x/g/s400", "x/g/strain_0_0"]
+                .map(|name| params.contains_key(name))
+        };
+        assert_eq!(strains(""), [true, false, true, false]);
+        let harmonics = "broadening.g.harmonic_strain = { start = 1e-3, order = 2, mixing = 0 }";
+        assert_eq!(strains(harmonics), [false, true, true, false]);
+        let small = "broadening.g.size = { diameter = 90, mixing = 1 }";
+        assert_eq!(strains(small), [true, false, true, false]);
+        let differing = |own: &str| {
+            let params = params(own);
+            let sizes = params
+                .iter()
+                .filter(|(name, _)| name.starts_with("n/g/size_"));
+            let other = |name: &str| params[&name.replacen('n', "x", 1)].value;
+            sizes.filter(|(name, own)| own.value != other(name)).count()
+        };
+        assert_eq!(differing(harmonics), 0);
+        assert_eq!(differing(small), 1);
+        let error = made("broadening.other.size = { diameter = 90, mixing = 1 }")
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("no phase is named other"),
+            "{error}"
+        );
     }
 
     #[test]

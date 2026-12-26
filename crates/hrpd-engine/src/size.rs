@@ -227,12 +227,16 @@ pub enum ExtraSize {
     /// reflections that FullProf lists, and in the order of the list: the first that holds is the
     /// only one that counts, also with a parameter of 0. By calculations with the program.
     Listed(ListedSize),
+    /// All satellites, in the order of the rules of [`Self::Listed`] and counted with them. By
+    /// calculations with the Pawley program of the FullProf suite.
+    Satellites,
 }
 
 #[derive(Debug)]
 enum ExtraPart {
     Of(Selector),
     Listed(ListedSize),
+    Satellites,
 }
 
 /// Which of the equivalent reflections FullProf lists, by the rotations of the Laue class.
@@ -396,6 +400,7 @@ impl Size {
                     listing.check(phase, "size")?;
                     (next_rule(), ExtraPart::Listed(rule))
                 }
+                ExtraSize::Satellites => (next_rule(), ExtraPart::Satellites),
             };
             if let ExtraPart::Of(selector) = &part {
                 selector.check(phase)?;
@@ -467,12 +472,18 @@ impl Term for Size {
         let mut parts = self.shape.values(ray.hkl, ray.cell);
         let is_listed = |part: &ExtraPart| matches!(part, ExtraPart::Listed(_));
         let listed = (self.extra.iter().any(is_listed)).then(|| self.listing.of(ray));
-        let holds = |hkl| move |part: &ExtraPart| matches!(part, ExtraPart::Listed(rule) if rule.holds(hkl));
-        let first = (listed.flatten()).and_then(|hkl| self.extra.iter().position(holds(hkl)));
+        let listed = listed.flatten();
+        let first = self.extra.iter().position(|part| match part {
+            ExtraPart::Of(_) => false,
+            ExtraPart::Listed(rule) => listed.is_some_and(|hkl| rule.holds(hkl)),
+            ExtraPart::Satellites => ray.kind.satellite.is_some(),
+        });
         let extra = self.extra.iter().enumerate();
         parts.extend(extra.map(|(i, part)| match part {
             ExtraPart::Of(selector) => selector.value(ray, &metric, &self.rotations),
-            ExtraPart::Listed(_) => (f64::from(u8::from(first == Some(i))), [0.0; 6]),
+            ExtraPart::Listed(_) | ExtraPart::Satellites => {
+                (f64::from(u8::from(first == Some(i))), [0.0; 6])
+            }
         }));
         let theta = (0.5 * ray.two_theta).to_radians();
         let per_sum = (UNIT * ray.line.wavelength / theta.cos()).to_degrees();
@@ -949,6 +960,38 @@ mod tests {
             assert_eq!(widths.lorentzian.by_parameters[1] > 0.0, holds, "{hkl:?}");
             let shift = shifts.shift(&ray, &[1.0]).unwrap();
             assert_eq!(shift.value > 0.0, holds, "{hkl:?}");
+        }
+    }
+
+    #[test]
+    fn satellites_take_their_place_among_the_listed_rules() {
+        let phase = phase("general.cif");
+        let odd = ExtraSize::Listed(
+            ListedSize::new(HklRule::new([0, 0, 1], 2, 1).unwrap(), None).unwrap(),
+        );
+        for (extra, of_odd, of_even) in [
+            ([ExtraSize::Satellites, odd], 1, 1),
+            ([odd, ExtraSize::Satellites], 1, 2),
+        ] {
+            let shape = SizeShape::Harmonics(0);
+            let size = Size::new(0, &phase, 500.0, 1.0, shape, &extra).unwrap();
+            let acting = |satellite, main: [i32; 3]| {
+                let mut ray = Ray {
+                    hkl: main.map(f64::from),
+                    two_theta: 60.0,
+                    ..RAY
+                };
+                ray.kind.satellite = satellite;
+                ray.kind.main = Some(main);
+                let widths = size.widths(&ray, &defaults(&size)).unwrap();
+                let slopes = widths.lorentzian.by_parameters;
+                (1..=2).filter(|&i| slopes[i] > 0.0).collect::<Vec<_>>()
+            };
+            assert_eq!(acting(Some(1), [1, 0, 1]), [of_odd], "{extra:?}");
+            assert_eq!(acting(Some(1), [1, 0, 2]), [of_even], "{extra:?}");
+            let place = 1 + usize::from(extra[0] != odd);
+            assert_eq!(acting(None, [1, 0, 1]), [place], "{extra:?}");
+            assert_eq!(acting(None, [1, 0, 2]), [0; 0], "{extra:?}");
         }
     }
 

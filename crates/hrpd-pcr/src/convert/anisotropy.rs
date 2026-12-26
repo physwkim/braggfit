@@ -10,7 +10,7 @@ use phasesmith_crystallography::SpaceGroup;
 use super::links::{Links, Unit};
 use super::magnetic::is_magnetic;
 use super::rigid::cross;
-use super::{Log, Member, SizeShare, VARIANCE, is_active};
+use super::{Log, Member, OwnStrain, SizeShare, VARIANCE, is_active};
 use crate::model::{Block, Coded, Param};
 use crate::text::{At, Number};
 
@@ -300,6 +300,8 @@ struct Rule {
     modulus: i32,
     remainder: i32,
     size: Param,
+    /// All satellites, whatever the numbers.
+    is_of_satellites: bool,
 }
 
 /// The rules of a size or of shifts.
@@ -315,6 +317,7 @@ impl Rules {
         lines: Vec<&At<Vec<Number>>>,
         crystal: &Crystal,
         are_shifts: bool,
+        satellites: Option<usize>,
     ) -> Result<Option<Self>, &'static str> {
         let mut lines: Vec<_> = (lines.into_iter())
             .map(|line| (line.line, Rule::split(&line.item, are_shifts)))
@@ -334,7 +337,12 @@ impl Rules {
         }
         let own = lines.iter().map(|(line, (_, rule))| Rule::new(*line, rule));
         let mut own = own.collect::<Result<Vec<_>, _>>()?;
-        if own.iter().any(|rule| rule.coefficients == [0; 3]) {
+        let of_satellites = satellites.and_then(|i| own.get_mut(i));
+        let has_satellites = of_satellites.is_some();
+        if let Some(rule) = of_satellites {
+            rule.is_of_satellites = true;
+        }
+        if (own.iter()).any(|rule| rule.coefficients == [0; 3] && !rule.is_of_satellites) {
             return Err("a rule without indices");
         }
         let checked = check_rules(&own, &crystal.rotations);
@@ -342,7 +350,10 @@ impl Rules {
         let ends_early = |rule: &Rule| rule.without_a_sum(&crystal.rotations).is_err();
         let needs_order = are_shifts && (own.len() > 1 || own.iter().any(ends_early));
         let is_known = crystal.listed([1, 2, 4]).is_some();
-        let are_listed = is_known && (needs_order || checked.is_err());
+        let are_listed = is_known && (needs_order || has_satellites || checked.is_err());
+        if has_satellites && own.len() > 1 && !is_known {
+            return Err("a rule for the satellites beside others on these axes");
+        }
         if !are_listed {
             checked?;
             own.retain(|rule| is_active(rule.size));
@@ -352,7 +363,10 @@ impl Rules {
 
     fn toml(&self) -> Vec<String> {
         let kind = if self.are_listed { "listed" } else { "rule" };
-        let one = |rule: &Rule| format!("{{ {kind} = {} }}", rule.toml());
+        let one = |rule: &Rule| match rule.is_of_satellites {
+            true => "\"satellites\"".to_owned(),
+            false => format!("{{ {kind} = {} }}", rule.toml()),
+        };
         self.own.iter().map(one).collect()
     }
 }
@@ -390,6 +404,7 @@ impl Rule {
             modulus: whole(n4)?.abs(),
             remainder: whole(n5)?,
             size: Self::size(line, rule),
+            is_of_satellites: false,
         })
     }
 
@@ -751,6 +766,7 @@ impl Crystal {
             modulus,
             remainder,
             size,
+            is_of_satellites: false,
         };
         check_rules(&[rule], &self.rotations).is_err()
     }
@@ -1293,7 +1309,7 @@ fn shifts(
         }
         -10..=-2 => {
             let lines = reader.plain(model.unsigned_abs() as usize);
-            let rules = match Rules::new(lines, crystal, true) {
+            let rules = match Rules::new(lines, crystal, true, None) {
                 Ok(rules) => rules?,
                 Err(reason) => return refuse(reason, log),
             };
@@ -1382,6 +1398,7 @@ fn refine_size_share(member: &Member, links: &mut Links) {
     let Some(SizeShare {
         gaussian,
         refined: Some(ends),
+        ..
     }) = member.size_share
     else {
         return;
@@ -1458,16 +1475,23 @@ fn size(
             links.refine(&name, general, Unit::scale(gain), log);
             entry("", &format!(", extra = [{{ {key} = {axis:?} }}]"), links)
         }
-        -9..=-2 => {
+        ..=-2 => {
             let lines = reader.plain(model.unsigned_abs() as usize);
             let line = lines[0].line;
+            if model < -9 && member.size_share.is_none() {
+                let reason = "the program takes nine rules at the most and widens nothing by \
+                              more; they are left out";
+                log.note(line, SIZE, reason);
+                return None;
+            }
             if flight.is_some() && member.size_share.is_none() {
                 let reason = "the program reads the rules but widens nothing by them over times of \
                               flight; they are left out";
                 log.note(line, SIZE, reason);
                 return None;
             }
-            let rules = match Rules::new(lines, crystal, false) {
+            let satellites = member.size_share.and_then(|share| share.satellites);
+            let rules = match Rules::new(lines, crystal, false, satellites) {
                 Ok(rules) => rules?,
                 Err(reason) => return refuse(line, reason, log),
             };
@@ -1531,10 +1555,15 @@ fn general_size(
     log: &mut Log,
 ) -> Option<String> {
     let kind = member.phase.control.item.str;
-    if !matches!(kind, -1 | 2 | 3) {
-        return None;
-    }
-    let params = reader.coded(SIZES.len());
+    let made = member.size_share.and_then(|share| share.form);
+    let params = match made {
+        Some(form) => {
+            let line = member.phase.control.line;
+            form.map(|item| At { line, item }).to_vec()
+        }
+        None if matches!(kind, -1 | 2 | 3) => reader.coded(SIZES.len()),
+        None => return None,
+    };
     let first = active(&params)?;
     let owner = &member.name;
     let model = member.contribution.size_model.item;
@@ -1592,6 +1621,26 @@ const HARMONIC_STRAIN: f64 = 0.5;
 /// Those of Str 3, and of Str 1 without a model.
 const GENERAL_STRAINS: usize = 12;
 
+/// The lines that the control file would have for the strain.
+fn strain_blocks(own: &OwnStrain, line: usize) -> Vec<Block> {
+    let at = |item| At { line, item };
+    let count = match own.str {
+        4 => harmonics_of_strain(own.model).map_or(0, |(_, places)| places.len()),
+        _ => quartic(own.model).map_or(0, <[_]>::len),
+    };
+    let mut blocks = vec![Block::Coded(
+        own.terms[..count].iter().copied().map(at).collect(),
+    )];
+    if own.str == 4 && own.model == 1 {
+        blocks.push(Block::Plain(At {
+            line,
+            item: Vec::new(),
+        }));
+    }
+    blocks.push(Block::Pairs(vec![at(own.lorentzian)]));
+    blocks
+}
+
 fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -1606,8 +1655,11 @@ fn strain(
     };
     let owner = &member.name;
     let contribution = member.contribution;
-    let kind = member.phase.control.item.str;
     let At { line, item: model } = contribution.strain_model;
+    let own = member.size_share.and_then(|share| share.strain);
+    let (kind, model) = own.map_or((member.phase.control.item.str, model), |own| {
+        (own.str, own.model)
+    });
     let sample = contribution.sample;
     let three = [sample.str1, sample.str2, sample.str3];
     let refuse = |reason: &str, log: &mut Log| {
@@ -1989,7 +2041,13 @@ pub(super) fn anisotropy(
     if lines.iter().any(|line| line.starts_with("size = ")) {
         refine_size_share(member, links);
     }
-    lines.extend(strain(&mut reader, crystal, member, axis, links, log));
+    let own = member.size_share.and_then(|share| share.strain);
+    let beside = own.map(|own| strain_blocks(&own, member.phase.control.line));
+    let mut beside = beside.as_deref().map(|blocks| Reader {
+        blocks: blocks.iter().collect::<Vec<_>>().into_iter(),
+    });
+    let of_strain = beside.as_mut().unwrap_or(&mut reader);
+    lines.extend(strain(of_strain, crystal, member, axis, links, log));
     let left: Vec<&Block> = reader.blocks.collect();
     lines.extend(single(&left, axis, group, crystal, member, links, log));
     for block in left {

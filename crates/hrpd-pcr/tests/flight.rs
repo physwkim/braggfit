@@ -1003,7 +1003,8 @@ fn a_shift_by_indices_is_a_share_of_the_time() {
     let p = project(&shifted(" 0 0 0 114\n 0 0 0\n 0\n 0\n 0.03 0.01\n 201 0\n"));
     p.is("p1/Nickel_in_both/shift_400", 0.03 * unit);
     assert!(p.is_free("p1/Nickel_in_both/shift_400"));
-    p.is("p2/Nickel_in_both/shift_400", 0.0);
+    let parameters = &p.toml["parameters"];
+    assert!(parameters.get("p2/Nickel_in_both/shift_400").is_none());
 
     let p = project(&shifted(
         " 0 0 0 -2\n 0 0 0\n 1 1 1 2 1 0.3 201\n 0 0 0 1 0 0 0\n",

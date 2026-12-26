@@ -160,6 +160,7 @@ fn everything() -> Project {
                     ListedSize::new(HklRule::new([1, 0, 0], 2, 1).unwrap(), Some([1, 0, -1]))
                         .unwrap(),
                 ),
+                ExtraSize::Satellites,
             ],
         },
         TermSpec::HklShifts {
