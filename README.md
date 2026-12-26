@@ -588,7 +588,9 @@ atoms, so that only scale, cell and profile are refined: two title lines, then h
 `"area"` (as extracted, corrections included), `"strength"` (multiplicity × |F|²), `"amplitude"` (|F|) or
 `"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). `intensities.<phase> = { … }` under
 `[[pattern]]` does so for one phase in one pattern, each from its own file. A fit names the reflections
-the file lacks; a mixture with such a phase has no weight fractions.
+the file lacks; a mixture with such a phase has no weight fractions. A converted `.pcr` whose `Jbt` is 3 or −3 brings such a file along,
+also one named by `FILE_HKL`; its space group then replaces that of the `.pcr`, and its cell too where the two are far apart, as in
+FullProf.
 
 `lebail = true` under `[[phase]]` lets `hrpd rietveld` take the intensities of this phase from the data and those of the
 other phases from their structure: for an impurity whose cell is known and whose atoms are not. Its scale, atoms and

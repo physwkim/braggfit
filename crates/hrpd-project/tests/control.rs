@@ -110,3 +110,24 @@ fn a_file_or_its_data_that_tell_leave_nothing_open() {
     assert!(open.temperature.is_empty(), "{open:?}");
     assert!(!open.geometry.is_empty());
 }
+
+#[test]
+fn a_list_of_intensities_goes_by_the_name_the_file_gives() {
+    const PHASES: &str = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");
+    let header = "   2   0   0 0.0 0.0 1.0   0   0   0";
+    let text = with(PHASES, header, "   2   0   0 0.0 0.0 1.0   3   2   0");
+    let text = with(
+        &text,
+        "Hexagonal\n",
+        "Hexagonal\nCOMMANDS\nfile_hkl 1 named.hkl\nEND_COMMANDS\n",
+    );
+    let list = |value: f64| format!("one\ntwo\n 1 0 0 6 {value:?}\n");
+    let path = written("listed.pcr", &text);
+    written("listed2.hkl", &list(1.0));
+    let of = || convert(&path, "listed.pcr", Beside::default(), &Options::default());
+    assert!(of().is_err());
+    written("named.hkl", &list(2.0));
+    let files = of().unwrap().files;
+    let own = files.iter().find(|(name, _)| name == "Hexagonal.int");
+    assert_eq!(own.unwrap().1, list(2.0));
+}

@@ -540,7 +540,11 @@ fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result
             .into_iter()
             .flatten()
             .chain(of(number.to_string()));
-        if let Some(path) = first(&paths.collect::<Vec<_>>()) {
+        let paths = match pcr.phases[number - 1].named_list(index + 1) {
+            Some(name) => vec![control.with_file_name(name)],
+            None => paths.collect(),
+        };
+        if let Some(path) = first(&paths) {
             input.intensities.insert(number, read(&path)?);
         }
     }

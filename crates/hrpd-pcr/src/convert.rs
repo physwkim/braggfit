@@ -118,7 +118,7 @@ pub struct Input {
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
     /// control file with this number, or `hkl` with it, and the extension `.hkl`; behind the number
     /// may stand `_` and that of the pattern. For a list of several phases that is not one file, the
-    /// list of each, with the extension `.int`.
+    /// list of each, with the extension `.int`. [`Phase::named_list`] goes before these names.
     pub intensities: BTreeMap<usize, String>,
     /// Text of the table of magnetic form factors that `scripts/fetch-magnetic-form-factors.sh`
     /// makes, for phases with moments.
@@ -661,6 +661,8 @@ fn files(
     let pcr = resolved.as_ref().unwrap_or(pcr);
     let commanded = commands::applied(pcr, log);
     let pcr = commanded.as_ref().unwrap_or(pcr);
+    let with_cells = reflections::applied(pcr, &chosen, inputs, log);
+    let pcr = with_cells.as_ref().unwrap_or(pcr);
     let emptied = without_scattering(pcr, log);
     let pcr = emptied.as_ref().unwrap_or(pcr);
     let (without_modes, amplitudes) = modes::applied(pcr, log).unzip();
@@ -1097,7 +1099,14 @@ fn pattern_tables(
         }
         if listed(member.phase).is_some() {
             match setting.input.intensities.get(&member.number) {
-                Some(text) => files.push((setting.file(&format!("{name}.int")), text.clone())),
+                Some(text) => {
+                    if reflections::is_first_swallowed(text) {
+                        let reason = "line 3 of the file of the intensities counts here; the program \
+                                      takes it for a title, since the second line starts with !";
+                        log.note(member.phase.control.line, "Irf", reason);
+                    }
+                    files.push((setting.file(&format!("{name}.int")), text.clone()));
+                }
                 None => log.fatal(
                     member.phase.control.line,
                     "Irf",
@@ -2523,6 +2532,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             }
         }
         if layers::is_layer(&command.item) && !is_extracted(phase) {
+            continue;
+        }
+        if keyword == "FILE_HKL" && listed(phase).is_some() {
             continue;
         }
         // Of cones, of a superspace and beside extracted intensities there are none.

@@ -42,8 +42,12 @@ pub struct Listing {
 }
 
 /// Reads two title lines and then h, k, l, multiplicity and value on each line; what follows on
-/// a line is ignored.
+/// a line is ignored. Behind a second line that starts with `!` may stand the heading of the columns.
 pub fn read_intensities(text: &str) -> Result<Vec<Listed>, EngineError> {
+    let has_heading = text
+        .lines()
+        .nth(1)
+        .is_some_and(|line| line.starts_with('!'));
     let mut list = Vec::new();
     for (i, line) in text.lines().enumerate().skip(2) {
         let mut fields = (line.split(|c: char| c == ',' || c.is_whitespace()))
@@ -64,7 +68,11 @@ pub fn read_intensities(text: &str) -> Result<Vec<Listed>, EngineError> {
                 value: next()?,
             })
         };
-        list.push({ read }().ok_or_else(|| {
+        let read = { read }();
+        if i == 2 && has_heading && read.is_none() {
+            continue;
+        }
+        list.push(read.ok_or_else(|| {
             EngineError::Unsupported(format!(
                 "line {} of the list of intensities is not h k l multiplicity intensity: {line}",
                 i + 1
