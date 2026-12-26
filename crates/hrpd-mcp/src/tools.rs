@@ -800,7 +800,10 @@ struct SetModel {
     /// structure without crenels, x₅ = k₂·r and x₆ = k₃·r, the operations have 5 or 6 coordinates
     /// before that of time reversal, harmonic n goes with sums such as x₄ + x₅ that item n of
     /// `harmonics` counts ([[1, 0], [0, 1], [1, 1]]; by itself [1, 0] and [0, 1]), `order` is the
-    /// largest sum of the |n| of a satellite, and k₂ is g/kx_2 to kz_2. Only numbers that these operations leave free become parameters (g/Mn1/x_c1).
+    /// largest sum of the |n| of a satellite, and k₂ is g/kx_2 to kz_2. `satellites` ([[1, 0],
+    /// [0, 1]], or [[1], [3]] with one vector) keeps in a pattern only these of them and those that
+    /// symmetry takes them to. Only numbers that these operations leave free become parameters
+    /// (g/Mn1/x_c1).
     /// `form_factor` and `multipoles` of a `moment` are as in `magnetic`, the same all along the
     /// wave, with the coefficients g/Mn1/multipole_2_0 that the symmetry at every x₄ allows.
     modulated: Option<Value>,

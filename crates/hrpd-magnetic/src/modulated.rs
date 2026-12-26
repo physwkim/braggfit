@@ -31,6 +31,9 @@ pub struct ModulatedModel {
     /// list. Of a combination and its opposite only one is there, and with each those that symmetry
     /// takes it to. With one wave the list may be empty: harmonic n is then by n·x₄.
     pub harmonics: Vec<[i32; 3]>,
+    /// Orders in the wave vectors of the only satellites that [`ModulatedStructure::reflections`]
+    /// lists, with those that symmetry takes them to; empty for all of the period.
+    pub satellites: Vec<[i32; 3]>,
     pub period: Period,
     pub atoms: Vec<ModulatedAtom>,
 }
@@ -233,7 +236,13 @@ impl ModulatedStructure {
             Period::Incommensurate { order } => order,
             Period::Commensurate { .. } => 0,
         };
+        if section.is_some() && !model.satellites.is_empty() {
+            return Err(Error::ChosenSatellites);
+        }
         let numbers = SatelliteNumbers::new(&model.operations, model.waves.len(), order);
+        let numbers = numbers
+            .choose(&model.satellites)
+            .map_err(|orders| Error::NoSatellite { orders, order })?;
         Ok(Self {
             numbers,
             shares: shares?,
@@ -299,7 +308,8 @@ impl ModulatedStructure {
             .collect();
         let mut seen: BTreeSet<Indices> = BTreeSet::new();
         let mut found = Vec::new();
-        for orders in half(orders, count) {
+        let is_wanted = |orders: &[i32; MOST_WAVES]| self.numbers.is_wanted(*orders);
+        for orders in half(orders, count).into_iter().filter(is_wanted) {
             let start = self.vector(([0; 3], orders));
             let ranges = std::array::from_fn::<_, 3, _>(|a| {
                 (-ends[a] - start[a]).floor() as i32..=(ends[a] - start[a]).ceil() as i32

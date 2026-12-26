@@ -221,6 +221,7 @@ fn the_sum_of_two_wave_vectors_counts_from_the_cell_as_they_do() {
         wave: vectors[0],
         further_waves: vec![vectors[1]],
         harmonics: harmonics.map(Vec::from).into(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: vec![ModulatedAtom {
             site: "Fe".into(),

@@ -60,6 +60,7 @@ pub fn started(waves: &[[f64; 3]], operations: Vec<String>, commensurate: bool) 
         wave: waves[0],
         further_waves: waves[1..].to_vec(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period,
         atoms: Vec::new(),
     }

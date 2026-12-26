@@ -279,6 +279,7 @@ mod tests {
                 wave: [0.0, 0.0, 0.29],
                 further_waves: Vec::new(),
                 harmonics: Vec::new(),
+                satellites: Vec::new(),
                 period: Period::Incommensurate { order: 1 },
                 atoms: vec![ModulatedAtom {
                     site: "A".into(),

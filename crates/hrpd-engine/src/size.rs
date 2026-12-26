@@ -798,6 +798,7 @@ mod tests {
             wave,
             further_waves: Vec::new(),
             harmonics: Vec::new(),
+            satellites: Vec::new(),
             period,
             atoms: Vec::new(),
         };

@@ -30,6 +30,7 @@ fn modulated(atoms: Vec<ModulatedAtom>) -> Modulated {
         wave: [0.13, 0.21, 0.37],
         further_waves: Vec::new(),
         harmonics: Vec::new(),
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms,
     }

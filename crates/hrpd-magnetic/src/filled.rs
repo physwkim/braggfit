@@ -271,6 +271,7 @@ mod tests {
                 .into(),
             waves: vec![k],
             harmonics: Vec::new(),
+            satellites: Vec::new(),
             period: Period::Incommensurate { order: 1 },
             atoms: vec![ModulatedAtom {
                 position,

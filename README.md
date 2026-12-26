@@ -815,6 +815,9 @@ and so on. An atom whose site exchanges two harmonics needs both of them, and th
 number the satellites by the sum |m| + |n|, −1 being the opposite of 1. Such a phase has no crenel and cannot be
 commensurate.
 
+`satellites = [[1, 0], [0, 1]]`, with one wave vector `[[1], [3]]`, leaves a pattern of the satellites up to `order` only
+these, their opposites and those that the operations take them to. They keep their numbers.
+
 Without `atoms`, for a phase with `lebail = true` or in the file of `hrpd lebail`, it gives the places of the satellites up
 to `order` alone, less those that the `operations` forbid, and their intensities come from the data. With time reversal in
 one of the `operations` those that only moments give are among them.

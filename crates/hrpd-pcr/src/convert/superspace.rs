@@ -16,7 +16,7 @@ use super::{
     refine_site, space_group,
 };
 use crate::mcif::superspace::{Orders, before, is_opposite, total};
-use crate::model::{Atom, Coded, Modulation, Param, Phase, Superspace, Symmetry};
+use crate::model::{Atom, Coded, Modulation, Param, Superspace, Symmetry};
 use crate::text::{At, Issue, Number};
 
 /// More operations than any group has, those of a centred lattice included.
@@ -501,7 +501,7 @@ fn harmonics(superspace: &Superspace, members: &[Operation]) -> Result<Vec<Harmo
 
 /// The directions in which wave vectors can move without a change of symmetry, of their components
 /// one vector after the other.
-fn wave_directions(members: &[Operation], waves: usize) -> Vec<(usize, Vec<f64>)> {
+pub(crate) fn wave_directions(members: &[Operation], waves: usize) -> Vec<(usize, Vec<f64>)> {
     let all = 3 * waves;
     let mut sum = vec![0.0; all * all];
     for member in members {
@@ -546,12 +546,15 @@ fn places(
     let waves = phase.waves.iter().map(|k| k.map(|v| v.item.value.get()));
     let waves: Vec<[f64; 3]> = waves.collect();
     let (first, further) = waves.split_first()?;
-    let further = if further.is_empty() {
-        String::new()
-    } else {
-        let counts: Vec<&Vec<i32>> = superspace.harmonics.iter().map(|n| &n.item).collect();
-        format!("further_waves = {further:?}\nharmonics = {counts:?}\n")
+    let counts: Vec<&Vec<i32>> = superspace.harmonics.iter().map(|n| &n.item).collect();
+    let mut further = match further.is_empty() {
+        true => String::new(),
+        false => format!("further_waves = {further:?}\nharmonics = {counts:?}\n"),
     };
+    // The program calculates the satellites of Q_coeff alone.
+    if SatelliteNumbers::new(&members, waves.len(), order).count() > harmonics.len() {
+        further += &format!("satellites = {counts:?}\n");
+    }
     let head = format!(
         "\n[phase.modulated]\nwave = {first:?}\n{further}\
          period = {{ incommensurate = {{ order = {order} }} }}\noperations = {texts:?}\n"
@@ -614,7 +617,6 @@ pub fn superspace(
 
     let largest = |a: &&At<Number>, b: &&At<Number>| a.item.get().total_cmp(&b.item.get());
     let limit = *superspace.limits.iter().max_by(largest)?;
-    others(phase, superspace, &harmonics, log);
     if setting.pattern.flight.is_some() {
         let reason = "not used: satellites are taken as far as the pattern goes";
         log.note(limit.line, "sintl_lim", reason);
@@ -803,23 +805,6 @@ fn listed<T: Clone>(harmonics: &[Harmonic], given: Vec<T>, none: T) -> Vec<T> {
         list[harmonic.number - 1] = value.clone();
     }
     list
-}
-
-/// The program calculates the satellites of Q_coeff alone, and waves of other things than moments
-/// have more.
-fn others(phase: &Phase, superspace: &Superspace, harmonics: &[Harmonic], log: &mut Log) {
-    let has_waves = phase.atoms.iter().any(|atom| atom.modulation.is_some());
-    let highest = highest(superspace);
-    let waves = superspace.orders.len();
-    let all = SatelliteNumbers::new(&[], waves, highest).count();
-    let is_low = |own: &&Harmonic| total(own.orders) <= highest;
-    if has_waves && harmonics.iter().filter(is_low).count() < all {
-        let reason = format!(
-            "satellites of all orders up to {highest} are calculated; the program calculates \
-             those listed here alone"
-        );
-        log.note(superspace.harmonics[0].line, "Q_coeff", reason);
-    }
 }
 
 /// By runs of the program `VARY DcosDsin` sets components that the site forbids to zero.

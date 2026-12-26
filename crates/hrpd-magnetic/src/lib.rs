@@ -134,6 +134,12 @@ pub enum Error {
     Waves(usize),
     #[error("with several wave vectors {0} is not possible")]
     SeveralWaves(&'static str),
+    #[error(
+        "no satellite {orders:?} among those up to order {order}, whose combinations are other than 0"
+    )]
+    NoSatellite { orders: [i32; 3], order: u32 },
+    #[error("a commensurate structure has all its satellites: a list of them is not possible")]
+    ChosenSatellites,
     #[error("the combination {0:?} of the wave vectors is 0, or there twice or with its opposite")]
     Combination([i32; 3]),
     #[error("symmetry takes the combination {from:?} of the wave vectors to {to:?}: give that too")]

@@ -490,6 +490,7 @@ fn extracted_satellites_of_a_superspace_group() {
     let order = &modulated["period"]["incommensurate"]["order"];
     assert_eq!(order.as_integer(), Some(2));
     assert_eq!(free(&project), ["Moments/kz"]);
+    assert!(modulated.get("satellites").is_none());
     let cif = made.files.iter().find(|(name, _)| name == "Moments.cif");
     assert!(cif.unwrap().1.contains("'P 3'"));
 
@@ -796,6 +797,20 @@ fn a_phase_with_two_wave_vectors() {
     // The program gives the first harmonic the size of the phase and the second its own.
     let size = &project["parameters"]["Moments/satellite_size2"]["value"];
     assert_eq!(size.as_float(), Some(3.5));
+}
+
+/// The program has the satellites of Q_coeff alone.
+#[test]
+fn orders_that_are_left_out_have_no_satellites() {
+    let phase = Phase {
+        harmonics: &["1", "3"],
+        ..Phase::default()
+    };
+    let project = phase.project();
+    let made = modulated(&project)["satellites"].to_string();
+    assert_eq!(made.replace(' ', ""), "[[1],[3]]");
+    let project = two().project();
+    assert!(modulated(&project).get("satellites").is_none());
 }
 
 /// The threefold axis takes (1, 0) to (0, -1) and that to (-1, 1).

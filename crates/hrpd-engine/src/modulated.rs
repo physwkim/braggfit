@@ -50,6 +50,10 @@ pub struct Modulated {
     /// first of wave n of several.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harmonics: Vec<Vec<i32>>,
+    /// The only satellites that a pattern has, by their order in each wave vector, with those that
+    /// symmetry takes them to. Left out, it has all of the `period`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub satellites: Vec<Vec<i32>>,
     pub period: Period,
     #[serde(default)]
     pub atoms: Vec<ModulatedAtom>,
@@ -138,6 +142,10 @@ pub struct ModulatedMoment {
     pub waves: Vec<Harmonic>,
 }
 
+fn three(own: &[i32]) -> [i32; 3] {
+    std::array::from_fn(|i| own.get(i).copied().unwrap_or(0))
+}
+
 impl Modulated {
     /// The labels of the sites with moments.
     pub(crate) fn carriers(&self) -> Vec<&str> {
@@ -172,13 +180,16 @@ impl Modulated {
         // Operations that cannot be read are refused where the structure is made.
         let operations = self.operations.iter().map(|text| Operation::parse(text));
         let operations: Vec<_> = operations.flatten().collect();
-        SatelliteNumbers::new(&operations, self.waves().count(), self.highest_order())
+        let all = SatelliteNumbers::new(&operations, self.waves().count(), self.highest_order());
+        let chosen: Vec<[i32; 3]> = self.satellites.iter().map(|own| three(own)).collect();
+        // Another refusal of there.
+        all.clone().choose(&chosen).unwrap_or(all)
     }
 
     /// How often each wave is in harmonic `place` + 1.
     pub fn harmonic(&self, place: usize) -> [i32; 3] {
         match (self.harmonics.get(place), self.further_waves.is_empty()) {
-            (Some(own), _) => std::array::from_fn(|i| own.get(i).copied().unwrap_or(0)),
+            (Some(own), _) => three(own),
             (None, true) => [place as i32 + 1, 0, 0],
             (None, false) => std::array::from_fn(|i| i32::from(i == place)),
         }
@@ -477,19 +488,24 @@ impl ModulatedModel {
                 given.len()
             )));
         }
+        if spec.satellites.iter().any(|own| own.len() != given.len()) {
+            return Err(unsupported(format!(
+                "a satellite of a modulated structure needs one order for each of its {} waves",
+                given.len()
+            )));
+        }
         let unit = |wave: usize| std::array::from_fn(|i| i32::from(i == wave));
         let harmonics = match (spec.harmonics.is_empty(), given.len()) {
             (true, 1) => Vec::new(),
             (true, count) => (0..count).map(unit).collect(),
-            (false, _) => (spec.harmonics.iter())
-                .map(|own| std::array::from_fn(|i| own.get(i).copied().unwrap_or(0)))
-                .collect(),
+            (false, _) => (spec.harmonics.iter()).map(|own| three(own)).collect(),
         };
         let mut template = magnetic::ModulatedModel {
             cell: nuclear.cell,
             operations: generators,
             waves: given.clone(),
             harmonics,
+            satellites: spec.satellites.iter().map(|own| three(own)).collect(),
             period,
             atoms: Vec::new(),
         };

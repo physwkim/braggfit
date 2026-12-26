@@ -238,14 +238,9 @@ fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
     });
     if was.len() > 1 || !now.harmonics.is_empty() {
         let key = format!("{phase}: harmonics");
-        let list = now.harmonics.iter().map(|own| {
-            let own = own.iter().map(|n| n.to_string());
-            own.collect::<Vec<_>>().join(" ")
-        });
-        let shown = list.collect::<Vec<_>>().join("; ");
-        desk.line(ui, &key, "harmonics", &shown, |text| {
+        desk.line(ui, &key, "harmonics", &listed(&now.harmonics), |text| {
             let changed = Modulated {
-                harmonics: harmonics(text)?,
+                harmonics: orders(text)?,
                 ..now.clone()
             };
             Ok(vec![set(phase, Some(changed))])
@@ -291,6 +286,15 @@ fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
                     with(Period::Incommensurate { order })
                 },
             );
+            let key = format!("{phase}: satellites");
+            desk.line(ui, &key, "satellites", &listed(&now.satellites), |text| {
+                let changed = Modulated {
+                    satellites: orders(text)?,
+                    ..now.clone()
+                };
+                Ok(vec![set(phase, Some(changed))])
+            });
+            ui.label(colored(SATELLITES, desk.colors.muted));
         }
         Period::Commensurate { phase: start } => {
             let key = format!("{phase}: phase of x4");
@@ -305,7 +309,18 @@ fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
 const HARMONICS: &str = "how often each wave vector is in harmonic 1, 2, …, such as 1 0; 0 1; 1 1 \
                          for the first, the second and their sum; empty: each wave vector by itself";
 
-fn harmonics(text: &str) -> Result<Vec<Vec<i32>>, String> {
+const SATELLITES: &str = "only these of them, by the order in each wave vector, such as 1 0; 0 1, \
+                          and those that symmetry takes them to; empty: all";
+
+fn listed(all: &[Vec<i32>]) -> String {
+    let all = all.iter().map(|own| {
+        let own = own.iter().map(|n| n.to_string());
+        own.collect::<Vec<_>>().join(" ")
+    });
+    all.collect::<Vec<_>>().join("; ")
+}
+
+fn orders(text: &str) -> Result<Vec<Vec<i32>>, String> {
     let parts = text.split(';').filter(|part| !part.trim().is_empty());
     let all = parts.map(|part| {
         let numbers = part.split_whitespace().map(|n| n.parse::<i32>());

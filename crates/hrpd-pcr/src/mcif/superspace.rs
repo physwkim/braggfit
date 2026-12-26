@@ -181,6 +181,7 @@ pub(super) fn read(
             1 => Vec::new(),
             n => harmonics.iter().map(|own| own[..n].to_vec()).collect(),
         },
+        satellites: Vec::new(),
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     };
