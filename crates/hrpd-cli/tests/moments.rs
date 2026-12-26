@@ -114,6 +114,39 @@ fn a_moment_can_be_given_by_its_size_and_angles() {
 }
 
 #[test]
+fn random_moments_go_to_a_project() {
+    let path = input("random.toml", "[{ real = [0, 0, 3] }]");
+    let to = path.with_file_name("random.json");
+    let run = |words: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
+        let done = command.args(words).output().unwrap();
+        let [out, error] = [done.stdout, done.stderr].map(|b| String::from_utf8(b).unwrap());
+        assert!(done.status.success(), "{error}");
+        out
+    };
+    let [from, to] = [&path, &to].map(|path| path.to_str().unwrap());
+    let printed = run(&["random-moments", from, "g", "--size", "4", "--save", to]);
+    let kept = run(&["params", to]);
+    let number = |text: &str, name: &str| -> f64 {
+        let line = text
+            .lines()
+            .find(|line| line.trim_start().starts_with(name));
+        line.unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let moment = ["g/m/mx", "g/m/my", "g/m/mz"].map(|name| number(&printed, name));
+    for (value, name) in moment.iter().zip(["g/m/mx", "g/m/my", "g/m/mz"]) {
+        assert!((number(&kept, name) - value).abs() < 1.0e-4, "{name}");
+    }
+    let size = moment.iter().map(|m| m * m).sum::<f64>().sqrt();
+    assert!((1.999..=4.001).contains(&size), "{moment:?}");
+}
+
+#[test]
 fn a_helix_is_given_by_its_sizes_and_axis() {
     let run = |name: &str, moments: &str| {
         let path = input(name, moments);

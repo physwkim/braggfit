@@ -579,6 +579,8 @@ enum Action {
     /// Write a phase in a subgroup of its symmetry, with the atoms that are no longer equivalent one
     /// by one.
     Lower(axes::Lower),
+    /// Give the atoms of a magnetic phase random moments to start a refinement from.
+    RandomMoments(axes::RandomMoments),
     /// List space groups or magnetic space groups by a part of the symbol, number, system or type.
     Groups(groups::Find),
     /// List the space groups that forbid no reflection seen by a Le Bail or Pawley fit, of a project
@@ -1811,6 +1813,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Cell(args) => lattice::run(args)?,
         Action::Axes(args) => axes::run(args)?,
         Action::Lower(args) => axes::lower(args)?,
+        Action::RandomMoments(args) => axes::random_moments(args)?,
         Action::Groups(args) => groups::find(args)?,
         Action::Absences(args) => absences::run(args)?,
         Action::MagneticGroup(args) => groups::magnetic(args)?,

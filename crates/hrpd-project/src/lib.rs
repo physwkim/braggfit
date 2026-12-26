@@ -41,6 +41,7 @@ pub mod pairs;
 pub mod peaks;
 mod placed;
 mod places;
+mod random;
 pub mod reflections;
 pub mod resolution;
 mod results;
@@ -93,6 +94,7 @@ pub use index::Index;
 pub use job::{End, Job, JobStatus, Kind, Reached};
 pub use moments::read_cif;
 pub use placed::structures;
+pub use random::random_moments;
 use reflections::Reflections;
 pub use search::{Search, Solved};
 pub use sequence::{

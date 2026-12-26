@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
 use hrpd_engine::{Magnetic, MagneticFormFactor, MomentForm, Moments, Multipole, Phase};
 use hrpd_mcp::magnetic::{self as shared, Choices, Irreps, Moment, Own, Quantity, Wanted};
-use hrpd_project::{Command, Snapshot, forms};
+use hrpd_project::{Command, Snapshot, forms, random_moments};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
 use super::form_factor::{self, Whose};
@@ -31,6 +31,7 @@ struct State {
     /// The one whose amplitudes are shown.
     vector: usize,
     start: String,
+    random: RandomStart,
     /// Displacements are only shown.
     quantity: Quantity,
     /// A table of the user's own with the name of its file.
@@ -56,6 +57,7 @@ impl Default for State {
             irreps: None,
             sublattices: String::new(),
             start: "1".into(),
+            random: RandomStart::default(),
             found: None,
             now: None,
         }
@@ -156,6 +158,7 @@ impl Structures {
             Ok(Some(now)) => {
                 waves(ui, desk, &now);
                 moments(ui, desk, &now, table.as_ref(), requests);
+                state.random.show(ui, desk, &phase.name);
                 let words = format!("Representations of {}", phase.name);
                 let next = without_moment(&now.magnetic);
                 let section = CollapsingHeader::new(words).default_open(next.is_some());
@@ -165,6 +168,55 @@ impl Structures {
                 remove(ui, desk, phase);
             }
         });
+    }
+}
+
+/// Random moments to start a refinement from.
+pub struct RandomStart {
+    size: String,
+    /// How many were given.
+    seed: u64,
+    refused: Option<String>,
+}
+
+impl Default for RandomStart {
+    fn default() -> Self {
+        Self {
+            size: "3".into(),
+            seed: 0,
+            refused: None,
+        }
+    }
+}
+
+impl RandomStart {
+    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &str) {
+        let clicked = ui.horizontal(|ui| {
+            caption(ui, desk.colors, "up to (μB)");
+            let edit = TextEdit::singleline(&mut self.size).desired_width(60.0);
+            let response = ui.add(edit);
+            name(
+                ui.ctx(),
+                response.id,
+                &format!("largest random moment {phase}"),
+            );
+            let words = "Moments to start a refinement from: the refined parameters of the \
+                         moments change, or all where none is refined. Each click gives others.";
+            let button = ui.button("Random moments").on_hover_text(words);
+            name(ui.ctx(), button.id, &format!("Random moments {phase}"));
+            button.clicked()
+        });
+        if clicked.inner {
+            self.seed += 1;
+            let size = self.size.trim().parse::<f64>();
+            let size = size.map_err(|_| format!("\"{}\" is no size", self.size));
+            let made =
+                size.and_then(|size| random_moments(&desk.view.snapshot, phase, size, self.seed));
+            self.refused = made.map(|changes| desk.change(changes)).err();
+        }
+        if let Some(reason) = &self.refused {
+            ui.label(colored(reason, desk.colors.critical));
+        }
     }
 }
 

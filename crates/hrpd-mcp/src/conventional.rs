@@ -66,6 +66,17 @@ impl From<LowerSymmetry> for Lowering {
     }
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RandomMoments {
+    pub base_revision: u64,
+    pub phase: String,
+    /// The largest moment of an atom (μB).
+    pub size: f64,
+    /// Another number gives other moments, 1 if left out.
+    pub seed: Option<u64>,
+}
+
 /// The axes by rows, or the word standard.
 pub fn axes_for(
     snapshot: &Snapshot,

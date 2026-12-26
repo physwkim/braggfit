@@ -1,4 +1,4 @@
-//! `hrpd axes` and `hrpd lower`.
+//! `hrpd axes`, `hrpd lower` and `hrpd random-moments`.
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +7,7 @@ use hrpd_cli::{open, println};
 use hrpd_crystal::input;
 use hrpd_engine::Phase;
 use hrpd_mcp::conventional::{axes_for, constants};
-use hrpd_project::{Command, LowerSymmetry, Project, structures};
+use hrpd_project::{Caller, Command, LowerSymmetry, Project, structures};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -40,6 +40,22 @@ pub struct Lower {
     save: PathBuf,
 }
 
+#[derive(clap::Args)]
+pub struct RandomMoments {
+    /// Input or project
+    input: PathBuf,
+    phase: String,
+    /// The largest moment of an atom (μB); each gets between a half of it and all of it
+    #[arg(long)]
+    size: f64,
+    /// Another number gives other moments
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// The project file to write
+    #[arg(long)]
+    save: PathBuf,
+}
+
 pub fn run(args: &Args) -> Result<(), Error> {
     let (_, project) = open(&args.input)?;
     let snapshot = project.snapshot();
@@ -66,6 +82,19 @@ pub fn lower(args: &Lower) -> Result<(), Error> {
             println!("{:<8} {x:9.5} {y:9.5} {z:9.5}", site.label);
         }
     }
+    finish(&project, &args.save)
+}
+
+pub fn random_moments(args: &RandomMoments) -> Result<(), Error> {
+    let (_, project) = open(&args.input)?;
+    let snapshot = project.snapshot();
+    let changes = hrpd_project::random_moments(&snapshot, &args.phase, args.size, args.seed)?;
+    for change in &changes {
+        if let Command::Set { name, value } = change {
+            println!("{name:<28} {value:10.4}");
+        }
+    }
+    project.change(Caller::default(), changes)?;
     finish(&project, &args.save)
 }
 

@@ -363,6 +363,7 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "polyhedra",
             "propagation_vector",
+            "random_moments",
             "reciprocal_plane",
             "redo",
             "reduce_crystal_data",
@@ -6897,6 +6898,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             "lower_symmetry",
             json!({ "phase": "g", "operations": ["-x,-y,-z"] }),
         ),
+        ("random_moments", json!({ "phase": "g", "size": 3.0 })),
         (
             "edit_peaks",
             json!({ "change": { "add": { "places": [20.0] } } }),
@@ -7870,6 +7872,37 @@ fn a_phase_goes_to_the_axes_that_conventional_cell_gives() {
         refused.contains("standard setting already, P 21 21 21"),
         "{refused}"
     );
+}
+
+#[test]
+fn the_atoms_of_a_phase_get_random_moments() {
+    let shared = project(500, 20);
+    let place = Place::new("random-moments", Some(shared.clone()));
+    let client = place.client();
+    let ask = |seed: u64| {
+        let base = shared.snapshot().revision;
+        json!({ "base_revision": base, "phase": "g", "size": 3.0, "seed": seed })
+    };
+    let refused = client.call("random_moments", ask(1)).unwrap_err();
+    assert!(refused.contains("no moment"), "{refused}");
+    let atom = json!({
+        "name": "Pb", "site": "Pb1", "image": "x,y,z", "moments": [{ "real": [0.0, 0.0, 1.0] }],
+        "form_factor": { "gaussians": [], "constant": 1.0 },
+    });
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.0]], "moments": { "atoms": [atom] } });
+    let base = shared.snapshot().revision;
+    let set = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+    client.call("set_model", set).unwrap();
+    let values =
+        || ["mx", "my", "mz"].map(|m| shared.snapshot().params[&format!("g/Pb/{m}")].value);
+    client.call("random_moments", ask(1)).unwrap();
+    let first = values();
+    let size = first.iter().map(|m| m * m).sum::<f64>().sqrt();
+    assert!((1.5..=3.0).contains(&size), "{first:?}");
+    client.call("random_moments", ask(2)).unwrap();
+    assert_ne!(values(), first);
+    client.call("random_moments", ask(1)).unwrap();
+    assert_eq!(values(), first);
 }
 
 #[test]

@@ -43,7 +43,7 @@ use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::change::{ChangePattern, IntegratePattern};
 use crate::contrast::contrast;
 use crate::conventional::{
-    ChangeAxes, ConventionalCell, LowerSymmetry, axes_for, conventional_cell,
+    ChangeAxes, ConventionalCell, LowerSymmetry, RandomMoments, axes_for, conventional_cell,
 };
 use crate::correlation::{self, Correlations};
 use crate::crystal;
@@ -4544,6 +4544,25 @@ impl Server {
         self.run(move |server| {
             let base = asked.base_revision;
             server.change(base, Command::LowerSymmetry(Box::new(asked.into())))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Give the atoms of a magnetic phase, or of one whose waves have moments, random moments to start a refinement from: each between a half of `size` and all of it. The moment parameters that are refined change, or all that are not tied where none of them is refined; atoms tied to others follow them. The same seed gives the same moments. For a structure that is not known, search tries many starts by itself; this is for a few refinements from different sides. One step of the history."
+    )]
+    async fn random_moments(
+        &self,
+        Parameters(asked): Parameters<RandomMoments>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let (size, seed) = (asked.size, asked.seed.unwrap_or(1));
+            let commands =
+                hrpd_project::random_moments(&project.snapshot(), &asked.phase, size, seed)?;
+            let base = caller(asked.base_revision);
+            let made = project.change(base, commands).map_err(words)?;
+            answer(&Changed::of(&made))
         })
         .await
     }

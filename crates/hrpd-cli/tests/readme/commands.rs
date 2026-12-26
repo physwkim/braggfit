@@ -125,6 +125,10 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[("project.json phase", "pbso4.h5 PbSO4")],
     ),
     (
+        "hrpd random-moments fit.h5 phase --size 4 --save start.json",
+        &[("fit.h5 phase", "domains.toml A")],
+    ),
+    (
         "hrpd axes new.json phase standard --save usual.json",
         &[("phase", "PbSO4")],
     ),

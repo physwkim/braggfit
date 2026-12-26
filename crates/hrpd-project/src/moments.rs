@@ -133,7 +133,7 @@ pub(crate) struct Entry<'a> {
     pub numbers: Vec<String>,
 }
 
-fn is_angle(last: &str) -> bool {
+pub(crate) fn is_angle(last: &str) -> bool {
     let angles = ["theta", "phi", "itheta", "iphi", "chi"];
     angles.contains(&last.split('_').next().unwrap_or(last))
 }

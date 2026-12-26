@@ -2129,6 +2129,51 @@ fn a_moment_is_given_as_a_helix() {
 }
 
 #[test]
+fn the_moments_of_a_phase_start_at_random() {
+    let mut setup = crate::common::setup(800, 1.0);
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let made = hrpd_mcp::magnetic::with_atom(
+        &setup.phases[0],
+        None,
+        [0.0; 3],
+        "Pb1",
+        [2.0, 0.0, 0.0],
+        None,
+    );
+    setup.phases[0].magnetic = Some(made.unwrap());
+    let path = folder("random-moments").join("p.json");
+    save(&hrpd_project::Project::new(setup).unwrap(), &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    screen.click("1 Data");
+    let (field, button) = ("largest random moment g", "Random moments g");
+    screen.reach(button);
+    screen.typed(field, "much");
+    screen.click(button);
+    screen.until("a refusal", |screen| screen.sees("\"much\" is no size"));
+    let mut sizes = Vec::new();
+    for _ in 0..2 {
+        screen.typed(field, "5");
+        takes(&mut screen, |s| s.click(button));
+        let hrpd_engine::Moments::Atoms(atoms) = structure(&screen).moments else {
+            panic!("moments by atom");
+        };
+        sizes.push(
+            atoms[0].moments[0]
+                .real
+                .map(|m| m * m)
+                .iter()
+                .sum::<f64>()
+                .sqrt(),
+        );
+    }
+    assert!(
+        sizes.iter().all(|size| (2.499..=5.001).contains(size)),
+        "{sizes:?}"
+    );
+    assert_ne!(sizes[0], sizes[1]);
+}
+
+#[test]
 fn a_representation_becomes_the_moments_of_a_phase() {
     use hrpd_engine::Moments;
 

@@ -647,6 +647,8 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   angles, and helix at the moment that it has; its new parameters start fixed. Atoms that are tied to it change with it and get
   ties that say the same. Where no such ties exist, only this atom changes and a note names the ties that were lost.
   Free the coefficients in the step Atoms and refine.
+  "Random moments" gives the atoms moments of random directions to start from, up to the size beside it; each click gives
+  others.
 - **Command line:** put `[phase.magnetic]` in the input and free the moments after the scale:
 
   ```toml
@@ -657,13 +659,17 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   ```
 
   `hrpd params` lists the components that the operations leave free, `hrpd rietveld … --save fit.h5` keeps the result.
+  `hrpd random-moments fit.h5 phase --size 4 --save start.json` gives the atoms random moments between a half of this
+  size (μB) and all of it, others with another `--seed`. The refined parameters of the moments change, or where none is
+  refined all that are not tied; atoms tied to others follow them.
 - **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
   folder that the server was given. An atom takes `"form": "spherical"` or `"form": "helix"`, and a moment
   `{ "real": { "size": 3.8, "theta": 90, "phi": 30 } }` or `{ "size": 3, "isize": 2, "theta": 60 }`; another `form`
   (`"components"` for neither) in the structure that `list_models` shows keeps the moment and changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
-  `"refine": true`, `refine` and `get_result`.
+  `"refine": true`, `refine` and `get_result`. `random_moments` with `{ "phase": "A", "size": 4, "seed": 2 }` gives a random
+  start.
 
 The numbers and phases follow a paper if you give what it has. A table of irreducible representations is a JSON file
 `{ "operations": ["x,y,z", "-x,-y,-z"], "representations": [[[[1]], [[-1]]]] }`: the operations that keep k, and for each
