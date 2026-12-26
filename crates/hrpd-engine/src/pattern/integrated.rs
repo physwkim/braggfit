@@ -1796,7 +1796,7 @@ pub(super) mod tests {
             ];
             let q_squared = q.iter().map(|c| c * c).sum::<f64>() + 2.0 * across.iter().sum::<f64>();
             let s = 0.5 * q_squared.sqrt();
-            let normal = model.phases[0].scattering.evaluate(&[s]).unwrap().real;
+            let normal = model.phases[0].scattering.evaluate(&[s], s).unwrap().real;
             let (mut re, mut im) = (0.0, 0.0);
             for (i, site) in sites.iter().enumerate() {
                 let u: f64 = match tensors.get(i) {

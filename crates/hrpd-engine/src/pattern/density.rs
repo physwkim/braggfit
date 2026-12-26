@@ -854,7 +854,7 @@ impl Model<'_> {
         let mut places: Vec<([f64; 3], f64)> = Vec::new();
         if !patterson {
             let occupancy = self.site_values(p, params, "occ")?;
-            let forward = phase.amplitudes(&[0.0], &phase.anomalous[phase.set[0]])?;
+            let forward = phase.amplitudes((&[0.0], 0.0), &phase.anomalous[phase.set[0]])?;
             for (&i, xyz) in images.source_site.iter().zip(&images.fractional_xyz) {
                 let own = occupancy[i] * forward.real[i];
                 match places.iter_mut().find(|(at, _)| is_one_place(*at, *xyz)) {

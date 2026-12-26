@@ -42,7 +42,10 @@ impl Model<'_> {
                  and the list has none of its satellites"
             )));
         }
-        let scattering = phase.amplitudes(&s, &phase.anomalous[phase.set[0]])?;
+        let scattering = phase.amplitudes(
+            (&s, self.last_peak(params)?),
+            &phase.anomalous[phase.set[0]],
+        )?;
         let (xyz, displacements) = (self.coordinates(p, params)?, self.displacements(p, params)?);
         let atoms = Atoms {
             xyz: &xyz,
