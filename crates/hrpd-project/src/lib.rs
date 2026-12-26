@@ -2344,6 +2344,10 @@ fn rescale(
 ) -> Result<(), EngineError> {
     let experiment = Arc::clone(&next.experiment);
     for (i, member) in experiment.patterns.iter().enumerate() {
+        // Ratios are the same at every scale.
+        if IntensityList::of(&member.setup).is_some_and(|list| list.flipping.is_some()) {
+            continue;
+        }
         let name = match experiment.patterns.len() {
             1 => format!("{phase}/scale"),
             _ => format!("{}/{phase}/scale", member.name),
