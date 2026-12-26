@@ -2,14 +2,15 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use hrpd_engine::{
-    BackgroundSpec, Interpolation, LorentzLaw, Member, Phase, Radiation, Sampling, Setup, TermSpec,
-    TimeOfFlight, Weighting,
+    BackgroundSpec, IntensityList, Interpolation, LorentzLaw, Member, Phase, Radiation, Sampling,
+    Setup, TermSpec, TimeOfFlight, Weighting,
 };
 
 use hrpd_io::Pattern as Curve;
 
 use super::codes::Codes;
-use super::{ExportError, Files, Loss, Source, at, flight, number};
+use super::list::Listing;
+use super::{ExportError, Files, Loss, Source, at, flight, list, number};
 use crate::convert::{NEUTRON, TIMES, VARIANCE};
 use crate::model::{
     Background, Microabsorption, Optics, Param, Pattern, PatternControl, PatternOutput, Point,
@@ -58,6 +59,7 @@ pub struct Plan<'a> {
     /// `U`, `V` and `W` of the second line are given.
     pub has_second_widths: bool,
     pub flight: Option<TimeOfFlight>,
+    pub list: Option<Listing>,
 }
 
 /// A term left with its parameters.
@@ -86,6 +88,9 @@ pub fn pattern<'a>(
     files: &mut Files,
 ) -> Result<(Pattern, Plan<'a>), ExportError> {
     let setup = &member.setup;
+    if let Some(given) = IntensityList::of(setup) {
+        return Ok(list::pattern(source, member, &given, phases, codes, files));
+    }
     let is_alone = source.experiment.patterns.len() == 1;
     let scope = Scope {
         pattern: &member.name,
@@ -268,7 +273,8 @@ pub fn pattern<'a>(
             TermSpec::EnergyDispersive(..)
             | TermSpec::Intensities(..)
             | TermSpec::PairDistribution(..) => {
-                let reason = "only powder patterns of one wavelength or of times are written by this version";
+                let reason =
+                    "patterns over energies and pair distributions are not written by this version";
                 codes.leave(here("data"), reason, Loss::File);
             }
             TermSpec::LineAbsorption { .. }
@@ -538,6 +544,7 @@ pub fn pattern<'a>(
         terms,
         has_second_widths,
         flight: bank,
+        list: None,
     };
     Ok((pattern, plan))
 }

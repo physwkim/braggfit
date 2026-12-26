@@ -63,7 +63,7 @@ fn same_curve(ours: &Snapshot, back: &Snapshot) {
     for (ours, back) in ours.iter().zip(&back) {
         assert_eq!(ours.calculated.len(), back.calculated.len());
         let top = ours.calculated.iter().copied().fold(0.0, f64::max);
-        assert!(top > 100.0, "{top}");
+        assert!(top > 1.0, "{top}");
         for (own, other) in ours.calculated.iter().zip(&back.calculated) {
             assert!((own - other).abs() < 2e-4 * top, "{other} for {own}");
         }
@@ -71,8 +71,20 @@ fn same_curve(ours: &Snapshot, back: &Snapshot) {
 }
 
 fn from_a_control_file(name: &str, text: &str, geometry: &str) {
+    let (first, second) = from_files(name, &[("a.pcr", text)], geometry);
+    same(&first, &second);
+}
+
+/// The first is the control file.
+fn from_files(
+    name: &str,
+    files: &[(&str, &str)],
+    geometry: &str,
+) -> (Arc<Snapshot>, Arc<Snapshot>) {
     let folder = folder(name);
-    std::fs::write(folder.join("a.pcr"), text).unwrap();
+    for (name, text) in files {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
     let convert = |from: &str, to: &str| {
         let args = ["convert", from, "--out", to, "--geometry", geometry];
         done(CONVERT, &folder, &args);
@@ -84,7 +96,7 @@ fn from_a_control_file(name: &str, text: &str, geometry: &str) {
         &folder,
         &["pcr", "first/project.toml", "--out", "b.pcr"],
     );
-    same(&snapshot(&first), &snapshot(&convert("b.pcr", "second")));
+    (snapshot(&first), snapshot(&convert("b.pcr", "second")))
 }
 
 #[test]
@@ -471,6 +483,128 @@ fn extinction_of_nuclei_and_moments_together_is_refused() {
         !refused.status.success() && said.contains("c/extinction"),
         "{said}"
     );
+}
+
+const CRYSTAL: &str = include_str!("../../hrpd-pcr/tests/data/list.pcr");
+/// Made up, as the lists below.
+const TWINNED: &str = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   \
+                       1   0   0   -90.0     3.0   1\n   \
+                       0   1   0    90.0     3.0   2\n   \
+                       0   0   2   120.0     4.0   1\n";
+
+fn changed(text: &str, changes: &[(&str, &str)]) -> String {
+    changes
+        .iter()
+        .fold(text.into(), |text: String, (old, new)| {
+            assert_eq!(text.matches(old).count(), 1, "{old}");
+            text.replace(old, new)
+        })
+}
+
+fn list_comes_back(name: &str, text: &str, list: &str) {
+    let files = [("a.pcr", text), ("a.int", list)];
+    let (first, second) = from_files(name, &files, "capillary");
+    same(&first, &second);
+}
+
+#[test]
+fn a_twinned_crystal_comes_back() {
+    list_comes_back("twin", CRYSTAL, TWINNED);
+    let scales = "   3.000       1.000       0.000       0.000       0.000       0.000\n       \
+                  31.00       41.00        0.00        0.00        0.00        0.00\n";
+    let head = "0.0000    1      0      0      0\n";
+    let shares = |codes: &str| {
+        let line = format!("2 0.2 0.3 0.9\n{codes}\n");
+        let changes = [
+            (head, "0.0000    1      0      0      3\n"),
+            ("       6    !Number", "       7    !Number"),
+            (scales, &*line),
+        ];
+        changed(CRYSTAL, &changes)
+    };
+    let third = changed(TWINNED, &[("120.0     4.0   1", "120.0     4.0   3")]);
+    list_comes_back("share", &shares("31 41 0"), &third);
+    // The first of our domains, which has the rest, comes last.
+    let files = [("a.pcr", &*shares("31 41 71")), ("a.int", &third)];
+    let (first, second) = from_files("shares", &files, "capillary");
+    same_curve(&first, &second);
+    let share = |project: &Snapshot, name: &str| project.params[name].value;
+    assert_eq!(share(&second, "Oxide/twin2"), share(&first, "Oxide/twin3"));
+    assert!(matches!(
+        second.params["Oxide/twin3"].state,
+        State::Free { .. }
+    ));
+}
+
+#[test]
+fn anisotropic_extinction_and_partial_factors_come_back() {
+    let changes = [
+        ("0.500      0.000      0.000", "0.500      0.400      0.300"),
+        ("0.000       1\n      51", "0.000       4\n      51"),
+        ("1.0   0   4   0", "1.0   0  -4   0"),
+        PLAIN[2],
+        PLAIN[3],
+    ];
+    let list = "Made up\n(3i4,2f8.1,i4,2f8.3)\n 1.5000 0 0\n   \
+                1   0   0    90.0     3.0   1   0.500   0.000\n   \
+                0   0   2   120.0     4.0   2  -0.200   0.100\n";
+    list_comes_back("partial", &changed(CRYSTAL, &changes), list);
+}
+
+const PLAIN: [(&str, &str); 4] = [
+    ("  0.500      0.000", "  0.000      0.000"),
+    ("      51.00       0.00", "       0.00       0.00"),
+    ("     0.00200 ", "     0.00000 "),
+    ("       61.00 ", "        0.00 "),
+];
+
+#[test]
+fn lines_of_a_powder_come_back() {
+    let list = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 2\n   \
+                1   0   0    90.0     3.0   1\n   0   0   2   120.0     4.0   1\n";
+    list_comes_back("lines", &changed(CRYSTAL, &PLAIN), list);
+}
+
+#[test]
+fn a_crystal_in_a_white_beam_comes_back() {
+    let white = [
+        (
+            "\n   1   0   1   0   0   0   0   0   3",
+            "\n  -1   0   1   0   0   0   0   0   3",
+        ),
+        ("0.0000    1      0      0", "0.0000   -1      0      0"),
+    ];
+    let list = "Made up\n! h k l F2 sigma scale lambda 2theta absorption path\n\
+                (3i4,2f8.1,i4,4f8.4)\n   \
+                1   0   0    90.0     3.0   1  1.5000 21.0600  0.9000  0.1000\n   \
+                0   0   2   120.0     5.0   2  0.9000 19.9000  0.8000  0.1000\n";
+    let changes = [&white[..], &PLAIN[2..]].concat();
+    list_comes_back("white", &changed(CRYSTAL, &changes), list);
+}
+
+#[test]
+fn a_list_of_two_phases_comes_back() {
+    let start = CRYSTAL.find("Oxide\n").unwrap();
+    let end = CRYSTAL.find("!  2Th1").unwrap();
+    let oxide = changed(
+        &CRYSTAL[start..end],
+        &[("1.0   0   4   0", "1.0   0   0   0")],
+    );
+    let renamed = [
+        ("Oxide\n", "Film\n"),
+        ("31.00       41.00", "71.00       81.00"),
+    ];
+    let film = changed(&oxide, &renamed);
+    let two = [
+        ("Aut\n   1   0   1", "Aut\n   1   0   2"),
+        ("       6    !N", "       8    !N"),
+    ];
+    let head = changed(&CRYSTAL[..start], &two);
+    let list = "Made up\ndim 3\n(3i4,2f8.1,2i4)\nlambda 1.5\n   \
+                1   0   0   -90.0     3.0   1   1\n   0   1   0    90.0     3.0   2   2\n   \
+                0   0   2   120.0     5.0   1   1\n   0   0   0     0.0     0.0   1   0\n";
+    let text = format!("{head}{oxide}{film}{}", &CRYSTAL[end..]);
+    list_comes_back("mixed", &text, list);
 }
 
 #[test]

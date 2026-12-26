@@ -14,7 +14,7 @@ use super::magnetic;
 use super::pattern::{Plan, Scope, leave_term};
 use super::scattering::Kinds;
 use super::shape::{limit, shape};
-use super::{ExportError, Files, Loss, at, constant, flight, number};
+use super::{ExportError, Files, Loss, at, constant, flight, list, number};
 use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, tensors};
 use crate::model::{
     Atom, Beta, Cell, Contribution, ContributionControl, Orientation, Param, Phase, PhaseControl,
@@ -149,20 +149,22 @@ fn phase(
             }
         }
         let (mut own, limit) = contribution(plan, place, points, codes, &mut settled[i])?;
-        crystallite(
-            plan,
-            (place, Listed::Families),
-            (strain, by_class),
-            &mut own,
-            codes,
-        );
-        own.control.item.irf = list.as_ref().map_or(0, |(irf, _)| *irf);
-        let own_lines = &own.control.item;
-        has_more |= own_lines.ph_shift != 0 || own_lines.nsp_ref != 0;
+        if plan.list.is_none() {
+            crystallite(
+                plan,
+                (place, Listed::Families),
+                (strain, by_class),
+                &mut own,
+                codes,
+            );
+            own.control.item.irf = list.as_ref().map_or(0, |(irf, _)| *irf);
+        }
+        has_more |= asks_for_more(&own);
         below[i].push(limit);
         contributions.push(Some(own));
     }
     let is_alone = plans.len() == 1;
+    let domains = domains(plans, &places, name, codes);
     let made = Phase {
         name: at(name.into()),
         commands,
@@ -173,9 +175,10 @@ fn phase(
             ..PhaseControl::default()
         }),
         atz: number(atz),
-        extra: (by_class != 0 || is_alone && has_more).then(|| {
+        extra: (by_class != 0 || domains != 0 || is_alone && has_more).then(|| {
             at(PhaseExtra {
                 sol: by_class,
+                domains,
                 ..PhaseExtra::default()
             })
         }),
@@ -194,6 +197,24 @@ fn phase(
         sizes: Vec::new(),
     };
     Ok((made, list.map(|(_, text)| text)))
+}
+
+/// Whether the line of a phase after `More` has something of a pattern.
+pub fn asks_for_more(own: &Contribution) -> bool {
+    let control = &own.control.item;
+    control.ph_shift != 0 || control.nsp_ref != 0 || own.orientation.item.rmu_a.get() != 0.0
+}
+
+/// `N_Domains`, which a phase has once for all lists.
+pub fn domains(plans: &[Plan], places: &[Option<usize>], name: &str, codes: &mut Codes) -> i32 {
+    let of = plans.iter().zip(places);
+    let mut all = of.filter_map(|(plan, place)| Some(plan.list.as_ref()?.domains((*place)?)));
+    let first = all.next().unwrap_or(0);
+    if all.any(|other| other != first) {
+        let reason = "a phase has one number of domains for all lists";
+        codes.leave(format!("the domains of {name}"), reason, Loss::File);
+    }
+    first
 }
 
 /// `Irf` and the file of the reflections of a Le Bail fit.
@@ -267,6 +288,16 @@ pub fn contribution(
         anisotropic: Vec::new(),
         list: None,
     };
+    if let Some(listing) = &plan.list {
+        made.control.item.irf = if listing.has_partial { -4 } else { 4 };
+        made.shape.pref1 = constant(1.0);
+        // 0 stands for 1.
+        let weight = listing.weight(place);
+        made.orientation.item.rmu_a = number(if weight == 1.0 { 0.0 } else { weight });
+        let gain = plan.factor * points;
+        made.list = Some(list::scale(plan, listing, place, gain, codes));
+        return Ok((made, None));
+    }
     let below = match &plan.flight {
         None => shape(plan, place, &mut made, codes),
         Some(bank) => {

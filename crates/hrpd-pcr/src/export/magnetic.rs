@@ -13,7 +13,9 @@ use phasesmith_workflows::SiteCoordinateModel;
 use super::codes::Codes;
 use super::crystallite::{Listed, crystallite, kinds as of_crystallites};
 use super::pattern::{Plan, Scope};
-use super::phase::{Settled, contribution, reciprocal, site_names, upstream};
+use super::phase::{
+    Settled, asks_for_more, contribution, domains, reciprocal, site_names, upstream,
+};
 use super::scattering::Kinds;
 use super::{ExportError, Loss, at, constant, number};
 use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, tensors};
@@ -1333,19 +1335,21 @@ pub fn phase(
             commands.push(at(format!("DLIM {} {d:?}", i + 1)));
         }
         let (mut own, limit) = contribution(plan, place, 1.0, codes, &mut settled[i])?;
-        crystallite(
-            plan,
-            (place, reflections),
-            (strain, by_class),
-            &mut own,
-            codes,
-        );
-        own.control.item.irf = if nvk == 0 { 0 } else { -1 };
-        let own_lines = &own.control.item;
-        has_more |= own_lines.ph_shift != 0 || own_lines.nsp_ref != 0;
+        if plan.list.is_none() {
+            crystallite(
+                plan,
+                (place, reflections),
+                (strain, by_class),
+                &mut own,
+                codes,
+            );
+            own.control.item.irf = if nvk == 0 { 0 } else { -1 };
+        }
+        has_more |= asks_for_more(&own);
         below[i].push(limit);
         contributions.push(Some(own));
     }
+    let domains = domains(plans, &places, name, codes);
     let title = if magnetic.nuclear {
         format!("{name} magnetic")
     } else {
@@ -1362,9 +1366,10 @@ pub fn phase(
             ..PhaseControl::default()
         }),
         atz: number(0.0),
-        extra: (by_class != 0 || plans.len() == 1 && has_more).then(|| {
+        extra: (by_class != 0 || domains != 0 || plans.len() == 1 && has_more).then(|| {
             at(PhaseExtra {
                 sol: by_class,
+                domains,
                 ..PhaseExtra::default()
             })
         }),

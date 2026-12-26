@@ -113,6 +113,8 @@ impl Kinds {
         };
         let lines = plan.setup.lines.iter();
         let shortest = lines.fold(f64::INFINITY, |least, line| line.wavelength.min(least));
+        let of_beams = plan.list.as_ref().and_then(|list| list.shortest);
+        let shortest = of_beams.unwrap_or(shortest);
         // One line of coefficients or a table is for all of a pattern.
         let is_table = powers().any(|(kind, power)| match power {
             Power::Length(_) => false,

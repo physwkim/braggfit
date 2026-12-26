@@ -4,6 +4,7 @@ mod codes;
 mod crystallite;
 mod flight;
 mod group;
+mod list;
 mod magnetic;
 mod pattern;
 mod phase;
@@ -153,7 +154,10 @@ fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError
         } else {
             Layout::Multi
         },
-        control: at(Control::default()),
+        control: at(Control {
+            cry: i32::from(is_single && patterns.iter().any(|own| own.is_list)),
+            ..Control::default()
+        }),
         output: at(Output {
             pcr: 1,
             ..Output::default()
