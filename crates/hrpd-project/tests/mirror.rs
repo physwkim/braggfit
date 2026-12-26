@@ -474,10 +474,15 @@ fn a_bank_and_bodies_show_their_parameters() {
         mu_r,
         per_angstrom,
         inner: 0.5,
+        wall: None,
     };
     for (absorption, names) in [
         (
-            BeamAbsorption::Cylinder { mu_r, per_angstrom },
+            BeamAbsorption::Cylinder {
+                mu_r,
+                per_angstrom,
+                smallest: None,
+            },
             &["difC", "muR"][..],
         ),
         (annulus, &["difC", "muR", "inner"]),

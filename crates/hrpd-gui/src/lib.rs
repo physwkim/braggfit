@@ -1,6 +1,7 @@
 pub mod cells;
 pub mod corrections;
 pub mod curves;
+pub mod draw;
 pub mod edits;
 pub mod files;
 pub mod forms;

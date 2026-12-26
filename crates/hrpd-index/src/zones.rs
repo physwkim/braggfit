@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::form::{self, System};
 use crate::index::{Options, Task, prepared};
+use crate::jobs;
 use crate::merit::{Cell, Line};
 use crate::trial::{Trial, Windows, inverse, zeros};
 use crate::{IndexError, refuse};
@@ -535,18 +536,22 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
     } else {
         9
     };
+    // Two zones that share a wrong third axis can give a sure cell too: all are tried.
+    let task = &Task {
+        enough: f64::INFINITY,
+        ..*task
+    };
     let (trial, _) = Trial::new(task, most, None);
     let windows: Vec<Windows> = zeros.iter().map(|zero| Windows::new(task, *zero)).collect();
-    let jobs: Vec<[usize; 2]> = (0..zeros.len())
+    let places: Vec<[usize; 2]> = (0..zeros.len())
         .flat_map(|i| (0..zones[i].len()).map(move |j| [i, j]))
         .collect();
-    parallel(task.control.threads, jobs.len(), |job| {
-        let [i, j] = jobs[job];
-        let mut count = 0;
+    jobs::run(task.control, places.len(), |place, job| {
+        let [i, j] = places[place];
         let mut take = |full: [f64; 6]| {
-            count += 1;
-            if !trial.stopped() {
-                trial.take(&task.system.own(&full), zeros[i], &windows[i]);
+            job.tried += 1;
+            if !job.over() {
+                trial.take(&task.system.own(&full), zeros[i], &windows[i], job);
             }
         };
         let q: Vec<f64> = (task.lines.iter())
@@ -560,9 +565,7 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
             }
             _ => with_a_common_row(&zones[i], j, &q, &mut take),
         }
-        task.control.note(count);
-    });
-    trial.found.into_inner().unwrap()
+    })
 }
 
 /// A zone with two vectors at right angles, and one from a line that is at right angles to both.

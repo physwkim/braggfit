@@ -4,7 +4,7 @@ use hrpd_engine::{Bank, EngineError, State, TermSpec};
 
 use serde::Serialize;
 
-use crate::{Snapshot, member, parameter, set_terms, specs};
+use crate::{Snapshot, member, mirror, parameter, set_terms, specs};
 
 /// What a resolution file says otherwise than the pattern.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -29,10 +29,7 @@ pub fn offered(snapshot: &Snapshot, pattern: &str) -> Option<Offer> {
     let patterns = &snapshot.experiment.patterns;
     let setup = &patterns.iter().find(|own| own.name == pattern)?.setup;
     let bank = Bank::of(setup).ok()??;
-    let own = match &patterns[..] {
-        [_] => "pattern",
-        _ => pattern,
-    };
+    let own = mirror::owner(&snapshot.experiment, pattern);
     let full = |name: &str| format!("{own}/{name}");
     let found = |name: &String| {
         let report = snapshot.refined().map(|(_, report)| report);

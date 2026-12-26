@@ -7,9 +7,10 @@ use std::fmt::Write as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::affine::whole;
 use crate::lattice::{
-    Hkl, Matrix, Vector, cell, determinant, inverse, length, metric, misfit, product, real, times,
-    transposed,
+    Hkl, Matrix, Rotation, Vector, cell, determinant, inverse, length, metric, misfit, product,
+    real, times, transposed,
 };
 use crate::reduce::{Group, Rules};
 use crate::{CrystalError, refuse};
@@ -296,6 +297,37 @@ impl Group {
             Rules::Given(own) => own.nature(hkl, &vec![0; own.waves()]).is_none(),
         }
     }
+
+    /// The centring translations with their steps along each of so many waves. A group of
+    /// superspace with another number of waves says nothing of steps along these.
+    fn centring(&self, waves: usize) -> Vec<(Vector, Vec<f64>)> {
+        const ONE: Rotation = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        match &self.rules {
+            Rules::Table(own) => (own.operations().iter())
+                .filter(|own| own.rotation() == ONE)
+                .map(|own| (own.translation().map(|t| t.as_f64()), vec![0.0; waves]))
+                .collect(),
+            Rules::Given(own) => (own.all.iter())
+                .filter(|own| own.rotation() == ONE && !own.reverses_time)
+                .filter_map(|own| {
+                    let along = own.shift[3..].to_vec();
+                    let along = match along.len() == waves {
+                        true => along,
+                        false if along.iter().all(|t| whole(*t)) => vec![0.0; waves],
+                        false => return None,
+                    };
+                    Some((std::array::from_fn(|i| own.shift[i]), along))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Where satellites lie from the nodes.
+struct Offset {
+    by: Vector,
+    /// How often each wave is in it.
+    orders: Vec<f64>,
 }
 
 fn lattice(asked: &AskPlane) -> Result<Matrix, CrystalError> {
@@ -464,21 +496,41 @@ fn nodes(
     waves: &[Vector],
     group: Option<&Group>,
 ) -> Result<Vec<Node>, CrystalError> {
-    let mut offsets = vec![[0.0; 3]];
-    for wave in waves {
+    let centring = group.map_or(Vec::new(), |own| own.centring(waves.len()));
+    let in_lattice = |hkl: Vector, orders: &[f64]| {
+        centring.iter().all(|(shift, along)| {
+            let turn = orders.iter().zip(along).map(|(m, t)| m * t).sum::<f64>();
+            whole(dot(hkl, *shift) + turn)
+        })
+    };
+    let mut offsets = vec![Offset {
+        by: [0.0; 3],
+        orders: vec![0.0; waves.len()],
+    }];
+    for (n, wave) in waves.iter().enumerate() {
         if !wave
             .iter()
             .all(|part| part.is_finite() && part.abs() <= 10.0)
         {
             return refuse("a propagation vector has parts up to 10");
         }
-        for own in [*wave, wave.map(|part| -part)] {
+        for sign in [1.0, -1.0] {
+            let by = wave.map(|part| sign * part);
+            let mut orders = vec![0.0; waves.len()];
+            orders[n] = sign;
             // k and −k of half a reciprocal lattice vector give the same nodes.
-            let same = |other: &Vector| {
-                (0..3).all(|i| ((own[i] - other[i]) - (own[i] - other[i]).round()).abs() < 1.0e-6)
+            let same = |other: &Offset| {
+                let step: Vector = std::array::from_fn(|i| by[i] - other.by[i]);
+                let more: Vec<_> = orders
+                    .iter()
+                    .zip(&other.orders)
+                    .map(|(a, b)| a - b)
+                    .collect();
+                let is_whole = step.iter().all(|v| (v - v.round()).abs() < 1.0e-6);
+                is_whole && in_lattice(step.map(f64::round), &more)
             };
             if !offsets.iter().any(same) {
-                offsets.push(own);
+                offsets.push(Offset { by, orders });
             }
         }
     }
@@ -487,21 +539,23 @@ fn nodes(
     if tried * offsets.len() as f64 > MOST_TRIED {
         return refuse("too many nodes; ask for a larger smallest d");
     }
+    let none = vec![0.0; waves.len()];
     let mut found = Vec::new();
-    for (n, offset) in offsets.iter().enumerate() {
+    for (n, Offset { by, .. }) in offsets.iter().enumerate() {
         let range = |i: usize| {
-            let ends = [-reach[i] - offset[i], reach[i] - offset[i]];
+            let ends = [-reach[i] - by[i], reach[i] - by[i]];
             ends[0].floor() as i32..=ends[1].ceil() as i32
         };
         for h in range(0) {
             for k in range(1) {
                 for l in range(2) {
                     let own = [h, k, l];
-                    let hkl: Vector = std::array::from_fn(|i| f64::from(own[i]) + offset[i]);
+                    let hkl: Vector = std::array::from_fn(|i| f64::from(own[i]) + by[i]);
                     let is_origin = hkl == [0.0; 3];
                     if is_origin
                         || !frame.has(hkl, 1.0e-4)
                         || length(reciprocal, hkl) * d_min > 1.0 + 1.0e-9
+                        || n > 0 && !in_lattice(own.map(f64::from), &none)
                     {
                         continue;
                     }
@@ -786,6 +840,30 @@ mod tests {
             ..cubic("P m -3 m", [0, 0, 1], 7.9)
         };
         assert_eq!(reciprocal_plane(&half, &[]).unwrap().nodes.len(), 1);
+    }
+
+    /// In a centred lattice they lie beside the nodes of the lattice alone, and an integer wave
+    /// that is not of the lattice puts them where a node is forbidden.
+    #[test]
+    fn a_node_that_the_centring_forbids_has_no_satellites() {
+        let of = |wave: Vector, level: f64| {
+            let asked = AskPlane {
+                level,
+                waves: vec![wave],
+                ..cubic("I m -3 m", [0, 0, 1], 1.9)
+            };
+            let own = reciprocal_plane(&asked, &[]).unwrap();
+            let own = own.nodes.into_iter().filter(|own| own.satellite);
+            own.map(|own| own.hkl).collect::<Vec<_>>()
+        };
+        let beside = of([0.0, 0.0, 0.25], 0.25);
+        assert!(!beside.is_empty());
+        for hkl in beside {
+            assert_eq!((hkl[0] + hkl[1]) % 2.0, 0.0, "{hkl:?}");
+        }
+        let between = of([0.0, 0.0, 1.0], 0.0);
+        assert!(between.contains(&[1.0, 0.0, 0.0]), "{between:?}");
+        assert!(!between.contains(&[1.0, 1.0, 0.0]), "{between:?}");
     }
 
     #[test]

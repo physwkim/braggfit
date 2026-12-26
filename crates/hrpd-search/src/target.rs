@@ -1,13 +1,26 @@
 use hrpd_engine::AreaSquares;
+use serde::{Deserialize, Serialize};
 
 use crate::{Observed, ProfilePoint, SearchError, input};
 
 /// Below this part of its own element a pivot is rounding: the pattern says nothing of the
 /// reflection that those before it do not say.
 const ROUNDED: f64 = 1.0e-10;
+/// A ratio is over no less than this part of what is above it.
+const LEAST: f64 = 1.0e-6;
+
+/// What a search makes small.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cost {
+    /// Σw(Iₒ − kI_c)² / ΣwIₒ², w = 1/σ², with the scale that makes it least.
+    Squares,
+    /// Σ|Iₒ − kI_c| / ΣIₒ, whatever the σ, with k = ΣIₒ/ΣI_c.
+    Absolute,
+}
 
 /// What the calculated values c should be, up to a scale k ≥ 0 unless that is given: the misfit is
-/// |o − k Lᵀc|² + `floor`, over what it is without a structure.
+/// |o − k Lᵀc|² + `floor`, over what it is without a structure, or as [`Cost::Absolute`] says.
 pub struct Target {
     /// By column of L, from the diagonal on.
     factor: Vec<Vec<f64>>,
@@ -15,6 +28,11 @@ pub struct Target {
     floor: f64,
     scale: Option<f64>,
     size: f64,
+    /// Of [`Cost::Absolute`]: what each deviation counts, to 1 in total for `observed`.
+    counts: Option<Vec<f64>>,
+    /// The calculated values are twice as many: these over those behind them are the ratios
+    /// observed.
+    ratios: bool,
 }
 
 impl Target {
@@ -25,6 +43,16 @@ impl Target {
         let observed: Vec<f64> = pairs.map(|(own, root)| own.value * root[0]).collect();
         let total = observed.iter().map(|v| v * v).sum();
         Self::over(total, factor, observed, 0.0)
+    }
+
+    /// Of ratios, by their absolute deviations.
+    pub fn of_ratios(list: &[Observed]) -> Result<Self, SearchError> {
+        let own = Self {
+            ratios: true,
+            scale: None,
+            ..Self::of_sums(list)
+        };
+        own.costing(Cost::Absolute).map(|own| own.scaled(1.0))
     }
 
     /// Of points that are sums over some of `count` values.
@@ -127,6 +155,8 @@ impl Target {
             floor: floor / total,
             scale: None,
             size,
+            counts: None,
+            ratios: false,
         }
     }
 
@@ -138,19 +168,56 @@ impl Target {
         }
     }
 
-    pub fn count(&self) -> usize {
+    pub fn costing(mut self, cost: Cost) -> Result<Self, SearchError> {
+        self.counts = match cost {
+            Cost::Squares => None,
+            Cost::Absolute => {
+                if self.floor > 0.0 || self.factor.iter().any(|own| own.len() != 1) {
+                    return Err(input(
+                        "the points of a profile are compared by squares: absolute deviations are \
+                         of intensities that stand alone",
+                    ));
+                }
+                let counts = self.factor.iter().map(|own| 1.0 / own[0]);
+                let counts: Vec<f64> = counts.collect();
+                let pairs = counts.iter().zip(&self.observed);
+                let total: f64 = pairs.map(|(count, o)| (count * o).abs()).sum();
+                Some(counts.into_iter().map(|count| count / total).collect())
+            }
+        };
+        Ok(self)
+    }
+
+    pub fn observed(&self) -> usize {
         self.observed.len()
+    }
+
+    /// How many values are to be calculated.
+    pub fn count(&self) -> usize {
+        self.observed.len() * if self.ratios { 2 } else { 1 }
     }
 
     /// Leaves o − k Lᵀc in the place of the calculated values.
     fn deviations(&self, calculated: &mut [f64]) {
+        if self.ratios {
+            let (above, below) = calculated.split_at_mut(self.observed.len());
+            for (above, below) in above.iter_mut().zip(below) {
+                let least = LEAST * *above;
+                *above /= below.max(least).max(f64::MIN_POSITIVE);
+            }
+        }
+        let counts = |j: usize| self.counts.as_ref().map(|counts| counts[j]);
         let (mut both, mut square) = (0.0, 0.0);
         for (j, (column, o)) in self.factor.iter().zip(&self.observed).enumerate() {
             let below = column.iter().zip(&calculated[j..]);
             let c: f64 = below.map(|(l, c)| l * c).sum();
             calculated[j] = c;
-            both += o * c;
-            square += c * c;
+            let [o, c] = match counts(j) {
+                None => [o * c, c * c],
+                Some(count) => [o * count, c * count],
+            };
+            both += o;
+            square += c;
         }
         let scale = match (self.scale, square > 0.0) {
             (Some(scale), _) => scale,
@@ -162,16 +229,33 @@ impl Target {
         }
     }
 
+    /// What [`Self::deviations`] leaves.
+    fn own<'a>(&self, calculated: &'a [f64]) -> &'a [f64] {
+        &calculated[..self.observed.len()]
+    }
+
     /// Of the calculated values, whose place it uses.
     pub fn misfit(&self, calculated: &mut [f64]) -> f64 {
         self.deviations(calculated);
-        self.floor + calculated.iter().map(|v| v * v).sum::<f64>()
+        match &self.counts {
+            None => self.floor + self.own(calculated).iter().map(|v| v * v).sum::<f64>(),
+            Some(counts) => {
+                let own = self.own(calculated).iter().zip(counts);
+                own.map(|(v, count)| v.abs() * count).sum()
+            }
+        }
     }
 
     /// The same as squares to add up.
     pub fn residuals(&self, calculated: &mut [f64]) -> Vec<f64> {
         self.deviations(calculated);
-        let own = calculated.iter().copied();
+        if let Some(counts) = &self.counts {
+            let own = self.own(calculated).iter().zip(counts);
+            return own
+                .map(|(v, count)| v.signum() * (v.abs() * count).sqrt())
+                .collect();
+        }
+        let own = self.own(calculated).iter().copied();
         own.chain((self.floor > 0.0).then(|| self.floor.sqrt()))
             .collect()
     }

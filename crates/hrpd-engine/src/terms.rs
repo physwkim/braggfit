@@ -97,6 +97,8 @@ pub struct RayKind {
     /// From 1: the harmonic of a modulated structure, or the place of k among the waves of a
     /// magnetic one. `None` for the reflections of the average structure.
     pub satellite: Option<usize>,
+    /// The reflection of the lattice that a satellite is listed by; of any other, its own indices.
+    pub main: Option<[i32; 3]>,
 }
 
 /// One emission line diffracted by one set of planes.
@@ -2690,6 +2692,7 @@ pub(crate) mod tests {
         kind: RayKind {
             magnetic: false,
             satellite: None,
+            main: None,
         },
         cell: [4.0, 5.0, 6.0, 90.0, 100.0, 90.0],
         line: Line {

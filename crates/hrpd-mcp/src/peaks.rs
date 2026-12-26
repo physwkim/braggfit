@@ -199,7 +199,7 @@ pub fn other_lines(
     let member = members.find(|own| own.name == pattern);
     let setup = &member.ok_or_else(|| format!("no pattern {pattern}"))?.setup;
     let lines = emission::others(setup, own)?;
-    let places = Places::of(setup, &snapshot.params, &pattern)?;
+    let places = Places::of(&snapshot.experiment, &snapshot.params, &pattern)?;
     let d = places.spacing(places.unshifted(at));
     let d = d.ok_or_else(|| format!("{at} is not a place of a reflection"))?;
     let lines = lines.into_iter().map(|line| {

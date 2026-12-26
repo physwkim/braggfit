@@ -3,11 +3,9 @@
 //! & Westdahl 1985). A triclinic form is solved in its reduced setting instead, where the base
 //! lines are 100, 010, 001 and one of each pair 110, 101 and 011.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-
 use crate::form::{Hkl, Lattice, System, volume};
-use crate::index::{Task, hold};
+use crate::index::Task;
+use crate::jobs::{self, Job};
 use crate::merit::{Cell, Line, polish};
 
 /// Windows are this many tolerances wide where the constants come from single lines.
@@ -32,8 +30,6 @@ pub(crate) struct Trial<'a> {
     small: usize,
     /// No constant of a square is smaller.
     least: f64,
-    pub found: Mutex<Vec<Cell>>,
-    sure: AtomicBool,
 }
 
 /// The first lines, which small indices explain.
@@ -85,14 +81,8 @@ impl<'a> Trial<'a> {
             rows: allowed.iter().map(|hkl| system.row(*hkl)).collect(),
             small: allowed.iter().filter(|hkl| largest(hkl) <= near).count(),
             least: 0.98 * task.limits.least_q(),
-            found: Mutex::new(Vec::new()),
-            sure: AtomicBool::new(false),
         };
         (trial, allowed)
-    }
-
-    pub fn stopped(&self) -> bool {
-        self.sure.load(Ordering::Relaxed) || self.task.control.stopped()
     }
 
     fn hopeful(&self, own: &[f64; 6], windows: &Windows) -> bool {
@@ -132,7 +122,7 @@ impl<'a> Trial<'a> {
         found.count_ones() as usize + spare >= windows.lines
     }
 
-    pub fn take(&self, own: &[f64; 6], zero: f64, windows: &Windows) {
+    pub fn take(&self, own: &[f64; 6], zero: f64, windows: &Windows, job: &mut Job<'_>) {
         let task = self.task;
         let volume = volume(task.system.full(own));
         let long = own[..task.system.size().min(3)]
@@ -144,10 +134,8 @@ impl<'a> Trial<'a> {
         let wide = (WIDE, None);
         let cell = polish(task.system, own, zero, task.lines, &task.rules, wide);
         if let Some(cell) = cell.filter(|cell| task.admits(cell)) {
-            if task.system.size() > 2 && cell.rank >= task.enough {
-                self.sure.store(true, Ordering::Relaxed);
-            }
-            hold(&mut self.found.lock().unwrap(), cell);
+            let enough = task.system.size() > 2 && cell.rank >= task.enough;
+            job.keep(cell, enough);
         }
     }
 }
@@ -249,38 +237,20 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
             break;
         }
     }
-    let next = AtomicUsize::new(0);
-    let tried = AtomicU64::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..task.control.threads.max(1) {
-            scope.spawn(|| {
-                let mut count = 0;
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(lines) = base.get(i / zeros.len()) else {
-                        break;
-                    };
-                    if trial.stopped() {
-                        break;
-                    }
-                    let (zero, windows) = (zeros[i % zeros.len()], &windows[i % zeros.len()]);
-                    let q = |i: usize| task.lines[i].q - task.lines[i].slope * zero;
-                    count += if n == 6 {
-                        triclinic(&trial, lines, &q, zero, windows)
-                    } else {
-                        let mut known = [0.0; 4];
-                        for (known, line) in known.iter_mut().zip(lines) {
-                            *known = q(*line);
-                        }
-                        solved(&trial, &inverses, &known, zero, windows)
-                    };
-                }
-                tried.fetch_add(count, Ordering::Relaxed);
-            });
+    jobs::run(task.control, base.len() * zeros.len(), |i, job| {
+        let lines = &base[i / zeros.len()];
+        let (zero, windows) = (zeros[i % zeros.len()], &windows[i % zeros.len()]);
+        let q = |i: usize| task.lines[i].q - task.lines[i].slope * zero;
+        if n == 6 {
+            triclinic(&trial, lines, &q, zero, windows, job);
+        } else {
+            let mut known = [0.0; 4];
+            for (known, line) in known.iter_mut().zip(lines) {
+                *known = q(*line);
+            }
+            solved(&trial, &inverses, &known, zero, windows, job);
         }
-    });
-    task.control.note(tried.into_inner());
-    trial.found.into_inner().unwrap()
+    })
 }
 
 fn solved(
@@ -289,13 +259,15 @@ fn solved(
     known: &[f64; 4],
     zero: f64,
     windows: &Windows,
-) -> u64 {
+    job: &mut Job<'_>,
+) {
     let system = trial.task.system;
     let least = known[0] / 100.0;
     for (i, inverse) in inverses.iter().enumerate() {
-        if i % 1024 == 0 && trial.stopped() {
-            return i as u64;
+        if i % 1024 == 0 && job.over() {
+            return;
         }
+        job.tried += 1;
         let mut own = [0.0; 6];
         for i in 0..4 {
             for j in 0..4 {
@@ -310,10 +282,9 @@ fn solved(
             _ => a > least && b > least && a <= c && e <= 1.0e-9 && -e <= 1.001 * a,
         };
         if sound {
-            trial.take(&own, zero, windows);
+            trial.take(&own, zero, windows, job);
         }
     }
-    inverses.len() as u64
 }
 
 /// Lines that may stand for a constant by their second order, or as one of a pair.
@@ -328,17 +299,18 @@ fn triclinic(
     q: &dyn Fn(usize) -> f64,
     zero: f64,
     windows: &Windows,
-) -> u64 {
+    job: &mut Job<'_>,
+) {
     let all = trial.task.lines.len();
     let seen = all.min(SEEN);
     let first = trial.task.rules.spare + 10;
     let (one, two) = (q(lines[0]), q(lines[1]));
-    let mut count = 0;
     for third in lines[1] + 1..seen.min(first) {
-        count += forms(trial, [one, two, q(third)], None, q, zero, windows);
+        forms(trial, [one, two, q(third)], None, q, zero, windows, job);
     }
     for third in 0..seen {
-        count += forms(trial, [one, two, 0.25 * q(third)], None, q, zero, windows);
+        let base = [one, two, 0.25 * q(third)];
+        forms(trial, base, None, q, zero, windows, job);
     }
     for (one, two) in [(one, two), (two, one)] {
         for i in 0..seen {
@@ -347,15 +319,14 @@ fn triclinic(
                 let mixed = 0.5 * (q(j) - q(i));
                 if third > 0.0 && mixed <= 1.001 * one.min(third) {
                     let base = [one, two, third];
-                    count += forms(trial, base, Some(mixed), q, zero, windows);
+                    forms(trial, base, Some(mixed), q, zero, windows, job);
                 }
             }
-            if trial.stopped() {
-                return count;
+            if job.over() {
+                return;
             }
         }
     }
-    count
 }
 
 /// Tries the mixed constants of three squares; `known` is that of the first and the last.
@@ -366,7 +337,8 @@ fn forms(
     q: &dyn Fn(usize) -> f64,
     zero: f64,
     windows: &Windows,
-) -> u64 {
+    job: &mut Job<'_>,
+) {
     let mixed = |one: f64, two: f64| -> Vec<f64> {
         (0..trial.task.lines.len())
             .map(|i| (q(i) - one - two).abs())
@@ -380,12 +352,12 @@ fn forms(
     for f in &fs {
         for e in &es {
             for d in &ds {
-                trial.take(&[a, b, c, *d, *e, *f], zero, windows);
+                trial.take(&[a, b, c, *d, *e, *f], zero, windows, job);
                 if d + e + f <= 1.001 * least {
-                    trial.take(&[a, b, c, -d, -e, -f], zero, windows);
+                    trial.take(&[a, b, c, -d, -e, -f], zero, windows, job);
                 }
             }
         }
     }
-    2 * (fs.len() * es.len() * ds.len()) as u64
+    job.tried += 2 * (fs.len() * es.len() * ds.len()) as u64;
 }

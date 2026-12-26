@@ -902,7 +902,7 @@ impl PhaseModel {
             values: vec![values; setup.lines.len()],
             warnings: Vec::new(),
         };
-        phase.extraction.check(&phase.name)?;
+        phase.extraction.check(phase)?;
         if phase.lebail {
             check_given_sites(phase)?;
         }
@@ -5234,6 +5234,7 @@ mod tests {
             absorption: Some(crate::BeamAbsorption::Cylinder {
                 mu_r: 0.2,
                 per_angstrom: 0.3,
+                smallest: None,
             }),
             ..TimeOfFlight::new(90.0, 5000.0, pulse)
         };
@@ -7356,6 +7357,7 @@ mod tests {
                         kind: RayKind {
                             magnetic: true,
                             satellite: None,
+                            main: None,
                         },
                         cell: model.cell(0, &params).unwrap(),
                         line: setup.lines[0],

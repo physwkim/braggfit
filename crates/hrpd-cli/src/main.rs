@@ -45,13 +45,13 @@ use hrpd_project::notes::sorted;
 use hrpd_project::pairs;
 use hrpd_project::resolution::file_of_pattern;
 use hrpd_project::{
-    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, FilesOf, Frames, JobStatus,
-    Method, Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps, UNEXPLAINED,
-    XAxis, is_project,
+    Command as Request, CrystalSimulation, End, FieldAt, FileEnd, FileList, FilesOf, Frames,
+    JobStatus, Method, Polarized, Project, RWP_FACTOR, Reply, Sequence, Simulation, Start, Steps,
+    UNEXPLAINED, XAxis, is_project,
 };
 
 use hrpd_cli::input::{self, Error, Input};
-use hrpd_cli::{eprintln, folder, open, open_structure, print, println};
+use hrpd_cli::{ModeAlone, eprintln, folder, map_kind, open, open_structure, print, println};
 
 #[derive(Parser)]
 #[command(
@@ -70,11 +70,6 @@ fn arrows(text: &str) -> Result<Arrows, String> {
         "displacements" => Ok(Arrows::Displacements),
         _ => Err("moments or displacements".into()),
     }
-}
-
-fn map_kind(text: &str) -> Result<MapKind, String> {
-    let found = MapKind::ALL.into_iter().find(|kind| kind.name() == text);
-    found.ok_or_else(|| MapKind::ALL.map(MapKind::name).join(", ") + " are the maps there are")
 }
 
 fn direction(text: &str) -> Result<[f64; 3], String> {
@@ -286,6 +281,8 @@ enum Action {
         /// Draw the moments of this magnetic domain, counted from 1 [default: the first]
         #[arg(long, value_name = "NUMBER")]
         domain: Option<usize>,
+        #[command(flatten)]
+        mode: ModeAlone,
     },
     /// List distances and angles in a project, an input or a CIF, with esds by the fit that a saved
     /// project ends in, or else by those in the CIF.
@@ -513,7 +510,7 @@ enum Action {
         phase: Option<String>,
         /// Write a file instead, a CIF if its name ends in .cif, the magnetic structure factors
         /// if in .mstf, |F|² and the crystal for SHELXS if in .hkl and .ins, or for SIR97 if in
-        /// .hkl and .sir; in .int the means of a
+        /// .hkl and .sir; of a pattern for XLENS if in .cdr and .pow; in .int the means of a
         /// list of intensities as such a list, or the sums over reflections that overlap in a Le
         /// Bail fit
         #[arg(long)]
@@ -661,8 +658,13 @@ struct Refine {
 #[derive(Args)]
 struct Files {
     input: PathBuf,
-    #[arg(required = true)]
+    #[arg(required_unless_present = "list")]
     files: Vec<PathBuf>,
+    /// Text file that names the data files instead, one in each line, with its temperature if it
+    /// has one: "run_1.xye T=5K", or "run_1.xye 5". With several --pattern a line names a file of
+    /// each. The files are looked for beside the list.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["files", "x_values"])]
+    list: Option<PathBuf>,
     /// Of each NXazint1d file with more than one frame: all (the default), 3, "2 to 9" or
     /// "1 to 500 by 10".
     #[arg(long)]
@@ -1191,7 +1193,15 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     })
 }
 
-fn sequence(args: &Files) -> Result<ExitCode, Error> {
+/// The files of the first pattern and of the others, and what is given for each.
+type Chosen = (Vec<PathBuf>, Vec<FilesOf>, Option<XAxis>);
+
+fn files_of_sequence(args: &Files) -> Result<Chosen, Error> {
+    if let Some(list) = &args.list {
+        let list = FileList::read(list)?;
+        let (files, others) = list.of_patterns(&args.pattern)?;
+        return Ok((files, others, list.x_axis));
+    }
     let x_axis = match (&args.x_name, &args.x_values) {
         (Some(name), Some(values)) => Some(XAxis {
             name: name.clone(),
@@ -1200,6 +1210,22 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         }),
         _ => None,
     };
+    let count = args.pattern.len().max(1);
+    let each = args.files.len() / count;
+    if each * count != args.files.len() {
+        let files = args.files.len();
+        return Err(format!("{files} files are not as many for each of {count} patterns").into());
+    }
+    let others = args.pattern.iter().zip(args.files.chunks(each)).skip(1);
+    let others = others.map(|(pattern, files)| FilesOf {
+        pattern: pattern.clone(),
+        files: files.to_vec(),
+    });
+    Ok((args.files[..each].to_vec(), others.collect(), x_axis))
+}
+
+fn sequence(args: &Files) -> Result<ExitCode, Error> {
+    let (files, others, x_axis) = files_of_sequence(args)?;
     let (input, project) = open(&args.input)?;
     note_files(input.as_ref(), &args.input, &project);
     note_no_phase(&project, "only the background is fitted");
@@ -1214,22 +1240,10 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
     if staged.is_some() && !stages(staged, &project, method, before.as_deref(), |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }
-    let count = args.pattern.len().max(1);
-    let each = args.files.len() / count;
-    if each * count != args.files.len() {
-        let files = args.files.len();
-        return Err(format!("{files} files are not as many for each of {count} patterns").into());
-    }
-    let others = args.pattern.iter().zip(args.files.chunks(each)).skip(1);
-    let others = others.map(|(pattern, files)| FilesOf {
-        pattern: pattern.clone(),
-        files: files.to_vec(),
-    });
-    let others = others.collect();
     let request = Request::Sequence(Sequence {
         method,
         pattern: args.pattern.first().cloned(),
-        files: args.files[..each].to_vec(),
+        files,
         others,
         frames: args.frames,
         start: match args.start {
@@ -1415,16 +1429,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 true => Quantity::Displacement,
                 false => Quantity::Moment,
             };
-            let irreps = irreps.as_deref().map(|path| {
-                let text = hrpd_io::text(path).map_err(|error| error.to_string());
-                let read = text.and_then(|text| magnetic::Irreps::parse(&text));
-                read.map_err(|error| format!("{}: {error}", path.display()))
-            });
-            let sublattices = sublattices.as_deref().unwrap_or_default();
-            let own = magnetic::Own {
-                irreps: irreps.transpose()?,
-                sublattices: magnetic::parse_positions(sublattices)?,
-            };
+            let own = hrpd_cli::own(irreps.as_deref(), sublattices.as_deref())?;
             let found = magnetic::choices(&phase, position, *wave, quantity, &own)?;
             print!("{}", magnetic::listed(&found));
         }
@@ -1639,8 +1644,10 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             map,
             envelopes,
             domain,
+            mode,
         } => {
             let look = Look {
+                mode: mode.read()?,
                 envelopes: *envelopes,
                 domain: *domain,
                 map: map.clone(),

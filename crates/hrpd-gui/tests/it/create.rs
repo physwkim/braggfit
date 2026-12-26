@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use egui::{Key, Modifiers};
-use hrpd_engine::Experiment;
+use hrpd_engine::{Experiment, TimeOfFlight};
 use hrpd_project::create::Instrument;
 use hrpd_project::{Project, Simulation, Steps};
 use serde_json::json;
 
-use crate::common::{Client, cif, folder, input, save, setup};
+use crate::common::{Client, cif, folder, input, save, setup, times};
 use crate::pictures::{SMALL, no_clash};
 use crate::screen::{SIZES, Screen};
 
@@ -354,7 +354,7 @@ fn an_instrument_goes_onto_the_pattern_that_is_shown() {
     let import = |screen: &mut Screen, file: &Path| {
         screen.pick(file);
         screen.click("Import");
-        screen.click("Instrument (.instprm, .irf)…");
+        screen.click("Instrument (.instprm, .prm, .irf)…");
         screen.until("question", |s| s.sees("Import the values of an instrument"));
     };
     import(&mut screen, &file);
@@ -395,10 +395,12 @@ fn a_file_in_the_wrong_place_is_named_where_it_was_chosen() {
     screen.click("Choose data files…");
     screen.until("reason", |s| s.sees("this is a CIF"));
     let old = there.join("11bm.prm");
-    std::fs::write(&old, "INS   BANK      1\n").unwrap();
+    let times =
+        "INS   BANK      1\nINS   HTYPE   PNTR\nINS  1 ICONS   5000.00      0.00      0.00\n";
+    std::fs::write(&old, times).unwrap();
     screen.pick(&old);
     screen.click("From file…");
-    let words = "11bm.prm: the instrument files of the first GSAS are not read";
+    let words = "11bm.prm: it is for times of flight";
     screen.until("reason", |s| s.sees(words));
     assert!(!screen.sees("PhaseSmith") && !screen.sees(&there.display().to_string()));
     screen.settle();
@@ -473,6 +475,27 @@ fn what_a_cif_has_wrong_is_said_when_it_is_added_and_when_a_project_is_opened() 
         "{}",
         told["notes"]
     );
+}
+
+#[test]
+fn an_instrument_file_of_gsas_goes_onto_a_bank() {
+    let there = folder("bank");
+    let project = times();
+    let path = there.join("bank.toml");
+    save(&project, &path);
+    let file = there.join("bank.prm");
+    let text = "INS   BANK      1\nINS   HTYPE   PNTR\n\
+                INS  1 ICONS   5100.00     -2.00      4.00\nINS  1BNKPAR    1.0000    -80.00\n";
+    std::fs::write(&file, text).unwrap();
+    let mut screen = Screen::new("bank-window", Some(&path)).ready();
+    screen.pick(&file);
+    screen.click("Load instrument…");
+    screen.until("question", |s| s.sees("Import the values of an instrument"));
+    screen.click("Import values");
+    screen.until("values", |s| !s.sees("Do not import"));
+    assert_eq!(value(&screen, "/difC"), 5100.0);
+    let setup = &experiment(&screen).patterns[0].setup;
+    assert_eq!(TimeOfFlight::of(setup).unwrap().two_theta, 80.0);
 }
 
 #[test]

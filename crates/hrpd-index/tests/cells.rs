@@ -3,6 +3,9 @@
 #[path = "support/q.rs"]
 mod q;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use hrpd_index::{
     Cell as Told, Content, IndexError, Known, Lattice, Limits, Line, Method, Options, System,
     index, refined, same_lattice, zones,
@@ -611,5 +614,45 @@ fn few_lines_make_no_centring() {
         let best = &found[0];
         let said = (best.cell, best.lattice, best.rank);
         assert_eq!(best.lattice == Lattice::P, primitive, "{share}: {said:?}");
+    }
+}
+
+/// The cells of eight threads of which the first of every stage is held back, so that another one
+/// is always the first to find something.
+fn with_the_first_thread_late(lines: &[Line], options: &Options) -> Vec<Told> {
+    let own = std::thread::current().id();
+    let is_first = AtomicBool::new(false);
+    let stop = || {
+        if std::thread::current().id() != own && is_first.swap(false, Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        false
+    };
+    let mut told = |_| is_first.store(true, Ordering::Relaxed);
+    index(lines, options, 8, &mut told, &stop).unwrap()
+}
+
+#[test]
+fn the_cells_do_not_depend_on_the_threads() {
+    let short = ([14.2, 3.1, 17.3, 90.0, 101.0, 90.0], Lattice::P);
+    let [primitive, _] = cells(System::Monoclinic);
+    let [_, tetragonal] = cells(System::Cubic);
+    for (cell, method, system) in [
+        (short, Method::Zones, System::Monoclinic),
+        (primitive, Method::Zones, System::Monoclinic),
+        (primitive, Method::Trial, System::Monoclinic),
+        (tetragonal, Method::Dichotomy, System::Orthorhombic),
+    ] {
+        let lines = lines(cell, 0.0, 0, 3, |_| 0.0);
+        let options = Options {
+            methods: vec![method],
+            systems: vec![system],
+            impurities: 0,
+            ..Options::default()
+        };
+        let alone = index(&lines, &options, 1, &mut |_| {}, &|| false).unwrap();
+        let late = with_the_first_thread_late(&lines, &options);
+        assert!(!alone.is_empty(), "{cell:?} {method:?}");
+        assert_eq!(late, alone, "{cell:?} {method:?}");
     }
 }

@@ -32,6 +32,7 @@ pub fn structures(snapshot: &Snapshot) -> Result<Vec<(String, Vec<Phase>)>, Stri
             sigma: Some(vec![1.0; kept]),
         });
         member.setup.background_filter = None;
+        member.setup.background_least = None;
     }
     let mut params: Params = snapshot.params.clone();
     for param in params.values_mut() {

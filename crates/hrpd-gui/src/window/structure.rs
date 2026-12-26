@@ -9,11 +9,11 @@ use eframe::egui::{self, DragValue, Sense, Ui};
 use eframe::egui_wgpu::RenderState;
 use hrpd_engine::Synthesis;
 use hrpd_mcp::density::Drawn;
-use hrpd_mcp::drawing::Arrows;
+use hrpd_mcp::drawing::{Arrows, Look};
 use hrpd_mcp::landscape::Mapped;
 use hrpd_mcp::plot::number;
 use hrpd_mcp::structure::{
-    self as model, Along, Ball, Choice, Eye, Neighbour, Part, Structure, Volume,
+    self as model, Along, Ball, Choice, Eye, Mode, Neighbour, Part, Structure, Volume,
 };
 use hrpd_mcp::view::parse_list;
 use hrpd_project::Snapshot;
@@ -22,7 +22,7 @@ use super::desk::{colored, name};
 use super::fragment::{Fragmenting, Pick};
 use crate::plot::Colors;
 use crate::scene::{IN_WINDOW, Marked, Scene, Shell, arrow_color, shell_color, shells};
-use crate::session::{Action, At, Pace, Session, Shown, Subject, View};
+use crate::session::{Action, At, Export, Pace, Session, Shown, Subject, View};
 
 /// Å
 const LONGEST: f64 = 2.5;
@@ -85,6 +85,7 @@ struct Wanted {
     /// In the place of those of the snapshot.
     values: BTreeMap<String, f64>,
     phase: String,
+    mode: Option<Mode>,
     choice: Choice,
     /// With the level that was chosen.
     map: Option<(Map, Option<f64>)>,
@@ -103,7 +104,10 @@ impl PartialEq for Wanted {
 impl Wanted {
     /// Whether nothing but the values of the model differs.
     fn asks_as(&self, other: &Self) -> bool {
-        self.phase == other.phase && self.choice == other.choice && self.map == other.map
+        self.phase == other.phase
+            && self.mode == other.mode
+            && self.choice == other.choice
+            && self.map == other.map
     }
 }
 
@@ -116,8 +120,9 @@ struct Built {
 
 impl Wanted {
     fn build(&self) -> Made {
-        let phase = model::placed(&self.snapshot, &self.values, Some(&self.phase))?;
-        let mut structure = model::structure(&phase, &self.choice)?;
+        let phase = Some(self.phase.as_str());
+        let (values, mode) = (&self.values, self.mode.as_ref());
+        let mut structure = model::drawn(&self.snapshot, values, phase, mode, &self.choice)?;
         let drawn = self.map.as_ref().map(|(map, level)| {
             structure.draw(Arc::new(map.volume()), *level)?;
             shells(&structure)
@@ -139,6 +144,8 @@ type Made = Result<Built, String>;
 pub struct Solid {
     scene: Scene,
     phase: String,
+    /// What this alone does to the atoms instead of the structure of the model.
+    mode: Option<Mode>,
     choice: Choice,
     /// Of the balls, if it was chosen.
     size: Option<f64>,
@@ -559,6 +566,7 @@ impl Solid {
         Self {
             scene: Scene::new(render, IN_WINDOW),
             phase: String::new(),
+            mode: None,
             choice: Choice::default(),
             size: None,
             searched: false,
@@ -572,6 +580,67 @@ impl Solid {
             level: None,
             direction: String::new(),
             filled: None,
+        }
+    }
+
+    pub fn draw(&mut self, phase: String, mode: Mode) {
+        self.phase = phase;
+        self.set_mode(Some(mode));
+    }
+
+    fn set_mode(&mut self, mode: Option<Mode>) {
+        self.choice.displacements = mode.is_some();
+        self.choice.displacement_length = None;
+        self.choice.part = None;
+        self.mode = mode;
+    }
+
+    /// The model, or some of its modes, or the representation that was asked for elsewhere.
+    fn moved_by(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
+        let known = model::amplitudes(snapshot, &self.phase);
+        if known.is_empty() && self.mode.is_none() {
+            return;
+        }
+        let mut chosen = match &self.mode {
+            Some(Mode::Amplitudes(names)) => names.clone(),
+            _ => Vec::new(),
+        };
+        let shown = match &self.mode {
+            None => "the model".to_owned(),
+            Some(Mode::Amplitudes(names)) => format!("{} alone", names.join(", ")),
+            Some(Mode::Representation(own)) => {
+                let k = hrpd_mcp::magnetic::wave(own.wave);
+                format!("representation {} of {k}", own.number)
+            }
+        };
+        let mut wanted = None;
+        let combo = egui::ComboBox::from_id_salt("modes in 3D").width(90.0);
+        let combo = combo.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let response = combo.selected_text(shown).show_ui(ui, |ui| {
+            if (ui.selectable_label(self.mode.is_none(), "the model")).clicked() {
+                wanted = Some(None);
+                ui.close();
+            }
+            for name in known {
+                let mut on = chosen.contains(&name);
+                if ui.checkbox(&mut on, &name).changed() {
+                    match on {
+                        true => chosen.push(name),
+                        false => chosen.retain(|own| *own != name),
+                    }
+                    let own = (!chosen.is_empty()).then(|| Mode::Amplitudes(chosen.clone()));
+                    wanted = Some(own);
+                }
+            }
+        });
+        let button = response.response;
+        name(ui.ctx(), button.id, "what moves the atoms in 3D");
+        button.on_hover_text(
+            "The structure of the model, or arrows for what one of its modes alone does to the \
+             atoms; one that is 0 is drawn as 1",
+        );
+        if let Some(mode) = wanted {
+            self.set_mode(mode);
         }
     }
 
@@ -695,11 +764,26 @@ impl Solid {
         self.pick(picked);
     }
 
+    /// The file that shows in another program what is drawn of a mode alone.
+    pub fn alone(&self) -> Option<Export> {
+        let mode = Some(self.mode.clone()?);
+        let look = Box::new(Look {
+            mode,
+            ..Look::default()
+        });
+        let phase = Some(self.phase.clone());
+        Some(Export::Drawing { phase, look })
+    }
+
     /// The part of the bar that belongs to the structure.
     pub fn bar(&mut self, ui: &mut Ui, view: &View, shown: &Shown, session: &Session) {
         if phase_of(ui, &shown.values, &mut self.phase, "phase in 3D") {
             self.choice.part = None;
+            if self.mode.is_some() {
+                self.set_mode(None);
+            }
         }
+        self.moved_by(ui, &shown.values);
         let reached = reached(view);
         if reached.is_some() {
             ui.checkbox(&mut self.searched, "Best run")
@@ -732,6 +816,7 @@ impl Solid {
             snapshot,
             values,
             phase: self.phase.clone(),
+            mode: self.mode.clone(),
             choice: self.choice.clone(),
             map: map.map(|map| (map, self.level)),
             step: shown.wanted.step,

@@ -176,7 +176,8 @@ pub use terms::{
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};
 pub use tof::{
-    Bank, BeamAbsorption, Calibration, IncidentSpectrum, PulseShape, TimeOfFlight, is_of_times,
+    Bank, BeamAbsorption, Calibration, HolderWall, IncidentSpectrum, PulseShape, TimeOfFlight,
+    is_of_times,
 };
 pub use valence::charges::{Charges, Choice};
 pub use valence::ions::{Ion, ValenceTable};

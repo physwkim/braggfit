@@ -329,7 +329,7 @@ impl Form {
     }
 
     fn read_source(&mut self) {
-        if let Some(given) = self.source.as_mut().and_then(Source::read) {
+        if let Some(given) = self.source.as_mut().and_then(Source::read_for_angles) {
             self.take(given);
         }
     }
@@ -859,8 +859,9 @@ impl Form {
                 self.open_instrument(&path);
             }
             let open = ui.button("From file…");
-            let open =
-                open.on_hover_text("A saved one, or that of GSAS-II (.instprm) or FullProf (.irf)");
+            let open = open.on_hover_text(
+                "A saved one, or that of GSAS-II (.instprm), GSAS (.prm, .ins) or FullProf (.irf)",
+            );
             if open.clicked() {
                 *wanted = Some(Wanted::Files(Purpose::Instrument));
             }

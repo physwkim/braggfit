@@ -685,9 +685,6 @@ impl Model {
             (Part::OtherData, Axis::Distance) => "the G(r) in use is replaced in the step Data",
             (Part::OtherData, Axis::Time) => "the times in use are replaced in the step Data",
             (Part::OtherData, Axis::Energy) => "the energies in use are replaced in the step Data",
-            (Part::Magnetic, _) if member.setup.radiation != Radiation::Neutron => {
-                "for neutrons only: the radiation is in the step Data"
-            }
             _ => "",
         };
         if !none.is_empty() {
@@ -713,8 +710,17 @@ impl Model {
             Part::Own => self.own(ui, desk, member, requests),
             Part::Scattering => scattering_of(ui, desk, member),
             Part::Magnetic => {
+                let neutrons = member.setup.radiation == Radiation::Neutron;
+                if !neutrons {
+                    let words = "moments for neutrons only: the radiation is in the step Data";
+                    ui.label(colored(words, desk.colors.muted));
+                }
                 for phase in phases {
+                    if !neutrons || phase.modulated.is_some() {
+                        self.magnetic.displacements(ui, desk, phase, requests);
+                    }
                     match phase.modulated {
+                        _ if !neutrons => {}
                         None => self.magnetic.show(ui, desk, phase, unfold, requests),
                         Some(_) => drop(ui.label(colored(MOMENTS, desk.colors.muted))),
                     }
@@ -909,14 +915,9 @@ impl Model {
         let key = |what: &str| format!("{}: {what}", member.name);
         match axis {
             Axis::Angle => {
-                ui.horizontal(|ui| {
-                    super::desk::caption(ui, desk.colors, "instrument");
-                    let button = ui.button("Load instrument…");
-                    let about = "Wavelengths, polarization and widths of an .instprm or .irf file";
-                    if button.on_hover_text(about).clicked() {
-                        requests.push(Request::Files(Purpose::InstrumentOnto));
-                    }
-                });
+                let about =
+                    "Wavelengths, polarization and widths of an .instprm, .prm or .irf file";
+                load_instrument(ui, desk, requests, about);
                 lines(ui, desk, member);
             }
             Axis::Number => {
@@ -932,7 +933,12 @@ impl Model {
                     }])
                 });
             }
-            Axis::Time | Axis::Energy | Axis::Distance => {}
+            Axis::Time => {
+                let about =
+                    "Calibration, pulse and widths of a bank in a .prm or .ins file of GSAS";
+                load_instrument(ui, desk, requests, about);
+            }
+            Axis::Energy | Axis::Distance => {}
         }
 
         let kinds = ["X-rays", "neutrons", "electrons"].map(str::to_owned);
@@ -1607,6 +1613,16 @@ fn lines(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
     });
     let text = "wavelength, weight and width; the first line is the reference";
     ui.label(colored(text, desk.colors.muted));
+}
+
+fn load_instrument(ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>, about: &str) {
+    ui.horizontal(|ui| {
+        super::desk::caption(ui, desk.colors, "instrument");
+        let button = ui.button("Load instrument…");
+        if button.on_hover_text(about).clicked() {
+            requests.push(Request::Files(Purpose::InstrumentOnto));
+        }
+    });
 }
 
 fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {

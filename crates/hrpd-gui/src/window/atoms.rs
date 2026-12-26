@@ -276,7 +276,7 @@ impl Atoms {
                             ..Look::default()
                         };
                         let phase = filled(&self.phase);
-                        let export = Export::Drawing { phase, look };
+                        let export = Export::Drawing { phase, look: Box::new(look) };
                         requests.push(Request::Files(Purpose::Export(export)));
                     }
                     Err(reason) => requests.push(Request::Refuse(reason)),

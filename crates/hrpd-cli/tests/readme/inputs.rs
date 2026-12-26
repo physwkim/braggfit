@@ -30,6 +30,11 @@ const DIRECTED: &str =
 const FLIGHT: &str = "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\n\
                       radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
                       dif_c = 20752.1\npulse = \"back_to_back\"\nabsorption = @";
+const HOLLOW: &str = "[data]\nfile = \"bank.dat\"\nsampling = { bin_width = 5.0 }\n[instrument]\n\
+                      radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 152.9\n\
+                      dif_c = 20752.1\npulse = \"back_to_back\"\n\
+                      [instrument.time_of_flight.absorption.annulus]\nmu_r = 0.1\n\
+                      per_angstrom = 0.1\ninner = 0.5\n@";
 /// Words in the templates for what several of them have.
 const SHORT: [(&str, &str); 5] = [
     (
@@ -186,6 +191,12 @@ const BLOCKS: &[Entry] = &[
         "[[phase]]\nname = \"NaCl\"\ncif = \"NaCl.cif\"\n@",
     ),
     ("file = \"unknown.xy\"", &[], "@"),
+    (
+        "[[search.beside]]",
+        &[],
+        "[[phase]]\nname = \"PbSO4\"\ncif = \"PbSO4.cif\"\n[[pattern]]\nname = \"neutrons\"\n[pattern.data]\nfile = \"data.xye\"\nsampling = \"point\"\n[pattern.instrument]\nwavelength = 1.54\nradiation = \"neutron\"\n[[pattern]]\nname = \"x-rays\"\n[pattern.data]\nfile = \"data.xye\"\n\
+         sampling = \"point\"\n[pattern.instrument]\nwavelength = 1.54\npolarization = 0.5\n@",
+    ),
     (
         "[search.moments]",
         &[],
@@ -836,8 +847,49 @@ const PIECES: &[Entry] = &[
         )],
         FLIGHT,
     ),
+    (
+        "smallest = 0.01",
+        &[(
+            "smallest = 0.01",
+            "{ cylinder = { mu_r = 0.1, smallest = 0.01 } }",
+        )],
+        FLIGHT,
+    ),
+    (
+        "wall = { thickness, mu_r, per_angstrom }",
+        &[(
+            "thickness, mu_r, per_angstrom",
+            "thickness = 0.02, mu_r = 0.0, per_angstrom = 0.01",
+        )],
+        HOLLOW,
+    ),
     ("profile = true", &[], "[search]\n@"),
     ("equal = true", &[], "[search]\noverlap = { @ }"),
+    ("cost = \"squares\"", &[], "[search]\n@"),
+    ("start = \"present\"", &[], "[search]\noptions = { @ }"),
+    ("fixed_steps = true", &[], "[search]\noptions = { @ }"),
+    ("trials = 5000", &[], "[search]\noptions = { @ }"),
+    (
+        "steps = { \"A/Pb/x\" = 0.02 }",
+        &[("A/", "PbSO4/")],
+        "[search]\noptions = { @ }",
+    ),
+    (
+        "sums = [{ sum = { \"A/O1/x\" = 1, \"A/O2/x\" = -2 }, value = 0.11, sigma = 0.001 }]",
+        &[("A/", "PbSO4/")],
+        "[search]\noptions = { @ }",
+    ),
+    (
+        "shares = true",
+        &[],
+        "[data]\nfile = \"columns.hkl\"\n[data.intensities]\nformat = \"columns\"\n[instrument]\n\
+         radiation = \"neutron\"\n[[phase]]\nname = \"A\"\ncif = \"A.cif\"\n\
+         magnetic_domains = [{ rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]] }]\n\
+         [phase.magnetic]\nwaves = [[0, 0, 0]]\n[[phase.magnetic.moments.atoms]]\n\
+         name = \"Mn\"\nsite = \"Mn1\"\nmoments = [{ real = [1, 0, 3] }]\n\
+         form_factor = { table = \"magnetic_form_factors.json\", ion = \"Mn3+\" }\n\
+         [search]\n[search.moments]\n@",
+    ),
     (
         "atoms = true",
         &[],

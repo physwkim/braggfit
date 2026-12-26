@@ -307,7 +307,7 @@ pub enum Export {
     /// For a program that draws structures, by the name of the file.
     Drawing {
         phase: Option<String>,
-        look: Look,
+        look: Box<Look>,
     },
     /// Input of the program SHAPE.
     Shape {
