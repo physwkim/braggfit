@@ -204,6 +204,14 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[],
     ),
     (
+        "hrpd pattern adjust sample.xye --shift 0.02 --background 15 --step 0.02 --out even.xye",
+        &[],
+    ),
+    (
+        "hrpd pattern adjust many.dat --as columns:1,3 --factor 2 --out third.xye",
+        &[],
+    ),
+    (
         "hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5",
         &[],
     ),
@@ -301,6 +309,14 @@ const SECTION: &str = "hrpd density lab6.h5 --plane 1,-1,0 @";
 
 /// Options with their values in the prose, and a command that takes them at the place of `@`.
 const OPTIONS: &[(&str, &str)] = &[
+    (
+        "--background 15",
+        "hrpd pattern adjust sample.xye @ --out flat-background.xye",
+    ),
+    (
+        "--as fullprof:3",
+        "hrpd pattern adjust scans.dat @ --factor 2 --out scans.xye",
+    ),
     (
         "--level 1",
         "hrpd reciprocal-plane 0 0 1 --cell \"5 6 7 90 90 90\" --d-min 1 @",
@@ -613,6 +629,12 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     }
     inputs::fill(&folder);
     write("own.json", tools::IRREPS);
+    let scans = [
+        format!("a title\n\n\n{:31.3}{:54.3}\n  10\n", 10.0, 0.1),
+        format!("{:2}{:8}", 1, 40).repeat(10),
+    ];
+    write("scans.dat", &(scans.concat() + "\n"));
+    write("many.dat", "x a b\n10 1 2\n11 1 3\n12 1 4\n");
     write("own.txt", "1 0 0 12.5 0\n1 1 0 30 0\n");
     write("settings.txt", "8.9 90 0\n8.9 0 0\n");
     write("places.txt", "3 -2 8.9 90 0\n0 5 8.9 0 0\n");
@@ -857,8 +879,11 @@ fn options_of_the_prose_run() {
         let names = names.take_while(|name| name != "help");
         names.map(|name| format!("{group} {name}")).collect()
     };
-    let asked = (commands.map(first).take_while(|name| name != "help"))
-        .chain(["calculator", "layers"].into_iter().flat_map(parts));
+    let asked = (commands.map(first).take_while(|name| name != "help")).chain(
+        ["calculator", "layers", "pattern"]
+            .into_iter()
+            .flat_map(parts),
+    );
     for command in asked {
         help +=
             &String::from_utf8(shell(&folder, &format!("hrpd {command} --help")).stdout).unwrap();

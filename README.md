@@ -1396,6 +1396,15 @@ The same points over 2θ at another wavelength, times of flight, energies, d, Q,
 The efficiency of a detector comes from a sample that scatters evenly, each point by the smoothed curve:
 `hrpd pattern efficiency flat.xye --smooth polynomial:101 --out efficiency.xye`. Any text file of places and efficiencies then
 corrects a pattern: `hrpd pattern correct sample.xye --efficiency efficiency.xye --out corrected.xye`.
+`adjust` does what is asked for in this order: places times `--stretch` and plus `--shift` (one number, or z1,z2,z3 of
+z1 + z2 cos θ + z3 sin θ), the range `--from` `--to`, `--smooth`, the background off (`--background 15`, found in so many parts, or
+the points of `--background-file`), values times `--factor` and plus `--offset`, and equal steps, each new point the mean over its step:
+`hrpd pattern adjust sample.xye --shift 0.02 --background 15 --step 0.02 --out even.xye`. It also says what share of the area is above
+the background, which is that of the crystals if all below it is of what is amorphous. This is for other programs, for a look or for a table: a refinement is better given
+the data as measured, with a zero shift and a background of its own.
+A file that does not say how it is laid out is read with `--as` by all of these: `--as fullprof:3` with FullProf's number of the format
+(`Ins`), `fullprof:14,2` for its second bank, `gsas-times:2` for a bank of GSAS by time of flight, or `columns:1,3` for the third of many columns,
+with a third number for the uncertainties: `hrpd pattern adjust many.dat --as columns:1,3 --factor 2 --out third.xye`.
 The area between two places is given with and without a straight background, through the means of a few points at each limit, and with
 the height, the centroid and the width of what stands above it: `hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5`, or
 `integrate_pattern`.

@@ -2100,10 +2100,18 @@ impl Server {
     /// The pattern of a data file, or without one a measured pattern of the project.
     fn source(
         &self,
-        file: Option<&Path>,
+        (file, layout): (Option<&Path>, Option<&str>),
         frame: Option<usize>,
         pattern: Option<&str>,
     ) -> Result<change::Source, String> {
+        if let Some(layout) = layout {
+            return match (file, frame, pattern) {
+                (Some(file), None, None) => {
+                    change::Source::laid_out(&self.folders.input(file), layout.parse()?)
+                }
+                _ => Err("`as` is of a data file, without a frame or the name of a pattern".into()),
+            };
+        }
         match (file, frame, pattern) {
             (Some(file), frame, None) => change::Source::read(&self.folders.input(file), frame),
             (None, None, pattern) => {
@@ -3614,8 +3622,11 @@ impl Server {
         Parameters(asked): Parameters<IntegratePattern>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let source =
-                server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
+            let source = server.source(
+                (asked.file.as_deref(), asked.layout.as_deref()),
+                asked.frame,
+                asked.pattern.as_deref(),
+            )?;
             let limits = Limits {
                 from: asked.from,
                 to: asked.to,
@@ -3644,7 +3655,7 @@ impl Server {
     }
 
     #[tool(
-        description = "One pattern made into other data, written as text (xye) to a new file in the project folder or the export folder, for new_project or load_data. derivative: the slope at every point, from the parabola fitted to the points around it, not over gaps. convert: the same points over 2θ at another wavelength, time of flight, energy, d, Q, 1/d or sin θ/λ. efficiency and correct: how much the detector counts at each point, from a sample that scatters evenly, and a pattern divided by it. The pattern is that of a data file, or a measured one of the project. Uncertainties are carried along; data without them are taken as counts. The source is not changed.",
+        description = "One pattern made into other data, written as text (xye) to a new file in the project folder or the export folder, for new_project or load_data. derivative: the slope at every point, from the parabola fitted to the points around it, not over gaps. convert: the same points over 2θ at another wavelength, time of flight, energy, d, Q, 1/d or sin θ/λ. efficiency and correct: how much the detector counts at each point, from a sample that scatters evenly, and a pattern divided by it. adjust: the points moved, cut, smoothed, freed of a background, scaled and brought to equal steps; it also says what share of the area is above the background. The pattern is that of a data file, or a measured one of the project. Uncertainties are carried along; data without them are taken as counts. The source is not changed.",
         annotations(destructive_hint = false)
     )]
     async fn change_pattern(
@@ -3652,8 +3663,11 @@ impl Server {
         Parameters(asked): Parameters<ChangePattern>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let source =
-                server.source(asked.file.as_deref(), asked.frame, asked.pattern.as_deref())?;
+            let source = server.source(
+                (asked.file.as_deref(), asked.layout.as_deref()),
+                asked.frame,
+                asked.pattern.as_deref(),
+            )?;
             let made = asked
                 .change
                 .of(|file| server.folders.input(file))?

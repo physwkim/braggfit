@@ -8,7 +8,7 @@ use egui::{DragValue, Ui, vec2};
 use hrpd_io::Pattern;
 use hrpd_project::Axis;
 use hrpd_project::area::{Area, Limits};
-use hrpd_project::change::{Change, Changed, Scale, Source};
+use hrpd_project::change::{Adjust, Change, Changed, Ground, Layout, Scale, Source};
 use hrpd_project::peaks::{Filter, Smoothing};
 use rsplot::{CurveSpec, Plot1D, YAxis};
 
@@ -22,14 +22,16 @@ use crate::session::Export;
 /// The points that a result was made of.
 #[derive(Clone)]
 enum Of {
-    File(PathBuf, usize),
+    File(PathBuf, usize, Option<Layout>),
     Shown(String, Option<Arc<Pattern>>),
 }
 
 impl PartialEq for Of {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::File(file, frame), Self::File(own, one)) => file == own && frame == one,
+            (Self::File(file, frame, layout), Self::File(own, one, other)) => {
+                (file, frame, layout) == (own, one, other)
+            }
             (Self::Shown(name, Some(data)), Self::Shown(own, Some(one))) => {
                 name == own && Arc::ptr_eq(data, one)
             }
@@ -43,6 +45,7 @@ enum Kind {
     Slope,
     Axis,
     Efficiency,
+    Adjust,
     Area,
 }
 
@@ -114,10 +117,69 @@ fn limit(text: &str) -> Result<Option<f64>, String> {
     (!text.is_empty()).then_some(place).transpose()
 }
 
+/// What is typed for [`Adjust`].
+struct Adjusting {
+    /// Those of [`NUMBERS`].
+    numbers: [String; 7],
+    /// 0: not smoothed.
+    smooth: usize,
+    /// 0: the background stays.
+    parts: usize,
+}
+
+/// The label of each number with what stands there if nothing is typed.
+const NUMBERS: [(&str, &str); 7] = [
+    ("places ×", "1"),
+    ("places +", "z1, z2, z3 of z1 + z2 cos θ + z3 sin θ"),
+    ("from", "the first point"),
+    ("to", "the last point"),
+    ("values ×", "1"),
+    ("values +", "0"),
+    ("step", "as they are"),
+];
+
+impl Adjusting {
+    fn asked(&self) -> Result<Adjust, String> {
+        let number = |at: usize| {
+            let text = self.numbers[at].trim();
+            let (label, _) = NUMBERS[at];
+            let read = text.parse::<f64>();
+            let read = read.map_err(|_| format!("{label}: {text} is no number"));
+            (!text.is_empty()).then_some(read).transpose()
+        };
+        let mut shift = [0.0; 3];
+        let typed = self.numbers[1].trim();
+        if !typed.is_empty() {
+            let given = typed.split(',').map(|own| own.trim().parse().ok());
+            let given = given.collect::<Option<Vec<f64>>>();
+            let given = given.filter(|own| own.len() < 4);
+            let given = given.ok_or("places +: one to three numbers with commas")?;
+            shift[..given.len()].copy_from_slice(&given);
+        }
+        Ok(Adjust {
+            stretch: number(0)?.unwrap_or(1.0),
+            shift,
+            from: number(2)?,
+            to: number(3)?,
+            smoothing: (self.smooth > 0).then_some(Smoothing {
+                by: Filter::Polynomial,
+                points: self.smooth,
+            }),
+            background: (self.parts > 0).then_some(Ground::Found(self.parts)),
+            factor: number(4)?.unwrap_or(1.0),
+            offset: number(5)?.unwrap_or(0.0),
+            step: number(6)?,
+        })
+    }
+}
+
 pub struct Changing {
     /// In place of the pattern that is shown.
     pub file: Option<PathBuf>,
     frame: usize,
+    /// How the file is laid out, if anything is typed: a [`Layout`].
+    layout: String,
+    adjusting: Adjusting,
     kind: Kind,
     points: usize,
     limits: [String; 2],
@@ -138,6 +200,12 @@ impl Changing {
         Self {
             file: None,
             frame: 1,
+            layout: String::new(),
+            adjusting: Adjusting {
+                numbers: Default::default(),
+                smooth: 0,
+                parts: 0,
+            },
             kind: Kind::Slope,
             points: 3,
             limits: Default::default(),
@@ -152,7 +220,13 @@ impl Changing {
         }
     }
 
-    fn choose(&mut self, ui: &mut Ui, shown: Option<&str>, requests: &mut Vec<Request>) {
+    fn choose(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        shown: Option<&str>,
+        requests: &mut Vec<Request>,
+    ) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Of");
             let word = shown.map_or("the pattern shown".into(), |own| format!("{own}, as shown"));
@@ -171,6 +245,11 @@ impl Changing {
                 let field = ui.add(DragValue::new(&mut self.frame).range(1..=usize::MAX));
                 name(ui.ctx(), field.id, "frame of the file");
             }
+        });
+        // Always there, or what is below would move under the mouse once a file is chosen.
+        ui.add_enabled_ui(self.file.is_some(), |ui| {
+            let hint = "what it says itself, or fullprof:3, gsas-times:1, columns:1,3";
+            field(ui, desk, ("read as", hint, "the file"), &mut self.layout);
         });
     }
 
@@ -246,6 +325,38 @@ impl Changing {
         Some(Asked::Change(change))
     }
 
+    fn adjust(&mut self, ui: &mut Ui, desk: &Desk<'_>) -> Result<Asked, String> {
+        let own = &mut self.adjusting;
+        for ((label, hint), text) in NUMBERS.into_iter().zip(&mut own.numbers) {
+            field(ui, desk, (label, hint, "the result"), text);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Smooth over");
+            let odd = |text: &str| {
+                let points: usize = text.trim().parse().ok()?;
+                Some(if points == 0 {
+                    0.0
+                } else {
+                    (points | 1).max(5) as f64
+                })
+            };
+            let field = DragValue::new(&mut own.smooth).range(0..=501);
+            let field = ui.add(field.custom_parser(odd));
+            name(ui.ctx(), field.id, "points to smooth over");
+            if own.smooth > 0 {
+                own.smooth = (own.smooth | 1).max(5);
+            }
+            ui.label("points; take off the background found in");
+            let field = ui.add(DragValue::new(&mut own.parts).range(0..=100));
+            name(ui.ctx(), field.id, "parts of the background");
+            if own.parts == 1 {
+                own.parts = 2;
+            }
+            ui.label("parts (0: neither)");
+        });
+        Ok(Asked::Change(Change::Adjust(own.asked()?)))
+    }
+
     fn area(&mut self, ui: &mut Ui, desk: &Desk<'_>, seen: (f64, f64)) -> Result<Asked, String> {
         let hints = ["the first point", "the last point"];
         for ((label, hint), text) in ["from", "to"].into_iter().zip(hints).zip(&mut self.limits) {
@@ -276,12 +387,13 @@ impl Changing {
     ) {
         let snapshot = &desk.view.snapshot;
         let member = snapshot.experiment.patterns.get(pattern);
-        self.choose(ui, member.map(|own| &*own.name), requests);
+        self.choose(ui, desk, member.map(|own| &*own.name), requests);
         ui.horizontal_wrapped(|ui| {
             for (kind, word) in [
                 (Kind::Slope, "Slope"),
                 (Kind::Axis, "Another axis"),
                 (Kind::Efficiency, "Detector efficiency"),
+                (Kind::Adjust, "Shift, scale, steps"),
                 (Kind::Area, "Area between limits"),
             ] {
                 ui.selectable_value(&mut self.kind, kind, word);
@@ -297,9 +409,13 @@ impl Changing {
                 Some(task) => Ok(task),
                 None => return,
             },
+            Kind::Adjust => self.adjust(ui, desk),
             Kind::Area => self.area(ui, desk, seen),
         };
-        let task = match task {
+        let typed = self.layout.trim();
+        let layout = (self.file.is_some() && !typed.is_empty()).then(|| typed.parse::<Layout>());
+        let task = task.and_then(|task| Ok((task, layout.transpose()?)));
+        let (task, layout) = match task {
             Ok(task) => task,
             Err(reason) => {
                 ui.label(colored(&reason, desk.colors.critical));
@@ -307,7 +423,7 @@ impl Changing {
             }
         };
         let of = match (&self.file, member) {
-            (Some(file), _) => Of::File(file.clone(), self.frame),
+            (Some(file), _) => Of::File(file.clone(), self.frame, layout),
             (None, Some(member)) => {
                 let data = snapshot.measured(&member.name).cloned();
                 Of::Shown(member.name.clone(), data)
@@ -321,7 +437,8 @@ impl Changing {
             self.asked = asked;
             self.answer.ask(ui.ctx(), move || {
                 let source = match of {
-                    Of::File(file, frame) => {
+                    Of::File(file, _, Some(layout)) => Source::laid_out(&file, layout)?,
+                    Of::File(file, frame, None) => {
                         let hdf5 = hrpd_io::is_hdf5(&file).unwrap_or(false);
                         Source::read(&file, hdf5.then_some(frame))?
                     }

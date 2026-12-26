@@ -92,6 +92,25 @@ impl Data {
         Self::of_bank(text, ins, 0, false)
     }
 
+    /// The bank `index`, from 0, of a file whose control file is not known. `by_time`: a file of
+    /// GSAS (`ins` = 12) is by time of flight.
+    pub fn of_file(text: &str, ins: i32, index: usize, by_time: bool) -> Result<Self, Issue> {
+        let banks = matches!(ins, 0 | 14) || ins == 12 && by_time;
+        if index > 0 && !banks {
+            let reason = format!("{ins}: this data format has one bank only");
+            return Err(Issue::new(1, "Ins", reason));
+        }
+        let data = Self::of_bank(text, ins, index, by_time)?;
+        let twice = || {
+            Issue::new(
+                1,
+                "x",
+                "a place comes twice, and nothing says how sure it is",
+            )
+        };
+        data.merged().ok_or_else(twice)
+    }
+
     /// The bank `index` in the order of the file, by its times or by its angles.
     fn of_bank(text: &str, ins: i32, index: usize, by_time: bool) -> Result<Self, Issue> {
         let lines: Vec<Numbered> = (1..).zip(text.lines()).collect();

@@ -5500,6 +5500,16 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
         "frames.h5, frame 2 by the efficiency of share.xye"
     );
     assert_eq!(even["points"], share["points"]);
+    let own = json!({ "adjust": { "shift": [0.5, 0, 0], "factor": 2 } });
+    let asked = json!({
+        "file": share["path"], "as": "columns:1,2", "change": own, "path": "moved.xye"
+    });
+    let moved = client.call("change_pattern", asked).unwrap();
+    let title = "share.xye (columns:1,2): places + 0.5, × 2";
+    assert_eq!(moved["made_of"], title);
+    let asked = json!({ "frame": 2, "as": "columns:1,2", "change": own, "path": "moved.xye" });
+    let told = client.call("change_pattern", asked).unwrap_err();
+    assert!(told.contains("of a data file"), "{told}");
     let area = json!({ "file": "frames.h5", "frame": 2, "ends": 0 });
     let area = client.call("integrate_pattern", area).unwrap();
     assert_eq!(area["points"], made["points"]);

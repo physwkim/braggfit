@@ -34,6 +34,32 @@ impl Measurement {
         }
     }
 
+    /// Columns picked by their numbers, from 1.
+    pub fn of_columns(
+        text: &str,
+        x: usize,
+        y: usize,
+        sigma: Option<usize>,
+    ) -> Result<Self, PatternError> {
+        let (rows, titles) = columns(text)?;
+        let picked = rows.into_iter().map(|(line, values)| {
+            let own = [Some(x), Some(y), sigma].into_iter().flatten();
+            let own = own.map(|at| values.get(at.checked_sub(1)?).copied());
+            let reason = "there are fewer columns";
+            let own = own.collect::<Option<Vec<f64>>>();
+            Ok((line, own.ok_or(PatternError::Line { line, reason })?))
+        });
+        Self::of_rows(picked.collect::<Result<_, _>>()?, titles)
+    }
+
+    fn of_rows(rows: Vec<Row>, titles: usize) -> Result<Self, PatternError> {
+        let remark = format!("lines of titles before the numbers: {titles}");
+        Ok(Self {
+            pattern: Pattern::from_rows(rows)?,
+            remarks: (titles > 0).then_some(remark).into_iter().collect(),
+        })
+    }
+
     pub fn parse(text: &str) -> Result<Self, PatternError> {
         let first = text.lines().map(str::trim).find(|line| !line.is_empty());
         let first = first.unwrap_or_default().trim_start_matches('\u{feff}');
@@ -65,11 +91,7 @@ impl Measurement {
             Some(rows) => (rows?, 0),
             None => columns(text)?,
         };
-        let remark = format!("lines of titles before the numbers: {titles}");
-        Ok(Self {
-            pattern: Pattern::from_rows(rows)?,
-            remarks: (titles > 0).then_some(remark).into_iter().collect(),
-        })
+        Self::of_rows(rows, titles)
     }
 }
 
