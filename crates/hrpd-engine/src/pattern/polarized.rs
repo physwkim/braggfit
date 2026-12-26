@@ -13,7 +13,8 @@ impl Model<'_> {
     /// |N|² + |F⊥|² + 2 Re(N* P·F⊥) − i P·(F⊥* × F⊥) (Blume, Phys. Rev. 130 (1963) 1670; Halpern
     /// & Johnson, Phys. Rev. 55 (1939) 898). A beam is a mixture of spins along the field and
     /// against it, and either leaves with its spin kept, |N ± F⊥·P|², or turned: a structure for
-    /// each of the four, in this order, since each has the extinction of its own.
+    /// each of the four, in this order, since each has the extinction of its own, and then those of
+    /// the next magnetic domain.
     pub(super) fn polarized(
         &self,
         p: usize,
@@ -40,9 +41,11 @@ impl Model<'_> {
             occupancy: &self.site_values(p, params, "occ")?,
             displacements: &displacements,
         };
+        let domains = self.terms.domains(p);
+        let sums = |hkl: &[[i32; 3]]| self.sums(p, (hkl, &s), params, &atoms, &scattering);
         let of_atoms = match flipping.listed_nuclei {
             true => None,
-            false => Some(self.sums(p, &s, params, &atoms, &scattering)?),
+            false => Some(sums(&phase.hkl)?),
         };
         let sites = phase.sites.len();
         let layout = P1ParameterLayout { site_count: sites };
@@ -60,84 +63,103 @@ impl Model<'_> {
             By::Shell(i) => shells + i,
         };
         let i = Complex64::i();
-        let rows = execution().map_ordered(d.len(), 4, |r| {
-            let satellite = Satellite {
-                hkl: phase.hkl[r],
-                wave,
-                order: 1,
-                spacing: d[r],
-                multiplicity: 1,
-                domain: 0,
+        let anisotropic = phase.sites.iter().any(|site| site.tensors.is_some());
+        let mut structures = Vec::with_capacity(CHANNELS * domains.len());
+        for (number, domain) in domains.iter().enumerate() {
+            // An arrangement that is turned with its atoms has their part at the same indices as
+            // that of its moments.
+            let own = match (&of_atoms, domain.turns_atoms) {
+                (Some(_), true) => {
+                    let turned = |hkl: &[i32; 3]| {
+                        std::array::from_fn(|j| {
+                            (0..3).map(|i| hkl[i] * domain.rotation[i][j]).sum()
+                        })
+                    };
+                    let hkl: Vec<[i32; 3]> = phase.hkl.iter().map(turned).collect();
+                    Some(sums(&hkl)?)
+                }
+                _ => None,
             };
-            let (strength, polarized) = now.polarized(&satellite, field)?;
-            let Polarized {
-                along,
-                along_by,
-                handed,
-                handed_by,
-            } = polarized;
-            let ([re, im], nuclear_by) = match &of_atoms {
-                Some(sums) => (sums[r].value, &sums[r].slopes[..]),
-                None => (phase.partial[r].map(Complex64::from), &[][..]),
-            };
-            let nuclear = re + i * im;
-            let kept = [nuclear + along, nuclear - along];
-            let turned = strength.intensity - along.norm_sqr();
-            let mut by = vec![[0.0; CHANNELS]; columns];
-            for (by, [re, im]) in by.iter_mut().zip(nuclear_by) {
-                let slope = re + i * im;
-                by[0] += 2.0 * (kept[0].conj() * slope).re;
-                by[2] += 2.0 * (kept[1].conj() * slope).re;
-            }
-            let slopes = strength.intensity_by.iter().zip(&along_by).zip(&handed_by);
-            for (targets, ((square, by_along), by_handed)) in now.targets.iter().zip(slopes) {
-                let by_turned = square - 2.0 * (along.conj() * by_along).re;
-                let slopes = [
-                    2.0 * (kept[0].conj() * by_along).re,
-                    by_turned + by_handed,
-                    -2.0 * (kept[1].conj() * by_along).re,
-                    by_turned - by_handed,
-                ];
-                for &(target, weight) in targets {
-                    for (by, slope) in by[column(target)].iter_mut().zip(slopes) {
-                        *by += weight * slope;
+            let of_atoms = own.as_ref().or(of_atoms.as_ref());
+            let rows = execution().map_ordered(d.len(), 4, |r| {
+                let satellite = Satellite {
+                    hkl: phase.hkl[r],
+                    wave,
+                    order: 1,
+                    spacing: d[r],
+                    multiplicity: 1,
+                    domain: number,
+                };
+                let (strength, polarized) = now.polarized(&satellite, &domains, field)?;
+                let Polarized {
+                    along,
+                    along_by,
+                    handed,
+                    handed_by,
+                } = polarized;
+                let ([re, im], nuclear_by) = match of_atoms {
+                    Some(sums) => (sums[r].value, &sums[r].slopes[..]),
+                    None => (phase.partial[r].map(Complex64::from), &[][..]),
+                };
+                let nuclear = re + i * im;
+                let kept = [nuclear + along, nuclear - along];
+                let turned = strength.intensity - along.norm_sqr();
+                let mut by = vec![[0.0; CHANNELS]; columns];
+                for (by, [re, im]) in by.iter_mut().zip(nuclear_by) {
+                    let slope = re + i * im;
+                    by[0] += 2.0 * (kept[0].conj() * slope).re;
+                    by[2] += 2.0 * (kept[1].conj() * slope).re;
+                }
+                let slopes = strength.intensity_by.iter().zip(&along_by).zip(&handed_by);
+                for (targets, ((square, by_along), by_handed)) in now.targets.iter().zip(slopes) {
+                    let by_turned = square - 2.0 * (along.conj() * by_along).re;
+                    let slopes = [
+                        2.0 * (kept[0].conj() * by_along).re,
+                        by_turned + by_handed,
+                        -2.0 * (kept[1].conj() * by_along).re,
+                        by_turned - by_handed,
+                    ];
+                    for &(target, weight) in targets {
+                        for (by, slope) in by[column(target)].iter_mut().zip(slopes) {
+                            *by += weight * slope;
+                        }
                     }
                 }
-            }
-            // Rounding leaves less than nothing where no spin is turned.
-            let values = [
-                kept[0].norm_sqr(),
-                (turned + handed).max(0.0),
-                kept[1].norm_sqr(),
-                (turned - handed).max(0.0),
-            ];
-            Some((values, by))
-        });
-        let rows = rows
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| {
-                unsupported(format!(
-                    "{name} has no flipping ratios for a field along {:?}",
-                    field
-                ))
-            })?;
-        let anisotropic = phase.sites.iter().any(|site| site.tensors.is_some());
-        let channel = |n: usize| {
-            let taken = |range: std::ops::Range<usize>| -> Vec<f64> {
-                let of = |c: usize| rows.iter().map(move |(_, by)| by[c][n]);
-                range.flat_map(of).collect()
+                // Rounding leaves less than nothing where no spin is turned.
+                let values = [
+                    kept[0].norm_sqr(),
+                    (turned + handed).max(0.0),
+                    kept[1].norm_sqr(),
+                    (turned - handed).max(0.0),
+                ];
+                Some((values, by))
+            });
+            let rows = rows
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    unsupported(format!(
+                        "{name} has no flipping ratios for a field along {:?}",
+                        field
+                    ))
+                })?;
+            let channel = |n: usize| {
+                let taken = |range: std::ops::Range<usize>| -> Vec<f64> {
+                    let of = |c: usize| rows.iter().map(move |(_, by)| by[c][n]);
+                    range.flat_map(of).collect()
+                };
+                Structure {
+                    intensity: rows.iter().map(|(values, _)| values[n]).collect(),
+                    derivatives: taken(0..tensors),
+                    by_tensor: taken(tensors..if anisotropic { shells } else { tensors }),
+                    by_own: taken(first..columns),
+                    by_shell: taken(shells..first),
+                    by_fault: Vec::new(),
+                }
             };
-            Structure {
-                intensity: rows.iter().map(|(values, _)| values[n]).collect(),
-                derivatives: taken(0..tensors),
-                by_tensor: taken(tensors..if anisotropic { shells } else { tensors }),
-                by_own: taken(first..columns),
-                by_shell: taken(shells..first),
-                by_fault: Vec::new(),
-            }
-        };
-        Ok((0..CHANNELS).map(channel).collect())
+            structures.extend((0..CHANNELS).map(channel));
+        }
+        Ok(structures)
     }
 }
 

@@ -893,6 +893,7 @@ impl Now {
     pub(crate) fn polarized(
         &self,
         satellite: &Satellite,
+        domains: &[magnetic::Domain],
         field: [f64; 3],
     ) -> Option<(magnetic::Strength, magnetic::Polarized)> {
         let reflection = magnetic::Reflection {
@@ -901,15 +902,16 @@ impl Now {
             spacing: satellite.spacing,
             multiplicity: satellite.multiplicity,
         };
+        let domain = &domains[satellite.domain];
         let (own, densities) = (&self.densities.counts, &self.densities);
         match &self.built {
             Built::Atoms(built) => {
                 let density = |atom, q| densities.at(atom, 0, q);
-                built.polarized_with(&reflection, own, density, field)
+                built.polarized_with(&reflection, domain, own, density, field)
             }
             Built::Modes(built) => {
                 let density = |(site, image), q| densities.at(site, image, q);
-                built.polarized_with(&reflection, own, density, field)
+                built.polarized_with(&reflection, domain, own, density, field)
             }
             Built::Modulated(_) => None,
         }

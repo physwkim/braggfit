@@ -819,7 +819,10 @@ coordinates, has to keep the cell and turns the moments; with `turns_atoms = tru
 vector never. `conjugate` gives a helix its other sense. Where neither says it, as for a helix of several atoms
 with basis vectors, each basis vector has `domains = […]` beside `amplitudes`, with an entry of the same form for every
 further domain, and `{ amplitudes = 1 }` in `magnetic_domains` takes the first of them; the coefficients are shared.
-What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. They are for lists without flipping ratios; in one of a powder every line is the sum over the domains, each with its share.
+What the nuclei scatter is the same in all, and extinction weakens every domain by its own intensity. In a list of a powder every line is the sum over the domains, each with its share.
+A flipping ratio is the quotient of two such sums, one for each direction of the spins, and there the nuclei of a domain with
+`turns_atoms` turn as well. FullProf reads shares beside flipping ratios and leaves them out, so a converted file has none:
+write `magnetic_domains` yourself. A map of the moments (`hrpd density`) cannot be made from such ratios.
 FullProf's list of flipping ratios is read with `format = "fullprof"`. Its head has the wavelength and both polarizations,
 and the field is the vertical of its UB matrix or, without one, the direction that gives the angles listed for the
 reflections; a `flipping` of your own goes before them. `flipper` is the polarization with the flipper on over that with it

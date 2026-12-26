@@ -180,18 +180,20 @@ impl ModeStructure {
         self.by_site(full, own, &given.links)
     }
 
-    /// As [`Structure::polarized_with`].
+    /// As [`Structure::polarized_with`]. Panics where the modes have no such amplitudes.
     pub fn polarized_with(
         &self,
         reflection: &Reflection,
+        domain: &Domain,
         own: &[usize],
         density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
         field: [f64; 3],
     ) -> Option<(Strength, Polarized)> {
         let counts = self.counts(own);
         let of_atom = |atom: usize, q| density(self.origins[atom], q);
-        let Arrangement { structure, links } = &self.domains[0];
-        let (strength, found) = structure.polarized_with(reflection, &counts, of_atom, field)?;
+        let Arrangement { structure, links } = &self.domains[domain.amplitudes];
+        let (strength, found) =
+            structure.polarized_with(reflection, domain, &counts, of_atom, field)?;
         let part = |of: fn(&Complex64) -> f64| {
             let values: Vec<f64> = found.along_by.iter().map(of).collect();
             self.gather_all(&values, own, links)

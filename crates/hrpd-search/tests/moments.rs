@@ -312,6 +312,28 @@ fn shares_of_domains_come_back_with_the_moments() {
 }
 
 #[test]
+fn shares_of_domains_come_back_from_flipping_ratios() {
+    let flipping = Flipping {
+        listed_nuclei: false,
+        field: [0.3, 1.0, 0.2],
+        polarization: 0.93,
+        flipper: 0.97,
+    };
+    let start = with_domains(right_angled(), &[ABOUT_B]);
+    let (setup, values) = crystal_of(start, Some(flipping), &[("A/domain2", 0.3)]);
+    let own = Intensities::List(EXACT);
+    let all = with_shares(&setup, &values);
+    let problem = MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap();
+    let best = run(&problem).best().unwrap().clone();
+    assert!(best.misfit < 1.0e-6, "{}", best.misfit);
+    let share = best.values["A/domain2"];
+    assert!(
+        (share - 0.3).abs().min((share - 0.7).abs()) < 1.0e-3,
+        "{share}"
+    );
+}
+
+#[test]
 fn shares_that_the_data_leave_open_are_named() {
     // Domains of opposite moments have the same intensities whatever the moments.
     let opposite = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];

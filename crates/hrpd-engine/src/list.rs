@@ -111,6 +111,12 @@ impl Flipping {
         let turned = self.polarization * self.flipper;
         let is_beam = share(self.polarization) && share(turned / (1.0 + 1.0e-12));
         let field = self.field;
+        let turns_atoms = setup.terms.iter().any(|term| match term.spec() {
+            Some(TermSpec::MagneticDomains { domains, .. }) => {
+                domains.iter().any(|domain| domain.turns_atoms)
+            }
+            _ => false,
+        });
         let several = setup.phases.iter().filter(|phase| phase.magnetic.is_some());
         let refused = [
             (list.kind == ListKind::Powder, "are not of a powder"),
@@ -134,6 +140,12 @@ impl Flipping {
                         phase.is_some_and(|phase| phase.magnetic.is_none())
                     }),
                 "take the amplitudes of the nuclei from the list for a phase with moments alone",
+            ),
+            (
+                turns_atoms
+                    && (list.observations.iter().flatten()).any(|own| own.partial != [0.0; 2]),
+                "have amplitudes of the nuclei for the indices as listed, and a magnetic domain \
+                 that turns the atoms has them at others",
             ),
             (
                 list.observations
@@ -221,9 +233,9 @@ impl IntensityList {
                 | TermSpec::OverallDisplacement { .. }
                 | TermSpec::ModeAmplitudes { .. }
                 | TermSpec::Extinction { .. }
-                | TermSpec::BeckerCoppens { .. },
+                | TermSpec::BeckerCoppens { .. }
+                | TermSpec::MagneticDomains { .. },
             ) => true,
-            Some(TermSpec::MagneticDomains { .. }) => self.flipping.is_none(),
             Some(
                 TermSpec::Capillary { .. }
                 | TermSpec::March { .. }
@@ -289,9 +301,6 @@ impl IntensityList {
             (
                 !specs.iter().all(taken),
                 match self.kind {
-                    ListKind::Crystal if self.flipping.is_some() => {
-                        "corrections other than extinction when it is of flipping ratios"
-                    }
                     ListKind::Crystal => "corrections other than extinction and magnetic domains",
                     ListKind::Powder => {
                         "corrections other than extinction, magnetic domains, texture and the \

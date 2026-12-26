@@ -15,7 +15,7 @@ fn flipping_ratios_are_calculated_and_refined() {
         std::fs::write(folder.join("ratios.txt"), text).unwrap();
     };
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/oblique.cif");
-    let input = |moment: f64| {
+    let input = |moment: f64, share: f64| {
         let text = format!(
             r#"[data]
 file = "ratios.txt"
@@ -30,6 +30,7 @@ background_terms = 0
 [[phase]]
 name = "g"
 cif = "{}"
+magnetic_domains = [{{ rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]] }}]
 [phase.magnetic]
 waves = [[0, 0, 0]]
 [[phase.magnetic.moments.atoms]]
@@ -37,8 +38,10 @@ name = "m"
 site = "Pb1"
 form_factor = {{ table = [[0, 1], [0.3, 0.6], [0.6, 0.2], [1.3, 0]] }}
 moments = [{{ real = [0, 0, {moment}] }}]
+[parameters]
+"g/domain2" = {{ value = {share} }}
 [[stage]]
-free = ["g/m/mz"]
+free = ["g/m/mz", "g/domain2"]
 "#,
             cif.display()
         );
@@ -55,7 +58,7 @@ free = ["g/m/mz"]
         String::from_utf8(done.stdout).unwrap()
     };
     list(&vec![1.0; hkls.len()]);
-    input(2.0);
+    input(2.0, 0.2);
     run(&["calc", "ratios.toml", "--out", "calculated.txt"]);
     let text = std::fs::read_to_string(folder.join("calculated.txt")).unwrap();
     let rows = text.lines().filter(|line| !line.starts_with('#'));
@@ -65,16 +68,15 @@ free = ["g/m/mz"]
     assert_eq!(ratios.len(), hkls.len());
     assert!(ratios.iter().any(|ratio| *ratio > 1.2));
     list(&ratios);
-    input(1.5);
+    input(1.5, 0.1);
     let said = run(&["rietveld", "ratios.toml"]);
     assert!(
         said.contains("wR(ratio)") && !said.contains("R(F)"),
         "{said}"
     );
-    let moment = said
-        .lines()
-        .find(|line| line.starts_with("g/m/mz"))
-        .unwrap();
-    let value: f64 = moment.split_whitespace().nth(1).unwrap().parse().unwrap();
-    assert!((value - 2.0).abs() < 1.0e-3, "{moment}");
+    for (name, wanted) in [("g/m/mz", 2.0), ("g/domain2", 0.2)] {
+        let own = said.lines().find(|line| line.starts_with(name)).unwrap();
+        let value: f64 = own.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert!((value - wanted).abs() < 1.0e-3, "{own}");
+    }
 }

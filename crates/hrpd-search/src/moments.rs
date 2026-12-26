@@ -242,6 +242,18 @@ impl Beams {
         else {
             return Ok(None);
         };
+        let turns_atoms = setup.terms.iter().any(|term| match term.spec() {
+            Some(TermSpec::MagneticDomains { domains, .. }) => {
+                domains.iter().any(|domain| domain.turns_atoms)
+            }
+            _ => false,
+        });
+        if turns_atoms {
+            return Err(input(
+                "moments are not searched for with flipping ratios of magnetic domains that turn \
+                 the atoms",
+            ));
+        }
         let place = (setup.terms.iter())
             .position(|term| matches!(term.spec(), Some(TermSpec::Intensities(_))))
             .expect("the list is a term");

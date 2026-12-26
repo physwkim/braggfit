@@ -621,7 +621,7 @@ struct SetModel {
     /// numbers, turns the moments, with `turns_atoms` true the atoms as well, and `conjugate` true gives
     /// a helix its other sense. `amplitudes` n above 0 takes instead of the `amplitudes` of the basis
     /// vectors the n-th entry of their `domains`, with the same coefficients. What the nuclei scatter
-    /// is the same in all.
+    /// is the same in all, but in flipping ratios the nuclei of a domain with `turns_atoms` turn too.
     /// `texture_mixture` has several directions of preferred orientation side by side, with a
     /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
     /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave

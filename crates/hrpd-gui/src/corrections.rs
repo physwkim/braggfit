@@ -261,7 +261,7 @@ const GROUPS: [Group; 8] = [
             (
                 "magnetic_domains",
                 "Magnetic domains",
-                "Domains with their shares, for a list of intensities",
+                "Domains with their shares, for a list of intensities or of flipping ratios",
             ),
             (
                 "mode_amplitudes",

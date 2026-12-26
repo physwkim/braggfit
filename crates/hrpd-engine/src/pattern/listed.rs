@@ -255,6 +255,12 @@ impl Model<'_> {
             unsupported(format!("no density of {name}: {why}"))
         };
         let flipping = flipping.ok_or_else(|| refuse("the data are no flipping ratios"))?;
+        let domains = self.terms.domains(p);
+        if domains.len() > 1 {
+            return Err(refuse(
+                "the ratios do not tell what each of its magnetic domains has in them",
+            ));
+        }
         let (spacings, structures) = self.of_list(params)?;
         let now = self.waves(p, params)?;
         let wave = now.as_ref().and_then(Now::uniform);
@@ -273,7 +279,7 @@ impl Model<'_> {
                 multiplicity: 1,
                 domain: 0,
             };
-            let (_, own) = (now.polarized(&satellite, flipping.field))
+            let (_, own) = (now.polarized(&satellite, &domains, flipping.field))
                 .ok_or_else(|| refuse("the field has no direction in it"))?;
             let [up, turned, down, back] = [0, 1, 2, 3].map(|n| structures[p][n].intensity[r]);
             let square = own.along.norm_sqr();

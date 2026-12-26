@@ -1,5 +1,7 @@
 use crate::cell::{Cell, apply, determinant, dot, form, matrix};
-use crate::operation::{Member, Rotation, is_self_opposite, turn, turn_moment};
+use crate::operation::{
+    self, Member, Rotation, inverse, is_self_opposite, rotate, turn, turn_moment,
+};
 use crate::reflection::vector;
 use crate::structure::{amplitude, fits};
 use crate::{
@@ -123,6 +125,7 @@ impl Structure {
     pub fn polarized_with(
         &self,
         reflection: &Reflection,
+        domain: &Domain,
         own: &[usize],
         density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
         field: [f64; 3],
@@ -131,8 +134,7 @@ impl Structure {
         if !is_whole || form(&self.cell.metric, field) <= 0.0 {
             return None;
         }
-        let (strength, polarized) =
-            self.both(reflection, &Domain::FIRST, own, density, Some(field));
+        let (strength, polarized) = self.both(reflection, domain, own, density, Some(field));
         polarized.map(|polarized| (strength, polarized))
     }
 
@@ -193,6 +195,8 @@ impl Structure {
         };
         let (total, total_by) = self.sum(&seen, square, &square_by, own, density);
         let polarized = field.map(|field| {
+            // In the axes of the arrangement that is not turned.
+            let field = rotate(&inverse(&moved), field);
             let changes = total_by.iter().enumerate().map(|(i, total)| {
                 let cell = match self.parameters().get(i) {
                     Some(&Parameter::Cell(p)) => Some(p),
@@ -200,7 +204,14 @@ impl Structure {
                 };
                 (cell, total)
             });
-            polarized(&self.cell, q, field, &total, changes)
+            let mut own = polarized(&self.cell, q, field, &total, changes);
+            // The moments turn as arrows, so that a mirror takes the product of two of them to the
+            // opposite of its image.
+            if operation::determinant(&moved) < 0 {
+                own.handed = -own.handed;
+                own.handed_by.iter_mut().for_each(|by| *by = -*by);
+            }
+            own
         });
         let (perpendicular, perpendicular_by) = perpendicular(
             &self.cell,

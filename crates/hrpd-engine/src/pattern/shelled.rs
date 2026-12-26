@@ -73,7 +73,7 @@ impl Model<'_> {
     pub(super) fn sums(
         &self,
         p: usize,
-        s: &[f64],
+        (hkl, s): (&[[i32; 3]], &[f64]),
         params: &Params,
         atoms: &Atoms,
         scattering: &ScatteringBatch,
@@ -113,7 +113,7 @@ impl Model<'_> {
         };
         Ok(execution().map_ordered(s.len(), 4, |r| {
             let s = s[r];
-            let hkl = phase.hkl[r].map(f64::from);
+            let hkl = hkl[r].map(f64::from);
             let s_by_cell = metric.q_squared(hkl).1.map(|slope| slope / (8.0 * s));
             let radial: Vec<_> = (phase.shells.iter().zip(&values))
                 .map(|(shell, values)| shell.radial(q(s), values))
@@ -215,7 +215,7 @@ impl Model<'_> {
         let own = tensors + 6 * phase.sites.len();
         let shells = self.shell_values(p, params)?;
         let columns = own + shells.iter().map(Vec::len).sum::<usize>();
-        let sums = self.sums(p, s, params, atoms, scattering)?;
+        let sums = self.sums(p, (&phase.hkl, s), params, atoms, scattering)?;
         let rows = execution().map_ordered(sums.len(), 16, |r| {
             let Sums { value, slopes } = &sums[r];
             // As in `by_tensor`: the mates are P ± iQ but for a conjugation.

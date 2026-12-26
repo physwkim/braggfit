@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Component, Density, EngineError, Flipping, FourierMoment, IntensityList, Line, ListKind,
-    Magnetic, MagneticAtom, MagneticFormFactor, MapKind, MapOf, Moments, Params, Phase, RadialTerm,
-    Radiation, Sampling, Setup, Synthesis, TermSpec, Weighting, calculate, density,
-    initial_parameters, observed_intensities,
+    Magnetic, MagneticAtom, MagneticDomain, MagneticFormFactor, MapKind, MapOf, Moments, Params,
+    Phase, RadialTerm, Radiation, Sampling, Setup, Synthesis, TermSpec, Weighting, calculate,
+    density, initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
 use hrpd_magnetic::{Complex64, LENGTH_PER_MAGNETON};
@@ -567,4 +567,26 @@ fn what_has_no_map_of_its_moments_is_refused() {
         ..own
     };
     refused(phase(&zero, false), &[], 0, &nowhere, "not all 0");
+
+    let beam = Flipping {
+        field: AXIS,
+        polarization: 0.9,
+        flipper: 1.0,
+        listed_nuclei: false,
+    };
+    let (mut setup, _) = crystal(phase(&zero, false), sphere(&[], &[0], 1.5), Some(beam));
+    let opposite = MagneticDomain {
+        rotation: [[-1, 0, 0], [0, -1, 0], [0, 0, -1]],
+        turns_atoms: false,
+        conjugate: false,
+        amplitudes: 0,
+    };
+    let domains = TermSpec::MagneticDomains {
+        phase: 0,
+        domains: vec![opposite],
+    };
+    setup.terms.push(domains.build(&setup.phases).unwrap());
+    let params = initial_parameters(&setup).unwrap();
+    let error = map(&setup, &params, &own).unwrap_err().to_string();
+    assert!(error.contains("each of its magnetic domains"), "{error}");
 }

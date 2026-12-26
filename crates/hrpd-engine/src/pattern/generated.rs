@@ -195,6 +195,9 @@ fn alone(setup: &Setup, phase: usize) -> Result<Setup, EngineError> {
             model,
             start,
         }),
+        TermSpec::MagneticDomains { phase: of, domains } if of == phase => {
+            Some(TermSpec::MagneticDomains { phase: 0, domains })
+        }
         _ => None,
     });
     let terms = kept
