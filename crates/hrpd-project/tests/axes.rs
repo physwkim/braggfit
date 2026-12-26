@@ -900,6 +900,71 @@ fn faults_go_along_while_the_stacking_axis_stays() {
     assert_eq!(now(&project).params["g/stacking_2_x"].state, FREE);
 }
 
+/// Σ U_ij h_i h_j a*_i a*_j.
+fn along(cell: [f64; 6], u: [f64; 6], hkl: [f64; 3]) -> f64 {
+    let [a, b, c] = [cell[0], cell[1], cell[2]];
+    let angles = [cell[3], cell[4], cell[5]].map(f64::to_radians);
+    let cos = angles.map(f64::cos);
+    let square = cos.iter().map(|own| own * own).sum::<f64>();
+    let volume = a * b * c * (1.0 - square + 2.0 * cos[0] * cos[1] * cos[2]).sqrt();
+    let sides = [b * c, c * a, a * b];
+    let [h, k, l] = [0, 1, 2].map(|i| hkl[i] * sides[i] * angles[i].sin() / volume);
+    u[0] * h * h + u[1] * k * k + u[2] * l * l + 2.0 * (u[3] * k * l + u[4] * h * l + u[5] * h * k)
+}
+
+#[test]
+fn the_tensor_of_a_fault_turns_with_the_axes() {
+    let own = [0.02, 0.012, 0.008, 0.002, -0.003, 0.004];
+    let names = ["11", "22", "33", "23", "13", "12"].map(|ij| format!("g/stacking_1_spread_{ij}"));
+    let project = xray(LAYER);
+    let faults = Some(Stacked {
+        layers: vec![StackLayer {
+            name: "L".into(),
+            atoms: vec!["Fe1".into(), "O1".into()],
+        }],
+        transitions: vec![StackTransition {
+            from: "L".into(),
+            to: "L".into(),
+            probability: None,
+            shift: [0.31, 0.12, 0.02],
+            spread: StackSpread::Tensor(own),
+        }],
+        count: StackCount::Infinite,
+        average: None,
+        width: None,
+        texture: None,
+    });
+    let phase = "g".into();
+    project
+        .execute(Command::SetFaults { phase, faults })
+        .unwrap();
+    // The value of the parameter counts and not that of the phase.
+    let set = Command::Set {
+        name: names[5].clone(),
+        value: 0.005,
+    };
+    project.execute(set).unwrap();
+    names.iter().for_each(|name| state(&project, name, FREE));
+    let cell = || now(&project).experiment.patterns[0].setup.phases[0].cell();
+    let tensor = || names.each_ref().map(|name| value(&project, name));
+    let (old_cell, old) = (cell(), tensor());
+    assert_eq!(old[5], 0.005);
+    project.execute(asked(IN_LAYER, [0.0; 3])).unwrap();
+    for hkl in [[1.0, 0.0, 0.0], [0.0, 2.0, 1.0], [1.0, -1.0, 3.0]] {
+        let [h, k, l] = hkl;
+        let same = along(cell(), tensor(), [h + k, k - h, l]);
+        let before = along(old_cell, old, hkl);
+        assert!((same / before - 1.0).abs() < 1.0e-9, "{same} {before}");
+    }
+    assert_eq!(now(&project).params[&names[0]].state, FREE);
+    project.execute(asked(back(IN_LAYER), [0.0; 3])).unwrap();
+    let kept = old.iter().zip(tensor());
+    assert!(
+        kept.clone().all(|(a, b)| (a - b).abs() < 1.0e-12),
+        "{kept:?}"
+    );
+}
+
 #[test]
 fn layers_without_order_go_along_while_their_axis_stays() {
     let long = LAYER
