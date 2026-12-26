@@ -1,12 +1,15 @@
 //! A search for the structure of a phase: how it is asked for, and what it found.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use hrpd_engine::{Body, Experiment, Params, Phase, State};
 use hrpd_project::notes::sorted;
-use hrpd_project::search::{Beside, Candidate, Found, FoundMoment, SearchMoments, moment_names};
+use hrpd_project::search::{
+    Beside, Candidate, Found, FoundMoment, SearchMoments, SearchWaves, SpreadIn, is_wave,
+    moment_names,
+};
 use hrpd_project::{End, JobStatus, Snapshot, Solved, guarded};
 use hrpd_search::Contact;
 use rmcp::schemars::{self, JsonSchema};
@@ -130,6 +133,37 @@ pub struct Search {
     /// is true. The phase needs its `magnetic` first. `limits`, `periodic` and `fixed` are then of
     /// its moment parameters, as "phase/atom/mx", and `same_within` is in μB.
     moments: Option<Moments>,
+    /// Searches the waves of a modulated phase whose average structure is known: of its positions,
+    /// occupancies and moments, and its crenels. The phase needs its `modulated` with those waves
+    /// first, and the pattern must have the satellites. The atoms and the wave vector stay.
+    /// `limits`, `periodic` and `fixed` are then of the coefficients, as "phase/atom/x_c1". Not
+    /// with `moments`, `bodies`, `around`, `contacts`, `beside`, `intensities` or `points`: no
+    /// distance is calculated. The top `scale` and `same_within` are left out for those in here.
+    waves: Option<Waves>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Waves {
+    /// Coefficients without limits are searched up to this on either side of 0: those of positions,
+    /// in parts of the cell edge, 0.05 if left out. Those of displacement parameters stay without
+    /// limits, and a crenel is searched over the whole period.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shift: Option<f64>,
+    /// Those of occupancies, 0.5 if left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    occupancy: Option<f64>,
+    /// Those of moments, in μB, 10 if left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moment: Option<f64>,
+    /// `fitted` for the best scale of each trial, `kept` for that of the project, which must then
+    /// be right. Left out, it is fitted if some of the intensities are of main reflections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scale: Option<Scale>,
+    /// Two runs in which no coefficient differs by more than this part of the way between its
+    /// limits, 0.1 if left out, found one structure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    same_within: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
@@ -559,12 +593,23 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
             scale: own.scale.map(Scale::from),
             either: own.either,
         }),
+        waves: search.waves.map(|own| {
+            let usual = SearchWaves::default();
+            Waves {
+                shift: unusual(own.shift, usual.shift),
+                occupancy: unusual(own.occupancy, usual.occupancy),
+                moment: unusual(own.moment, usual.moment),
+                scale: own.scale.map(Scale::from),
+                same_within: unusual(own.same_within, usual.same_within),
+            }
+        }),
     };
     let mut asked = json!(asked);
     if let Value::Object(fields) = &mut asked {
         let empty = [Value::Null, json!([]), json!({})];
         fields.retain(|name, value| {
-            ["bodies", "moments"].contains(&&**name) && !value.is_null() || !empty.contains(value)
+            ["bodies", "moments", "waves"].contains(&&**name) && !value.is_null()
+                || !empty.contains(value)
         });
     }
     asked
@@ -714,6 +759,15 @@ impl Search {
             scale: own.scale.map(Into::into),
             either: own.either,
         });
+        search.waves = self.waves.map(|own| {
+            let mut waves = SearchWaves::default();
+            put(&mut waves.shift, own.shift);
+            put(&mut waves.occupancy, own.occupancy);
+            put(&mut waves.moment, own.moment);
+            put(&mut waves.same_within, own.same_within);
+            waves.scale = own.scale.map(Into::into);
+            waves
+        });
         Ok(search)
     }
 }
@@ -771,10 +825,13 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
         if !misfits.is_empty() {
             shown["cost_by_pattern"] = json!(misfits);
         }
-        if one.atoms.is_empty() {
-            shown["spread_bohr_magnetons"] = json!(one.spread);
-        } else {
-            shown["spread_angstrom"] = json!(one.spread);
+        let spread = match one.spread_in {
+            SpreadIn::Angstrom => "spread_angstrom",
+            SpreadIn::Magneton => "spread_bohr_magnetons",
+            SpreadIn::Range => "spread_of_the_range",
+        };
+        shown[spread] = json!(one.spread);
+        if !one.atoms.is_empty() {
             shown["atoms"] = json!(one.atoms);
         }
         if !one.moments.is_empty() {
@@ -786,7 +843,11 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
                     "values": values,
                 })
             };
-            shown["moments"] = one.moments.iter().map(moment).collect();
+            let what = match one.spread_in {
+                SpreadIn::Range => "waves",
+                _ => "moments",
+            };
+            shown[what] = one.moments.iter().map(moment).collect();
         }
         shown
     };
@@ -817,7 +878,7 @@ pub fn positions_of(phase: &Phase, bodies: &[Body]) -> Result<Params, String> {
     guarded(|| hrpd_search::positions(phase, bodies).map_err(|error| error.to_string()))
 }
 
-/// The phase a solution is of, and its positions, moments and extinction: besides them it has the
+/// The phase a solution is of, and its positions, moments, waves and extinction: besides them it has the
 /// cell and the zero of the Le Bail fit.
 pub fn positions(experiment: &Experiment, solved: &Solved) -> Option<(String, Vec<String>)> {
     let bodies = solved.bodies.as_ref().unwrap_or(&experiment.bodies);
@@ -831,8 +892,13 @@ pub fn positions(experiment: &Experiment, solved: &Solved) -> Option<(String, Ve
         let extinction = format!("{}/extinction", phase.name);
         let inner = format!("/{extinction}");
         let weakens = |name: &&String| name.starts_with(&extinction) || name.contains(&inner);
-        let own = own.chain(solved.values.keys().filter(weakens).cloned());
-        let own: Vec<_> = own.collect();
+        let of_phase = format!("{}/", phase.name);
+        let waves = |name: &&String| {
+            phase.modulated.is_some() && name.starts_with(&of_phase) && is_wave(name)
+        };
+        let others = (solved.values.keys()).filter(|name| weakens(name) || waves(name));
+        let own: BTreeSet<String> = own.chain(others.cloned()).collect();
+        let own: Vec<_> = own.into_iter().collect();
         (!own.is_empty()).then(|| (phase.name.clone(), own))
     })
 }
@@ -901,6 +967,20 @@ mod tests {
             let read: Search = serde_json::from_value(asked).unwrap();
             assert_eq!(read.of(&snapshot, &folders).unwrap(), search);
         }
+        let search = hrpd_project::Search {
+            waves: Some(SearchWaves {
+                shift: 0.02,
+                occupancy: 0.3,
+                moment: 4.0,
+                scale: Some(Scale::Kept),
+                same_within: 0.05,
+            }),
+            ..hrpd_project::Search::default()
+        };
+        let mut asked = arguments(search.clone());
+        asked["base_revision"] = json!(0);
+        let read: Search = serde_json::from_value(asked).unwrap();
+        assert_eq!(read.of(&snapshot, &folders).unwrap(), search);
         let usual = arguments(hrpd_project::Search::default());
         assert_eq!(usual, json!({}));
     }

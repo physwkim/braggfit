@@ -24,7 +24,8 @@ const GROUPS: [Group; 8] = [
             (
                 "capillary",
                 "Absorption in a capillary",
-                "By μR, the absorption coefficient times the radius",
+                "By μR, the absorption coefficient times the radius. FullProf applies it to a plate \
+                 with a rough surface too",
             ),
             (
                 "line_absorption",
@@ -299,6 +300,12 @@ const GROUPS: [Group; 8] = [
     ),
 ];
 
+/// What the absorption in a capillary is called beside the roughness of a plate.
+pub const MU_R_OF_A_PLATE: Named = Named {
+    title: "μR of the plate",
+    hint: "Multiplies the intensities by the absorption of a capillary, as FullProf does with muR",
+};
+
 /// None for what comes with its data, such as times of flight, and for parts of a background.
 pub fn named(spec: &Value) -> Option<Named> {
     let kind = kind(spec);
@@ -333,6 +340,57 @@ pub fn grouped(examples: &[Value]) -> Vec<(Option<&'static str>, Vec<&Value>)> {
     all.filter(|(_, own)| !own.is_empty()).collect()
 }
 
+/// The lists of a correction that take more entries, and what one entry is.
+const LISTS: [(&str, &str); 9] = [
+    ("/plate/lines", "line"),
+    ("/film/layers", "layer"),
+    ("/magnetic_domains/domains", "domain"),
+    ("/texture_mixture/parts", "direction"),
+    ("/hkl_factors/factors", "reflection"),
+    ("/correlated_strain/components", "component"),
+    ("/directed_strain/parts", "part"),
+    ("/size/extra", "part"),
+    ("/hkl_shifts/shifts", "shift"),
+];
+
+/// The place of the list in a correction of this kind, and what one of its entries is.
+pub fn list(kind: &str) -> Option<(&'static str, &'static str)> {
+    let of = |place: &str| place[1..].split('/').next() == Some(kind);
+    LISTS.into_iter().find(|(place, _)| of(place))
+}
+
+/// Which entry of such a list a field belongs to, and where in the entry it is.
+pub fn entry(pointer: &str) -> Option<(usize, &str)> {
+    let mut within = LISTS
+        .iter()
+        .filter_map(|(place, _)| pointer.strip_prefix(place));
+    let (index, place) = within.next()?.strip_prefix('/')?.split_once('/')?;
+    Some((index.parse().ok()?, place))
+}
+
+/// What an entry does, where a list takes several kinds.
+pub fn entry_kind(entry: &Value) -> Option<&'static str> {
+    let own = entry.get("law").unwrap_or(entry);
+    if own.is_string() {
+        return Some("law of hkl");
+    }
+    if own.as_object()?.len() != 1 {
+        return None;
+    }
+    Some(match kind(own) {
+        "platelet" => "platelets",
+        "needle" => "needles",
+        "rule" => "rule of hkl",
+        "listed" => "rule of hkl as FullProf lists it",
+        "cosine" => "cos φ to a direction",
+        "sine" => "sin φ to a direction",
+        "stretch" => "stretch along a direction",
+        "form" => "polynomial in hkl",
+        "listed_form" => "squares of hkl as FullProf lists it",
+        _ => return None,
+    })
+}
+
 /// The words for a field of a correction or a shape with its unit, and what it is. Empty where the name
 /// in a project file says it.
 pub fn field(kind: &str, pointer: &str) -> Option<Named> {
@@ -353,6 +411,19 @@ pub fn field(kind: &str, pointer: &str) -> Option<Named> {
             ),
             _ => return None,
         },
+        ("size" | "hkl_shifts", "coefficients") => (
+            "n1 n2 n3",
+            "The rule holds where n1 h + n2 k + n3 l = n4 n + n5 for a whole n",
+        ),
+        ("size" | "hkl_shifts", "modulus") => ("n4", "Of n1 h + n2 k + n3 l = n4 n + n5"),
+        ("size" | "hkl_shifts", "remainder") => ("n5", "Of n1 h + n2 k + n3 l = n4 n + n5"),
+        ("size", "platelet") => ("direction uvw", "Lattice vector normal to the plates"),
+        ("size", "needle") => ("direction uvw", "Lattice vector along the needles"),
+        ("hkl_shifts", "cosine" | "sine") | ("directed_strain", "cosine" | "stretch") => {
+            ("direction uvw", "Lattice vector from which φ counts")
+        }
+        ("hkl_shifts", "form") => ("degree", "2 or 4"),
+        ("hkl_shifts", "listed_form") => ("six factors", "Of h², k², l², kl, hl and hk"),
         (_, "inner") => (
             "inner radius",
             "By the outer one; 0 for a specimen without a hollow",
@@ -513,6 +584,21 @@ mod tests {
             }
             let named = named(&example).unwrap_or_else(|| panic!("{example}"));
             assert!(!named.hint.is_empty(), "{example}");
+        }
+    }
+
+    #[test]
+    fn the_entries_of_a_list_can_be_told_apart() {
+        for example in view::corrections() {
+            let Some((place, _)) = list(kind(&example)) else {
+                continue;
+            };
+            let entries = example.pointer(place).and_then(Value::as_array).unwrap();
+            for entry in entries {
+                let is_law = entry.get("law").is_some();
+                let is_of_kinds = is_law || entry.as_object().unwrap().len() == 1;
+                assert_eq!(entry_kind(entry).is_some(), is_of_kinds, "{entry}");
+            }
         }
     }
 

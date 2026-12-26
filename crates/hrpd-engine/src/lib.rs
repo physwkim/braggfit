@@ -99,7 +99,7 @@ pub use geometry::{
 };
 pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
-pub use hrpd_magnetic::{Spherical, SphericalAxes};
+pub use hrpd_magnetic::{ModulatedAmplitude, Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
     Found, Volume, charges, esds, geometry, given_density, landscape, placed, polyhedra,
@@ -137,6 +137,7 @@ pub use pattern::{Amplitudes, Cause, Extracted, amplitudes, esd_of_sum};
 pub use pattern::{Contrast, Difference, contrast};
 pub use pattern::{Generated, Generation, Spot, generate};
 pub use pattern::{MagneticImages, SiteImage, magnetic_images};
+pub use pattern::{TrialReflection, TrialWaves, wave_names};
 pub use plate::{Pitschke, Plate, PlateLine, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,

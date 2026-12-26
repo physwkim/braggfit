@@ -30,6 +30,7 @@ mod reflections;
 mod resolution;
 pub mod result;
 pub mod search;
+mod search_waves;
 pub mod sequence;
 mod series;
 pub mod server;

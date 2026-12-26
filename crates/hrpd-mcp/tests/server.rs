@@ -6426,6 +6426,84 @@ fn the_moments_of_the_example_are_searched_and_taken() {
     assert_eq!(fixed, all.concat());
 }
 
+/// The powder of the example as waves of position and occupancy make it, and a project of it in
+/// which they are 0.
+fn waves_lost(input: &Path) {
+    let folder = input.parent().unwrap();
+    let write = |shift: [[f64; 3]; 2], share: [f64; 2], more: &str| {
+        let text = format!(
+            "[data]\nfile = \"waves.xy\"\nsampling = \"point\"\nweighting = \"sqrt\"\n\
+             [instrument]\nradiation = \"neutron\"\nwavelength = 1.8\n\
+             [model]\nbackground_terms = 1\n\
+             [[phase]]\nname = \"A\"\ncif = \"moments.cif\"\n\
+             lengths = {{ Mn1 = -3.73, O1 = 5.803 }}\n\
+             [phase.modulated]\nwave = [0.13, 0.21, 0.37]\n\
+             period = {{ incommensurate = {{ order = 1 }} }}\n\
+             operations = [\"-x1,-x2,-x3,-x4\"]\n\
+             [[phase.modulated.atoms]]\nsite = \"Mn1\"\n\
+             position = [{{ cosine = {:?}, sine = {:?} }}]\n\
+             [[phase.modulated.atoms]]\nsite = \"O1\"\noccupancy = [{share:?}]\n{more}",
+            shift[0], shift[1]
+        );
+        std::fs::write(input, text).unwrap();
+    };
+    let points = |values: &mut dyn FnMut() -> f64| {
+        let lines = (0..900).map(|i| format!("{:.2} {:.4}\n", 6.0 + 0.05 * f64::from(i), values()));
+        std::fs::write(folder.join("waves.xy"), lines.collect::<String>()).unwrap();
+    };
+    points(&mut || 1.0);
+    let values = "[parameters]\n\"pattern/background/0\" = { value = 100 }\n";
+    write(
+        [[0.021, -0.034, 0.012], [-0.015, 0.008, 0.027]],
+        [-0.21, 0.14],
+        &format!("{values}\"A/scale\" = {{ value = 3 }}\n"),
+    );
+    let made = hrpd_cli::open(input).unwrap().1.snapshot();
+    let setup = &made.experiment.patterns[0].setup;
+    let made = hrpd_engine::calculate(setup, &made.params).unwrap();
+    let mut made = made.calculated.into_iter();
+    points(&mut || made.next().unwrap());
+    let search = "[search]\noptions = { runs = 4, cycles = 60 }\n[search.waves]\noccupancy = 0.4\n";
+    write([[0.0; 3]; 2], [0.0; 2], &format!("{search}{values}"));
+}
+
+#[test]
+fn the_waves_of_a_modulated_phase_are_searched_and_taken() {
+    let place = example("search-waves");
+    waves_lost(&place.root.join("project/waves.toml"));
+    let client = place.client();
+    let opened = client.call("open_project", json!({ "path": "waves.toml" }));
+    let opened = opened.unwrap();
+    let mut search = opened["search"].clone();
+    assert_eq!(
+        search,
+        json!({ "runs": 4, "cycles": 60, "waves": { "occupancy": 0.4 } })
+    );
+    let base = opened["revision"].clone();
+    search["base_revision"] = base.clone();
+    let mut wrong = search.clone();
+    wrong["around"] = json!({ "distance": 0.1 });
+    let refused = client.raw("search", wrong).unwrap_err();
+    assert!(refused.contains("around"), "{refused}");
+    let job = client.call("search", search).unwrap()["job"].clone();
+    let status = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    let best = &status["solutions"][0];
+    let waves: Vec<&str> = (best["waves"].as_array().unwrap().iter())
+        .map(|own| own["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(waves, ["Mn1", "O1"], "{status}");
+    assert!(best["spread_of_the_range"].is_number(), "{best}");
+    assert!(best.get("atoms").is_none() && best.get("moments").is_none());
+    let taken = json!({ "base_revision": base, "job": job });
+    let taken = client.call("take_solution", taken).unwrap();
+    assert_eq!(taken["fixed"].as_array().unwrap().len(), 8, "{taken}");
+    let all = client.call("list_parameters", json!({})).unwrap()["parameters"].clone();
+    let own = all.as_array().unwrap().iter();
+    let share = own.filter(|own| own["name"] == "A/O1/occ_c1");
+    let share: Vec<f64> = share.map(|own| own["value"].as_f64().unwrap()).collect();
+    assert!((share[0].abs() - 0.21).abs() < 0.01, "{share:?}");
+}
+
 #[test]
 fn a_search_that_is_cancelled_or_not_repeated_says_so() {
     let shared = project(300, 5);

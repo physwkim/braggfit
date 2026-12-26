@@ -1481,7 +1481,7 @@ sigma_over_d2/d² + sigma_times_d d and the Lorentzian FWHM gamma0 + gamma1 d + 
 before version 31 is sigma_over_d2. The pulse rises with alpha0 + alpha1/d + alphaQ/√d and falls with beta0 + beta1/d⁴ +
 betaQ/d² (back to back), or has the alpha0, alpha1, beta0 and kappa of Ikeda and Carpenter; `crossover` has a second
 set for epithermal neutrons, whose names end in `_e`; `symmetric` has neither rise nor fall (Npr = 7), for long pulses. Start with sigma1 and the rates near those of the instrument: a
-peak below a third of a bin is refused. GSAS files of times are not read.
+peak below a third of a bin is refused. An `.instprm` file of GSAS-II for times of flight is not read.
 
 White X-rays with a detector that measures energies at a fixed angle have energies (keV) in place of angles
 (`load_energies` in a project):
@@ -2006,6 +2006,25 @@ moments = { atoms = true }
 Then `[[search.contacts]]`, `around` and `[[search.bodies]]` count too, `same_within` is in Å again, and what is known already
 is held by `fixed`. The extinction of a single crystal is searched as well where `limits` or the project give it two limits, and stays at its value
 if not; that of Sabine is left out with a warning. Without `atoms` none of these has a use.
+
+With `[search.waves]` the average structure and the wave vector stay, and the waves of a `modulated` phase are searched: of positions, occupancies and
+moments, and the crenels. Give the phase the waves that it may have, with coefficients 0, and take the satellites into the data:
+
+```toml
+[search]
+limits = { "A/Mn1/x_c1" = [0, 0.05] }         # fixed and periodic too, by the names of the coefficients
+[search.waves]
+shift = 0.03                                  # of the cell edge: waves of positions without limits are searched from −0.03 to 0.03
+occupancy = 0.4                               # of occupancies
+moment = 4                                    # of moments, μB
+scale = "kept"                                # that of the project; "fitted": the best one for each trial
+same_within = 0.1                             # runs are one solution where no coefficient differs by more than this part of its range
+```
+
+Left out these are 0.05, 0.5, 10, fitted if some of the intensities are of main reflections, and 0.1. A crenel is searched over the whole period; waves of
+displacement parameters stay, unless they have `limits`. The cost is as above, over one pattern with a Le Bail fit, by `profile = true` too, or one that is itself a
+list. Descriptions that differ only by the origin along the fourth axis are one solution. **No distance between atoms is looked at**, so check
+the shortest ones after it. The moments of a phase without `modulated` waves are for `[search.moments]`. FullProf has no such search; this one was checked on synthetic data only.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,

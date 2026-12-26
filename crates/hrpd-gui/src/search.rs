@@ -8,7 +8,7 @@ use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, Quanti
 use hrpd_mcp::restraints;
 use hrpd_mcp::search::positions;
 use hrpd_mcp::valence;
-use hrpd_project::search::{Beside, Candidate, SearchMoments, moment_names};
+use hrpd_project::search::{Beside, Candidate, SearchMoments, SearchWaves, moment_names};
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved, guarded};
 use hrpd_search::{Around, Contact, Cost, HeldSum, Options, Overlap, Scale, Start, Weights};
 
@@ -493,9 +493,10 @@ impl Target {
     /// pattern itself is one or not.
     #[must_use]
     pub fn has_list(&self, is_list: bool, sought: Sought) -> bool {
-        match sought.moments() {
-            true => is_list,
-            false => self.list.is_some(),
+        match sought {
+            Sought::Atoms => self.list.is_some(),
+            Sought::Moments | Sought::Both => is_list,
+            Sought::Waves => false,
         }
     }
 
@@ -507,7 +508,7 @@ impl Target {
 
     fn read(&self, pattern: &str, is_list: bool, sought: Sought) -> Result<Beside, String> {
         Ok(Beside {
-            intensities: self.list.clone().filter(|_| !sought.moments()),
+            intensities: self.list.clone().filter(|_| sought == Sought::Atoms),
             points: (self.points.clone()).filter(|_| self.has_list(is_list, sought)),
             overlap: match self.profile {
                 true => Overlap::default(),
@@ -626,6 +627,46 @@ pub struct Form {
     pub shares: bool,
     /// Pairs of moment parameters of which one at a time is not 0.
     pub either: Vec<[String; 2]>,
+    pub waves: Waves,
+}
+
+/// What a coefficient of a wave without limits is searched up to.
+#[derive(Clone, Debug)]
+pub struct Waves {
+    /// Parts of the cell edge.
+    pub shift: String,
+    pub occupancy: String,
+    /// μB.
+    pub moment: String,
+    /// As a part of the range of a coefficient.
+    pub same_within: String,
+}
+
+impl From<&SearchWaves> for Waves {
+    fn from(own: &SearchWaves) -> Self {
+        Self {
+            shift: own.shift.to_string(),
+            occupancy: own.occupancy.to_string(),
+            moment: own.moment.to_string(),
+            same_within: own.same_within.to_string(),
+        }
+    }
+}
+
+impl Waves {
+    fn read(&self, scale: Option<Scale>) -> Result<SearchWaves, String> {
+        let above = |what: &str, text: &str| match positive(what, text)? {
+            0.0 => Err(format!("{what}: “{text}” is not above 0")),
+            value => Ok(value),
+        };
+        Ok(SearchWaves {
+            shift: above("largest wave of positions", &self.shift)?,
+            occupancy: above("largest wave of occupancies", &self.occupancy)?,
+            moment: above("largest wave of moments", &self.moment)?,
+            scale,
+            same_within: above("one solution within", &self.same_within)?,
+        })
+    }
 }
 
 /// The real and the imaginary part of each coefficient among moment parameters.
@@ -653,15 +694,17 @@ pub enum Sought {
     Moments,
     /// And the extinction of a crystal, where it has a range.
     Both,
+    /// Of a modulated phase, while its average structure stays.
+    Waves,
 }
 
 impl Sought {
     pub fn atoms(self) -> bool {
-        self != Self::Moments
+        matches!(self, Self::Atoms | Self::Both)
     }
 
     pub fn moments(self) -> bool {
-        self != Self::Atoms
+        matches!(self, Self::Moments | Self::Both)
     }
 }
 
@@ -702,6 +745,7 @@ impl Default for Form {
             largest: SearchMoments::default().largest.to_string(),
             shares: false,
             either: Vec::new(),
+            waves: Waves::from(&SearchWaves::default()),
         }
     }
 }
@@ -712,10 +756,12 @@ impl Form {
         let experiment = &snapshot.experiment;
         let options = search.options;
         let sought = match &search.moments {
+            _ if search.waves.is_some() => Sought::Waves,
             None => Sought::Atoms,
             Some(own) if own.atoms => Sought::Both,
             Some(_) => Sought::Moments,
         };
+        let waves = search.waves.unwrap_or_default();
         let moments = search.moments.unwrap_or_default();
         let has = |member: &&Member| {
             let mut phases = member.setup.phases.iter();
@@ -733,7 +779,7 @@ impl Form {
                 overlap: search.overlap,
                 cost: search.cost,
                 profile: search.profile,
-                scale: moments.scale.or(search.scale),
+                scale: waves.scale.or(moments.scale).or(search.scale),
                 ..Beside::new("")
             }),
             beside: search.beside.into_iter().map(Another::from).collect(),
@@ -770,6 +816,7 @@ impl Form {
             largest: moments.largest.to_string(),
             shares: moments.shares,
             either: moments.either,
+            waves: Waves::from(&waves),
         };
         let together: Vec<_> = form.beside.iter().map(|own| own.pattern.clone()).collect();
         form.follow(experiment);
@@ -800,6 +847,7 @@ impl Form {
                         Sought::Atoms => format!("[search]: {name} is not a position of the phase"),
                         Sought::Moments => format!("[search]: {name} is not a moment of the phase"),
                         Sought::Both => format!("[search]: {name} is not searched"),
+                        Sought::Waves => format!("[search]: {name} is no wave of the phase"),
                     }),
             ),
         }
@@ -896,15 +944,21 @@ impl Form {
         let search = Search {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
-            beside: (self.beside.iter())
+            beside: (self.beside.iter().filter(|_| self.sought != Sought::Waves))
                 .map(|own| Beside::new(own.pattern.clone()))
                 .collect(),
             bodies: self.changed_bodies(&snapshot.experiment),
             around: self.near()?,
             moments: self.asked(Vec::new())?,
+            waves: self.asked_waves()?,
             ..Search::default()
         };
         guarded(|| search.variables(snapshot))
+    }
+
+    fn asked_waves(&self) -> Result<Option<SearchWaves>, String> {
+        let own = (self.sought == Sought::Waves).then(|| self.waves.read(self.target.scale));
+        own.transpose()
     }
 
     fn asked(&self, either: Vec<[String; 2]>) -> Result<Option<SearchMoments>, String> {
@@ -1021,7 +1075,10 @@ impl Form {
             let weight = positive("weight", &own.weight).map_err(of)?;
             Ok(Beside { weight, ..read })
         });
-        let beside = beside.collect::<Result<_, String>>()?;
+        let beside = match sought {
+            Sought::Waves => Vec::new(),
+            _ => beside.collect::<Result<_, String>>()?,
+        };
         let first = target(&self.pattern, &self.target)?;
         Ok(Search {
             phase: Some(self.phase.clone()),
@@ -1046,9 +1103,10 @@ impl Form {
                 .collect::<Result<_, _>>()?,
             overlap: first.overlap,
             cost: first.cost,
-            scale: first.scale.filter(|_| !sought.moments()),
+            scale: first.scale.filter(|_| sought == Sought::Atoms),
             profile: first.profile,
             moments: self.asked(self.either.clone())?,
+            waves: self.asked_waves()?,
             options: Options {
                 seed: whole("random numbers", &self.seed, 0)? as u64,
                 runs: whole("runs", &self.runs, 1)?,
@@ -1082,7 +1140,10 @@ impl Form {
                 least_accepted: positive("least taken", &self.least_accepted)?,
                 settling: whole("settling cycles", &self.settling, 0)?,
                 sums: self.sums.iter().map(Sum::read).collect::<Result<_, _>>()?,
-                same_within: positive("one structure within", &self.same_within)?,
+                same_within: match sought {
+                    Sought::Waves => Options::default().same_within,
+                    _ => positive("one structure within", &self.same_within)?,
+                },
             },
         })
     }
@@ -1302,6 +1363,8 @@ pub fn drawing_of(snapshot: &Snapshot, one: &Candidate) -> Option<Drawing> {
 mod tests {
     use std::path::Path;
 
+    use hrpd_engine::{Modulated, ModulatedAtom, Period};
+
     use super::*;
 
     fn example() -> std::sync::Arc<Snapshot> {
@@ -1380,6 +1443,7 @@ mod tests {
         let snapshot = example();
         let body = snapshot.experiment.bodies[0].clone();
         let search = Search {
+            waves: None,
             phase: Some("sulfate".into()),
             pattern: Some("pattern".into()),
             beside: Vec::new(),
@@ -1630,6 +1694,60 @@ mod tests {
     }
 
     #[test]
+    fn a_search_for_waves_fills_the_form_and_is_asked_for_again() {
+        let mut snapshot = Snapshot::clone(&example());
+        let experiment = std::sync::Arc::make_mut(&mut snapshot.experiment);
+        let phase = &mut experiment.patterns[0].setup.phases[0];
+        phase.modulated = Some(Modulated {
+            operations: [
+                "x,y,z,x4",
+                "-x+1/2,-y,z+1/2,x4",
+                "-x,y+1/2,-z+1/2,-x4",
+                "x+1/2,-y+1/2,-z,-x4",
+            ]
+            .map(String::from)
+            .into(),
+            wave: [0.0, 0.0, 0.3],
+            period: Period::Incommensurate { order: 1 },
+            atoms: vec![ModulatedAtom {
+                site: "Pb".into(),
+                occupancy: vec![[0.1, 0.0]],
+                position: Vec::new(),
+                displacement: Vec::new(),
+                crenel: None,
+                moment: None,
+            }],
+        });
+        snapshot.params = hrpd_engine::parameters(&*snapshot.experiment).unwrap();
+        let wave = "sulfate/Pb/occ_c1".to_owned();
+        let search = Search {
+            phase: Some("sulfate".into()),
+            pattern: Some("pattern".into()),
+            limits: [(wave.clone(), [-0.2, 0.3])].into(),
+            waves: Some(SearchWaves {
+                shift: 0.02,
+                occupancy: 0.4,
+                moment: 3.0,
+                scale: Some(Scale::Kept),
+                same_within: 0.05,
+            }),
+            ..Search::default()
+        };
+        let (mut form, notes) = Form::of(search.clone(), &snapshot);
+        assert_eq!(notes, Vec::<String>::new());
+        assert!(form.positions(&snapshot).unwrap().contains_key(&wave));
+        // What was typed for the positions has no part in it.
+        form.around = ["0.4".into(), "30".into()];
+        form.contacts.push(Near::apart());
+        form.target.list = Some("a.int".into());
+        form.same_within = "0.5".into();
+        assert_eq!(form.read(&snapshot).unwrap(), search);
+        form.waves.occupancy = "0".into();
+        let refused = form.read(&snapshot).unwrap_err();
+        assert!(refused.contains("occupancies"), "{refused}");
+    }
+
+    #[test]
     fn the_two_parts_of_each_coefficient_are_paired() {
         let names = [
             "A/m/ix_2",
@@ -1720,6 +1838,7 @@ mod tests {
             runs: vec![0],
             cost: 0.0,
             spread: 0.0,
+            spread_in: hrpd_project::search::SpreadIn::Angstrom,
             atoms: truth(),
             moments: Vec::new(),
             cell: [5.0, 6.0, 7.0, 90.0, 90.0, 90.0],
