@@ -412,36 +412,30 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         });
     }
 
+    let mut points = Vec::new();
+    let mut with_points = |lines: &mut Lines, row: &Row| {
+        let own = row.at(PatternOutput::find(|name| row.int(name)));
+        points.push(match own.item.ipr {
+            -2 => Some(name_of_file(lines, "name of the file with points")?),
+            _ => None,
+        });
+        Ok(own)
+    };
     let (output, outputs) = match layout {
         Layout::Single => {
             let row = row(lines, "line of Ipr", LINE_7, 0)?;
-            let own = row.at(PatternOutput::find(|name| row.int(name)));
+            let own = with_points(lines, &row)?;
             (row.at(Output::find(|name| row.int(name))), vec![own])
         }
         Layout::Multi => {
             let common = row(lines, "line of Mat", Output::LABELS, 0)?;
             let own = repeat(count, || {
                 let row = row(lines, "line of Ipr", PatternOutput::LABELS, 0)?;
-                Ok(row.at(PatternOutput::find(|name| row.int(name))))
+                with_points(lines, &row)
             })?;
             (common.at(Output::find(|name| common.int(name))), own)
         }
     };
-
-    let mut files = Vec::new();
-    for own in &outputs {
-        files.push(if own.item.ipr != -2 {
-            None
-        } else if layout == Layout::Multi {
-            return Err(Issue::new(
-                own.line,
-                "Ipr",
-                "a file with points of the profile is not supported for several patterns",
-            ));
-        } else {
-            Some(name_of_file(lines, "name of the file with points")?)
-        });
-    }
 
     let mut optics = Vec::new();
     for head in &heads {
@@ -541,7 +535,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
     let all = flags.into_iter().zip(heads).zip(data).zip(resolutions);
     let all = all
         .zip(outputs)
-        .zip(files)
+        .zip(points)
         .zip(optics)
         .zip(ranges)
         .zip(tables);
@@ -1531,7 +1525,8 @@ fn satellite_sizes(
     let own = contributions.iter_mut().flatten();
     let (sized, others): (Vec<_>, Vec<_>) = own.partition(|c| c.size_model.item == 8);
     if let (Some(first), false) = (sized.first(), others.is_empty()) {
-        let reason = "8 in some patterns only of a phase with several harmonics is not supported";
+        let reason = "8 in some patterns only of a phase with several harmonics: the program \
+                      takes the model of the last pattern for all";
         return Err(Issue::new(first.size_model.line, "Size-Model", reason));
     }
     for contribution in sized {

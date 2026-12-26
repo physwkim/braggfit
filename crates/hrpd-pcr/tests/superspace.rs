@@ -237,7 +237,10 @@ fn the_harmonics_have_widths_of_their_own_in_each_pattern() {
     some.size_model.item = 0;
     some.broadening.clear();
     let refused = Pcr::parse(&pcr.to_string()).unwrap_err().to_string();
-    assert!(refused.contains("8 in some patterns only"), "{refused}");
+    assert!(
+        refused.contains("model of the last pattern for all"),
+        "{refused}"
+    );
 }
 
 #[test]
