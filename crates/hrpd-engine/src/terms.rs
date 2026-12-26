@@ -15,8 +15,9 @@ use crate::energy::EnergyDetector;
 use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
+use crate::plate::RoughnessAtIncidence;
 use crate::shapes::{
-    Accumulation, Along, Analytic, Drawn, LOCAL, PeakShape, Symmetric, Voigt, accumulate,
+    Accumulation, Along, Analytic, Drawn, LOCAL, Numbers, PeakShape, Symmetric, Voigt, accumulate,
     asymmetry_factor,
 };
 use crate::tails::{Pulse, scaled_erfc};
@@ -1033,36 +1034,30 @@ pub(crate) struct Terms {
     paired: Option<Arc<Paired>>,
 }
 
+/// Refuses what only the intensities of a list, or those of a crystal, can tell.
+pub(crate) fn nothing_of_a_list(setup: &Setup) -> Result<(), EngineError> {
+    let list = IntensityList::of(setup).map(|list| list.kind);
+    let said = setup.terms.iter().find_map(|term| match term.spec()? {
+        TermSpec::Extinction {
+            model: ExtinctionModel::Anisotropic,
+            ..
+        } if list != Some(ListKind::Crystal) => {
+            Some("an extinction that depends on the direction needs the intensities of a crystal")
+        }
+        TermSpec::MagneticDomains { .. } if list.is_none() => {
+            Some("magnetic domains need a list of intensities")
+        }
+        _ => None,
+    });
+    said.map_or(Ok(()), |said| Err(EngineError::Unsupported(said.into())))
+}
+
 impl Terms {
     pub fn new(setup: &Setup, floor: f64) -> Result<Self, EngineError> {
         let x = &setup.data.two_theta;
         let ends = [x[0], x[x.len() - 1]];
         if let Some(weighting) = setup.weighting {
             weighting.check(setup)?;
-        }
-        let directional = |term: &Arc<dyn Term>| {
-            matches!(
-                term.spec(),
-                Some(TermSpec::Extinction {
-                    model: ExtinctionModel::Anisotropic,
-                    ..
-                })
-            )
-        };
-        let list = IntensityList::of(setup).map(|list| list.kind);
-        let crystal = list == Some(ListKind::Crystal);
-        if !crystal && setup.terms.iter().any(directional) {
-            return Err(EngineError::Unsupported(
-                "an extinction that depends on the direction needs the intensities of a crystal"
-                    .into(),
-            ));
-        }
-        let of_domains =
-            |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::MagneticDomains { .. }));
-        if list.is_none() && setup.terms.iter().any(of_domains) {
-            return Err(EngineError::Unsupported(
-                "magnetic domains need a list of intensities".into(),
-            ));
         }
         let mut extinct = Vec::new();
         for term in &setup.terms {
@@ -1163,8 +1158,19 @@ impl Terms {
             TermSpec::Transmission { incidence, .. } => Some(incidence),
             _ => None,
         });
+        let fixed = specs().find_map(|spec| match spec {
+            TermSpec::FixedIncidence { incidence } => Some(incidence),
+            _ => None,
+        });
         for term in &setup.terms {
             terms.push(match (term.spec(), plate) {
+                (Some(TermSpec::Roughness { p, q }), _) => {
+                    let own = Roughness { p, q };
+                    match fixed {
+                        Some(incidence) => Arc::new(RoughnessAtIncidence { own, incidence }),
+                        None => Arc::new(own),
+                    }
+                }
                 (Some(TermSpec::Capillary { mu_r }), _) if !except.is_empty() => {
                     Arc::new(Capillary::new(mu_r).except(except.clone()))
                 }
@@ -2553,7 +2559,7 @@ impl Shape for PseudoVoigt {
         values: &[f64],
     ) -> Result<f64, EngineError> {
         let q = self.form.quantities(angle, widths, self.split(values).1)?;
-        let [fwhm, _, a, b, _] = q.value;
+        let [fwhm, .., a, b] = q.value;
         let z = distance / fwhm;
         let factor = |z: f64| asymmetry_factor(z, a, b)[0];
         Ok(factor(z).max(factor(-z)).max(1.0))
@@ -2611,9 +2617,9 @@ impl PseudoVoigt {
                     ))
                 })?;
             let q = self.form.quantities(angle, widths, own_values)?;
-            let [fwhm, eta, a, b, _] = q.value;
+            let [fwhm, eta, .., a, b] = q.value;
             // Of the four numbers in their places after the position, the angle, S/L and H/L.
-            let chain = |[fwhm, eta, a, b, _]: [f64; 5]| -> [f64; N] {
+            let chain = |[fwhm, eta, .., a, b]: Numbers| -> [f64; N] {
                 let all = [0.0, 0.0, 0.0, 0.0, fwhm, eta, a, b];
                 std::array::from_fn(|i| all[i])
             };

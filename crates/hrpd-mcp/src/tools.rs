@@ -555,7 +555,7 @@ struct SetModel {
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
-    /// go with every shape but the split, the triple and the numerical one. `axial` true lays the
+    /// go with every shape but the split one. `axial` true lays the
     /// axial divergence of the pattern over a pseudo_voigt or thompson_cox_hastings of a phase,
     /// which has none otherwise; `axial` [S/L, H/L] gives the phase a divergence of its own, <phase>/S_L
     /// and <phase>/H_L. `instrument` folds the sample with fixed widths: U, V, W, X and Y
@@ -606,14 +606,17 @@ struct SetModel {
     /// to U, V and W for that line, and `phase_line_widths` `<phase>/U2` … for one phase alone. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
     /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
     /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
-    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
+    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. A plate in reflection can be rough: `roughness` (Suortti, also under a fixed
+    /// beam) or `pitschke` (not there). `variable_slit`
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
     /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ, times or energies. `phase_shift` moves the lines of one
     /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees,
     /// and with `cos_2theta` true also `shift_cos_2theta` cos 2θ; over times (µs) or energies (keV)
     /// `phase_zero` moves them by `<phase>/zero` alone. The `cosine` and `sine` of `hkl_shifts` are
-    /// in the unit of the axis too. `mode_amplitudes` changes nothing by itself: it adds the unknowns
+    /// in the unit of the axis too; its `listed` rules and `listed_form` (coefficients of h², k², l²,
+    /// kl, hl, hk) ask only the one of the equivalent reflections that FullProf lists. So do the
+    /// `listed` rules in `extra` of `size`, of which the first that holds counts alone. `mode_amplitudes` changes nothing by itself: it adds the unknowns
     /// `<phase>/amplitude_<name>`, one for all patterns, to which the ties of positions, occupancies,
     /// displacements or moments can refer, as for the modes of a distorted structure.
     /// `magnetic_domains`, for a list of intensities alone, has the magnetic domains after the first with
@@ -657,7 +660,7 @@ struct SetModel {
     /// angle `two_theta` of a pattern of energies, whose places are all in keV; it comes and goes
     /// with its data, by load_data, as `pair_distribution` does for a G(r), and here only its angle, `spectrum` ([keV, photons per keV]), `curve` and
     /// `absorption` change. `curve` is a factor of the spectrum with `terms` parameters
-    /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
+    /// `pattern/spectrum/i` over `range` (keV, or µs for the same key of `time_of_flight`), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
     /// coefficients have to cover the data. `intensities` is a list, loaded by load_data; here only
     /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction`, whose
@@ -697,14 +700,18 @@ struct SetModel {
     /// the space group that of a single layer. `layers` name their atoms; each of the
     /// `transitions` has the `probability` that `to` comes after `from` (one of the same `from`
     /// has none: it takes the rest), the `shift` between the origins of the two in cell edges,
-    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it.
+    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it, or six
+    /// numbers U11, U22, U33, U23, U13, U12 as of an atom in a CIF.
     /// `count` is "infinite", {"exactly": n} or {"mean": n} layers in a crystal. The parameters
-    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal of transition 1
+    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal
+    /// (_spread_11 to _spread_12 of six numbers) of transition 1
     /// and <phase>/layers of a mean, and start with the numbers given. `average`, {"cell": [a, b,
     /// c, α, β, γ], "group": "R -3 m"} or {"cycle": [1, 2], "group": …} with transitions that
     /// repeat, is the crystal whose reflections are marked; it does not change the pattern.
     /// `width`, [120, 80], gives the layers mean widths (Å) along a and in their plane normal to
-    /// it, <phase>/layer_width_a and _b; pictures and rods of `layers` leave it out.
+    /// it, <phase>/layer_width_a and _b; pictures and rods of `layers` leave it out. `texture`,
+    /// {"axis": "scattering_vector" of a flat plate or "spindle" of a capillary, "march": 0.8}, is
+    /// for layers that lie flat (below 1) or upright, <phase>/layer_march; those leave it out too.
     faults: Option<Value>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
@@ -770,6 +777,8 @@ struct SetModel {
     /// have to be the space group of the phase. `period` is {"incommensurate": {"order": 1}},
     /// with satellites up to that order, or {"commensurate": {"phase": 0}}, with x₄ = k·r + phase
     /// and k fixed. Only numbers that these operations leave free become parameters (g/Mn1/x_c1).
+    /// `form_factor` and `multipoles` of a `moment` are as in `magnetic`, the same all along the
+    /// wave, with the coefficients g/Mn1/multipole_2_0 that the symmetry at every x₄ allows.
     modulated: Option<Value>,
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,

@@ -328,6 +328,28 @@ fn a_line_ends_below_the_rounding_error() {
     }
 }
 
+#[test]
+fn a_pulse_without_a_lorentzian_part_leaves_nothing_far_away() {
+    let constant = |value| Effect::constant(value, 0);
+    let pulsed = Pulsed {
+        floor: 0.0,
+        pulse: Pulse::BackToBack,
+    };
+    let far = |variance: f64, lorentzian: f64, distance: f64| {
+        let widths = Widths {
+            variance: constant(variance),
+            lorentzian: constant(lorentzian),
+        };
+        pulsed.excess(distance, 0.0, &widths, &[]).unwrap()
+    };
+    let fwhm = (8.0 * LN_2 * 100.0).sqrt();
+    assert_eq!(far(100.0, 0.0, 0.0), 1.0);
+    assert!(far(100.0, 0.0, 10.0 * fwhm) < 1.0e-100);
+    assert_eq!(far(0.0, 20.0, 200.0), 1.0);
+    let mixed = far(100.0, 5.0, 10.0 * fwhm);
+    assert!(mixed > 0.1 && mixed < 1.0, "{mixed}");
+}
+
 const FILE: &str = "Made up\n\
     ZD2TOF 1 5000 2\nTWOTH 90\nSIGMA 2 40 5\nGAMMA 3 2 1\nALFBE 0.1 0.03 0.4 0.05\n";
 const CROSSED: &str = "Made up\n\
@@ -593,4 +615,19 @@ fn a_file_for_another_pulse_is_refused() {
     ] {
         assert!(filed(pulse, text, res).is_err(), "{pulse:?} {res}");
     }
+}
+
+#[test]
+fn a_curve_of_the_spectrum_covers_the_data_with_a_few_terms() {
+    let refused = |range: [f64; 2], terms: usize, what: &str| {
+        let mut spec = bank(PulseShape::BackToBack);
+        spec.curve = Some(SpectrumCurve { range, terms });
+        let made = Bank::new(&spec).and_then(|bank| bank.over([2000.0, 20000.0]));
+        let error = made.err().unwrap().to_string();
+        assert!(error.contains(what), "{error}");
+    };
+    refused([1000.0, 30000.0], 0, "1 to 8 terms");
+    refused([1000.0, 30000.0], 9, "1 to 8 terms");
+    refused([30000.0, 1000.0], 3, "a growing range");
+    refused([3000.0, 30000.0], 3, "the curve of it goes from 3000");
 }

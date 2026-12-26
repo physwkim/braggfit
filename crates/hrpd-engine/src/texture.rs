@@ -24,6 +24,17 @@ pub enum TextureAxis {
 }
 
 impl TextureAxis {
+    /// March-Dollase density of poles at a squared cosine from the scattering vector, and its
+    /// slopes by that and by r. The beam has none that depends on the squared cosine alone.
+    pub(crate) fn march(self, square: f64, r: f64) -> Option<[f64; 3]> {
+        let own = match self {
+            Self::ScatteringVector => along(square, r),
+            Self::Spindle => around(square, r),
+            Self::Beam => return None,
+        };
+        Some([own.value, own.by_square, own.by_coefficient])
+    }
+
     /// Cosine and sine of the angle from the scattering vector to the axis, and their slopes by
     /// 2θ in degrees.
     pub(crate) fn tilt(self, two_theta: f64) -> [[f64; 2]; 2] {

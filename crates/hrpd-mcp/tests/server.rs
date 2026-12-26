@@ -4375,6 +4375,18 @@ fn a_phase_gets_waves_and_satellites_with_their_order() {
     let refused = set(json!({ "modulated": wrong })).unwrap_err();
     assert!(refused.contains("none.txt"), "{refused}");
 
+    let mut dense = waves_of_one();
+    let of_ion = json!({ "table": "ions.txt", "ion": "MX2", "orders": [2] });
+    dense["atoms"][0]["moment"]["multipoles"] = of_ion;
+    let shown = set(json!({ "modulated": dense })).unwrap();
+    let moment = &shown["model"][0]["phases"][0]["modulated"]["atoms"][0]["moment"];
+    assert_eq!(moment["multipoles"][0]["order"], 2);
+    let coefficient = "g/Pb1/multipole_2_0";
+    assert!(shared.snapshot().params.contains_key(coefficient));
+    dense["atoms"][0]["moment"]["multipoles"]["orders"] = json!([3]);
+    let refused = set(json!({ "modulated": dense })).unwrap_err();
+    assert!(refused.contains("modulated: "), "{refused}");
+
     // The symmetry of the phase and what follows from it change in one step.
     let offered = client.call("list_models", json!({})).unwrap()["modulated"].clone();
     let examples = offered.as_array().unwrap();

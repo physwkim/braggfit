@@ -438,6 +438,14 @@ fn phases_at_the_values_of_a_fit_are_its_own() {
     for (own, fitted) in phases.iter().zip(&outcome.patterns) {
         assert_eq!(format!("{own:?}"), format!("{:?}", fitted.phases));
     }
+
+    let mut own = params["g/a"].clone();
+    own.value += 0.1;
+    let longer = own.value;
+    params.insert("one/g/a".to_owned(), own);
+    let phases = phases_at(&both, &params).unwrap();
+    assert_eq!(phases[0][0].cell()[0], longer);
+    assert_eq!(phases[1][0].cell()[0], params["g/a"].value);
 }
 
 /// Whichever step meets the width first, the placing of the peaks or the look at its sum.

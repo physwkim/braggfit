@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::cif::{read_filled, without_lost};
 use crate::displacement;
 use crate::extraction::Extraction;
+use crate::fit::Curvature;
 use crate::form_factors::FormFactor;
 use crate::magnetic::Magnetic;
 use crate::modulated::Modulated;
@@ -630,6 +631,14 @@ pub struct Control {
     before: usize,
     /// Of the fit before the present one.
     undetermined: BTreeMap<String, Vec<String>>,
+    measured: Option<Arc<Measured>>,
+}
+
+/// What a fit has measured, with its unknowns.
+#[derive(Clone, Debug)]
+pub(crate) struct Measured {
+    pub free: Vec<String>,
+    pub curvature: Curvature,
 }
 
 impl Control {
@@ -696,6 +705,7 @@ impl Control {
         Self {
             before: before.iterations,
             undetermined: before.undetermined.clone(),
+            measured: before.measured.clone(),
             ..self.clone()
         }
     }
@@ -708,6 +718,12 @@ impl Control {
     /// Held where the fit before this one ended.
     pub(crate) fn undetermined(&self) -> &BTreeMap<String, Vec<String>> {
         &self.undetermined
+    }
+
+    /// What the fit before this one measured, if its unknowns were `free` and no others.
+    pub(crate) fn measured(&self, free: &[String]) -> Option<&Curvature> {
+        let measured = self.measured.as_ref()?;
+        (measured.free == free).then_some(&measured.curvature)
     }
 
     pub(crate) fn report(&self, step: Step, model: impl FnOnce() -> Option<Watched>) {
@@ -801,4 +817,6 @@ pub struct Outcome {
     pub covariance: Option<Covariance>,
     pub params: Params,
     pub patterns: Vec<Fitted>,
+    /// `None` with extracted intensities, whose number another cell changes.
+    pub(crate) measured: Option<Arc<Measured>>,
 }

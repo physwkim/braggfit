@@ -238,6 +238,47 @@ fn the_density_of_a_moment_stays_when_something_else_changes() {
 }
 
 #[test]
+fn the_density_of_a_wave_of_moments_stays_when_something_else_changes() {
+    let set = |project: &Project, x: f64, power: u8| {
+        let modulated = serde_json::from_value(serde_json::json!({
+            "wave": [0.0, 0.0, 0.31],
+            "operations": ["-x1+1/2,-x2,x3+1/2,x4", "-x1,x2+1/2,-x3+1/2,-x4"],
+            "period": { "incommensurate": { "order": 1 } },
+            "atoms": [{ "site": "Pb1", "moment": {
+                "form_factor": { "slater": { "power": 4, "zeta": 8.0 } },
+                "multipoles": [{ "slater": { "order": 4, "power": power, "zeta": 6.0 } }],
+                "waves": [{ "cosine": [x, 0.0, 0.0], "sine": [0.0, 0.0, 0.0] }],
+            } }],
+        }))
+        .unwrap();
+        let (phase, modulated) = ("g".into(), Some(modulated));
+        project
+            .execute(Command::SetModulated { phase, modulated })
+            .unwrap();
+    };
+    let mut setup = setup(50);
+    setup.radiation = Radiation::Neutron;
+    let project = Project::new(setup).unwrap();
+    set(&project, 3.0, 4);
+    let names = [
+        "g/Pb1/zeta",
+        "g/Pb1/multipole_4_0",
+        "g/Pb1/multipole_zeta_4",
+    ];
+    let values = || names.map(|name| project.snapshot().params[name].value);
+    assert_eq!(values(), [8.0, 0.0, 6.0]);
+    for (name, value) in names.into_iter().zip([7.5, 0.2, 5.5]) {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    }
+    set(&project, 3.5, 4);
+    assert_eq!(project.snapshot().params["g/Pb1/mx_c1"].value, 3.5);
+    assert_eq!(values(), [7.5, 0.2, 5.5]);
+    set(&project, 3.5, 5);
+    assert_eq!(values(), [7.5, 0.0, 6.0]);
+}
+
+#[test]
 fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
     let magnetic = |x: f64| Magnetic {
         nuclear: true,

@@ -265,6 +265,34 @@ fn multipoles_are_named_by_an_ion_and_their_orders() {
 }
 
 #[test]
+fn the_moment_of_a_modulated_atom_has_the_multipoles_of_an_ion() {
+    let ions = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/made_up_ions.txt");
+    let ions = ions.to_str().unwrap();
+    let nuclear = input("wave-multipoles.toml", "[]");
+    let text = std::fs::read_to_string(&nuclear).unwrap();
+    let (text, _) = text.split_once("[phase.magnetic]").unwrap();
+    let text = text.replace("[[phase]]\n", "[[phase]]\nsymmetry = [\"x,y,z\"]\n");
+    let wave = format!(
+        "[phase.modulated]\nwave = [0, 0, 0.31]\n\
+         period = {{ incommensurate = {{ order = 1 }} }}\noperations = [\"x1,x2,x3,x4,1\"]\n\
+         [[phase.modulated.atoms]]\nsite = \"Pb1\"\n[phase.modulated.atoms.moment]\n\
+         form_factor = {{ slater = {{ power = 4, zeta = 8 }} }}\n\
+         multipoles = {{ table = {ions:?}, ion = \"MX2\", orders = [2] }}\n\
+         mean = [0, 0, 3]\n"
+    );
+    std::fs::write(&nuclear, format!("{text}{wave}")).unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .args(["params", nuclear.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let [text, error] = [done.stdout, done.stderr].map(|b| String::from_utf8(b).unwrap());
+    let names = text.split_whitespace();
+    let names: Vec<&str> = names.filter(|word| word.contains("/multipole_")).collect();
+    assert_eq!(names.len(), 5, "{text}{error}");
+    assert!(names.contains(&"g/Pb1/multipole_2_0"), "{text}");
+}
+
+#[test]
 fn a_note_of_the_engine_is_no_warning() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");

@@ -5,11 +5,13 @@ use hrpd_magnetic as magnetic;
 use magnetic::{Complex64, ModulatedParameter, ModulatedPart, Operation, Term};
 use serde::{Deserialize, Serialize};
 
+use crate::density::{Density, Multipole, Shape};
 use crate::displacement::{COMPONENTS, Displacement, INDICES};
 use crate::harmonics::Metric;
 use crate::magnetic::{
-    AXES, Built, By, Kind, MagneticFormFactor, MagneticModel, Now, Nuclear, Own, SiteNow, Tied,
-    UNBOUNDED, allowed, cells, determinant, from_integer, moved, of_crate, refusal, tie, wave_ties,
+    AXES, Built, By, Densities, Kind, MagneticFormFactor, MagneticModel, Now, Nuclear, Own,
+    SiteNow, Tied, UNBOUNDED, allowed, cells, determinant, from_integer, moved, of_crate, refusal,
+    tie, wave_ties,
 };
 use crate::{EngineError, Phase, RayKind, unsupported};
 
@@ -114,6 +116,9 @@ pub struct Crenel {
 #[serde(deny_unknown_fields)]
 pub struct ModulatedMoment {
     pub form_factor: MagneticFormFactor,
+    /// As in [`crate::MagneticAtom`]; the same at every x₄.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multipoles: Vec<Multipole>,
     #[serde(default)]
     pub mean: [f64; 3],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -442,6 +447,8 @@ pub(crate) struct ModulatedModel {
     raw: Vec<(usize, ModulatedPart, Tied)>,
     /// By site, −1 operations that keep it: how they count its coordinates in x₄.
     turning: Vec<Vec<[i32; 3]>>,
+    /// By site.
+    shapes: Vec<Option<Shape>>,
 }
 
 impl ModulatedModel {
@@ -484,6 +491,7 @@ impl ModulatedModel {
             wave: Vec::new(),
             raw: Vec::new(),
             turning: Vec::new(),
+            shapes: vec![None; nuclear.sites.len()],
         };
         let waves = members.iter().map(|m| (m.rotation, m.sign)).collect();
         let still = matches!(spec.period, Period::Commensurate { .. });
@@ -543,7 +551,7 @@ impl ModulatedModel {
             });
             if let (true, Some(moment)) = (moments, &atom.moment) {
                 made.magnetism = Some(magnetic::Magnetism {
-                    form_factor: moment.form_factor.prepared()?,
+                    form_factor: moment.form_factor.plain()?,
                     mean: [0.0; 3],
                     waves: vec![magnetic::Harmonic::default(); moment.waves.len()],
                 });
@@ -557,6 +565,16 @@ impl ModulatedModel {
             let turning = keepers.iter().filter(|m| m.sign < 0).map(|m| m.index);
             model.turning[site] = turning.collect();
             model.add_atom(atom, site, nuclear, &keepers, moments)?;
+            if let (true, Some(moment)) = (moments, &atom.moment) {
+                model.shapes[site] = Shape::new(
+                    &atom.site.replace('/', "_"),
+                    &moment.form_factor.curve,
+                    &moment.multipoles,
+                    &nuclear.keepers(site),
+                    nuclear.cell,
+                    &mut model.own,
+                )?;
+            }
         }
         Ok(model)
     }
@@ -833,6 +851,9 @@ impl ModulatedModel {
         let add = |tied: &Tied| -> Vec<(By, f64)> {
             tied.by.iter().map(|&(n, w)| (By::Own(n), w)).collect()
         };
+        let of_shapes = (self.shapes.iter().flatten())
+            .flat_map(Shape::own)
+            .map(|n| vec![(By::Own(n), 1.0)]);
         let targets = (built.parameters().iter())
             .map(|parameter| match *parameter {
                 ModulatedParameter::Cell(i) => vec![(By::Cell(i), 1.0)],
@@ -854,11 +875,16 @@ impl ModulatedModel {
                         .unwrap_or_default(),
                 },
             })
+            .chain(of_shapes)
             .collect();
+        // `hrpd_magnetic` turns q into the frame of the site itself.
+        let still = vec![[[1, 0, 0], [0, 1, 0], [0, 0, 1]]];
+        let density =
+            |shape: &Option<Shape>| Some(Density::new(shape.clone()?, own, still.clone()));
         Ok(Now {
             built: Built::Modulated(Box::new(built)),
             targets,
-            densities: Default::default(),
+            densities: Densities::new(cell, self.shapes.iter().map(density).collect()),
         })
     }
 

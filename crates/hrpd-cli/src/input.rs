@@ -763,6 +763,7 @@ struct BankEntry {
     dif_c: Option<f64>,
     pulse: PulseShape,
     spectrum: Option<SpectrumEntry>,
+    curve: Option<SpectrumCurve>,
     absorption: Option<AbsorptionEntry>,
 }
 
@@ -884,6 +885,7 @@ impl BankEntry {
         Ok(TimeOfFlight {
             relative_bins,
             spectrum,
+            curve: self.curve,
             absorption,
             ..TimeOfFlight::new(two_theta, dif_c, self.pulse)
         })
@@ -1049,10 +1051,13 @@ enum Specimen {
         /// Adds `pattern/thickness`; opaque without it.
         thickness_mm: Option<f64>,
         roughness: Option<RoughnessEntry>,
+        /// The factor of a capillary as well, `pattern/muR`.
+        mu_r: Option<f64>,
     },
     /// An opaque plate under a beam that is fixed at `incidence` (degrees) to its surface.
     FixedIncidence {
         incidence: f64,
+        roughness: Option<RoughnessEntry>,
         /// As of a capillary.
         #[serde(default)]
         offset: bool,
@@ -1069,7 +1074,10 @@ enum Specimen {
     },
     /// Layers of single phases from the surface down, in symmetric reflection; adds
     /// `<phase>/mu_t`.
-    Film { layers: Vec<LayerEntry> },
+    Film {
+        layers: Vec<LayerEntry>,
+        roughness: Option<RoughnessEntry>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1108,6 +1116,15 @@ impl Specimen {
         }
     }
 
+    fn roughness(&self) -> Option<RoughnessEntry> {
+        match *self {
+            Self::Plate { roughness, .. }
+            | Self::FixedIncidence { roughness, .. }
+            | Self::Film { roughness, .. } => roughness,
+            Self::Capillary { .. } | Self::Transmission { .. } => None,
+        }
+    }
+
     /// `lines` are those with a `mu_per_cm` of their own.
     fn terms(
         &self,
@@ -1133,7 +1150,7 @@ impl Specimen {
             } => {
                 terms.push(Arc::new(Transmission::new(mu_t, incidence)?));
             }
-            Self::Film { ref layers } => {
+            Self::Film { ref layers, .. } => {
                 let read = |own: &LayerEntry| {
                     let phase = phases.iter().position(|phase| phase.name == own.phase);
                     let name = &own.phase;
@@ -1153,8 +1170,12 @@ impl Specimen {
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
-                roughness,
+                mu_r,
+                ..
             } => {
+                if let Some(mu_r) = mu_r {
+                    terms.push(Arc::new(Capillary::new(mu_r)));
+                }
                 match (mu_per_cm, thickness_mm) {
                     (Some(mu), _) => {
                         terms.push(Arc::new(Plate::by_line(
@@ -1169,15 +1190,13 @@ impl Specimen {
                     }
                     (None, None) => {}
                 }
-                match roughness {
-                    None => {}
-                    Some(RoughnessEntry::Suortti([p, q])) => {
-                        terms.push(Arc::new(Roughness { p, q }));
-                    }
-                    Some(RoughnessEntry::Pitschke(PitschkeEntry { c, tau })) => {
-                        terms.push(Arc::new(Pitschke { c, tau }));
-                    }
-                }
+            }
+        }
+        match self.roughness() {
+            None => {}
+            Some(RoughnessEntry::Suortti([p, q])) => terms.push(Arc::new(Roughness { p, q })),
+            Some(RoughnessEntry::Pitschke(PitschkeEntry { c, tau })) => {
+                terms.push(Arc::new(Pitschke { c, tau }));
             }
         }
         Ok(terms)
@@ -1783,8 +1802,8 @@ fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
     move |path| ion_table(&directory.join(path))
 }
 
-/// Of an entry with the label of its atom.
-fn read_form_factor(
+/// The form factor and multipoles of an entry with a moment, with the label of its atom.
+fn read_density(
     entry: &mut toml::Value,
     site: Option<toml::Value>,
     directory: &Path,
@@ -1795,6 +1814,10 @@ fn read_form_factor(
         let label = site.as_ref().and_then(|site| site.as_str());
         resolve_axes(&mut given, phase, label.unwrap_or_default())?;
         *own = toml::Value::try_from(form_factor(given, read_table(directory))?)?;
+    }
+    if let Some(own) = entry.get_mut("multipoles") {
+        let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
+        *own = toml::Value::try_from(found)?;
     }
     Ok(())
 }
@@ -1838,7 +1861,7 @@ fn modulated(mut entry: toml::Table, directory: &Path, phase: &Phase) -> Result<
     for atom in atoms.into_iter().flatten() {
         let site = atom.get("site").cloned();
         if let Some(moment) = atom.get_mut("moment") {
-            read_form_factor(moment, site, directory, phase)?;
+            read_density(moment, site, directory, phase)?;
         }
     }
     Ok(entry.try_into()?)
@@ -1853,11 +1876,7 @@ fn magnetic(mut entry: toml::Table, directory: &Path, phase: &Phase) -> Result<M
         .flatten();
     for atom in atoms {
         let site = atom.get("site").cloned();
-        read_form_factor(atom, site, directory, phase)?;
-        if let Some(own) = atom.get_mut("multipoles") {
-            let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
-            *own = toml::Value::try_from(found)?;
-        }
+        read_density(atom, site, directory, phase)?;
     }
     let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
     for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {
@@ -3380,11 +3399,17 @@ mod tests {
         }
         let stack = "symmetry = [\"x,y,z\"]\nfaults = { layers = [{ name = \"A\", atoms = [\"Pb1\", \"S1\", \"O1\"] }], \
                      transitions = [{ from = \"A\", to = \"A\", shift = [0, 0, 1] }, \
-                     { from = \"A\", to = \"A\", probability = 0.1, shift = [0, 0.5, 1] }], \
+                     { from = \"A\", to = \"A\", probability = 0.1, shift = [0, 0.5, 1], \
+                     spread = [0.02, 0.01, 0.01, 0, 0, 0.005] }], \
                      count = { mean = 40 } }";
         let given = project(neutron, stack).unwrap().snapshot();
         assert_eq!(given.params["g/stacking_2_probability"].value, 0.1);
         assert_eq!(given.params["g/layers"].value, 40.0);
+        assert_eq!(given.params["g/stacking_1_spread_normal"].value, 0.0);
+        assert_eq!(given.params["g/stacking_2_spread_12"].value, 0.005);
+        let three = stack.replace("0.01, 0.01, 0, 0, 0.005", "0.01, 0.01");
+        let error = project(neutron, &three).err().unwrap().to_string();
+        assert!(error.contains("a spread has two numbers"), "{error}");
         for (instrument, phase, message) in [
             ("", "", "an X-ray instrument needs a polarization"),
             (
@@ -3462,6 +3487,16 @@ mod tests {
             terms("\"symmetric\"").unwrap(),
             expected(PulseShape::Symmetric, None, None)
         );
+        let TermSpec::TimeOfFlight(curved) =
+            &terms("\"symmetric\"\ncurve = { range = [5, 90], terms = 3 }").unwrap()[0]
+        else {
+            panic!("no bank");
+        };
+        let curve = SpectrumCurve {
+            range: [5.0, 90.0],
+            terms: 3,
+        };
+        assert_eq!(curved.curve, Some(curve));
         let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
         let points = measured.two_theta.iter().zip(&measured.intensity);
         let table = IncidentSpectrum::Table(points.map(|(t, y)| [*t, *y]).collect());
@@ -3970,6 +4005,28 @@ mod tests {
     }
 
     #[test]
+    fn a_plate_in_reflection_can_be_rough() {
+        let film = "film]\nlayers = [{ phase = \"g\", mu_t = 0.2 }]";
+        let fixed = "fixed_incidence]\nincidence = 5";
+        let of = |specimen: &str, roughness: &str| {
+            let project = project(&format!("[specimen.{specimen}\nroughness = {roughness}"));
+            project.map(|project| project.snapshot().params.clone())
+        };
+        for specimen in [film, fixed] {
+            let params = of(specimen, "[0.4, 0.1]").unwrap();
+            assert_eq!(params["pattern/roughness_p"].value, 0.4, "{specimen}");
+        }
+        let pitschke = "{ c = 0.8, tau = 0.02 }";
+        assert_eq!(
+            of(film, pitschke).unwrap()["pattern/roughness_c"].value,
+            0.8
+        );
+        let error = of(fixed, pitschke).unwrap_err().to_string();
+        assert!(error.contains("that of Suortti takes both"), "{error}");
+        assert!(of("transmission]\nmu_t = 0.3", "[0.4, 0.1]").is_err());
+    }
+
+    #[test]
     fn march_needs_a_geometry() {
         let march = "march = { direction = [0, 0, 1], r = 0.8 }";
         for specimen in ["capillary", "plate"] {
@@ -4005,6 +4062,14 @@ mod tests {
         assert_eq!(
             names("roughness = { c = 0.8, tau = 0.02 }").unwrap(),
             ["pattern/roughness_c", "pattern/roughness_tau"]
+        );
+        assert_eq!(
+            names("mu_r = 0.4\nroughness = { c = 0.8, tau = 0.02 }").unwrap(),
+            [
+                "pattern/muR",
+                "pattern/roughness_c",
+                "pattern/roughness_tau"
+            ]
         );
         assert!(names("roughness = { c = 0.8, tau = 0.02, p = 1 }").is_err());
         assert!(names("mu_per_cm = 50.0").is_err());
@@ -4545,6 +4610,7 @@ mod tests {
                          form_factor = { table = [[0, 1], [0.5, 0.4], [2, 0.02]] }\n\
                          moments = [{ real = [1, 0, 0] }]";
             let snapshot = two(&format!("{phase}\n{rest}"))?.snapshot();
+            hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
             let names = snapshot.params.keys();
             let names = names.filter(|name| name.contains("/domain"));
             Ok::<Vec<String>, Error>(names.cloned().collect())
@@ -4866,6 +4932,10 @@ mod tests {
             (
                 r#"{ name = "gaussian", m = [1, 0, 0] }"#,
                 "m does not belong",
+            ),
+            (
+                r#"{ name = "split_pseudo_voigt", asymmetry = [-0.1, 0, 0, 0] }"#,
+                "asymmetry does not belong",
             ),
             (
                 r#"{ name = "gaussian", asymmetry_below = 9 }"#,

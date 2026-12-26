@@ -59,8 +59,8 @@ pub struct Generated {
     pub spots: Vec<Spot>,
 }
 
-/// With the structure, the overall displacement and the extinction that the phase has in `pattern`
-/// at these parameters.
+/// With the structure, the overall displacement, the extinction and the magnetic domains that the
+/// phase has in `pattern` at these parameters.
 pub fn generate<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,

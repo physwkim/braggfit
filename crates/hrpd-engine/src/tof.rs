@@ -2,7 +2,7 @@
 //! every reflection has its own wavelength λ = 2 d sin θ.
 
 use std::collections::HashMap;
-use std::f64::consts::PI;
+use std::f64::consts::{LN_2, PI};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_io::{Form, Resolution};
@@ -11,10 +11,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{Momenta, curvature, spline};
+use crate::energy::SpectrumCurve;
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
-use crate::shapes::{Along, Drawn, Voigt, accumulate, thompson_cox_hastings};
-use crate::tails::{Pulse, erfc, pulse};
+use crate::shapes::{Along, Drawn, Samples, Voigt, accumulate, thompson_cox_hastings};
+use crate::tails::{BLOCK, Far, Pulse, Width, erfc, pulse};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
     Tails, Term, TermSpec, Widths,
@@ -124,6 +125,9 @@ pub struct TimeOfFlight {
     pub relative_bins: Option<f64>,
     #[serde(default)]
     pub spectrum: Option<IncidentSpectrum>,
+    /// A refinable factor of the spectrum, or all of it without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<SpectrumCurve>,
     #[serde(default)]
     pub absorption: Option<BeamAbsorption>,
 }
@@ -137,6 +141,7 @@ impl TimeOfFlight {
             pulse,
             relative_bins: None,
             spectrum: None,
+            curve: None,
             absorption: None,
         }
     }
@@ -481,6 +486,7 @@ pub struct Bank {
     /// all but what gives the time and the ratio of the radii.
     shared: Vec<usize>,
     first_of_absorption: usize,
+    first_of_curve: usize,
     given: Given,
 }
 
@@ -632,6 +638,9 @@ impl Bank {
         if let Some((_, what)) = refused.iter().find(|(is, _)| *is) {
             return Err(EngineError::Unsupported(format!("a bank needs {what}")));
         }
+        if let Some(what) = spec.curve.and_then(|curve| curve.lacks()) {
+            return Err(EngineError::Unsupported(format!("a bank needs {what}")));
+        }
         let of_pattern = of_pattern(spec);
         let of_time = match spec.pulse {
             PulseShape::Crossover => PULSE..PULSE + 4,
@@ -639,13 +648,15 @@ impl Bank {
                 PULSE..PULSE
             }
         };
-        // The hollow is one of the specimen, not of a phase.
-        let last = of_pattern.len() - usize::from(inner.is_some());
+        // The hollow is one of the specimen and the spectrum one of the beam, not of a phase.
+        let first_of_curve = of_pattern.len() - spec.curve.map_or(0, |curve| curve.terms);
+        let last = first_of_curve - usize::from(inner.is_some());
         let shared = (SIGMA..last).filter(|i| !of_time.contains(i));
         Ok(Self {
             shared: shared.collect(),
             of_pattern,
             first_of_absorption: PULSE + pulse_parameters(spec).len(),
+            first_of_curve,
             spectrum: spec.spectrum.as_ref().map(Spectrum::new).transpose()?,
             spec: spec.clone(),
             range: None,
@@ -890,13 +901,16 @@ impl Bank {
                 "a time of flight of {first} µs"
             )));
         }
-        if let Some([low, high]) = self.spectrum.as_ref().map(Spectrum::range)
-            && !(low <= first && last <= high)
-        {
-            return Err(EngineError::Unsupported(format!(
-                "the incident spectrum goes from {low} to {high} µs and the data from {first} to \
-                 {last} µs"
-            )));
+        let table = self.spectrum.as_ref().map(Spectrum::range);
+        let curve = self.spec.curve.map(|curve| curve.range);
+        for (what, range) in [("incident spectrum", table), ("curve of it", curve)] {
+            if let Some([low, high]) = range
+                && !(low <= first && last <= high)
+            {
+                return Err(EngineError::Unsupported(format!(
+                    "the {what} goes from {low} to {high} µs and the data from {first} to {last} µs"
+                )));
+            }
         }
         self.range = Some([first, last].map(|t| t / self.spec.dif_c));
         Ok(self)
@@ -1205,6 +1219,7 @@ fn of_pattern(spec: &TimeOfFlight) -> Vec<Parameter> {
         }
         None => {}
     }
+    all.extend(spec.curve.iter().flat_map(SpectrumCurve::parameters));
     all
 }
 
@@ -1536,6 +1551,15 @@ impl Term for Bank {
             incident.value = value;
             total = total.times(&incident, &all);
         }
+        if let Some(curve) = &self.spec.curve {
+            let time = self.time(d, values);
+            let (factor, slope) = curve.factor(time.value, self.first_of_curve, values);
+            let mut incident = time.scaled(slope);
+            incident.value = factor.value;
+            let own = self.first_of_curve..self.first_of_curve + curve.terms;
+            incident.by_parameters[own.clone()].copy_from_slice(&factor.by_parameters[own]);
+            total = total.times(&incident, &all);
+        }
         if let Some(kind) = self.spec.absorption {
             let [absorption] = self.summed(ray, values, |values| {
                 [self.absorption(kind, ray.line.wavelength, values)]
@@ -1679,6 +1703,24 @@ impl Shape for Pulsed {
         PseudoVoigt::plain(self.floor).voigt(position, widths, values)
     }
 
+    /// Without a Lorentzian part nothing is left a few widths beyond the pulse.
+    fn excess(
+        &self,
+        distance: f64,
+        _: f64,
+        widths: &Widths,
+        _: &[f64],
+    ) -> Result<f64, EngineError> {
+        if distance == 0.0 {
+            return Ok(1.0);
+        }
+        let [[fwhm, ..], [eta, ..]] =
+            thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
+        let square = (distance / fwhm).powi(2);
+        let gaussian = (PI * LN_2).sqrt() * (-4.0 * LN_2 * square).exp() * (1.0 + 4.0 * square);
+        Ok(eta + (1.0 - eta) * gaussian)
+    }
+
     fn warning(&self, _: f64, _: f64) -> Option<String> {
         None
     }
@@ -1705,9 +1747,6 @@ impl Shape for Pulsed {
                 }
                 _ => 0..x.len(),
             };
-            let points: Vec<[f64; 7]> = (x[support.clone()].iter())
-                .map(|x| pulse(self.pulse, x - position, [fwhm[0], eta[0]], rates))
-                .collect();
             let chains = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
                 let [by_variance, by_lorentzian, rise, fall, share] = slopes[peak];
                 let [by_fwhm, by_eta] =
@@ -1721,7 +1760,39 @@ impl Shape for Pulsed {
                 chains: chains.collect(),
             };
             samples.begin(&drawn);
-            samples.extend(&points);
+            let own = Width {
+                fwhm: fwhm[0],
+                eta: eta[0],
+                by_eta: samples.wanted()[2],
+            };
+            let one_by_one = |samples: &mut Samples<6>, x: &[f64]| {
+                let points: Vec<[f64; 7]> = (x.iter())
+                    .map(|x| pulse(self.pulse, x - position, own, rates))
+                    .collect();
+                samples.extend(&points);
+            };
+            let far = |samples: &mut Samples<6>, x: &[f64]| {
+                let ([Some(first), Some(last)], true) = ([x.first(), x.last()], Far::pays(x.len()))
+                else {
+                    return one_by_one(samples, x);
+                };
+                let ends = [first - position, last - position];
+                let series = Far::new(self.pulse, ends, own, rates);
+                let mut columns = [[0.0; BLOCK]; 7];
+                let mut away = [1.0; BLOCK];
+                for x in x.chunks(BLOCK) {
+                    (away.iter_mut().zip(x)).for_each(|(away, x)| *away = x - position);
+                    series.at(&away, samples.wanted(), &mut columns);
+                    samples.extend_columns(x.len(), &columns);
+                }
+            };
+            let x = &x[support];
+            let clear = Far::begins(self.pulse, fwhm[0], rates);
+            let before = x.partition_point(|&x| x < position - clear);
+            let after = x.partition_point(|&x| x <= position + clear).max(before);
+            far(samples, &x[..before]);
+            one_by_one(samples, &x[before..after]);
+            far(samples, &x[after..]);
             Ok(drawn)
         })?;
         Ok(Profile {

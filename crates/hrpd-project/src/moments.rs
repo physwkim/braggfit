@@ -753,6 +753,7 @@ mod tests {
                 crenel: None,
                 moment: Some(ModulatedMoment {
                     form_factor: given(),
+                    multipoles: Vec::new(),
                     mean: [mean, 0.0, 0.0],
                     waves: waves.to_vec(),
                 }),

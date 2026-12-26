@@ -264,9 +264,10 @@ adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at
 line is calculated in layers. A shift alone is wrong by 1 % of the peak height at 100 cm⁻¹, a radius of 217.5 mm
 and a FWHM of 0.11°, by 19 % at 20 cm⁻¹, and by less than 0.1 % only above some 400 cm⁻¹. The plate must hold the whole
 beam at the lowest angle. `roughness = [0.4, 0.1]` adds `pattern/roughness_p` and `pattern/roughness_q`, the loss at
-low angles by Suortti (1972); `roughness = { c = 0.8, tau = 0.02 }` adds `pattern/roughness_c` and `pattern/roughness_tau`,
+low angles by Suortti (1972), (p + (1 − p) exp(−q/sin θ)) over its value at θ = 90°; `roughness = { c = 0.8, tau = 0.02 }` adds `pattern/roughness_c` and `pattern/roughness_tau`,
 the loss c (τ/sin θ)(1 − τ/sin θ) by Pitschke, Hermann and Mattern (1993), whose constant P₀ goes into the scale
-(times 1 − P₀) and c (divided by it). Without either the surface is smooth.
+(times 1 − P₀) and c (divided by it). Without either the surface is smooth. `mu_r = 0.4` there multiplies the intensities of the
+plate by the absorption of a capillary, `pattern/muR`, as FullProf does with `muR`: no property of a plate, but a file from there can have it.
 
 A flat specimen can also be one of these, each the whole absorption of its pattern:
 
@@ -278,6 +279,9 @@ mu_t = 0.5                                   # or with incidence = 80 the beam i
 [specimen.film]                              # single phases from the surface down: ZnO/mu_t, Si/mu_t
 layers = [{ phase = "ZnO", mu_t = 0.2 }, { phase = "Si", mu_t = 3 }]
 ```
+
+`[specimen.film]` takes both kinds of `roughness` too, `[specimen.fixed_incidence]` that of Suortti, where the mean of 1/sin α and
+1/sin(2θ − α), α the angle of the beam to the surface, stands for 1/sin θ. FullProf ignores a roughness with either, and beside a slit that follows the angle.
 
 `mu_t` counts attenuation lengths. These keys of `[instrument]` go with any of them: `variable_slit = true` for a slit that
 keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter than the beam below that 2θ,
@@ -339,7 +343,7 @@ the `angles`: `angles = [30, 90], table = [[-3, 0, 0], …, [0, 1, 0.98], …, [
 area, and interpolated linearly between two angles. FullProf has the same in its `.shp` files, with a slope after each
 height, which is left out here.
 
-All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
+All but the split one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
 `asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `thompson_cox_hastings` and `pseudo_voigt` (FullProf's
 peak shapes 7 and 12), with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own and on those whose own `thompson_cox_hastings` or `pseudo_voigt`
@@ -419,7 +423,13 @@ like any Gaussian width, only the total has to be positive at each reflection, a
 or `"quadratic"` for a size that depends on the direction, and `extra`, a list of `{ platelet = [0, 0, 1] }`,
 `{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts are
 `cosine` and `sine` (of the angle to a lattice vector, in degrees 2θ, µs or keV), `rule` like the one of `extra`, or `form = 2` or 4, a
-form of that degree in h k l. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
+form of that degree in h k l. FullProf asks its rules of one of the equivalent reflections alone, the one it lists;
+`{ listed = { coefficients = [0, 1, 0], modulus = 3, remainder = 1 } }` and `{ listed_form = [1, 1, 1, 0, 0, 0] }`, one value
+times these multiples of h², k², l², kl, hl and hk (`<phase>/shift_form1`), do the same. Of several `listed` ones the first
+that holds is the only one that counts, and one whose sum is 0 ends the search. `extra` takes rules of that kind too,
+`{ listed = { coefficients = [0, 0, 1], modulus = 2, remainder = 1 } }`: the first that holds counts alone, even if its
+`<phase>/size_rule1`, … is 0, while the sizes of several `rule` add up. They are refused where the choice of
+FullProf is not known, as on rhombohedral axes. A satellite follows a rule if the main reflection that it is listed by does: the FullProf
 manual gives its rules for h k l alone and says nothing of satellites. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
@@ -431,6 +441,9 @@ l², kl, hl, hk: what 1/d² gains by one unit of the component, `[1, 0, 0, 0, 0,
 deviations σ in units of 10⁻⁴, `<phase>/strain1_2`, … the correlations, 0 to start from. A value of a σ below 0 or of a
 correlation outside -1 to 1 is an error, and a fit stops at these limits. Three correlations may each be within them and
 still give a reflection a negative variance; that is an error too, and a fit stays where the variance is not negative.
+The generalised strain parameters of a FullProf file, deviations and correlations of the lengths of the cell, are such
+components, and its generalised size is `size` with the shape `"quadratic"`. Both work over 2θ and times of flight here; FullProf reads
+the first without using them, and the second over times.
 
 `directed_strain` adds up parts with a direction each. `<phase>/strain_variance1`, `strain_variance2`, … are variances of
 Δd/d in units of 10⁻⁸, times the factor of the `law`: `{ stretch = [1, 1, 0] }`, a spread of the length
@@ -591,7 +604,9 @@ beside `form_factor`, for an atom or a site of basis vectors: 1 + Σ C y with th
 allows (mean square 1), whose form factor has iˡ C ⟨jₗ⟩ y(Q) added to it (Brown, International Tables C, 6.1.2). The orders
 are 2, 4 and 6 and the coefficients are the parameters `<phase>/<name>/multipole_<l>_<m>`, from 0. On a cubic site the one
 of order 4 is C = 0.4364 (5γ/2 − 1) with the share γ of the electrons in e_g (Weiss & Freeman, J. Phys. Chem. Solids 10
-(1959) 147). The direction of the moment is the same in the whole atom. Atoms of modulated structures have none.
+(1959) 147). The direction of the moment is the same in the whole atom. The moment of a modulated atom takes the same
+settings; its density is the same all along the wave, under the symmetry that the site has at every x₄. FullProf has no
+such density for a wave.
 
 `multipoles` may also be a list, whose entries are such a table, `{ isotropic = { table = "…", ion = "Mn3+", orders = [2] } }`
 for C ⟨jₗ⟩ without a direction (parameter `isotropic_<l>`), or `{ slater = { order = 3, power = 4, zeta = 8 } }` for
@@ -1009,7 +1024,7 @@ site lies in every way the site allows, in equal parts.
 ```toml
 symmetry = ["x,y,z"]                    # that of a single layer
 faults = { layers = [{ name = "A", atoms = ["C1"] }], transitions = [
-  { from = "A", to = "A", shift = [0.333, 0.667, 1] },
+  { from = "A", to = "A", shift = [0.333, 0.667, 1], spread = [0.01, 0.004] },
   { from = "A", to = "A", shift = [0.667, 0.333, 1], probability = 0.1 },
 ], count = { mean = 40 } }
 ```
@@ -1020,8 +1035,12 @@ layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B
 the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
 numbers instead. The time of such an order grows as the square of its length: with a cell of one atom and six threads a step of a fit takes
 1 s for 400 layers, 3 s for 800 and 15 s for 1600; one of more than a minute is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
-`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Such a phase has a curve and no
-reflections, so what acts by reflection (texture, extinction, size or strain by direction, extraction) is refused beside it.
+`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. `spread` is the mean square deviation (Å²) of the
+shift from its value, of every layer on its own: along any direction in the plane, and normal to it. Six numbers in its place are
+U11, U22, U33, U23, U13 and U12 of a deviation that differs with the direction, as those of an atom in a CIF, with the parameters
+`<phase>/stacking_2_spread_11` to `…_12`; they are the Fats-Waller terms of the FAULTS program, and one below 0 along a direction is reported and counts as 0 there. Data may be angles, times of flight or
+energies; the FAULTS program takes angles alone. Such a phase has a curve and no reflections, so what acts by reflection
+(texture of other planes, extinction, size or strain by direction, extraction) is refused beside it.
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`
 marks the reflections of the crystal of transitions that repeat for ever, whose cell follows the refined one, and
 `average = { cell = [2.5, 2.5, 6.1, 90, 90, 120], group = "R -3 m" }` those of any other. The intensities do not depend on it.
@@ -1040,6 +1059,10 @@ widens the rods in the plane of the layers; `<phase>/layer_width_a` and `…_b` 
 The correlation falls as exp(−2r/W) with the distance r, and a rod between the two directions has a width between
 theirs. The picture of a plane below has the widths; the list along a rod has the intensity integrated across it, which they do not change. From a pattern made by the sum over the pairs of
 atoms, with widths of 45 and 80 Å, they come back within 2 %.
+`texture = { axis = "spindle", march = 0.8 }` in `faults` is for layers that lie flat (`march` below 1) or stand upright (above 1), as
+the plates of a clay do: a March-Dollase density of the normals of the layers about the `"scattering_vector"`, that of a flat plate and
+the one without an `axis`, or about the `"spindle"` of a capillary. Every point of a rod has the density of its own angle to the normal,
+and `<phase>/layer_march` can be refined. Neither FullProf nor its FAULTS has this.
 
 `hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these probabilities, the same for the same
 seed, and prints the `count` that puts it into the input; a held piece keeps its order, and the layers around it follow the
@@ -1276,7 +1299,8 @@ gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` 
 files alone, to simulate from given steps.
 `hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase
 has between two angles, equivalents and satellites each for itself, as a list for `[data.intensities]` with
-`format = "columns"`; the values are F² of the cell, at a scale of 1, with extinction. `--wavelength` takes another than
+`format = "columns"`; the values are F² of the cell, at a scale of 1, with extinction; an anisotropic one and magnetic domains
+count too, though a powder pattern refuses both. `--wavelength` takes another than
 the pattern's, and `--phase` chooses among several. With `--counts 10000` for the strongest the values have Poisson noise
 and σ, else σ is 0, which needs `weighting = "unit"`.
 `--field 0,0,1` with `--polarization` and `--flipper` writes flipping ratios of the main reflections instead, for a field along a, b, c, and
@@ -1375,6 +1399,7 @@ two_theta = 152.9
 dif_c = 20752.1                    # µs/Å
 pulse = "back_to_back"             # or "ikeda_carpenter", "crossover", "symmetric"
 spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { range = […], coefficients = […] }
+curve = { range = [16000, 94000], terms = 3 } # a refinable factor of it, or all of it without one
 absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
 ```
 
@@ -1419,7 +1444,8 @@ reflection has the f′ and f″ of its own energy; within 0.2 % of an edge they
 `curve` is exp(Σ cᵢ Tᵢ), Chebyshev polynomials over a range that holds the data, 1 to 8 of them; the cᵢ are
 `pattern/spectrum/1` and so on. A smooth spectrum and the displacement parameters look alike, exactly so from two terms
 on, and it can take up the intensities that a wrong position leaves. So refine it on a phase of known structure with the
-positions and displacements fixed, then fix it; refined with those of the only phase, it gives a warning.
+positions and displacements fixed, then fix it; refined with those of the only phase, it gives a warning. That of a bank of
+times of flight is the same with its range in µs; FullProf has only a fixed spectrum there.
 
 A pair distribution function G(r) in 1/Å² over r in Å, reduced from a total-scattering measurement elsewhere, is a kind of
 data too (`load_pairs` in a project). It is fitted by itself or beside patterns that share its phases:

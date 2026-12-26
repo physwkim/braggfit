@@ -340,8 +340,7 @@ impl MagneticFormFactor {
             MagneticCurve::Table(points) => return cubics(points),
             MagneticCurve::Slater(_) | MagneticCurve::Orbitals(_) => {
                 return Err(unsupported(
-                    "a modulated structure takes no Slater function or orbitals for its moments"
-                        .into(),
+                    "a Slater function or orbitals have parameters of their own".into(),
                 ));
             }
         };
@@ -756,6 +755,20 @@ pub(crate) struct Densities {
 }
 
 impl Densities {
+    pub(crate) fn new(cell: [f64; 6], each: Vec<Option<Density>>) -> Self {
+        if each.iter().all(Option::is_none) {
+            return Self::default();
+        }
+        Self {
+            cell,
+            metric: Some(Metric::new(cell)),
+            counts: (each.iter())
+                .map(|own| own.as_ref().map_or(0, Density::count))
+                .collect(),
+            each,
+        }
+    }
+
     fn at(&self, atom: usize, image: usize, q: [f64; 3]) -> Option<Aspherical> {
         let density = self.each.get(atom)?.as_ref()?;
         Some(density.at(image, q, self.cell, self.metric.as_ref()?))
@@ -836,7 +849,12 @@ impl Now {
                     spacing,
                     multiplicity,
                 };
-                built.evaluate_with(&satellite, lengths, counts, spread)
+                let density = magnetic::Shapes {
+                    counts: &self.densities.counts,
+                    at: |site, q| self.densities.at(site, 0, q),
+                };
+                let spread = magnetic::Shapes { counts, at: spread };
+                built.evaluate_with(&satellite, lengths, density, spread)
             }
         }
     }
@@ -1258,7 +1276,7 @@ impl Nuclear<'_> {
     }
 
     /// Rotations of the space group that keep a site.
-    fn keepers(&self, site: usize) -> Vec<[[i32; 3]; 3]> {
+    pub(crate) fn keepers(&self, site: usize) -> Vec<[[i32; 3]; 3]> {
         let at = self.sites[site].position;
         let keeps = |(rotation, translation): &&([[i32; 3]; 3], [f64; 3])| {
             cells(moved(rotation, *translation, at), at).is_some()
@@ -1640,9 +1658,6 @@ impl MagneticModel {
     }
 
     fn densities(&self, cell: [f64; 6], own: &[f64]) -> Densities {
-        if self.carriers.iter().all(|c| c.shape.is_none()) {
-            return Densities::default();
-        }
         let each: Vec<Option<Density>> = (self.carriers.iter().enumerate())
             .map(|(c, carrier)| {
                 let rotations = match &self.modes {
@@ -1652,13 +1667,7 @@ impl MagneticModel {
                 Some(Density::new(carrier.shape.clone()?, own, rotations))
             })
             .collect();
-        let count = |density: &Option<Density>| density.as_ref().map_or(0, Density::count);
-        Densities {
-            cell,
-            metric: Some(Metric::new(cell)),
-            counts: each.iter().map(count).collect(),
-            each,
-        }
+        Densities::new(cell, each)
     }
 
     /// The parameters of the densities, in the order of [`Densities`].

@@ -86,6 +86,8 @@ pub struct Structure {
     /// For each atom, one over the number of members that keep its site.
     pub(crate) shares: Vec<f64>,
     parameters: Vec<Parameter>,
+    /// For each atom, where its own begin in `parameters`, and at last where they end.
+    pub(crate) begins: Vec<usize>,
 }
 
 impl Structure {
@@ -109,13 +111,14 @@ impl Structure {
         for (number, atom) in model.atoms.iter().enumerate() {
             shares.push(share(number, atom, &members, &model.waves, cell.lengths)?);
         }
-        let parameters = parameters(&model);
+        let (parameters, begins) = parameters(&model);
         Ok(Self {
             model,
             cell,
             members,
             shares,
             parameters,
+            begins,
         })
     }
 
@@ -129,11 +132,12 @@ impl Structure {
     }
 }
 
-fn parameters(model: &Model) -> Vec<Parameter> {
+fn parameters(model: &Model) -> (Vec<Parameter>, Vec<usize>) {
     let mut list: Vec<Parameter> = (0..6).map(Parameter::Cell).collect();
     for wave in 0..model.waves.len() {
         list.extend((0..3).map(|axis| Parameter::WaveVector { wave, axis }));
     }
+    let mut begins = vec![list.len()];
     for (number, atom) in model.atoms.iter().enumerate() {
         let mut parts: Vec<Part> = (0..3).map(Part::Position).collect();
         parts.push(Part::Occupancy);
@@ -153,8 +157,9 @@ fn parameters(model: &Model) -> Vec<Parameter> {
                 .into_iter()
                 .map(|part| Parameter::Atom { atom: number, part }),
         );
+        begins.push(list.len());
     }
-    list
+    (list, begins)
 }
 
 pub(crate) fn fits(operation: &Operation, cell: &Cell) -> bool {

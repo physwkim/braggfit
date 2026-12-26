@@ -120,6 +120,7 @@ pub fn with_wave(
         Of::Moment => {
             let start = || ModulatedMoment {
                 form_factor: hrpd_mcp::magnetic::constant(),
+                multipoles: Vec::new(),
                 mean: [0.0; 3],
                 waves: Vec::new(),
             };

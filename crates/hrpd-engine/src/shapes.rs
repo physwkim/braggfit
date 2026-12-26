@@ -125,11 +125,11 @@ impl Along {
                 }
                 _ => None,
             },
-            PeakShape::Symmetric(_, Some(_)) if !is_angle => {
+            PeakShape::Symmetric(_, Some(_)) | PeakShape::Numerical(_, Some(_)) if !is_angle => {
                 Some("an asymmetry of the peak shape, whose rule is in angles")
             }
             PeakShape::Diverging(..) if !is_angle => Some("axial divergence"),
-            PeakShape::Triple(_) if !is_angle => {
+            PeakShape::Triple(..) if !is_angle => {
                 Some("a tripled peak shape, whose satellites are at angles")
             }
             _ => None,
@@ -248,6 +248,8 @@ impl Numerical {
                 0.0,
                 0.0,
                 0.0,
+                0.0,
+                0.0,
             ],
         }
     }
@@ -344,8 +346,8 @@ pub enum PeakShape {
     Diverging(Symmetric, Option<Asymmetry>, Option<[f64; 2]>),
     Split(Split),
     Folded(Folded),
-    Triple(Triple),
-    Numerical(Arc<Numerical>),
+    Triple(Triple, Option<Asymmetry>),
+    Numerical(Arc<Numerical>, Option<Asymmetry>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -394,7 +396,7 @@ struct Named {
     angles: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     table: Option<Vec<Vec<f64>>>,
-    /// Makes a symmetric shape asymmetric.
+    /// Makes any shape but the split one asymmetric.
     #[serde(skip_serializing_if = "Option::is_none")]
     asymmetry: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -463,7 +465,9 @@ impl TryFrom<Named> for PeakShape {
             }
         }
         if instrument.is_some() && (axial.is_some() || asymmetry.is_some()) {
-            return Err("a shape with an instrument has no asymmetry and no axial".into());
+            return Err("a shape with an instrument has no asymmetry and no axial: \
+                        thompson_cox_hastings beside a resolution file has both"
+                .into());
         }
         let given =
             |key, values: Option<&[f64]>, belongs| (key, values.map(<[f64]>::to_vec), belongs);
@@ -478,11 +482,7 @@ impl TryFrom<Named> for PeakShape {
             given("wider", wider.as_ref().map(|v| &v[..]), split),
             given("satellites", satellites.as_ref().map(|v| &v[..]), triple),
             given("offset", offset.as_ref().map(std::slice::from_ref), triple),
-            given(
-                "asymmetry",
-                asymmetry.as_ref().map(|v| &v[..]),
-                !(split || triple || numerical),
-            ),
+            given("asymmetry", asymmetry.as_ref().map(|v| &v[..]), !split),
             given(
                 "asymmetry_below",
                 asymmetry_below.as_ref().map(std::slice::from_ref),
@@ -500,6 +500,10 @@ impl TryFrom<Named> for PeakShape {
                 return Err(format!("{key} is not a finite number"));
             }
         }
+        let asymmetry = asymmetry.map(|p| Asymmetry {
+            p,
+            below: asymmetry_below.unwrap_or(180.0),
+        });
         let symmetric = match name {
             Name::Gaussian => Symmetric::Gaussian,
             Name::Lorentzian => Symmetric::Lorentzian,
@@ -533,23 +537,21 @@ impl TryFrom<Named> for PeakShape {
                 let (Some(angles), Some(table)) = (angles, table) else {
                     return Err("numerical needs angles and table".into());
                 };
-                return Ok(Self::Numerical(Arc::new(Numerical::new(angles, table)?)));
+                let numerical = Arc::new(Numerical::new(angles, table)?);
+                return Ok(Self::Numerical(numerical, asymmetry));
             }
             Name::TriplePseudoVoigt => {
                 let (Some(satellites), Some(offset)) = (satellites, offset) else {
                     return Err("triple_pseudo_voigt needs satellites and offset".into());
                 };
-                return Ok(Self::Triple(Triple {
+                let triple = Triple {
                     eta: eta.unwrap_or(HALF_LORENTZIAN),
                     satellites,
                     offset,
-                }));
+                };
+                return Ok(Self::Triple(triple, asymmetry));
             }
         };
-        let asymmetry = asymmetry.map(|p| Asymmetry {
-            p,
-            below: asymmetry_below.unwrap_or(180.0),
-        });
         Ok(match axial {
             Some(own) => Self::Diverging(symmetric, asymmetry, own),
             None => Self::Symmetric(symmetric, asymmetry),
@@ -575,8 +577,8 @@ impl From<PeakShape> for Named {
                 (Name::SplitPseudoVoigt, Some(split.eta), None)
             }
             PeakShape::Folded(_) => (Name::ThompsonCoxHastings, None, None),
-            PeakShape::Triple(triple) => (Name::TriplePseudoVoigt, Some(triple.eta), None),
-            PeakShape::Numerical(_) => (Name::Numerical, None, None),
+            PeakShape::Triple(triple, _) => (Name::TriplePseudoVoigt, Some(triple.eta), None),
+            PeakShape::Numerical(..) => (Name::Numerical, None, None),
         };
         let axial = match shape {
             PeakShape::Diverging(_, _, None) => Some(Divergence::OfPattern(true)),
@@ -595,8 +597,14 @@ impl From<PeakShape> for Named {
             PeakShape::Folded(Folded::ThompsonCoxHastings { left, right }) => {
                 instrument = Some(Instrument::Split { left, right });
             }
-            PeakShape::Triple(given) => triple = Some(given),
-            PeakShape::Numerical(given) => numerical = Some(given),
+            PeakShape::Triple(given, skewed) => {
+                triple = Some(given);
+                asymmetry = skewed;
+            }
+            PeakShape::Numerical(given, skewed) => {
+                numerical = Some(given);
+                asymmetry = skewed;
+            }
         }
         Self {
             name,
@@ -630,24 +638,28 @@ pub(crate) struct Analytic {
     pub span: [f64; 2],
 }
 
-/// What a shape at one place is made of, with the slopes: one of five numbers by one variable.
-pub(crate) type Five = [f64; 5];
+/// How many [`Quantities`] fix a shape without an asymmetry. The factors of Fa and Fb come behind.
+const PLAIN: usize = 5;
 
-/// The numbers that fix the shape of one peak. For a symmetric shape: H, then η or m, then the
-/// factors of Fa and Fb; for a split one: H and η of the low-angle half, then of the other; for a
-/// triple one: H, η, D, X and Y; for a numerical one: H and the place among its profiles.
+/// What a shape at one place is made of, or the slopes of that by one variable.
+pub(crate) type Numbers = [f64; PLAIN + 2];
+
+/// The numbers that fix the shape of one peak. For a symmetric shape: H, then η or m; for a split
+/// one: H and η of the low-angle half, then of the other; for a triple one: H, η, D, X and Y; for a
+/// numerical one: H and the place among its profiles. From [`PLAIN`] on for all: the factors of Fa
+/// and Fb.
 pub(crate) struct Quantities {
-    pub value: Five,
+    pub value: Numbers,
     /// At constant widths.
-    pub by_angle: Five,
-    by_variance: Five,
-    by_lorentzian: Five,
-    pub by_own: Vec<Five>,
+    pub by_angle: Numbers,
+    by_variance: Numbers,
+    by_lorentzian: Numbers,
+    pub by_own: Vec<Numbers>,
 }
 
 impl Quantities {
     /// The slopes by what changes the variance and the Lorentzian FWHM by as much as given.
-    pub(crate) fn by_widths(&self, [by_variance, by_lorentzian]: [f64; 2]) -> Five {
+    pub(crate) fn by_widths(&self, [by_variance, by_lorentzian]: [f64; 2]) -> Numbers {
         std::array::from_fn(|i| {
             self.by_variance[i] * by_variance + self.by_lorentzian[i] * by_lorentzian
         })
@@ -858,12 +870,12 @@ pub(crate) fn takes_axial(shape: &PeakShape) -> bool {
     )
 }
 
-/// A value, its slope by the distance from the peak and by the five [`Quantities`].
+/// A value, its slope by the distance from the peak and by the [`Quantities`].
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Point {
     pub value: f64,
     pub by_x: f64,
-    pub by: Five,
+    pub by: Numbers,
 }
 
 /// lnΓ(m) − lnΓ(m − ½) and its derivative.
@@ -959,7 +971,7 @@ fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> [f64; 4] {
 }
 
 /// Of unit area, with one height for both halves.
-pub(crate) fn split(x: f64, quantities: &Five) -> Point {
+pub(crate) fn split(x: f64, quantities: &Numbers) -> Point {
     let side = if x < 0.0 { 0 } else { 2 };
     let (fwhm, eta) = (quantities[side], quantities[side + 1]);
     let u = x / fwhm;
@@ -970,7 +982,7 @@ pub(crate) fn split(x: f64, quantities: &Five) -> Point {
     let area = quantities[0] * halves[0] + quantities[2] * halves[1];
     let value = (g + eta * (l - g)) / area;
     let slope = (dg + eta * (dl - dg)) / area;
-    let mut by = [0.0; 5];
+    let mut by = Numbers::default();
     for (i, half) in [(0, halves[0]), (2, halves[1])] {
         by[i] = -value * half / area;
         by[i + 1] = -value * quantities[i] * 0.5 * (area_l - area_g) / area;
@@ -984,8 +996,8 @@ pub(crate) fn split(x: f64, quantities: &Five) -> Point {
     }
 }
 
-fn triple(x: f64, quantities: &Five) -> Point {
-    let [fwhm, eta, distance, above, below] = *quantities;
+fn triple(x: f64, quantities: &Numbers) -> Point {
+    let [fwhm, eta, distance, above, below, ..] = *quantities;
     let [high, centre, low] = [x - distance, x, x + distance].map(|x| pseudo_voigt(x, fwhm, eta));
     let [value, by_x, by_fwhm, by_eta] = std::array::from_fn(|i| {
         above * high[i] + (1.0 - above - below) * centre[i] + below * low[i]
@@ -999,6 +1011,8 @@ fn triple(x: f64, quantities: &Five) -> Point {
             below * low[1] - above * high[1],
             high[0] - centre[0],
             low[0] - centre[0],
+            0.0,
+            0.0,
         ],
     }
 }
@@ -1037,15 +1051,15 @@ pub(crate) fn asymmetry_factor(z: f64, a: f64, b: f64) -> [f64; 4] {
 }
 
 /// Multiplies a shape of FWHM `quantities[0]` by 1 + a Fa + b Fb.
-fn skew(point: Point, x: f64, quantities: &Five) -> Point {
-    let [fwhm, _, a, b, _] = *quantities;
+fn skew(point: Point, x: f64, quantities: &Numbers) -> Point {
+    let (fwhm, a, b) = (quantities[0], quantities[PLAIN], quantities[PLAIN + 1]);
     let z = x / fwhm;
     let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
     let slope = by_z / fwhm;
     let mut by = point.by.map(|d| d * factor);
     by[0] -= point.value * slope * z;
-    by[2] = point.value * by_a;
-    by[3] = point.value * by_b;
+    by[PLAIN] = point.value * by_a;
+    by[PLAIN + 1] = point.value * by_b;
     Point {
         value: point.value * factor,
         by_x: point.by_x * factor + point.value * slope,
@@ -1102,6 +1116,16 @@ fn single_width(v: f64, l: f64) -> Result<[f64; 3], EngineError> {
 }
 
 impl Analytic {
+    fn asymmetry(&self) -> Option<Asymmetry> {
+        match &self.shape {
+            PeakShape::Symmetric(_, own)
+            | PeakShape::Diverging(_, own, _)
+            | PeakShape::Triple(_, own)
+            | PeakShape::Numerical(_, own) => *own,
+            PeakShape::Split(_) | PeakShape::Folded(_) => None,
+        }
+    }
+
     fn variance(&self, widths: &Widths) -> f64 {
         widths.variance.value + self.floor
     }
@@ -1111,12 +1135,12 @@ impl Analytic {
         let names: &[&str] = match &self.shape {
             PeakShape::Symmetric(Symmetric::PseudoVoigt { .. }, _)
             | PeakShape::Diverging(Symmetric::PseudoVoigt { .. }, ..)
-            | PeakShape::Triple(_) => &["eta"],
+            | PeakShape::Triple(..) => &["eta"],
             PeakShape::Split(_) | PeakShape::Folded(Folded::Split(..)) => &["eta", "eta_right"],
             PeakShape::Symmetric(..)
             | PeakShape::Diverging(..)
             | PeakShape::Folded(Folded::ThompsonCoxHastings { .. })
-            | PeakShape::Numerical(_) => &[],
+            | PeakShape::Numerical(..) => &[],
         };
         let of = |name: &&str| {
             let constant = format!("{}/{name}", self.owner);
@@ -1152,11 +1176,11 @@ impl Analytic {
         let held = angle.clamp(self.span[0], self.span[1]);
         let moves = f64::from(u8::from(held == angle));
         let mut q = Quantities {
-            value: [0.0; 5],
-            by_angle: [0.0; 5],
-            by_variance: [0.0; 5],
-            by_lorentzian: [0.0; 5],
-            by_own: vec![[0.0; 5]; values.len()],
+            value: Numbers::default(),
+            by_angle: Numbers::default(),
+            by_variance: Numbers::default(),
+            by_lorentzian: Numbers::default(),
+            by_own: vec![Numbers::default(); values.len()],
         };
         let mut width = |i: usize, [value, by_v, by_l]: [f64; 3]| {
             q.value[i] = value;
@@ -1164,29 +1188,17 @@ impl Analytic {
             q.by_lorentzian[i] = by_l;
         };
         match &self.shape {
-            PeakShape::Symmetric(symmetric, asymmetry)
-            | PeakShape::Diverging(symmetric, asymmetry, _) => {
-                let own = match symmetric {
+            PeakShape::Symmetric(symmetric, _) | PeakShape::Diverging(symmetric, ..) => {
+                match symmetric {
                     Symmetric::ThompsonCoxHastings => {
                         let [fwhm, eta] = thompson_cox_hastings(v, l)?;
                         width(0, fwhm);
                         width(1, eta);
-                        0
                     }
                     _ => {
                         width(0, single_width(v, l)?);
-                        let own = symmetric.own((self.along, held), values, &mut q)?;
+                        symmetric.own((self.along, held), values, &mut q)?;
                         q.by_angle[1] *= moves;
-                        own
-                    }
-                };
-                if let Some(asymmetry) = asymmetry {
-                    let [factors, slopes] = asymmetry.factors(angle);
-                    for (i, p) in values[own..].iter().enumerate() {
-                        let (over, of) = (i / 2, 2 + i % 2);
-                        q.value[of] += p * factors[over];
-                        q.by_angle[of] += p * slopes[over];
-                        q.by_own[own + i][of] = factors[over];
                     }
                 }
             }
@@ -1225,11 +1237,11 @@ impl Analytic {
                     }
                 }
             }
-            PeakShape::Numerical(numerical) => {
+            PeakShape::Numerical(numerical, _) => {
                 width(0, single_width(v, l)?);
                 [q.value[1], q.by_angle[1]] = numerical.place(angle);
             }
-            PeakShape::Triple(_) => {
+            PeakShape::Triple(..) => {
                 let (sin, cos) = (0.5 * angle).to_radians().sin_cos();
                 width(0, single_width(v, l)?);
                 q.value[1] = values[0] + values[1] * held;
@@ -1246,39 +1258,50 @@ impl Analytic {
                 q.by_own[4][2] = by_offset;
             }
         }
+        if let Some(asymmetry) = self.asymmetry() {
+            let [factors, slopes] = asymmetry.factors(angle);
+            // Its four parameters are the last ones of a shape.
+            let own = values.len() - 4;
+            for (i, p) in values[own..].iter().enumerate() {
+                let (over, of) = (i / 2, PLAIN + i % 2);
+                q.value[of] += p * factors[over];
+                q.by_angle[of] += p * slopes[over];
+                q.by_own[own + i][of] = factors[over];
+            }
+        }
         Ok(q)
     }
 
     /// The shape of one peak by the distance from it.
-    fn at(&self, q: &Five) -> Box<dyn Fn(f64) -> Point> {
+    fn at(&self, q: &Numbers) -> Box<dyn Fn(f64) -> Point> {
         let q = *q;
-        let (symmetric, asymmetry) = match &self.shape {
-            PeakShape::Symmetric(symmetric, asymmetry)
-            | PeakShape::Diverging(symmetric, asymmetry, _) => (*symmetric, *asymmetry),
-            PeakShape::Numerical(numerical) => {
+        let is_skewed = self.asymmetry().is_some();
+        let skewed = move |point: Point, x: f64| match is_skewed {
+            true => skew(point, x, &q),
+            false => point,
+        };
+        let symmetric = match &self.shape {
+            PeakShape::Symmetric(symmetric, _) | PeakShape::Diverging(symmetric, ..) => *symmetric,
+            PeakShape::Numerical(numerical, _) => {
                 let numerical = Arc::clone(numerical);
-                return Box::new(move |x| numerical.at(x, q[0], q[1]));
+                return Box::new(move |x| skewed(numerical.at(x, q[0], q[1]), x));
             }
             PeakShape::Split(_) | PeakShape::Folded(_) => {
                 return Box::new(move |x| split(x, &q));
             }
-            PeakShape::Triple(_) => return Box::new(move |x| triple(x, &q)),
+            PeakShape::Triple(..) => return Box::new(move |x| skewed(triple(x, &q), x)),
         };
         let point = |[value, by_x, by_fwhm, by_form]: [f64; 4]| Point {
             value,
             by_x,
-            by: [by_fwhm, by_form, 0.0, 0.0, 0.0],
-        };
-        let skewed = move |form: [f64; 4], x: f64| match asymmetry {
-            Some(_) => skew(point(form), x, &q),
-            None => point(form),
+            by: [by_fwhm, by_form, 0.0, 0.0, 0.0, 0.0, 0.0],
         };
         match symmetric.exponent(q[1]) {
             Some(m) => {
                 let power = Power::new(m);
-                Box::new(move |x| skewed(power.at(x, q[0]), x))
+                Box::new(move |x| skewed(point(power.at(x, q[0])), x))
             }
-            None => Box::new(move |x| skewed(pseudo_voigt(x, q[0], q[1]), x)),
+            None => Box::new(move |x| skewed(point(pseudo_voigt(x, q[0], q[1])), x)),
         }
     }
 
@@ -1286,7 +1309,9 @@ impl Analytic {
     fn support(&self, x: &[f64], position: f64, fwhm: f64) -> std::ops::Range<usize> {
         let [low, high] = match &self.shape {
             PeakShape::Symmetric(Symmetric::Gaussian, _) => [-GAUSSIAN_SUPPORT, GAUSSIAN_SUPPORT],
-            PeakShape::Numerical(numerical) => [numerical.x[0], numerical.x[numerical.x.len() - 1]],
+            PeakShape::Numerical(numerical, _) => {
+                [numerical.x[0], numerical.x[numerical.x.len() - 1]]
+            }
             _ => return 0..x.len(),
         };
         x.partition_point(|x| *x < position + low * fwhm)
@@ -1327,20 +1352,20 @@ impl Symmetric {
         }
     }
 
-    /// Puts η or m in its place, and returns how many of `values` it took.
+    /// Puts η or m, by the first of `values`, in its place.
     fn own(
         self,
         (along, angle): (Along, f64),
         values: &[f64],
         q: &mut Quantities,
-    ) -> Result<usize, EngineError> {
+    ) -> Result<(), EngineError> {
         let (powers, slopes) = match self {
             Self::PseudoVoigt { .. } => (vec![1.0, angle], vec![0.0, 1.0]),
             Self::PearsonVii { .. } => {
                 let t = 1.0 / angle;
                 (vec![1.0, t, t * t], vec![0.0, -t * t, -2.0 * t * t * t])
             }
-            _ => return Ok(0),
+            _ => return Ok(()),
         };
         for (i, (power, slope)) in powers.iter().zip(slopes).enumerate() {
             q.value[1] += values[i] * power;
@@ -1357,7 +1382,7 @@ impl Symmetric {
                 along.place(angle)
             )));
         }
-        Ok(powers.len())
+        Ok(())
     }
 }
 
@@ -1553,13 +1578,8 @@ impl Shape for Analytic {
             parameter.name = format!("{}/{}", self.owner, parameter.name);
         };
         let mut parameters = match &self.shape {
-            PeakShape::Symmetric(symmetric, asymmetry)
-            | PeakShape::Diverging(symmetric, asymmetry, _) => {
-                let mut parameters = symmetric.parameters();
-                let own = asymmetry.iter().flat_map(|a| a.parameters(&self.owner));
-                parameters.iter_mut().for_each(named);
-                parameters.extend(own);
-                return parameters;
+            PeakShape::Symmetric(symmetric, _) | PeakShape::Diverging(symmetric, ..) => {
+                symmetric.parameters()
             }
             PeakShape::Split(split) | PeakShape::Folded(Folded::Split(split, _)) => [
                 ("eta", split.eta[0]),
@@ -1572,12 +1592,15 @@ impl Shape for Analytic {
             ]
             .map(|(name, value)| Parameter::new(name, value))
             .into(),
-            PeakShape::Folded(_) | PeakShape::Numerical(_) => Vec::new(),
-            PeakShape::Triple(Triple {
-                eta,
-                satellites,
-                offset,
-            }) => [
+            PeakShape::Folded(_) | PeakShape::Numerical(..) => Vec::new(),
+            PeakShape::Triple(
+                Triple {
+                    eta,
+                    satellites,
+                    offset,
+                },
+                _,
+            ) => [
                 ("eta", eta[0]),
                 ("eta_slope", eta[1]),
                 ("satellite_above", satellites[0]),
@@ -1588,6 +1611,9 @@ impl Shape for Analytic {
             .into(),
         };
         parameters.iter_mut().for_each(named);
+        // Behind all others: `quantities` counts them from the end.
+        let asymmetry = self.asymmetry().into_iter();
+        parameters.extend(asymmetry.flat_map(|own| own.parameters(&self.owner)));
         parameters
     }
 
@@ -1600,8 +1626,8 @@ impl Shape for Analytic {
         Ok(match self.shape {
             PeakShape::Symmetric(..)
             | PeakShape::Diverging(..)
-            | PeakShape::Triple(_)
-            | PeakShape::Numerical(_) => [q[0]; 2],
+            | PeakShape::Triple(..)
+            | PeakShape::Numerical(..) => [q[0]; 2],
             PeakShape::Split(_) | PeakShape::Folded(_) => [q[0], q[2]],
         })
     }
@@ -1634,11 +1660,11 @@ impl Shape for Analytic {
                 };
                 [one; 2]
             }
-            PeakShape::Triple(_) => [by_area(q[0], q[1]); 2],
+            PeakShape::Triple(..) => [by_area(q[0], q[1]); 2],
             PeakShape::Split(_) | PeakShape::Folded(_) => {
                 [by_height(q[0], q[1]), by_height(q[2], q[3])]
             }
-            PeakShape::Numerical(_) => [None; 2],
+            PeakShape::Numerical(..) => [None; 2],
         };
         Ok(match sides {
             [Some(low), Some(high)] => Some(Voigt {
@@ -1671,8 +1697,24 @@ impl Shape for Analytic {
     }
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
+        match self.asymmetry() {
+            Some(_) => self.profile_by::<{ PLAIN + 3 }>(x, peaks, values),
+            None => self.profile_by::<{ PLAIN + 1 }>(x, peaks, values),
+        }
+    }
+}
+
+impl Analytic {
+    /// `N` is the [`Quantities`] that the shape has, with or without those of an asymmetry, and the
+    /// distance from the peak before them.
+    fn profile_by<const N: usize>(
+        &self,
+        x: &[f64],
+        peaks: &Peaks,
+        values: &[f64],
+    ) -> Result<Profile, EngineError> {
         let rows = peaks.broadening.len() + values.len();
-        let accumulation = accumulate::<6>(x.len(), peaks, rows, |peak, samples| {
+        let accumulation = accumulate::<N>(x.len(), peaks, rows, |peak, samples| {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let widths = &peaks.widths[peak];
             let q = self.quantities(angle, widths, values)?;
@@ -1681,7 +1723,7 @@ impl Shape for Analytic {
                 Along::Angle => {
                     q.by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta])
                 }
-                Along::Spacing | Along::Energy => [0.0; 5],
+                Along::Spacing | Along::Energy => Numbers::default(),
             };
             for (total, slope) in by_angle.iter_mut().zip(q.by_angle) {
                 *total += slope;
@@ -1690,13 +1732,14 @@ impl Shape for Analytic {
                 let [by_variance, by_lorentzian, ..] = slopes[peak];
                 q.by_widths([by_variance, by_lorentzian])
             });
-            // The sixth is the distance from the peak.
-            let with = |[a, b, c, d, e]: Five, by_x: f64| [a, b, c, d, e, by_x];
+            let with = |by: Numbers, by_x: f64| -> [f64; N] {
+                std::array::from_fn(|i| if i == 0 { by_x } else { by[i - 1] })
+            };
             let shape = self.at(&q.value);
             let support = self.support(x, position, q.value[0]);
             let drawn = Drawn {
                 start: support.start,
-                by_position: with([0.0; 5], -1.0),
+                by_position: with(Numbers::default(), -1.0),
                 by_angle: with(by_angle, 0.0),
                 chains: broadening
                     .chain(q.by_own.iter().copied())
@@ -1707,8 +1750,8 @@ impl Shape for Analytic {
             samples.begin(&drawn);
             let points = x[support].iter().map(|x| {
                 let point = shape(x - position);
-                let [a, b, c, d, e] = point.by;
-                [point.value, a, b, c, d, e, point.by_x]
+                let [a, b, c, d, e, f, g] = point.by;
+                [point.value, point.by_x, a, b, c, d, e, f, g]
             });
             samples.extend(&points.collect::<Vec<_>>());
             Ok(drawn)

@@ -103,13 +103,18 @@ pub fn corrections() -> Vec<Value> {
         } }),
         json!({ "size": {
             "phase": 0, "diameter": 1000.0, "mixing": 0.5, "shape": "quadratic",
-            "extra": [{ "needle": [0, 0, 1] }],
+            "extra": [
+                { "needle": [0, 0, 1] },
+                { "listed": { "coefficients": [0, 0, 1], "modulus": 2, "remainder": 1 } },
+            ],
         } }),
         json!({ "hkl_shifts": { "phase": 0, "shifts": [
             { "cosine": [0, 0, 1] },
             { "sine": [0, 0, 1] },
             { "rule": { "coefficients": [0, 0, 1], "modulus": 2, "remainder": 0 } },
             { "form": 4 },
+            { "listed": { "coefficients": [0, 1, 0], "modulus": 3, "remainder": 1 } },
+            { "listed_form": [1, 1, 1, 0, 0, 0] },
         ] } }),
         json!({ "single": { "phase": 0, "reflections": [[1, 1, 1]] } }),
         json!({ "overall_displacement": { "phase": 0, "b": 0.0 } }),
@@ -127,7 +132,7 @@ pub fn corrections() -> Vec<Value> {
         } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "symmetric", "relative_bins": null,
-            "spectrum": null, "absorption": null,
+            "spectrum": null, "curve": { "range": [1000.0, 30000.0], "terms": 4 }, "absorption": null,
         } }),
         json!({ "time_of_flight": {
             "two_theta": 150.0, "dif_c": 5000.0, "pulse": "ikeda_carpenter", "relative_bins": 0.0005,

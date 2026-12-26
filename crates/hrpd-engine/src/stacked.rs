@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::displacement::{Displacement, INDICES, matrix};
 use crate::experiment::{Patterns, Reflections, Stack};
-use crate::faults::{Atom, Count, Stacking, Thermal, Transition, Which};
+use crate::faults::{Atom, Count, Spread, Stacking, Thermal, Transition, Which};
 use crate::magnetic::AXES;
 use crate::pattern::Model;
 use crate::terms::Condition;
+use crate::texture::TextureAxis;
 use crate::{EngineError, Params, Phase, unsupported};
 
 mod structure;
@@ -21,6 +22,7 @@ const MOST_DRAWN: usize = 5000;
 
 /// Å, of a layer.
 const LEAST_WIDTH: f64 = 1.0;
+const MARCH: [f64; 2] = [0.1, 10.0];
 
 /// Takes the place of the order of the layers in a phase. The cell of the phase is that of one
 /// layer: a and b lie in it, and c goes from a layer to the next where a transition has no shift
@@ -39,6 +41,24 @@ pub struct Stacked {
     /// it. Without them the layers have no end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<[f64; 2]>,
+    /// Layers that lie flat, or upright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<StackTexture>,
+}
+
+/// March-Dollase density of the normals of the layers: Dollase, J. Appl. Cryst. 19 (1986) 267.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StackTexture {
+    /// The scattering vector or the spindle.
+    #[serde(default = "of_a_plate")]
+    pub axis: TextureAxis,
+    /// 1 is a powder without texture; below 1 the normals gather at the axis.
+    pub march: f64,
+}
+
+fn of_a_plate() -> TextureAxis {
+    TextureAxis::ScatteringVector
 }
 
 /// A crystal near to the stack. The intensities do not depend on it.
@@ -81,9 +101,8 @@ pub struct StackTransition {
     pub probability: Option<f64>,
     /// From the origin of one layer to that of the next, in cell edges.
     pub shift: [f64; 3],
-    /// Mean square deviation (Å²) from the shift, in the plane of the layers and normal to it.
     #[serde(default, skip_serializing_if = "sharp")]
-    pub spread: [f64; 2],
+    pub spread: Spread,
 }
 
 /// Layers of a crystal.
@@ -113,8 +132,8 @@ pub struct StackPiece {
     pub layers: Vec<String>,
 }
 
-fn sharp(spread: &[f64; 2]) -> bool {
-    *spread == [0.0; 2]
+fn sharp(spread: &Spread) -> bool {
+    *spread == Spread::default()
 }
 
 /// What a parameter of a stack is.
@@ -125,6 +144,7 @@ enum Kind {
     Spread(usize, usize),
     Count,
     Width(usize),
+    March,
 }
 
 struct Image {
@@ -165,7 +185,8 @@ impl Stacked {
                 kinds.extend(transition.probability.map(|_| Kind::Probability(t)));
             }
             kinds.extend((0..3).map(|axis| Kind::Shift(t, axis)));
-            kinds.extend((0..2).map(|way| Kind::Spread(t, way)));
+            let spread = transition.spread.values().iter().enumerate();
+            kinds.extend(spread.map(|(way, _)| Kind::Spread(t, way)));
         }
         if let StackCount::Mean(_) = self.count {
             kinds.push(Kind::Count);
@@ -173,6 +194,7 @@ impl Stacked {
         if self.width.is_some() {
             kinds.extend((0..2).map(Kind::Width));
         }
+        kinds.extend(self.texture.map(|_| Kind::March));
         kinds
     }
 
@@ -191,11 +213,21 @@ impl Stacked {
                     self.transitions[t].shift[axis],
                     [f64::NEG_INFINITY, f64::INFINITY],
                 ),
-                Kind::Spread(t, way) => (
-                    format!("stacking_{}_{}", t + 1, ["spread", "spread_normal"][way]),
-                    self.transitions[t].spread[way],
-                    [0.0, f64::INFINITY],
-                ),
+                Kind::Spread(t, way) => {
+                    let spread = &self.transitions[t].spread;
+                    let (name, least) = match spread {
+                        Spread::Plane(_) => (["", "_normal"][way], 0.0),
+                        Spread::Tensor(_) => (
+                            ["_11", "_22", "_33", "_23", "_13", "_12"][way],
+                            if way < 3 { 0.0 } else { f64::NEG_INFINITY },
+                        ),
+                    };
+                    (
+                        format!("stacking_{}_spread{name}", t + 1),
+                        spread.values()[way],
+                        [least, f64::INFINITY],
+                    )
+                }
                 Kind::Count => (
                     "layers".into(),
                     match self.count {
@@ -208,6 +240,11 @@ impl Stacked {
                     ["layer_width_a", "layer_width_b"][i].into(),
                     self.width.map_or(f64::INFINITY, |width| width[i]),
                     [LEAST_WIDTH, f64::INFINITY],
+                ),
+                Kind::March => (
+                    "layer_march".into(),
+                    self.texture.map_or(1.0, |texture| texture.march),
+                    MARCH,
                 ),
             })
             .collect()
@@ -232,11 +269,16 @@ impl Stacked {
             match kind {
                 Kind::Probability(t) => self.transitions[t].probability = Some(value),
                 Kind::Shift(t, axis) => self.transitions[t].shift[axis] = value,
-                Kind::Spread(t, way) => self.transitions[t].spread[way] = value,
+                Kind::Spread(t, way) => self.transitions[t].spread.values_mut()[way] = value,
                 Kind::Count => self.count = StackCount::Mean(value),
                 Kind::Width(i) => {
                     if let Some(width) = &mut self.width {
                         width[i] = value;
+                    }
+                }
+                Kind::March => {
+                    if let Some(texture) = &mut self.texture {
+                        texture.march = value;
                     }
                 }
             }
@@ -274,9 +316,11 @@ impl Stacked {
         self.layers == other.layers
             && self.transitions.len() == other.transitions.len()
             && self.width.is_some() == other.width.is_some()
+            && self.texture.map(|own| own.axis) == other.texture.map(|own| own.axis)
             && pairs.all(|(own, other)| {
-                (&own.from, &own.to, own.probability.is_some())
-                    == (&other.from, &other.to, other.probability.is_some())
+                let kind =
+                    |own: &StackTransition| (own.probability.is_some(), own.spread.values().len());
+                (&own.from, &own.to, kind(own)) == (&other.from, &other.to, kind(other))
             })
             && match self.is_given() {
                 true => self.count == other.count,
@@ -284,6 +328,12 @@ impl Stacked {
                     std::mem::discriminant(&self.count) == std::mem::discriminant(&other.count)
                 }
             }
+    }
+
+    /// Index in [`Self::parameters`].
+    pub(crate) fn march(&self) -> Option<usize> {
+        let mut kinds = self.kinds().into_iter();
+        kinds.position(|kind| matches!(kind, Kind::March))
     }
 
     fn layer(&self, name: &str) -> Option<usize> {
@@ -593,6 +643,20 @@ impl StackModel {
         if let Err(why) = own.order() {
             return refuse(why);
         }
+        if let Some(texture) = own.texture {
+            if texture.axis == TextureAxis::Beam {
+                return refuse(
+                    "the texture of the layers is about the scattering vector or the spindle"
+                        .into(),
+                );
+            }
+            if !(MARCH[0]..=MARCH[1]).contains(&texture.march) {
+                return refuse(format!(
+                    "a texture of the layers with march = {}; it goes from {} to {}",
+                    texture.march, MARCH[0], MARCH[1]
+                ));
+            }
+        }
         let sites = phase.atoms();
         let loose = sites.iter().find(|site| {
             let mut layers = own.layers.iter();
@@ -748,6 +812,8 @@ impl StackModel {
                         Kind::Spread(t, way) => Which::Spread(t, way),
                         Kind::Count => Which::Count,
                         Kind::Width(i) => Which::Width(i),
+                        // Of the powder, not of the stack.
+                        Kind::March => continue,
                     };
                     add(which, k, 1.0);
                 }
@@ -829,7 +895,7 @@ mod tests {
             to: to.into(),
             probability,
             shift: [0.0, 0.0, 1.0],
-            spread: [0.0; 2],
+            spread: Spread::default(),
         };
         let layer = |name: &str| StackLayer {
             name: name.into(),
@@ -847,6 +913,7 @@ mod tests {
             count: StackCount::Infinite,
             average: None,
             width: None,
+            texture: None,
         }
     }
 

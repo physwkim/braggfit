@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
-use crate::pattern::{Column, Evaluation, Floor, Intensities, Model};
+use crate::pattern::{Column, Evaluation, Floor, Intensities, Memory, Model};
 use crate::restraints::Restraint;
 use crate::rigid::Body;
 use crate::terms::Condition;
@@ -145,6 +145,8 @@ impl<'a> Patterns<'a> {
 
 pub(crate) enum Reflections<'a> {
     None,
+    /// None either, but a pattern may have a value of its own in these.
+    Placed(&'a Params),
     Calculated(&'a Params),
     Observed(&'a Params),
 }
@@ -154,6 +156,7 @@ pub(crate) struct Part<'a> {
     pub weight: f64,
     pub setup: &'a Setup,
     pub model: Model<'a>,
+    memory: Memory,
     /// Place of its first point among those of all patterns.
     pub offset: usize,
     alone: bool,
@@ -259,9 +262,9 @@ impl<'a> Stack<'a> {
         let mut parts: Vec<Part> = Vec::new();
         let now = match reflections {
             Reflections::None => None,
-            Reflections::Calculated(params) | Reflections::Observed(params) => {
-                Some(Resolved::new(params)?)
-            }
+            Reflections::Placed(params)
+            | Reflections::Calculated(params)
+            | Reflections::Observed(params) => Some(Resolved::new(params)?),
         };
         for &(name, weight, setup) in &patterns.members {
             let explain = |error| match alone {
@@ -273,6 +276,7 @@ impl<'a> Stack<'a> {
                 weight: if alone { 1.0 } else { weight },
                 setup,
                 model: Model::new(setup).map_err(explain)?,
+                memory: Memory::default(),
                 offset: parts.last().map_or(0, |part| part.range().end),
                 alone,
                 names: Vec::new(),
@@ -291,7 +295,7 @@ impl<'a> Stack<'a> {
                 part.model = part.model.with_steps(|local| now.slopes(&names[local]));
             }
             let model = match reflections {
-                Reflections::None => Ok(part.model),
+                Reflections::None | Reflections::Placed(_) => Ok(part.model),
                 Reflections::Calculated(params) => {
                     let local = part.local(params)?;
                     part.model.with_reflections(&local)
@@ -618,7 +622,8 @@ impl<'a> Stack<'a> {
                 .map(|(local, name)| (local.clone(), name))
                 .unzip();
             let local = part.local(&now.params)?;
-            let own = (part.model.evaluate(&local, &intensities, &wanted))
+            let own = (part.model)
+                .evaluate_with(&part.memory, &local, &intensities, &wanted)
                 .map_err(|error| part.explain(error))?;
             let own = part.model.filtered(own, &local, &wanted)?;
             for (name, column) in names.into_iter().zip(&own.columns) {

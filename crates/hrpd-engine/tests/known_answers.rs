@@ -461,6 +461,7 @@ fn superspace() -> Case {
             crenel: None,
             moment: Some(ModulatedMoment {
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 mean: moment[0],
                 waves: vec![harmonic(moment)],
             }),

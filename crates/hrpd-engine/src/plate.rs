@@ -221,7 +221,9 @@ fn loss(name: &str, default: f64, limits: [f64; 2]) -> Parameter {
 
 /// Loss of intensity at low angles from a rough surface, (p + (1 - p) exp(-q / sin θ)) / (p +
 /// (1 - p) exp(-q)): Suortti, J. Appl. Cryst. 5 (1972) 325, normalized to 1 at 2θ = 180°.
-/// `pattern/roughness_p` = 1 or `pattern/roughness_q` = 0 is a smooth surface.
+/// `pattern/roughness_p` = 1 or `pattern/roughness_q` = 0 is a smooth surface. Beside a
+/// [`crate::FixedIncidence`] the ways in and out of the rough layer differ, and 1 / sin θ is the
+/// mean of 1 / sin α and 1 / sin(2θ - α).
 #[derive(Debug)]
 pub struct Roughness {
     pub p: f64,
@@ -244,21 +246,57 @@ impl Term for Roughness {
     }
 
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
-        let (p, q) = (values[0], values[1]);
         let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
-        let (here, top) = ((-q / sin).exp(), (-q).exp());
-        let above = p + (1.0 - p) * here;
-        let below = p + (1.0 - p) * top;
-        let value = above / below;
-        Some(Effect {
-            value,
-            by_two_theta: (1.0 - p) * here * q * cos / (sin * sin) / below * PER_DEGREE,
-            by_wavelength: 0.0,
-            by_cell: [0.0; 6],
-            by_parameters: vec![
-                (1.0 - here - value * (1.0 - top)) / below,
-                (1.0 - p) * (value * top - here / sin) / below,
-            ],
+        Some(suortti(
+            values,
+            sin.recip(),
+            -cos / (sin * sin) * PER_DEGREE,
+        ))
+    }
+}
+
+/// `path` is the mean way in and out of a layer over its thickness, `slope` that by 2θ (degrees).
+fn suortti(values: &[f64], path: f64, slope: f64) -> Effect {
+    let (p, q) = (values[0], values[1]);
+    let (here, top) = ((-q * path).exp(), (-q).exp());
+    let above = p + (1.0 - p) * here;
+    let below = p + (1.0 - p) * top;
+    let value = above / below;
+    Effect {
+        value,
+        by_two_theta: -(1.0 - p) * here * q * slope / below,
+        by_wavelength: 0.0,
+        by_cell: [0.0; 6],
+        by_parameters: vec![
+            (1.0 - here - value * (1.0 - top)) / below,
+            (1.0 - p) * (value * top - here * path) / below,
+        ],
+    }
+}
+
+/// A [`Roughness`] under a beam fixed at `incidence` (degrees) to the surface.
+#[derive(Debug)]
+pub(crate) struct RoughnessAtIncidence {
+    pub own: Roughness,
+    pub incidence: f64,
+}
+
+impl Term for RoughnessAtIncidence {
+    fn spec(&self) -> Option<TermSpec> {
+        self.own.spec()
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        self.own.parameters()
+    }
+
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        let within = self.incidence.to_radians().sin();
+        let (sin, cos) = (ray.two_theta - self.incidence).to_radians().sin_cos();
+        // The plate itself hides what would leave below its surface.
+        (sin > 0.0).then(|| {
+            let slope = -0.5 * cos.to_radians() / (sin * sin);
+            suortti(values, 0.5 * (within.recip() + sin.recip()), slope)
         })
     }
 }
@@ -439,6 +477,42 @@ mod tests {
                 rough.intensity(&ray, values).unwrap()
             });
         }
+    }
+
+    #[test]
+    fn roughness_under_a_fixed_beam_matches_finite_differences() {
+        for values in [[0.4, 0.05], [0.9, 0.3]] {
+            check("roughness", &values, &|two_theta, values| {
+                let rough = RoughnessAtIncidence {
+                    own: Roughness { p: 0.0, q: 0.0 },
+                    incidence: 8.0,
+                };
+                rough.intensity(&Ray { two_theta, ..RAY }, values).unwrap()
+            });
+        }
+    }
+
+    /// The way of the beam through a layer of thickness t, summed in and out, is what weakens it.
+    #[test]
+    fn a_rough_layer_weakens_by_the_ways_in_and_out() {
+        let (mu, t, incidence, two_theta) = (30.0, 0.004, 12.0_f64, 70.0_f64);
+        let share = 0.35;
+        let way = |angle: f64| t / angle.to_radians().sin();
+        let through = |way: f64| share + (1.0 - share) * (-mu * way).exp();
+        let whole = through(way(incidence) + way(two_theta - incidence));
+        let rough = RoughnessAtIncidence {
+            own: Roughness { p: 0.0, q: 0.0 },
+            incidence,
+        };
+        let ray = |two_theta| Ray { two_theta, ..RAY };
+        let values = [share, 2.0 * mu * t];
+        let found = rough.intensity(&ray(two_theta), &values).unwrap().value;
+        assert!((found - whole / through(2.0 * t)).abs() < 1e-12);
+        // Equal angles: a symmetric plate.
+        let own = rough.intensity(&ray(2.0 * incidence), &values).unwrap();
+        let symmetric = rough.own.intensity(&ray(2.0 * incidence), &values);
+        assert!((own.value - symmetric.unwrap().value).abs() < 1e-12);
+        assert!(rough.intensity(&ray(10.0), &values).is_none());
     }
 
     #[test]

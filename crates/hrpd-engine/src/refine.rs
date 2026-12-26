@@ -11,7 +11,8 @@ use crate::fit::{Constraint, End, Hold, Loose, Point, Problem, Unknown, nearest}
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{
-    Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value, Watched,
+    Control, Fitted, Measured, Outcome, Param, Params, Setup, State, Status, Texture, Value,
+    Watched,
 };
 use crate::pattern::{Areas, Column, Division, Extracted, Floor, Intensities, Model, Pair, excess};
 use crate::quantity::Quantities;
@@ -19,7 +20,7 @@ use crate::restraints::Covariance;
 use crate::terms::{Condition, HeldBackground, beyond};
 use crate::tie::Resolved;
 use crate::tof::Bank;
-use crate::{EngineError, Phase, RFactors, Weighting};
+use crate::{EngineError, IntensityList, Phase, RFactors, Weighting};
 
 /// A share of a mixture this near to 0 or 1 is held there.
 const AT_THE_EDGE: f64 = 1.0e-5;
@@ -50,7 +51,7 @@ pub fn phases_at<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
 ) -> Result<Vec<Vec<Phase>>, EngineError> {
-    let stack = Stack::new(&patterns.into(), &Reflections::None)?;
+    let stack = Stack::new(&patterns.into(), &Reflections::Placed(params))?;
     let params = stack.known.resolve(params)?.params;
     (stack.parts.iter())
         .map(|part| {
@@ -93,6 +94,11 @@ pub fn is_scale(name: &str) -> bool {
 fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError> {
     let mut phases = setup.phases.iter();
     if phases.any(|p| p.atoms().is_empty() && p.intensities.is_none() && !p.lebail) {
+        return Ok(());
+    }
+    // The flat stand-in of a project without data, too.
+    let flat = setup.data.intensity.windows(2).all(|two| two[0] == two[1]);
+    if flat && IntensityList::of(setup).is_none() {
         return Ok(());
     }
     let model = Model::new(setup)?;
@@ -1202,7 +1208,11 @@ fn refine_with(
             apart_from: others.iter().filter_map(numbered).collect(),
         })
     });
-    let mut fit = problem.minimize(&unknowns, loose.collect(), evaluate)?;
+    let known = match unknowns.len() == named {
+        true => control.measured(&free),
+        false => None,
+    };
+    let mut fit = problem.minimize(&unknowns, loose.collect(), known, evaluate)?;
     if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {
         let parts = stack.parts.iter();
         let scale: Vec<f64> = parts
@@ -1492,6 +1502,12 @@ fn refine_with(
         covariance: covariance.transpose()?,
         params: now.params,
         patterns,
+        measured: (unknowns.len() == named).then(|| {
+            Arc::new(Measured {
+                free: free.clone(),
+                curvature: fit.curvature,
+            })
+        }),
     })
 }
 

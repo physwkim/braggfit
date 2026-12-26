@@ -5,8 +5,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use hrpd_engine::{
-    EnergyDispersive, PeakShape, PulseShape, Radiation, Sampling, State, Symmetric, TermSpec,
-    TimeOfFlight,
+    DirectedPart, EnergyDispersive, PeakShape, PulseShape, Radiation, Sampling, State, StrainLaw,
+    Symmetric, TermSpec, TimeOfFlight,
 };
 use hrpd_project::{Command, Method, Project};
 
@@ -231,4 +231,47 @@ fn energies_and_their_detector_come_together() {
     assert_eq!(project.snapshot().params["pattern/gain"].value, 1.01);
     assert_eq!(detector_of(&project), Some(other));
     calculates(&project);
+}
+
+#[test]
+fn a_strain_by_laws_counts_over_energies() {
+    let project = project(50);
+    let detector = EnergyDispersive::new(14.0);
+    project
+        .execute(energies(&write("laws", 12.0), &detector))
+        .unwrap();
+    let of = |strain| {
+        let terms = vec![TermSpec::EnergyDispersive(detector.clone()), strain];
+        let pattern = "pattern".into();
+        project
+            .execute(Command::SetTerms { pattern, terms })
+            .unwrap();
+        let now = project.snapshot();
+        let all = hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+        all.into_iter().next().unwrap().calculated
+    };
+    let part = |law| DirectedPart { law, start: 4.0e-3 };
+    let directed = |parts| TermSpec::DirectedStrain {
+        phase: 0,
+        parts,
+        mixing: 0.0,
+    };
+    let isotropic = of(TermSpec::Strain {
+        phase: 0,
+        strain: 4.0e-3,
+        mixing: 0.0,
+    });
+    let uniform = of(directed(vec![part(StrainLaw::Uniform)]));
+    let highest = isotropic.iter().copied().fold(0.0, f64::max);
+    let differs = |other: &[f64]| {
+        let apart = isotropic.iter().zip(other).map(|(a, b)| (a - b).abs());
+        apart.fold(0.0, f64::max) / highest
+    };
+    assert!(differs(&uniform) < 1.0e-9, "{}", differs(&uniform));
+    let lanthanum = of(directed(vec![
+        part(StrainLaw::Uniform),
+        part(StrainLaw::L4),
+        part(StrainLaw::H2k2PlusK2l2OverN2),
+    ]));
+    assert!(differs(&lanthanum) > 0.01, "{}", differs(&lanthanum));
 }

@@ -5,8 +5,8 @@ use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
     ListKind, Member, Molecule, Overlap, PairDistribution, Phase, PulseShape, Radiation, Restraint,
-    Sampling, Sphere, StackCount, StackLayer, StackTransition, Stacked, Tie, TimeOfFlight,
-    Weighting,
+    Sampling, Sphere, StackCount, StackLayer, StackSpread, StackTransition, Stacked, Tie,
+    TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::create::Monochromator;
@@ -1856,9 +1856,12 @@ fn faults(ui: &mut Ui, desk: &mut Desk<'_>, phase: &Phase) {
     let words = format!(
         "More layers and transitions go in under “as text”. A transition without a probability \
          takes what the others from the same layer leave. Transition 1 has the parameters {}/stacking_1_…. \
+         \"spread\": [0.01, 0.004] in a transition is the mean square deviation in Å² from its shift, in the plane and \
+         normal to it; six numbers are U11, U22, U33, U23, U13 and U12. \
          \"average\": {{\"cycle\": [1, 1, 1], \"group\": \"R -3 m\"}}, or with a \"cell\" of six numbers in \
          place of the cycle, marks the reflections of that crystal under the pattern. \"width\": [120, 80] gives the \
-         layers mean widths in Å, along a and normal to it.",
+         layers mean widths in Å, along a and normal to it. \"texture\": {{\"axis\": \"spindle\", \"march\": 0.8}} is for \
+         layers that lie flat in a capillary, \"scattering_vector\" for those of a flat plate.",
         phase.name
     );
     ui.label(colored(words, desk.colors.muted));
@@ -1872,7 +1875,7 @@ fn perfect(phase: &Phase) -> Stacked {
         to: "A".into(),
         probability,
         shift,
-        spread: [0.0; 2],
+        spread: StackSpread::default(),
     };
     Stacked {
         layers: vec![StackLayer {
@@ -1886,6 +1889,7 @@ fn perfect(phase: &Phase) -> Stacked {
         count: StackCount::Infinite,
         average: None,
         width: None,
+        texture: None,
     }
 }
 

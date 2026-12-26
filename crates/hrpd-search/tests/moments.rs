@@ -484,6 +484,7 @@ fn the_moments_of_a_superspace_structure_are_found() {
                     cosine: [1.2, -0.7, 2.1],
                     sine: [0.4, 1.5, -0.3],
                 }],
+                multipoles: Vec::new(),
             }),
         }],
     });

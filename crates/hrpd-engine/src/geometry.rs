@@ -59,6 +59,23 @@ pub(crate) fn check(terms: &[Arc<dyn Term>]) -> Result<(), EngineError> {
     if laws.count() > 1 {
         return Err(unsupported("two Lorentz factors".into()));
     }
+    let (mut suortti, mut pitschke) = (false, false);
+    for spec in &specs {
+        suortti |= matches!(spec, TermSpec::Roughness { .. });
+        pitschke |= matches!(spec, TermSpec::Pitschke { .. });
+    }
+    if (suortti || pitschke) && known.contains(&"transmission") {
+        return Err(unsupported(
+            "a rough surface of a plate that the beam passes: what it takes is part of mu_t".into(),
+        ));
+    }
+    if pitschke && known.contains(&"fixed_incidence") {
+        return Err(unsupported(
+            "the rough surface of Pitschke under a fixed beam: it is derived for equal angles in \
+             and out; that of Suortti takes both"
+                .into(),
+        ));
+    }
     let is = |wanted: TermSpec| specs.contains(&wanted);
     let overflows = specs.iter().any(|s| matches!(s, TermSpec::Overflow { .. }));
     if is(TermSpec::VariableSlit) && overflows {

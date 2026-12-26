@@ -5,6 +5,8 @@ use std::f64::consts::{FRAC_1_PI, LN_2, PI};
 use std::ops::{Add, Mul, Sub};
 use std::sync::LazyLock;
 
+use fearless_simd::{Level, dispatch};
+
 /// The most moments anything here asks for.
 const MOMENTS: usize = 14;
 /// Euler's constant.
@@ -320,12 +322,29 @@ fn gaussian<const COUNT: usize>(k: f64, x: f64, v: f64) -> [Moment<1>; COUNT] {
     })
 }
 
-/// Under a pseudo-Voigt of this FWHM; the slopes are by it and by η.
-fn moments<const COUNT: usize>(k: f64, x: f64, fwhm: f64, eta: f64) -> [Moment<2>; COUNT] {
+/// The width of a pseudo-Voigt.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Width {
+    pub fwhm: f64,
+    pub eta: f64,
+    /// Whether the slope by η is asked for; else it is 0 where η is.
+    pub by_eta: bool,
+}
+
+/// Under a pseudo-Voigt; the slopes are by its FWHM and by η.
+fn moments<const COUNT: usize>(k: f64, x: f64, width: Width) -> [Moment<2>; COUNT] {
+    let Width { fwhm, eta, by_eta } = width;
     let v = fwhm * fwhm / (8.0 * LN_2);
     let gauss = gaussian::<COUNT>(k, x, v);
-    let lorentz = lorentzian::<COUNT>(k, x, 0.5 * fwhm);
     let by_fwhm = 2.0 * v / fwhm;
+    if eta == 0.0 && !by_eta {
+        return gauss.map(|g| Moment {
+            value: g.value,
+            by_x: g.by_x,
+            by_width: [g.by_width[0] * by_fwhm, 0.0],
+        });
+    }
+    let lorentz = lorentzian::<COUNT>(k, x, 0.5 * fwhm);
     std::array::from_fn(|n| {
         let (g, l) = (gauss[n], lorentz[n]);
         Moment {
@@ -357,7 +376,7 @@ pub(crate) const SLOPES: usize = 6;
 fn delayed(
     fast: &[Moment<2>; 4],
     x: f64,
-    [fwhm, eta]: [f64; 2],
+    width: Width,
     [alpha, beta]: [f64; 2],
 ) -> (Moment<2>, [f64; 2]) {
     let gap = alpha - beta;
@@ -365,7 +384,7 @@ fn delayed(
     // α³β/gap³ (e^(-βt) - e^(-αt) (1 + gap t + gap² t²/2)), which is
     // α³β e^(-αt) Σ gap^m t^(m+3) / (m+3)!
     if gap.abs() < 0.05 * alpha {
-        let all = moments::<MOMENTS>(alpha, x, fwhm, eta);
+        let all = moments::<MOMENTS>(alpha, x, width);
         let (mut sum, mut by_gap, mut by_rate) = (Moment::NONE, 0.0, 0.0);
         let (mut factor, mut before) = (1.0 / 6.0, 0.0);
         for m in 0..MOMENTS - 4 {
@@ -379,7 +398,7 @@ fn delayed(
         let by_beta = sum.value / beta - by_gap;
         return (sum * norm, [norm * by_alpha, norm * by_beta]);
     }
-    let late = moments::<2>(beta, x, fwhm, eta);
+    let late = moments::<2>(beta, x, width);
     let norm = norm / gap.powi(3);
     let inner = late[0] - fast[0] - fast[1] * gap - fast[2] * (0.5 * gap * gap);
     let by_alpha = (3.0 / alpha - 3.0 / gap) * inner.value + 0.5 * gap * gap * fast[3].value;
@@ -393,17 +412,16 @@ fn delayed(
 pub(crate) fn pulse(
     kind: Pulse,
     x: f64,
-    widths: [f64; 2],
+    width: Width,
     [alpha, beta, share]: [f64; 3],
 ) -> [f64; 1 + SLOPES] {
-    let [fwhm, eta] = widths;
     let (total, by) = match kind {
         Pulse::BackToBack => {
-            let mut rise = moments::<2>(alpha, -x, fwhm, eta);
+            let mut rise = moments::<2>(alpha, -x, width);
             for part in &mut rise {
                 part.by_x = -part.by_x;
             }
-            let fall = moments::<2>(beta, x, fwhm, eta);
+            let fall = moments::<2>(beta, x, width);
             let sum = alpha + beta;
             let norm = alpha * beta / sum;
             let both = rise[0] + fall[0];
@@ -412,11 +430,11 @@ pub(crate) fn pulse(
             (both * norm, [by(beta, rise[1]), by(alpha, fall[1]), 0.0])
         }
         Pulse::IkedaCarpenter => {
-            let fast = moments::<4>(alpha, x, fwhm, eta);
+            let fast = moments::<4>(alpha, x, width);
             let half = 0.5 * alpha.powi(3);
             let prompt = fast[2] * half;
             let prompt_by = 3.0 / alpha * prompt.value - half * fast[3].value;
-            let (slow, slow_by) = delayed(&fast, x, widths, [alpha, beta]);
+            let (slow, slow_by) = delayed(&fast, x, width, [alpha, beta]);
             (
                 prompt * (1.0 - share) + slow * share,
                 [
@@ -439,13 +457,109 @@ pub(crate) fn pulse(
     ]
 }
 
+/// Points of [`Far`] at once.
+pub(crate) const BLOCK: usize = 128;
+/// Of the Chebyshev series, enough where it begins.
+const TERMS: usize = 20;
+
+/// A pulse so far from its peak that the exponentials and the Gaussian have ended. Only the tail of
+/// the Lorentzian is left, which times x² is smooth in 1/x: a Chebyshev series through the values
+/// of [`pulse`].
+pub(crate) struct Far {
+    /// Of 1/x where the series is at 0, and per unit of its variable.
+    middle: f64,
+    half: f64,
+    terms: [[f64; TERMS]; 1 + SLOPES],
+}
+
+impl Far {
+    /// The distance from the time 0 at which the tails begin.
+    pub fn begins(kind: Pulse, fwhm: f64, [alpha, beta, _]: [f64; 3]) -> f64 {
+        let slowest = alpha.min(beta);
+        let last = match kind {
+            Pulse::BackToBack => FAR,
+            // The moments up to t³ need longer.
+            Pulse::IkedaCarpenter => 1.5 * FAR,
+        };
+        last / slowest + 9.0 * fwhm / (8.0 * LN_2).sqrt()
+    }
+
+    /// Whether the series is less work than that many points.
+    pub fn pays(points: usize) -> bool {
+        points > TERMS
+    }
+
+    /// Between two distances on one side.
+    pub fn new(kind: Pulse, ends: [f64; 2], width: Width, rates: [f64; 3]) -> Self {
+        static COSINES: LazyLock<[[f64; TERMS]; TERMS]> = LazyLock::new(|| {
+            let angle = |node: usize| (node as f64 + 0.5) * PI / TERMS as f64;
+            std::array::from_fn(|term| {
+                std::array::from_fn(|node| (term as f64 * angle(node)).cos())
+            })
+        });
+        let [one, other] = ends.map(f64::recip);
+        let (middle, half) = (0.5 * (one + other), 0.5 * (one - other));
+        let values: [[f64; 1 + SLOPES]; TERMS] = std::array::from_fn(|node| {
+            let x = (middle + half * COSINES[1][node]).recip();
+            pulse(kind, x, width, rates).map(|value| value * x * x)
+        });
+        let terms = std::array::from_fn(|column| {
+            std::array::from_fn(|term| {
+                let by_node = COSINES[term].iter().zip(&values);
+                let sum: f64 = by_node.map(|(cosine, value)| cosine * value[column]).sum();
+                sum * if term == 0 { 1.0 } else { 2.0 } / TERMS as f64
+            })
+        });
+        Self {
+            middle,
+            half,
+            terms,
+        }
+    }
+
+    /// The value and its slopes in columns, at no more than [`BLOCK`] points.
+    pub fn at(&self, x: &[f64], wanted: [bool; SLOPES], columns: &mut [[f64; BLOCK]; 1 + SLOPES]) {
+        dispatch!(Level::new(), _simd => self.at_with(x, wanted, columns));
+    }
+
+    #[inline(always)]
+    fn at_with(&self, x: &[f64], wanted: [bool; SLOPES], columns: &mut [[f64; BLOCK]; 1 + SLOPES]) {
+        let (mut square, mut twice) = ([0.0; BLOCK], [0.0; BLOCK]);
+        for ((square, twice), x) in square.iter_mut().zip(&mut twice).zip(x) {
+            let inverse = 1.0 / x;
+            *square = inverse * inverse;
+            *twice = 2.0 * (inverse - self.middle) / self.half;
+        }
+        let all = self.terms.iter().zip(columns).enumerate();
+        for (_, (terms, column)) in all.filter(|(i, _)| *i == 0 || wanted[i - 1]) {
+            // Clenshaw's recurrence.
+            let (mut next, mut after) = ([0.0; BLOCK], [0.0; BLOCK]);
+            for term in terms[1..].iter().rev() {
+                for i in 0..BLOCK {
+                    let sum = twice[i] * next[i] - after[i] + term;
+                    after[i] = next[i];
+                    next[i] = sum;
+                }
+            }
+            for i in 0..BLOCK {
+                column[i] = square[i] * (0.5 * twice[i] * next[i] - after[i] + terms[0]);
+            }
+        }
+    }
+}
+
 /// Back-to-back exponentials of area 1 under a pseudo-Voigt, at `x` from the time 0 of the pulse;
 /// the rates of rise and fall are above zero. The value, and its slopes by position, FWHM, η, rise
 /// and fall.
 #[must_use]
-pub fn back_to_back(x: f64, widths: [f64; 2], [rise, fall]: [f64; 2]) -> [f64; 6] {
+pub fn back_to_back(x: f64, [fwhm, eta]: [f64; 2], [rise, fall]: [f64; 2]) -> [f64; 6] {
+    let width = Width {
+        fwhm,
+        eta,
+        by_eta: true,
+    };
     let [value, position, fwhm, eta, rise, fall, _] =
-        pulse(Pulse::BackToBack, x, widths, [rise, fall, 0.0]);
+        pulse(Pulse::BackToBack, x, width, [rise, fall, 0.0]);
     [value, position, fwhm, eta, rise, fall]
 }
 
