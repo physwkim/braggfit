@@ -78,6 +78,17 @@ impl Default for Atoms {
     }
 }
 
+/// "O1: 0.005, O2: 0.01"
+fn own_u(text: &str) -> Result<BTreeMap<String, f64>, String> {
+    let entries = text.split(',').map(str::trim).filter(|own| !own.is_empty());
+    let entries = entries.map(|own| {
+        let (label, u) =
+            (own.rsplit_once(':')).ok_or_else(|| format!("“{own}” is not as O1: 0.005"))?;
+        Ok((label.trim().to_owned(), cells::parse_value(u.trim())?))
+    });
+    entries.collect()
+}
+
 impl Atoms {
     pub fn bodies(&mut self, ui: &mut Ui, desk: &mut Desk<'_>, requests: &mut Vec<Request>) {
         let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
@@ -95,15 +106,24 @@ impl Atoms {
                 }
             });
             fact(ui, desk.colors, "atoms", &model::atoms_of(body));
-            let tls = match &body.tls {
-                Some(tls) if tls.uiso.is_empty() => "T, L and S".to_owned(),
-                Some(tls) => {
-                    let labels: Vec<_> = tls.uiso.keys().map(String::as_str).collect();
-                    format!("T, L and S, with a U of their own: {}", labels.join(", "))
-                }
-                None => "of each atom".to_owned(),
+            let words = match body.tls {
+                Some(_) => "T, L and S",
+                None => "of each atom",
             };
-            fact(ui, desk.colors, "displacements", &tls);
+            fact(ui, desk.colors, "displacements", words);
+            if let Some(tls) = &body.tls {
+                let own = tls.uiso.iter();
+                let own = own.map(|(label, u)| format!("{label}: {}", cells::number(*u)));
+                let own = own.collect::<Vec<_>>().join(", ");
+                let label = "own U (Å²)";
+                desk.line(ui, &format!("body {shown}"), label, &own, |text| {
+                    let mut all = all.clone();
+                    let mut tls = tls.clone();
+                    tls.uiso = own_u(text)?;
+                    all[index].tls = Some(tls);
+                    Ok(vec![Command::SetBodies(all)])
+                });
+            }
             if ui.button(format!("Parameters of {shown}")).clicked() {
                 requests.push(Request::Parameters(format!("{shown}/*")));
             }
@@ -114,7 +134,9 @@ impl Atoms {
             });
         }
         if !all.is_empty() {
-            let note = "The numbers of the text are where a changed body starts.";
+            let note = "The numbers of the text are where a changed body starts. The own U of \
+                        single atoms, as O1: 0.005, O2: 0.01, is added to T, L and S. Another set of \
+                        atoms fixes all of it again.";
             ui.label(colored(note, desk.colors.muted));
         }
         self.new_body(ui, desk);

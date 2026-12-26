@@ -185,6 +185,9 @@ fn the_example_is_solved_and_refined_in_the_window() {
     screen.harness.run_steps(20);
     pictures(&mut screen, "search-more");
     screen.typed("runs of the search", "2");
+    // Side by side the two may end within one frame.
+    screen.reach("threads of the search");
+    screen.typed("threads of the search", "1");
     // Its [search] has the first distance.
     screen.reach("length of distance 1");
     assert!(!screen.sees("length of distance 2"));
