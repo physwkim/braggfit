@@ -564,12 +564,23 @@ fn white_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> 
 
 /// The text with the number of a propagation vector in the fourth column of every reflection.
 fn numbered(member: &Member, text: &str, places: Places, log: &mut Log) -> Option<String> {
-    let waves: Vec<[f64; 3]> = match member.phase.superspace {
-        Some(_) => (member.phase.waves.iter())
-            .map(|k| k.map(|v| v.item.value.get()))
-            .collect(),
-        None => Vec::new(),
-    };
+    let waves = member.phase.waves.iter();
+    let mut waves: Vec<[f64; 3]> = waves.map(|k| k.map(|v| v.item.value.get())).collect();
+    let control = &member.phase.control;
+    if member.phase.superspace.is_none() {
+        if control.item.nvk < 0 {
+            waves.extend(waves.clone().iter().map(|k| k.map(|v| -v)));
+        }
+        let own = with_vectors_of(text, &waves, places);
+        if own.is_some() {
+            let reason = "the propagation vectors of the list are others than those of the phase, \
+                          then their opposites, which the program takes by their number";
+            log.note(control.line, "data", reason);
+        }
+        let text = own.as_deref().unwrap_or(text);
+        let new = with_vectors(text, None, places);
+        return Some(new.unwrap_or_else(|| text.to_owned()));
+    }
     if waves.len() < 2 {
         let new = with_vectors(text, waves.first().copied(), places);
         return Some(new.unwrap_or_else(|| text.to_owned()));
@@ -712,6 +723,28 @@ pub fn weighting(pattern: &Pattern, log: &mut Log) -> Option<String> {
             None
         }
     }
+}
+
+/// The text with these propagation vectors in place of those it lists, unless they agree.
+fn with_vectors_of(text: &str, waves: &[[f64; 3]], places: Places) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let [_, start] = places(&lines)?;
+    let count = vectors(lines.get(start)?)?.checked_sub(1)?;
+    let mut is_other = false;
+    for (line, wave) in lines[start + 1..].iter_mut().take(count).zip(waves) {
+        let words: Vec<f64> = line
+            .split_whitespace()
+            .map_while(|w| w.parse().ok())
+            .collect();
+        let listed = words.last_chunk::<3>()?;
+        if listed.iter().zip(wave).any(|(a, b)| (a - b).abs() > 1.0e-3) {
+            let [x, y, z] = wave;
+            let number = words[..words.len() - 3].iter().map(|n| format!("{n:3} "));
+            *line = format!("{}{x:?} {y:?} {z:?}", number.collect::<String>());
+            is_other = true;
+        }
+    }
+    is_other.then(|| lines.join("\n") + "\n")
 }
 
 /// The text with a list of propagation vectors that has the place of every number in the fourth

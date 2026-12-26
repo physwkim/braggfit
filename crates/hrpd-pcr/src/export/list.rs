@@ -1,11 +1,12 @@
 use std::fmt::Write as _;
 
 use hrpd_engine::{
-    Component, ExtinctionModel, Flipping, IntensityList, ListKind, Member, Phase, Radiation,
-    TermSpec, Weighting, cell_axes,
+    Component, ExtinctionModel, Flipping, IntensityList, ListKind, Magnetic, Member, Phase,
+    Radiation, TermSpec, Weighting, cell_axes,
 };
 
 use super::codes::Codes;
+use super::magnetic::is_opposite_to_itself;
 use super::pattern::{Plan, Scope, leave_term};
 use super::{Files, Loss, Source, at, constant, number};
 use crate::convert::repeats;
@@ -373,15 +374,6 @@ fn file(
 
     let is_counted = |line: &Line| is_powder && line.of.multiplicity.is_some();
     let has_vectors = has_satellites || lines.iter().any(is_counted);
-    let mut satellites: Vec<i32> = lines.iter().map(|line| line.of.satellite).collect();
-    satellites.sort_unstable();
-    satellites.dedup();
-    if !has_vectors {
-        satellites.clear();
-    } else if satellites != [0] {
-        // The program wants the vectors of the phase, and 0 for a reflection without one.
-        satellites.retain(|satellite| *satellite != 0);
-    }
     // The waves of a modulated phase have their order there, and no vectors in the file.
     let waves = (phases[0].modulated.as_ref()).filter(|_| has_vectors);
     let numbers = waves.map(|own| (own.numbers(), own.waves().count()));
@@ -425,17 +417,16 @@ fn file(
         };
         let _ = writeln!(text, "{:?} {:?}", optics[0], optics[1]);
     }
+    let vectors = Vectors::of(phases[0].magnetic.as_ref().filter(|_| has_satellites));
     if has_vectors && numbers.is_none() {
-        let _ = writeln!(text, "{}", satellites.len());
-        for (place, satellite) in satellites.iter().enumerate() {
-            let vector = vector(&phases[0], *satellite)
-                .ok_or("satellites of a phase without a propagation vector")?;
+        let _ = writeln!(text, "{}", vectors.listed.len());
+        for (place, vector) in vectors.listed.iter().enumerate() {
             let [x, y, z] = vector.map(|v| number(v).get());
             let _ = writeln!(text, "{} {x:?} {y:?} {z:?}", place + 1);
         }
     }
     for line in &lines {
-        let of = line.of;
+        let of = &vectors.own(line.of);
         text += &indices(of);
         if let Some((numbers, waves)) = &numbers {
             let orders = numbers.orders(of.satellite);
@@ -444,8 +435,8 @@ fn file(
                 let _ = write!(text, "{order:5}");
             }
         } else if has_vectors {
-            let place = satellites.binary_search(&of.satellite);
-            let number = place.map_or(0, |place| place as i32 + 1);
+            let number = vectors.number(of.satellite);
+            let number = number.ok_or("satellites of a phase without a propagation vector")?;
             let _ = write!(text, "{number:5}");
         }
         text += &line.values;
@@ -474,13 +465,64 @@ fn file(
     Ok(text)
 }
 
-fn vector(phase: &Phase, satellite: i32) -> Option<[f64; 3]> {
-    if satellite == 0 {
-        return Some([0.0; 3]);
+/// The propagation vectors by their numbers in the program, which reads none of the vectors of a
+/// list: those of the phase, then their opposites unless all are equivalent to them.
+struct Vectors {
+    waves: usize,
+    listed: Vec<[f64; 3]>,
+    /// By which indices change that go with the opposite of a vector equivalent to it.
+    folds: Vec<[i32; 3]>,
+}
+
+impl Vectors {
+    fn of(magnetic: Option<&Magnetic>) -> Self {
+        let Some(magnetic) = magnetic else {
+            return Self {
+                waves: 0,
+                listed: vec![[0.0; 3]],
+                folds: Vec::new(),
+            };
+        };
+        let waves = &magnetic.waves;
+        let mut listed = waves.clone();
+        let mut folds = Vec::new();
+        if waves.iter().all(|k| is_opposite_to_itself(*k)) {
+            folds = (waves.iter())
+                .map(|k| k.map(|x| (2.0 * x).round() as i32))
+                .collect();
+        } else {
+            listed.extend(waves.iter().map(|k| k.map(|x| 0.0 - x)));
+        }
+        Self {
+            waves: waves.len(),
+            listed,
+            folds,
+        }
     }
-    let waves = &phase.magnetic.as_ref()?.waves;
-    let wave = waves.get(satellite.unsigned_abs() as usize - 1)?;
-    Some(wave.map(|v| v * f64::from(satellite.signum())))
+
+    fn own(&self, of: &Component) -> Component {
+        let mut own = *of;
+        let place = own.satellite.unsigned_abs() as usize;
+        if own.satellite < 0
+            && let Some(fold) = self.folds.get(place - 1)
+        {
+            own.satellite = -own.satellite;
+            own.hkl = [0, 1, 2].map(|i| own.hkl[i] - fold[i]);
+        }
+        own
+    }
+
+    fn number(&self, satellite: i32) -> Option<usize> {
+        let place = satellite.unsigned_abs() as usize;
+        if place > self.waves {
+            return None;
+        }
+        Some(match satellite {
+            0 => usize::from(self.waves == 0),
+            1.. => place,
+            _ => self.waves + place,
+        })
+    }
 }
 
 /// The scales, extinction and half wavelength of a phase, whose intensities exceed ours by `gain`.

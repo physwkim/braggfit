@@ -382,3 +382,37 @@ fn an_annealing_searches_the_moments_that_have_codewords() {
     let told = |words: &str| made.notes.iter().any(|note| note.reason.contains(words));
     assert!(told("leaves Wave/extinction as given") && told("`atoms = true`"));
 }
+
+#[test]
+fn a_list_names_the_vectors_of_the_phase_by_their_number() {
+    let text = matrices(&[]).text();
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let made = |list: &str| {
+        let input = Input {
+            list: Some(list.into()),
+            magnetic_form_factors: Some(TABLE.into()),
+            ..Input::default()
+        };
+        let made = convert_with(&pcr, &[input], &Options::default()).unwrap();
+        let notes = made.notes.iter().map(|own| format!("{own}\n"));
+        let is_noted = notes.collect::<String>().contains("by their number");
+        let list = made.files.iter().find(|own| own.1.starts_with("Made up"));
+        (list.unwrap().1.clone(), is_noted)
+    };
+    let vectors = |list: &str| -> Vec<[f64; 4]> {
+        let lines = list.lines().skip(4).take(2);
+        let numbers = lines.map(|own| own.split_whitespace().map(|v| v.parse().unwrap()));
+        numbers
+            .map(|own| own.collect::<Vec<f64>>().try_into().unwrap())
+            .collect()
+    };
+    let (own, is_noted) = made(LIST);
+    assert!(!is_noted);
+    assert_eq!(vectors(&own), [[1.0, 0.0, 0.0, 0.3], [2.0, 0.0, 0.0, -0.3]]);
+    let others = LIST
+        .replace(" 1 0.0 0.0 0.3", " 1 0.0 0.0 -0.3")
+        .replace(" 2 0.0 0.0 -0.3", " 2 0.0 0.0 0.3");
+    let (turned, is_noted) = made(&others);
+    assert!(is_noted);
+    assert_eq!(vectors(&turned), vectors(&own));
+}

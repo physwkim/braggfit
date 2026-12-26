@@ -108,7 +108,7 @@ fn is_near(a: Vector, b: Vector) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).norm() < CLOSE)
 }
 
-fn is_opposite_to_itself(k: [f64; 3]) -> bool {
+pub fn is_opposite_to_itself(k: [f64; 3]) -> bool {
     k.iter()
         .all(|x| (2.0 * x - (2.0 * x).round()).abs() < CLOSE)
 }
