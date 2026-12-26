@@ -1545,6 +1545,13 @@ fn size(
         }
         8 if member.phase.superspace.is_some() => {
             let superspace = member.phase.superspace.as_ref()?;
+            let last = member.phase.contributions.iter().flatten().next_back();
+            if last.is_some_and(|own| own.size_model.item != 8) {
+                let reason = "8: the program widens no satellites unless the phase has this model \
+                              in its last pattern too; left out";
+                log.note(line, "Size-Model", reason);
+                return None;
+            }
             let own = superspace.harmonics.iter();
             let widths =
                 std::iter::once(general).chain(member.contribution.broadening.iter().copied());

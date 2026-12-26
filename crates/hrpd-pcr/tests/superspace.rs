@@ -233,14 +233,37 @@ fn the_harmonics_have_widths_of_their_own_in_each_pattern() {
     let widths: Vec<f64> = own.map(|c| c.broadening[0].item.value.get()).collect();
     assert_eq!(widths, [3.5, 4.5]);
 
-    let some = pcr.phases[1].contributions[1].as_mut().unwrap();
-    some.size_model.item = 0;
-    some.broadening.clear();
-    let refused = Pcr::parse(&pcr.to_string()).unwrap_err().to_string();
-    assert!(
-        refused.contains("model of the last pattern for all"),
-        "{refused}"
+    let sized = |models: [i32; 2]| {
+        let mut pcr = pcr.clone();
+        let own = pcr.phases[1].contributions.iter_mut().flatten();
+        for (own, model) in own.zip(models) {
+            own.size_model.item = model;
+            if models[1] != 8 {
+                own.broadening.clear();
+            }
+        }
+        let read = Pcr::parse(&pcr.to_string()).unwrap().pcr;
+        assert_eq!(read.to_string(), pcr.to_string());
+        let input = || Input {
+            magnetic_form_factors: Some(TABLE.to_owned()),
+            ..Input::default()
+        };
+        let made = convert_with(&read, &[input(), input()], &Options::default());
+        let made = made.unwrap_or_else(|issues| panic!("{issues:?}"));
+        let notes: String = made.notes.iter().map(|n| n.to_string()).collect();
+        (made.files[0].1.parse::<toml::Table>().unwrap(), notes)
+    };
+    let (project, _) = sized([0, 8]);
+    let own = &project["parameters"];
+    assert!(own.get("p1/Moments/satellite_size3").is_none());
+    assert_eq!(
+        own["p2/Moments/satellite_size3"]["value"].as_float(),
+        Some(4.5)
     );
+    let (project, notes) = sized([8, 0]);
+    let mut names = project["parameters"].as_table().unwrap().keys();
+    assert!(!names.any(|name| name.contains("satellite_size")));
+    assert!(notes.contains("in its last pattern too"), "{notes}");
 }
 
 #[test]

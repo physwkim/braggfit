@@ -1512,24 +1512,19 @@ fn superspace_wave(lines: &mut Lines, superspace: &mut Superspace) -> Result<[Pa
     Ok([wave[0], wave[1], wave[2]])
 }
 
-/// The sizes of the harmonics after the first, which has that of the phase.
+/// The sizes of the harmonics after the first, which has that of the phase. The model of the last
+/// pattern decides for all whether they are there.
 fn satellite_sizes(
     lines: &mut Lines,
     superspace: &Superspace,
     contributions: &mut [Option<Contribution>],
 ) -> Result<()> {
     let more = superspace.harmonics.len() - 1;
-    if more == 0 {
+    let last = contributions.iter().flatten().next_back();
+    if more == 0 || last.is_none_or(|own| own.size_model.item != 8) {
         return Ok(());
     }
-    let own = contributions.iter_mut().flatten();
-    let (sized, others): (Vec<_>, Vec<_>) = own.partition(|c| c.size_model.item == 8);
-    if let (Some(first), false) = (sized.first(), others.is_empty()) {
-        let reason = "8 in some patterns only of a phase with several harmonics: the program \
-                      takes the model of the last pattern for all";
-        return Err(Issue::new(first.size_model.line, "Size-Model", reason));
-    }
-    for contribution in sized {
+    for contribution in contributions.iter_mut().flatten() {
         let names = vec!["LorSiz"; more];
         contribution.broadening = coded(lines, "LorSiz of the harmonics", &names)?;
     }
