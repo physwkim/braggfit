@@ -1465,10 +1465,9 @@ fn strain(
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
-    let (gain, dif_c) = match axis {
-        Some(Axis::Energy(gain)) => (gain, None),
-        Some(Axis::Time(dif_c)) => (1.0, Some(dif_c)),
-        _ => (1.0, None),
+    let gain = match axis {
+        Some(Axis::Energy(gain)) => gain,
+        _ => 1.0,
     };
     let owner = &member.name;
     let contribution = member.contribution;
@@ -1586,19 +1585,16 @@ fn strain(
             return None;
         }
         let mut params = three.to_vec();
-        let mut axis = [0.0; 3];
+        let mut stretched = [0.0; 3];
         if model == 7 {
             let given = reader.plain(1)[0];
-            axis = std::array::from_fn(|i| given.item[i].get());
+            stretched = std::array::from_fn(|i| given.item[i].get());
         } else if model > 8 {
             params.extend(reader.coded(5));
         }
         if model == 9 {
             idle(&params[4..], "Str5 to Str8", log);
-            if gain != 1.0 {
-                return refuse("strain model 9 in a pattern of energies", log);
-            }
-            let entry = after_thompson(crystal, owner, &params[..4], dif_c, links, log)?;
+            let entry = after_thompson(crystal, owner, &params[..4], axis, links, log)?;
             share(reader, owner, links, log);
             return Some(entry);
         }
@@ -1608,7 +1604,7 @@ fn strain(
             10 => idle(&params[6..], "Str7 and Str8", log),
             _ => {}
         }
-        let Some(own) = covariance(model, crystal, axis) else {
+        let Some(own) = covariance(model, crystal, stretched) else {
             return refuse(&format!("strain model {model}"), log);
         };
         let entry = correlated(&own, &params, links, log)?;
@@ -1635,21 +1631,23 @@ fn is_kept(law: &str, rotation: &Rotation) -> bool {
 }
 
 /// Strain model 9. The parameters are squares of the width (degrees of 2θ) over tan² θ, over times
-/// of flight variances (µs²) over d². By calculations with the program, the denominators of the manual are squares, and that of the third
+/// of flight variances (µs²) over d², over energies squares of the width over the energy. By
+/// calculations with the program, the denominators of the manual are squares, and that of the third
 /// law stands under its second part alone.
 fn after_thompson(
     crystal: &Crystal,
     owner: &str,
     params: &[Param],
-    dif_c: Option<f64>,
+    axis: Option<Axis>,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
     let laws = ["uniform", "l4", "h2k2_plus_k2l2_over_n2", "h2k2"];
     let gain = 1.0e8
-        * match dif_c {
-            Some(dif_c) => 1.0 / dif_c.powi(2),
-            None => VARIANCE / (4.0 * 1.0_f64.to_degrees().powi(2)),
+        * match axis {
+            Some(Axis::Time(dif_c)) => 1.0 / dif_c.powi(2),
+            Some(Axis::Energy(_)) => VARIANCE,
+            _ => VARIANCE / (4.0 * 1.0_f64.to_degrees().powi(2)),
         };
     let mut parts = Vec::new();
     for (&param, law) in params.iter().zip(laws) {
