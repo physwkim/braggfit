@@ -10,6 +10,7 @@ use phasesmith_workflows::SiteCoordinateModel;
 use super::codes::Codes;
 use super::crystallite::{Listed, crystallite, kinds as of_crystallites};
 use super::density::{self, Table};
+use super::energy::Scale;
 use super::group::{Named, named};
 use super::magnetic;
 use super::pattern::{Plan, Scope, leave_term};
@@ -269,6 +270,11 @@ fn phase(
     Ok((made, list.map(|(_, text)| text)))
 }
 
+/// Whether a pattern is one of times or energies.
+fn is_over(plan: &Plan) -> bool {
+    plan.flight.is_some() || plan.energies.is_some()
+}
+
 /// Of sin θ/λ in a pattern, a little more than there is.
 fn largest_s(plan: &Plan, codes: &Codes) -> f64 {
     let wavelengths = plan.setup.lines.iter().map(|line| line.wavelength);
@@ -277,6 +283,8 @@ fn largest_s(plan: &Plan, codes: &Codes) -> f64 {
     let s = if plan.flight.is_some() {
         let first = times.iter().copied().fold(f64::INFINITY, f64::min);
         0.6 * codes.value(&plan.scope.name(codes, "pattern/difC")) / first
+    } else if let Some(Scale { c, .. }) = plan.energies {
+        0.6 * times.iter().copied().fold(0.0, f64::max) / c
     } else {
         1.0 / shortest
     };
@@ -423,6 +431,14 @@ pub fn contribution(
     let mut shifts: Vec<Param> = Vec::new();
     for term in &plan.terms {
         match term {
+            TermSpec::PhaseZero { phase } if *phase == place && is_over(plan) => {
+                let zero = own(codes, "zero");
+                if codes.is_active(&zero) {
+                    let reason = "it moves no line over times and energies in the program";
+                    codes.leave(&zero, reason, Loss::Curve);
+                }
+                codes.claim(&zero);
+            }
             TermSpec::PhaseZero { phase } if *phase == place => {
                 shifts.resize(3, Param::default());
                 shifts[0] = codes.scaled(&own(codes, "zero"), 1.0);

@@ -3,6 +3,7 @@
 mod codes;
 mod crystallite;
 mod density;
+mod energy;
 mod flight;
 mod group;
 mod list;

@@ -8,6 +8,7 @@ use super::{Loss, at, number};
 use crate::convert::VARIANCE;
 use crate::convert::anisotropy::Crystal;
 use crate::convert::anisotropy::inverse::{Correlation, Law};
+use crate::convert::strain_unit;
 use crate::model::{Block, Contribution, Param};
 
 /// The first profile function that reads a share of the strain.
@@ -74,9 +75,14 @@ impl Writer<'_, '_, '_> {
 
     /// What one of the program is here, over one of a pattern of angles.
     fn unit(&self, law: Law) -> f64 {
+        let strain = (self.plan.energies).map_or(1.0, |own| strain_unit(own.c));
         match law {
+            Law::Quartic => strain,
+            Law::Harmonics => strain.sqrt(),
+            Law::Size => 1.0,
             Law::Shift if self.plan.flight.is_some() => 1.0_f64.to_degrees(),
-            Law::Quartic | Law::Harmonics | Law::Size | Law::Shift => 1.0,
+            Law::Shift if self.plan.energies.is_some() => 0.5_f64.to_degrees(),
+            Law::Shift => 1.0,
         }
     }
 
@@ -213,9 +219,10 @@ impl Writer<'_, '_, '_> {
             })
         })?;
         let mut numbers = vec![Param::default(); known.count];
+        let less = self.unit(Law::Quartic).sqrt().recip();
         for (place, i, gain) in known.sizes {
             let name = self.own(&format!("strain{i}"));
-            numbers[place] = self.codes.scaled(&name, gain);
+            numbers[place] = self.codes.scaled(&name, less * gain);
         }
         for (i, j, by) in known.correlations {
             let name = self.own(&between(i, j));
@@ -318,7 +325,7 @@ impl Writer<'_, '_, '_> {
             return;
         };
         let is_of_times = self.plan.flight.is_some();
-        if !is_of_times && made.control.item.npr != 7 {
+        if self.plan.energies.is_some() || !is_of_times && made.control.item.npr != 7 {
             self.leave(term, "the widths of single reflections");
             return;
         }

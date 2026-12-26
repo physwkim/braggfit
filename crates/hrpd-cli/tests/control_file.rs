@@ -111,6 +111,67 @@ fn two_patterns_come_back() {
     from_a_control_file("patterns", text, "capillary");
 }
 
+#[test]
+fn energies_come_back() {
+    let text = include_str!("../../hrpd-pcr/tests/data/energies.pcr");
+    from_a_control_file("energies", text, "plate");
+}
+
+fn of_energies(name: &str, phase: &str, values: &str) -> PathBuf {
+    let model = format!(
+        "[data]\nfile = \"d.xye\"\nsampling = \"point\"\n[instrument]\nradiation = \"xray\"\n\
+         [instrument.energy_dispersive]\ntwo_theta = 9.0\n[model]\nbackground_terms = 2\n\
+         {PHASE}{phase}[parameters]\n\"pattern/zero\" = 0.03\n\"pattern/gain\" = 1.01\n{values}"
+    );
+    made(name, &model)
+}
+
+#[test]
+fn strains_and_shifts_over_energies_come_back() {
+    let start = "lebail = true\nshifts = [{ form = 2 }]\n";
+    for (name, strain, value) in [
+        (
+            "strain",
+            "strain = { start = 1e-3, mixing = 0 }",
+            "\"c/s400\" = 0.02\n",
+        ),
+        (
+            "correlated",
+            "correlated_strain = { components = [{ form = [1, 1, 0, 0, 0, 1], start = 1e-4 }, \
+             { form = [0, 0, 1, 0, 0, 0], start = 2e-4 }], mixing = 0 }",
+            "",
+        ),
+        (
+            "harmonic",
+            "harmonic_strain = { start = 1e-3, order = 4, mixing = 0 }",
+            "",
+        ),
+    ] {
+        let phase = format!("{start}{strain}\n");
+        let values = format!("\"c/shift_002\" = 0.05\n{value}");
+        let folder = of_energies(&format!("energies-{name}"), &phase, &values);
+        let (ours, back) = comes_back(&folder, "plate");
+        for (name, param) in &back.params {
+            let own = ours.params.get(name).map_or(0.0, |own| own.value);
+            let apart = (param.value - own).abs();
+            assert!(apart <= 1e-6 * own.abs().max(1e-3), "{name}: {param:?}");
+        }
+        let mut strains = ours.params.keys().filter(|own| own.starts_with("c/s"));
+        assert!(strains.all(|own| back.params.contains_key(own)), "{name}");
+    }
+}
+
+#[test]
+fn a_structure_over_energies_is_refused() {
+    let folder = of_energies("energies-structure", "", "");
+    let args = ["pcr", "p.toml", "--out", "w.pcr", "--anyway"];
+    let refused = run(HRPD, &folder, &args);
+    let said = String::from_utf8(refused.stderr).unwrap();
+    let is_named = said.contains("no intensities of a structure over energies");
+    assert!(!refused.status.success() && is_named, "{said}");
+    assert!(!folder.join("w.pcr").exists());
+}
+
 const CORUNDUM: &str = "data_c\n_cell_length_a 4.76\n_cell_length_b 4.76\n_cell_length_c 12.99\n\
                         _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 120\n\
                         _symmetry_space_group_name_H-M 'R -3 c'\nloop_\n_atom_site_label\n\

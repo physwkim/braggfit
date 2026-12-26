@@ -12,6 +12,7 @@ pub(crate) use density::{
 };
 mod domains;
 mod energy;
+pub(crate) use energy::{SMALLEST_ANGLE, per_wavelength, strain_unit};
 mod flight;
 pub(crate) use flight::INTENSITY as TIMES;
 mod helix;

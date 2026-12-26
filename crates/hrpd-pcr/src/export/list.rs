@@ -208,6 +208,7 @@ pub fn pattern<'a>(
         terms,
         has_second_widths: false,
         flight: None,
+        energies: None,
         list: Some(listing),
     };
     (pattern, plan)

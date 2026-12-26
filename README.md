@@ -211,8 +211,9 @@ The other way, `hrpd pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR f
 what is refined, ties and limits as codewords, and the names of our parameters as comments. Beside it come the measured
 points and, where a phase needs one, its list of reflections. Powder patterns of one wavelength (or two lines) are
 written, X-rays and neutrons, and those of times of flight, with any number of phases and patterns, Rietveld or Le Bail,
-and lists of integrated intensities of crystals and powders with their domains, also in a white beam, and flipping ratios
-of a crystal; not yet energies. Modulated phases are written with their generators, waves and crenels, up to twelve
+patterns over energies whose phases are all Le Bail phases (FullProf has no intensities of a structure there), and lists
+of integrated intensities of crystals and powders with their domains, also in a white beam, and flipping ratios of a
+crystal. Modulated phases are written with their generators, waves and crenels, up to twelve
 harmonics of an incommensurate wave. Moments are written with matrices or basis functions under the operators they obey,
 and otherwise atom by atom; a phase with nuclei and moments becomes two phases of one cell and scale, in a list one
 phase of both. The form factors, f′ and f″ and the scattering lengths are ours, so the curve is ours too. FullProf joins
