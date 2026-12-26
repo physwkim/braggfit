@@ -302,34 +302,73 @@ struct Rule {
     size: Param,
 }
 
+/// The rules of a size or of shifts.
+struct Rules {
+    own: Vec<Rule>,
+    /// Asked of the reflection that the program lists, of which the first that holds counts.
+    are_listed: bool,
+}
+
+impl Rules {
+    /// `None` if none of the lines changes anything.
+    fn new(
+        lines: Vec<&At<Vec<Number>>>,
+        crystal: &Crystal,
+        are_shifts: bool,
+    ) -> Result<Option<Self>, &'static str> {
+        let end = lines.iter().rposition(|line| is_active(Rule::size(line)));
+        let Some(end) = end else { return Ok(None) };
+        let own = lines[..=end].iter().map(|line| Rule::new(line));
+        let mut own = own.collect::<Result<Vec<_>, _>>()?;
+        if own.iter().any(|rule| rule.coefficients == [0; 3]) {
+            return Err("a rule without indices");
+        }
+        let checked = check_rules(&own, &crystal.rotations);
+        // A sum of 0 ends the search for the rule of a shift.
+        let ends_early = |rule: &Rule| rule.without_a_sum(&crystal.rotations).is_err();
+        let needs_order = are_shifts && (own.len() > 1 || own.iter().any(ends_early));
+        let is_known = crystal.listed([1, 2, 4]).is_some();
+        let are_listed = is_known && (needs_order || checked.is_err());
+        if !are_listed {
+            checked?;
+            own.retain(|rule| is_active(rule.size));
+        }
+        Ok(Some(Self { own, are_listed }))
+    }
+
+    fn toml(&self) -> Vec<String> {
+        let kind = if self.are_listed { "listed" } else { "rule" };
+        let one = |rule: &Rule| format!("{{ {kind} = {} }}", rule.toml());
+        self.own.iter().map(one).collect()
+    }
+}
+
 impl Rule {
-    /// `None` for a line that changes nothing.
-    fn new(line: &At<Vec<Number>>) -> Result<Option<Self>, &'static str> {
-        let items = &line.item;
-        let [n1, n2, n3, n4, n5, value, code] = items[items.len() - 7..] else {
+    fn size(line: &At<Vec<Number>>) -> Param {
+        let [.., value, code] = line.item[..] else {
             unreachable!("seven items")
         };
-        let size = At {
+        At {
             line: line.line,
             item: Coded { value, code },
-        };
-        if !is_active(size) {
-            return Ok(None);
         }
+    }
+
+    fn new(line: &At<Vec<Number>>) -> Result<Self, &'static str> {
+        let items = &line.item;
+        let [n1, n2, n3, n4, n5, _, _] = items[items.len() - 7..] else {
+            unreachable!("seven items")
+        };
         let whole = |n: Number| match n.get() {
             n if n.fract() == 0.0 && n.abs() < 1000.0 => Ok(n as i32),
             _ => Err("a rule with fractions"),
         };
-        let rule = Self {
+        Ok(Self {
             coefficients: [whole(n1)?, whole(n2)?, whole(n3)?],
             modulus: whole(n4)?.abs(),
             remainder: whole(n5)?,
-            size,
-        };
-        match rule.coefficients {
-            [0, 0, 0] => Err("a rule without indices"),
-            _ => Ok(Some(rule)),
-        }
+            size: Self::size(line),
+        })
     }
 
     fn holds(&self, hkl: [i32; 3]) -> bool {
@@ -369,7 +408,7 @@ impl Rule {
 
     fn toml(&self) -> String {
         format!(
-            "rule = {{ coefficients = {:?}, modulus = {}, remainder = {} }}",
+            "{{ coefficients = {:?}, modulus = {}, remainder = {} }}",
             self.coefficients, self.modulus, self.remainder
         )
     }
@@ -1203,34 +1242,31 @@ fn shifts(
         }
         -10..=-2 => {
             let lines = reader.plain(model.unsigned_abs() as usize);
-            let rules = match lines
-                .into_iter()
-                .map(Rule::new)
-                .collect::<Result<Vec<_>, _>>()
-            {
-                Ok(rules) => rules.into_iter().flatten().collect::<Vec<_>>(),
+            let rules = match Rules::new(lines, crystal, true) {
+                Ok(rules) => rules?,
                 Err(reason) => return refuse(reason, log),
             };
-            if rules.is_empty() {
-                return None;
+            let mut written = rules.toml();
+            if rules.are_listed {
+                for (i, rule) in rules.own.iter().enumerate() {
+                    let name = format!("{owner}/shift_rule{}", i + 1);
+                    links.set(&name, value(rule.size) * gain);
+                    links.refine(&name, rule.size, Unit::scale(gain), log);
+                }
+                return Some(format!("shifts = [{}]", written.join(", ")));
             }
-            if let Err(reason) = check_rules(&rules, &crystal.rotations) {
-                return refuse(reason, log);
-            }
+            let rules = rules.own;
             if rules.len() > 1 {
                 let reason = "each rule holds for its reflections; the program looks at no rule \
                               behind one whose sum of indices is 0";
                 log.note(line, "hkl-dependent shifts", reason);
             }
-            let mut written: Vec<String> = (rules.iter())
-                .map(|rule| format!("{{ {} }}", rule.toml()))
-                .collect();
             for (i, rule) in rules.iter().enumerate() {
                 let mut names = vec![(format!("{owner}/shift_rule{}", i + 1), Unit::scale(gain))];
                 match rule.without_a_sum(&crystal.rotations) {
                     Ok(None) => {}
                     Ok(Some(still)) => {
-                        written.push(format!("{{ {} }}", still.toml()));
+                        written.push(format!("{{ rule = {} }}", still.toml()));
                         let name = format!("{owner}/shift_rule{}", written.len());
                         names.push((name, Unit::scale(-gain)));
                     }
@@ -1380,28 +1416,21 @@ fn size(
                 log.note(line, SIZE, reason);
                 return None;
             }
-            let rules = lines.into_iter().map(Rule::new);
-            let rules = match rules.collect::<Result<Vec<_>, _>>() {
-                Ok(rules) => rules.into_iter().flatten().collect::<Vec<_>>(),
+            let rules = match Rules::new(lines, crystal, false) {
+                Ok(rules) => rules?,
                 Err(reason) => return refuse(line, reason, log),
             };
-            if rules.is_empty() {
-                return None;
-            }
-            if let Err(reason) = check_rules(&rules, &crystal.rotations) {
-                return refuse(line, reason, log);
-            }
             links.set(format!("{owner}/size_0_0"), 0.0);
-            for (i, rule) in rules.iter().enumerate() {
+            for (i, rule) in rules.own.iter().enumerate() {
                 let name = format!("{owner}/size_rule{}", i + 1);
                 links.set(&name, gain * value(rule.size));
                 links.refine(&name, rule.size, Unit::scale(gain), log);
             }
-            let rules: Vec<String> = rules
-                .iter()
-                .map(|r| format!("{{ {} }}", r.toml()))
-                .collect();
-            entry("", &format!(", extra = [{}]", rules.join(", ")), links)
+            entry(
+                "",
+                &format!(", extra = [{}]", rules.toml().join(", ")),
+                links,
+            )
         }
         15..=22 => {
             idle(&[general], item, log);
