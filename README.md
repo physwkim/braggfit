@@ -53,7 +53,8 @@ files are one joint refinement; a run of patterns against temperature or time be
 are kept with "Save instrument…" in a named JSON file and chosen again next time. A value that is not known stays empty (`null`
 in the file): the form names it, and does not create the refinement as long as the calculation needs it.
 "From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and a resolution file of FullProf (`.irf`), and says
-what it converted and what it left out; "Import" (`import_model`) puts such a file onto a pattern of the open project.
+what it converted and what it left out. "X-ray tube" (`tube`, such as `Cu`) enters the Kα1 and Kα2 lines of a tube. "Import"
+(`import_model`) puts such a file onto a pattern of the open project.
 
 "background points" above the curves places points of the background: a click makes one, dragging moves it, Shift+click removes
 it. The first two take the place of the polynomial. New points are fixed; their heights are the parameters

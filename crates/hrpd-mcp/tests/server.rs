@@ -5255,6 +5255,36 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
 }
 
 #[test]
+fn a_new_project_knows_the_lines_of_a_tube() {
+    let place = example("new-tube");
+    let client = place.client();
+    let made = |changes: Value| {
+        let mut asked = json!({
+            "patterns": ["search.xy"],
+            "structures": [{ "path": "search.cif" }],
+            "tube": "cu",
+            "weighting": "sqrt",
+            "instrument": { "name": "tube", "polarization": 0.5, "sampling": "point" },
+        });
+        for (name, value) in changes.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.raw("new_project", asked)
+    };
+    let refused = made(json!({ "wavelength": 1.5 })).unwrap_err();
+    assert!(refused.contains("not both"), "{refused}");
+    let refused = made(json!({ "tube": "Xx" })).unwrap_err();
+    assert!(refused.contains("only Cr, Fe"), "{refused}");
+    let project: Value = serde_json::from_str(&made(json!({})).unwrap()).unwrap();
+    let same = json!({ "base_revision": project["revision"], "radiation": { "x_ray": { "polarization": 0.5 } } });
+    let setup = client.call("set_model", same).unwrap().to_string();
+    assert!(
+        setup.contains("1.5405929") && setup.contains("1.5444274"),
+        "{setup}"
+    );
+}
+
+#[test]
 fn a_new_project_takes_g_of_r_alone_or_beside_angles() {
     let place = example("new-pairs");
     let folder = place.root.join("project");

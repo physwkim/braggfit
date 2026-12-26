@@ -400,6 +400,25 @@ fn a_file_in_the_wrong_place_is_named_where_it_was_chosen() {
     assert!(!screen.sees("PhaseSmith") && !screen.sees(&there.display().to_string()));
     screen.settle();
     screen.picture("misplaced");
+    // The form goes on without that file and with what was typed.
+    for label in ["X-ray tube", "Cu Kα1 + Kα2", "the intensity at its 2θ"] {
+        screen.click(label);
+    }
+    screen.click("Fraction");
+    screen.typed("Polarized fraction", "0.5");
+    screen.pick(&old);
+    screen.click("From file…");
+    screen.settle();
+    screen.click("Remove the file of the instrument");
+    screen.click("Remove g.cif");
+    screen.click("Remove data.xye");
+    files(&mut screen, &there);
+    assert!(!screen.sees("Missing:"));
+    screen.click("Create");
+    screen.until("project", |s| !s.session().view().rows.is_empty());
+    let lines = &experiment(&screen).patterns[0].setup.lines;
+    let lines: Vec<f64> = lines.iter().map(|line| line.wavelength).collect();
+    assert_eq!(lines, [1.5405929, 1.5444274]);
 }
 
 #[test]

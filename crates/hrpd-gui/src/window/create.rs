@@ -8,6 +8,7 @@ use hrpd_project::create::{
     Beam, Data, Geometry, Instrument, Monochromator, New, Polarization, Resolution, Sampling,
     Structure, Told, Widths, look, read_structure,
 };
+use hrpd_project::emission;
 use hrpd_project::instrument::{Given, Second};
 
 use super::Purpose;
@@ -711,6 +712,20 @@ impl Form {
         ui.label("Wavelength (Å)");
         ui.horizontal(|ui| {
             field(ui, "Wavelength", UNKNOWN, &mut self.wavelength);
+            let mut tube = None;
+            let combo = ComboBox::from_id_salt("tube").width(110.0);
+            let shown = combo.selected_text("X-ray tube").show_ui(ui, |ui| {
+                for element in emission::tubes() {
+                    ui.selectable_value(&mut tube, Some(element), format!("{element} Kα1 + Kα2"));
+                }
+            });
+            name(ui.ctx(), shown.response.id, "X-ray tube");
+            let lines = tube.and_then(|tube| emission::tube(tube).ok());
+            if let Some((first, Second { wavelength, ratio })) = lines {
+                self.wavelength = first.to_string();
+                self.second = Some([wavelength, ratio].map(|value| value.to_string()));
+                self.fields.radiation = Some(Beam::Xray);
+            }
             match last {
                 Some(last) if self.wavelength.trim().is_empty() => {
                     if ui.button(format!("Use {last} of last time")).clicked() {
