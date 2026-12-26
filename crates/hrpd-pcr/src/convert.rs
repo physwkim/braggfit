@@ -3274,6 +3274,12 @@ fn atoms(
         };
         let given = (setting.pattern.scattering.iter())
             .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
+        if let (Some(given), Some(_)) = (given, &atom.density) {
+            let reason = "scattering of a kind of density: the program leaves its moment out then; \
+                          a line for the element sets the length of the nucleus";
+            log.fatal(given.line, &given.item.name, reason);
+            continue;
+        }
         let form = given.and_then(|s| form_factor(&s.item.form));
         if let Some(Form::Table(_)) = given.map(|s| &s.item.form) {
             let reason = "FullProf joins the points of the form factor by straight lines, here a \
@@ -3439,7 +3445,7 @@ fn atoms(
         } else if setting.is_neutron() {
             // The line of a magnetic kind gives no length: that is the element's, by its own line.
             let of_length = match &of_moment {
-                Some(element) if atom.density.is_none() => (setting.pattern.scattering.iter())
+                Some(element) => (setting.pattern.scattering.iter())
                     .find(|s| s.item.name.eq_ignore_ascii_case(element)),
                 _ => given,
             };

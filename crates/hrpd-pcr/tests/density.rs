@@ -138,6 +138,25 @@ fn every_density_is_written_as_it_was_read() {
 }
 
 #[test]
+fn the_line_of_the_element_gives_the_length_of_the_nucleus() {
+    let plain = crystal(
+        "P m m m",
+        "MPOL",
+        "2.0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n 0 0 0 0 0 0 0\n",
+    );
+    let with = |name: &str| {
+        let counted = plain.replacen("   1   0   1   0   0   0 ", "   1   0   1   0   0   1 ", 1);
+        let line = format!("120.0000   0.000   0.000\n {name} 0.5 0 0\n");
+        counted.replacen("120.0000   0.000   0.000\n", &line, 1)
+    };
+    let (project, _) = converted(&with("FE"), &ratios(across_c));
+    let lengths = &project["phase"][0]["lengths"];
+    assert_eq!(lengths["Fe3"].as_float(), Some(5.0));
+    let refused = refusal(&with("MPOL"), &ratios(across_c));
+    assert!(refused.contains("leaves its moment out"), "{refused}");
+}
+
+#[test]
 fn a_density_of_multipoles_has_the_program_s_units() {
     let (p, _) = converted(&crystal("P 1", "MULT", MULTIPOLES), &ratios(across_c));
     near(value(&p, "Oxide/Fe3/c1"), 2.0 * 1.5);
