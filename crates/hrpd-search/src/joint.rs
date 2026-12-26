@@ -23,7 +23,8 @@ use crate::moments::{
 use crate::problem::{Point, Problem};
 use crate::random::Random;
 use crate::scattering::Complex;
-use crate::shares::Shares;
+use crate::several::{Shown, relative, shown};
+use crate::shares::{Shares, is_share};
 use crate::target::{Cost, Target};
 use crate::{SearchError, input, walk};
 
@@ -300,7 +301,10 @@ impl Tried {
                 value: *value,
                 state: State::Fixed,
             };
-            all.insert(name.clone(), fixed);
+            // In a phase without a magnetic structure there is nothing that it would move.
+            if let Some(param) = all.get_mut(name) {
+                *param = fixed;
+            }
         }
         Ok((setup, all))
     }
@@ -382,8 +386,13 @@ pub struct JointProblem {
     rays: Vec<Ray>,
     target: Target,
     knobs: Knobs,
+    limits: Vec<[f64; 2]>,
     /// Where the parameters that move start, and those that do not are.
     values: Vec<f64>,
+    /// The values before the search has put any.
+    given: Vec<f64>,
+    /// Of the warnings, those that are not of [`Self::settle`].
+    known_before: usize,
     /// Of the extinction: the place among the parameters, or the value.
     extinction: Vec<Result<usize, f64>>,
     shares: Shares,
@@ -397,10 +406,11 @@ pub struct JointProblem {
 
 impl JointProblem {
     /// `values` are those of the parameters of `setup` that are known. `positions` and `contacts`
-    /// are as in [`Problem::new`], `beside` is what [`beside_positions`] gives, where those that are
+    /// are as in [`Problem::new`]. `beside` is what [`beside_positions`] gives, where those that are
     /// free, all with limits, are searched. With none of them free the moments stay as they are
-    /// while the atoms move. Without `scale` it is fitted if some of the intensities have a part of
-    /// the nuclei.
+    /// while the atoms move. A phase without a magnetic structure takes those of a pattern of
+    /// neutrons too, without effect: they have one in a search over both. Without `scale` it is
+    /// fitted if some of the intensities have a part of the nuclei.
     #[expect(clippy::too_many_arguments)]
     pub fn new(
         setup: &Setup,
@@ -415,6 +425,13 @@ impl JointProblem {
         let mut warnings = Vec::new();
         let (mut setup, mut all, spherical) = placed(setup, phase, values)?;
         isotropic(&mut setup, phase, &mut warnings)?;
+        if find(&mut setup, phase)?.magnetic.is_none() {
+            for (name, own) in beside {
+                if is_moment(phase, name) || is_share(phase, name) {
+                    all.entry(name.clone()).or_insert_with(|| own.clone());
+                }
+            }
+        }
         let (names, limits) = searched(&mut all, phase, beside)?;
         let law = weakening(&setup, phase);
         let weakens = |all: &Params, own: &Weakening| {
@@ -567,13 +584,16 @@ impl JointProblem {
         let mut knobs = Knobs::new(names.clone(), &limits);
         let (parts, room) = shares.searched();
         knobs.share(parts, room)?;
+        let values: Vec<f64> = (names.iter())
+            .map(|name| known_value(name, &x, &tried.all))
+            .collect();
         let mut problem = Self {
             rays: tried.rays(own, &candidates, &rows, &reflections)?,
             moments: names.iter().map(|name| is_moment(phase, name)).collect(),
-            values: names
-                .iter()
-                .map(|name| known_value(name, &x, &tried.all))
-                .collect(),
+            given: values.clone(),
+            values,
+            limits,
+            known_before: 0,
             extinction: x
                 .iter()
                 .map(|(name, value)| names.iter().position(|own| own == name).ok_or(*value))
@@ -592,8 +612,9 @@ impl JointProblem {
         problem.compare(&x, &mut random)?;
         problem.add_up(&groups);
         problem.choose_scale(scale, known)?;
-        problem.leave_out();
-        problem.bind_shares(&mut random)?;
+        problem.known_before = problem.warnings.len();
+        let (effects, of_domain) = problem.shown()?;
+        problem.settle(&effects, &of_domain)?;
         Ok(problem)
     }
 
@@ -713,39 +734,30 @@ impl JointProblem {
         Ok(())
     }
 
-    /// The parameters that change nothing do not move.
-    fn leave_out(&mut self) {
-        let of_rays: Vec<bool> = {
-            let mut used = vec![false; self.magnetism.rows];
-            let rows = self.rays.iter().flat_map(|ray| &ray.magnetic);
-            rows.for_each(|&(row, _)| used[row] = true);
-            used
-        };
-        let has_effect: Vec<bool> = (0..self.moments.len())
-            .map(|i| {
-                !self.moments[i]
-                    || self.magnetism.atoms.iter().any(|own| {
-                        own.by.contains(&i) && own.entries.iter().any(|(row, _)| of_rays[*row])
-                    })
-            })
-            .collect();
-        self.knobs.retain(|i| has_effect[i]);
-        for (name, has_effect) in self.knobs.names.iter().zip(has_effect) {
-            if !has_effect {
-                self.warnings.push(format!(
-                    "{name} changes none of the intensities and is left out"
-                ));
-            }
-        }
+    /// As [`crate::MomentProblem::agree`].
+    pub fn agree(parts: &mut [Self]) -> Result<(), SearchError> {
+        let all: Vec<Shown> = parts.iter().map(Self::shown).collect::<Result<_, _>>()?;
+        let (effects, of_domain) = shown(all)?;
+        (parts.iter_mut()).try_for_each(|own| own.settle(&effects, &of_domain))
     }
 
-    fn bind_shares(&mut self, random: &mut Random) -> Result<(), SearchError> {
+    fn shown(&self) -> Result<Shown, SearchError> {
+        let mut used = vec![false; self.magnetism.rows];
+        let rows = self.rays.iter().flat_map(|ray| &ray.magnetic);
+        rows.for_each(|&(row, _)| used[row] = true);
+        let has_effect = |i: usize| {
+            !self.moments[i]
+                || (self.magnetism.atoms.iter())
+                    .any(|own| own.by.contains(&i) && own.entries.iter().any(|(row, _)| used[*row]))
+        };
+        let effects = (0..self.moments.len()).map(has_effect).collect();
         if !self.shares.is_searched() {
-            return Ok(());
+            return Ok((effects, Vec::new()));
         }
+        let mut random = Random::new(1, 1);
         let mut of_domain = vec![Vec::new(); self.shares.count()];
         for _ in 0..3 {
-            let (places, values) = self.anywhere(random)?;
+            let (places, values) = self.anywhere(&mut random)?;
             let (_, magnetic) = self.structure_factors(&places, &values);
             for (domain, all) in of_domain.iter_mut().enumerate() {
                 let mut own = vec![0.0; self.target.count()];
@@ -757,8 +769,26 @@ impl JointProblem {
                 all.extend(own);
             }
         }
-        let own = (self.shares).bind(&mut self.knobs, &mut self.values, &of_domain)?;
-        self.warnings.extend(own);
+        Ok((effects, relative(of_domain)))
+    }
+
+    /// Leaves out what has no effect, and binds the shares of the domains.
+    fn settle(&mut self, effects: &[bool], of_domain: &[Vec<f64>]) -> Result<(), SearchError> {
+        self.warnings.truncate(self.known_before);
+        self.values.clone_from(&self.given);
+        self.knobs = Knobs::new(std::mem::take(&mut self.knobs.names), &self.limits);
+        self.knobs.retain(|i| effects[i]);
+        for (name, has_effect) in self.knobs.names.iter().zip(effects) {
+            if !has_effect {
+                self.warnings.push(format!(
+                    "{name} changes none of the intensities and is left out"
+                ));
+            }
+        }
+        if self.shares.is_searched() {
+            let own = (self.shares).bind(&mut self.knobs, &mut self.values, of_domain)?;
+            self.warnings.extend(own);
+        }
         Ok(())
     }
 
@@ -1320,6 +1350,10 @@ impl Searched for JointProblem {
         }
     }
 
+    fn places_tried(&self, random: &mut Random) -> Result<Vec<Vector>, SearchError> {
+        self.positions.places(&self.positions.anywhere(random))
+    }
+
     fn ranges(&self) -> Vec<Vec<(String, f64)>> {
         let mut all = self.positions.ranges();
         all.extend(self.knobs.moving());
@@ -1343,6 +1377,7 @@ impl Searched for JointProblem {
             temperatures,
             values,
             undetermined: Vec::new(),
+            misfits: Vec::new(),
         }
     }
 

@@ -18,6 +18,7 @@ use crate::anneal::{Move, Options, Report, Run, Searched, Start, Walk, runs};
 use crate::data::{Observed, Overlap, ProfilePoint, Sum, together};
 use crate::knobs::{Knobs, Settings};
 use crate::random::Random;
+use crate::several::{Shown, relative, shown};
 use crate::shares::{Shares, is_share, share_name};
 use crate::target::{Cost, Target};
 use crate::{SearchError, input};
@@ -447,6 +448,11 @@ pub struct MomentProblem {
     domains: Domains,
     target: Target,
     knobs: Knobs,
+    limits: Vec<[f64; 2]>,
+    /// The values before the search has put any.
+    given: Vec<f64>,
+    /// Of the warnings, those that are not of [`Self::settle`].
+    known_before: usize,
     /// All moments turned round give the same intensities.
     even: bool,
     scale: Scale,
@@ -603,47 +609,29 @@ impl MomentProblem {
                 "the size of the moments is that at {phase}/scale = {known}"
             ));
         }
-        let mut knobs = Knobs::new(names, &limits);
-        let has_effect = |i: usize| effects.get(i).is_none_or(|own| *own > ROUNDED * most);
-        knobs.retain(has_effect);
-        for (i, name) in knobs.names.iter().enumerate() {
-            if !has_effect(i) {
-                warnings.push(format!(
-                    "{name} changes none of the intensities and is left out"
-                ));
-            }
-        }
-        if !(0..count).any(has_effect) {
-            return Err(input(format!(
-                "no moment of {phase} changes any of the intensities"
-            )));
-        }
-        if let Some(shares) = &domains.shares {
-            let of_form = |form: &Form| {
-                let rest = form.linear.iter().chain(&form.square).flatten();
-                form.constant.iter().chain(rest).copied().collect()
-            };
-            let of_domain: Vec<Vec<f64>> = domains.forms.iter().map(of_form).collect();
-            let mut values: Vec<f64> = knobs.names.iter().map(|name| all[name].value).collect();
-            warnings.extend(shares.bind(&mut knobs, &mut values, &of_domain)?);
-            for (name, value) in knobs.names.iter().zip(values) {
-                if let Some(own) = all.get_mut(name) {
-                    own.value = value;
-                }
-            }
-        }
-        Ok(Self {
+        let mut problem = Self {
             phase: phase.to_owned(),
+            given: names.iter().map(|name| all[name].value).collect(),
+            knobs: Knobs::new(names, &limits),
             setup,
             all,
             spherical,
             domains,
             target,
-            knobs,
+            limits,
             even,
             scale,
+            known_before: warnings.len(),
             warnings,
-        })
+        };
+        let (effects, of_domain) = problem.shown();
+        if !effects[..count].contains(&true) {
+            return Err(input(format!(
+                "no moment of {phase} changes any of the intensities"
+            )));
+        }
+        problem.settle(&effects, &of_domain)?;
+        Ok(problem)
     }
 
     /// Without a `cost` it is the usual one of what is observed: of flipping ratios
@@ -674,6 +662,54 @@ impl MomentProblem {
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// Before a search over all of `parts`, and before [`Self::joined`] and [`Self::switched`]: a
+    /// parameter moves if it changes the intensities of one of them, and so with the domains that
+    /// one of them tells apart.
+    pub fn agree(parts: &mut [Self]) -> Result<(), SearchError> {
+        let (effects, of_domain) = shown(parts.iter().map(Self::shown).collect())?;
+        (parts.iter_mut()).try_for_each(|own| own.settle(&effects, &of_domain))
+    }
+
+    fn shown(&self) -> Shown {
+        let effects = self.domains.effects();
+        let most = effects.iter().fold(0.0, |all: f64, v| all.max(v.abs()));
+        let has_effect = |i| effects.get(i).is_none_or(|own| *own > ROUNDED * most);
+        let of_form = |form: &Form| {
+            let rest = form.linear.iter().chain(&form.square).flatten();
+            form.constant.iter().chain(rest).copied().collect()
+        };
+        let of_domain = self.domains.forms.iter().map(of_form).collect();
+        (
+            (0..self.knobs.names.len()).map(has_effect).collect(),
+            relative(of_domain),
+        )
+    }
+
+    /// Leaves out what has no effect, and binds the shares of the domains.
+    fn settle(&mut self, effects: &[bool], of_domain: &[Vec<f64>]) -> Result<(), SearchError> {
+        self.warnings.truncate(self.known_before);
+        self.knobs = Knobs::new(std::mem::take(&mut self.knobs.names), &self.limits);
+        self.knobs.retain(|i| effects[i]);
+        for (name, has_effect) in self.knobs.names.iter().zip(effects) {
+            if !has_effect {
+                self.warnings.push(format!(
+                    "{name} changes none of the intensities and is left out"
+                ));
+            }
+        }
+        let mut values = self.given.clone();
+        if let Some(shares) = &self.domains.shares {
+            let own = shares.bind(&mut self.knobs, &mut values, of_domain)?;
+            self.warnings.extend(own);
+        }
+        for (name, value) in self.knobs.names.iter().zip(values) {
+            if let Some(own) = self.all.get_mut(name) {
+                own.value = value;
+            }
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -1054,6 +1090,7 @@ impl Searched for MomentProblem {
             temperatures,
             values: self.knobs.values(&now.point).collect(),
             undetermined: Vec::new(),
+            misfits: Vec::new(),
         }
     }
 

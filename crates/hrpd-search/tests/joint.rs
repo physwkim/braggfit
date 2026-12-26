@@ -3,13 +3,14 @@ mod made;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    BasisVector, Component, Control, Extinction, ExtinctionModel, Flipping, Formula, IntensityList,
-    ListKind, MagneticSite, Moments, Params, Setup, State, TermSpec, calculate, parameters,
+    BasisVector, Component, Control, Extinction, ExtinctionModel, Flipping, FormFactor, Formula,
+    IntensityList, ListKind, MagneticSite, Moments, Params, Radiation, ScatteringLength, Setup,
+    State, TermSpec, calculate, parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
     Intensities, JointProblem, Options, ProfilePoint, Report, Scale, SearchError, beside_positions,
-    domain_shares, search_joint,
+    domain_shares, search_joint, search_several_joint,
 };
 
 use made::{
@@ -433,4 +434,79 @@ fn what_the_joint_search_cannot_do_is_said() {
     let mut nothing = setup.clone();
     nothing.phases[0].magnetic = None;
     assert!(reason(beside_positions(&nothing, "A", &values)).contains("no magnetic moments"));
+}
+
+/// Whether the atoms of `found` are those of `truth`, but for the origin and the inversion.
+fn is_placed(found: &Setup, truth: &Setup) -> bool {
+    let of = |setup: &Setup| setup.phases[0].sites().into_iter().map(|own| own.xyz);
+    let origins = (0..8).map(|n| [n & 1, n >> 1 & 1, n >> 2].map(|v| 0.5 * f64::from(v)));
+    origins.into_iter().any(|origin| {
+        of(found).zip(of(truth)).all(|(own, truth)| {
+            [1.0, -1.0].iter().any(|sign| {
+                (0..3).all(|i| {
+                    let off = own[i] - sign * truth[i] - origin[i];
+                    (off - off.round()).abs() < 0.01
+                })
+            })
+        })
+    })
+}
+
+#[test]
+fn x_rays_place_the_atom_that_neutrons_do_not_see() {
+    let mut neutrons = crystal(in_the_cell(), &[0]);
+    let dark = ScatteringLength {
+        real: 0.0,
+        imaginary: 0.0,
+    };
+    neutrons.phases[0].lengths.insert("O1".into(), dark);
+    let values = known(&neutrons);
+    let neutrons = filled(neutrons, &values);
+    let mut x_rays = neutrons.clone();
+    x_rays.radiation = Radiation::XRay { polarization: 0.5 };
+    x_rays.phases[0].magnetic = None;
+    for (label, terms, constant) in [
+        ("Mn1", vec![[15.0, 3.0], [9.0, 14.0]], 1.0),
+        ("O1", vec![[5.0, 6.0], [3.0, 25.0]], 0.2),
+    ] {
+        let factor = FormFactor::Gaussians { terms, constant };
+        x_rays.phases[0].form_factors.insert(label.into(), factor);
+    }
+    let x_values = known(&x_rays);
+    let x_rays = filled(x_rays, &x_values);
+    let moments = truth(&hrpd_search::moments(&neutrons, "A", &values).unwrap());
+    let beside = beside(&neutrons, &values);
+    let own = Intensities::List(EXACT);
+    let magnetic = new(&neutrons, &values, &beside, own, None).unwrap();
+    let charge = new(&x_rays, &x_values, &beside, own, None).unwrap();
+    let warnings = charge.warnings().join("\n");
+    assert_eq!(warnings.matches("is left out").count(), 6);
+
+    let at = |values: &Values| {
+        let mut found = neutrons.clone();
+        found.phases[0] = magnetic.phase(values).unwrap();
+        found
+    };
+    let alone = run(&magnetic, 6);
+    let best = alone.best().unwrap();
+    assert!(best.misfit < 1.0e-6 && !is_placed(&at(&best.values), &neutrons));
+
+    let mut parts = [magnetic, charge];
+    JointProblem::agree(&mut parts).unwrap();
+    assert!(parts.iter().all(|own| own.warnings().is_empty()));
+    let options = Options {
+        runs: 8,
+        cycles: 100,
+        ..Options::default()
+    };
+    let [magnetic, charge] = &parts;
+    let both = [(1.0, magnetic), (1.0, charge)];
+    let report = search_several_joint(&both, &options, &Control::default(), &|_| {}).unwrap();
+    let best = report.best().unwrap();
+    println!("{:?} {best:?}", report.solutions);
+    assert!(best.misfit < 1.0e-6, "{best:?}");
+    let mut found = neutrons.clone();
+    found.phases[0] = magnetic.phase(&best.values).unwrap();
+    assert!(is_placed(&found, &neutrons), "{best:?}");
+    has_sizes(magnetic, &best.values, &moments, 0.02);
 }

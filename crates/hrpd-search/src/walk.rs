@@ -274,6 +274,10 @@ impl Searched for Problem {
         Problem::anywhere(self, random)
     }
 
+    fn places_tried(&self, random: &mut Random) -> Result<Vec<Vector>, SearchError> {
+        self.places(&self.anywhere(random))
+    }
+
     fn ranges(&self) -> Vec<Vec<(String, f64)>> {
         Problem::ranges(self)
     }
@@ -290,6 +294,7 @@ impl Searched for Problem {
             cost: now.cost,
             temperatures,
             undetermined: Vec::new(),
+            misfits: Vec::new(),
             values: self.values(&now.point),
         }
     }

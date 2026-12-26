@@ -14,6 +14,7 @@ mod problem;
 mod random;
 mod same;
 mod scattering;
+mod several;
 mod shares;
 mod target;
 mod walk;
@@ -29,6 +30,7 @@ pub use joint::{JointProblem, beside_positions, search_joint};
 pub use moments::{Intensities, MomentProblem, Scale, domain_shares, moments, search_moments};
 pub use problem::{Around, Problem, positions};
 pub use random::Random;
+pub use several::{search_several, search_several_joint, search_several_moments};
 pub use target::Cost;
 
 #[derive(Debug, thiserror::Error)]

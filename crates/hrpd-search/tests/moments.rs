@@ -11,7 +11,7 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use hrpd_search::{
     Intensities, MomentProblem, Options, Overlap, ProfilePoint, Report, Scale, SearchError, Start,
-    domain_shares, moments, search_moments,
+    domain_shares, moments, search_moments, search_several_moments,
 };
 
 use made::{
@@ -155,20 +155,27 @@ fn crystal(flipping: Option<Flipping>) -> (Setup, Params) {
 }
 
 /// With `given` in the place of the values of `setup`.
-fn crystal_of(
+fn crystal_of(setup: Setup, flipping: Option<Flipping>, given: &[(&str, f64)]) -> (Setup, Params) {
+    crystal_with(setup, flipping, given, |_| true)
+}
+
+/// Of the reflections that `is_measured`.
+fn crystal_with(
     mut setup: Setup,
     flipping: Option<Flipping>,
     given: &[(&str, f64)],
+    is_measured: impl Fn([i32; 3]) -> bool,
 ) -> (Setup, Params) {
     let hkls = (-3..=3).flat_map(|h| (-3..=3).flat_map(move |k| (0..=3).map(move |l| [h, k, l])));
-    let observations: Vec<Vec<Component>> = (hkls.filter(|hkl| *hkl != [0; 3]))
-        .map(|hkl| {
-            vec![Component {
-                hkl,
-                ..Component::default()
-            }]
-        })
-        .collect();
+    let observations: Vec<Vec<Component>> = (hkls
+        .filter(|hkl| *hkl != [0; 3] && is_measured(*hkl)))
+    .map(|hkl| {
+        vec![Component {
+            hkl,
+            ..Component::default()
+        }]
+    })
+    .collect();
     let count = observations.len();
     setup.data = Arc::new(Pattern {
         two_theta: (1..=count).map(|n| n as f64).collect(),
@@ -556,4 +563,72 @@ fn ties_hold_and_what_the_search_cannot_do_is_refused() {
     assert!(reason(moments(&nothing, "A", &values)).contains("no magnetic moments"));
     let pattern = MomentProblem::new(&setup, "A", &values, &base, Intensities::List(EXACT), None);
     assert!(reason(pattern).contains("no list"));
+}
+
+fn several(parts: &[MomentProblem], runs: usize) -> Report {
+    let options = Options {
+        runs,
+        ..Options::default()
+    };
+    let parts: Vec<_> = parts.iter().map(|own| (1.0, own)).collect();
+    search_several_moments(&parts, &options, &Control::default(), &|_| {}).unwrap()
+}
+
+/// Of a plane through the origin the intensities do not tell the moments from their image in it.
+#[test]
+fn two_planes_of_reflections_find_the_moments_that_each_leaves_open() {
+    let planes: [fn([i32; 3]) -> bool; 2] = [|[_, _, l]| l == 0, |[h, _, _]| h == 0];
+    let made = planes.map(|own| crystal_with(right_angled(), None, &[], own));
+    let truth = truth(&moments(&made[0].0, "A", &made[0].1).unwrap());
+    let mut parts = made.map(|(setup, values)| {
+        let mut all = moments(&setup, "A", &values).unwrap();
+        free(&mut all, -5.0, 5.0);
+        bare(&mut all);
+        MomentProblem::new(&setup, "A", &values, &all, Intensities::List(EXACT), None).unwrap()
+    });
+    let far = |run: &hrpd_search::Run| off_or_inverted(&run.values, &truth);
+    for part in &parts {
+        let report = run(part);
+        let wrong = |run: &&hrpd_search::Run| run.misfit < 1.0e-6 && far(run) > 0.5;
+        assert!(report.runs.iter().any(|own| wrong(&own)), "{report:?}");
+    }
+    MomentProblem::agree(&mut parts).unwrap();
+    let report = several(&parts, 6);
+    println!("{:?}", report.runs);
+    let found: Vec<_> = report.runs.iter().filter(|v| v.misfit < 1.0e-6).collect();
+    assert!(found.len() >= 2);
+    for run in found {
+        assert!(far(run) < 1.0e-2, "{run:?}");
+    }
+}
+
+#[test]
+fn a_parameter_moves_where_one_of_the_patterns_shows_it() {
+    // Along c neither the component on it nor a turn about it is seen.
+    let about_c = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]];
+    let start = with_domains(right_angled(), &[about_c]);
+    let ways: [fn([i32; 3]) -> bool; 2] = [|[h, k, _]| [h, k] == [0, 0], |_| true];
+    let made = ways.map(|own| crystal_with(start.clone(), None, &[("A/domain2", 0.3)], own));
+    let mut parts = made.map(|(setup, values)| {
+        let all = with_shares(&setup, &values);
+        let own = Intensities::List(EXACT);
+        MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap()
+    });
+    let alone = parts[0].warnings().join("\n");
+    assert!(
+        alone.contains("mz changes none of the intensities"),
+        "{alone}"
+    );
+    assert!(
+        alone.contains("domains 1 and 2 the same intensities"),
+        "{alone}"
+    );
+    MomentProblem::agree(&mut parts).unwrap();
+    for part in &parts {
+        assert!(part.warnings().is_empty(), "{:?}", part.warnings());
+    }
+    let best = several(&parts, 6).best().unwrap().clone();
+    assert!(best.misfit < 1.0e-6, "{best:?}");
+    let share = best.values["A/domain2"];
+    assert!((share - 0.3).abs().min((share - 0.7).abs()) < 1.0e-3);
 }

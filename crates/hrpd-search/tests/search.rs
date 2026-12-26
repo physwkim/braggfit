@@ -12,7 +12,7 @@ use hrpd_io::Pattern;
 use hrpd_search::{
     Around, Contact, Cost, HeldSum, Observed, Options, Overlap, Problem, Reflection, Report,
     SearchError, Start, Sum, Weights, group, observed_points, positions, read_intensities, search,
-    write_intensities,
+    search_several, write_intensities,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -1631,4 +1631,149 @@ fn sums_of_coordinates_are_held() {
     };
     assert!(refused(one("A/scale", 0.1)).contains("moves by itself"));
     assert!(refused(one("A/O1/x", 0.0)).contains("σ"));
+}
+
+/// The scattering lengths of two patterns: one does not tell P from O, the other not Sr from P.
+const BLIND: [[(&str, f64); 3]; 2] = [
+    [("Sr", 9.0), ("P", 5.5), ("O", 5.5)],
+    [("Sr", 7.0), ("P", 7.0), ("O", 3.0)],
+];
+
+/// Two patterns find together what each alone leaves open.
+fn each_leaves_atoms_open(parts: &[Problem; 2], right: &Values, options: &Options) {
+    let [one, two] = parts;
+    let is_right = |values: &Values| one.difference(values, right, 0.1).unwrap().is_some();
+    for alone in parts {
+        let report = run(alone, options);
+        let best = report.best().unwrap().misfit;
+        let as_good = report.runs.iter().filter(|run| run.misfit < 1.1 * best);
+        let wrong = as_good.filter(|run| !is_right(&run.values)).count();
+        assert!(wrong > 0, "one pattern is enough: {:?}", report.solutions);
+    }
+    let together = |weights: [f64; 2]| {
+        let parts = [(weights[0], one), (weights[1], two)];
+        search_several(&parts, options, &Control::default(), &|_| {}).unwrap()
+    };
+    let report = together([1.0, 1.0]);
+    let best = report.best().unwrap();
+    assert!(is_right(&best.values), "{best:?}");
+    for run in &report.runs {
+        assert_eq!(run.misfits.len(), 2);
+        assert!((run.misfit - 0.5 * (run.misfits[0] + run.misfits[1])).abs() < 1.0e-12);
+        assert!(is_right(&run.values) || run.misfit > 2.0 * best.misfit);
+    }
+    // Only the ratio of the weights counts.
+    assert_eq!(together([3.0, 3.0]), report);
+    let own = &together([3.0, 1.0]).runs[0];
+    let mean = 0.75 * own.misfits[0] + 0.25 * own.misfits[1];
+    assert!((own.misfit - mean).abs() < 1.0e-12);
+}
+
+fn blind(d_min: [f64; 2], contacts: &[Contact]) -> ([Problem; 2], Values) {
+    let params = positions(&salt(), &[]).unwrap();
+    let parts = [0, 1].map(|i| {
+        let phase = with_lengths(salt(), &BLIND[i]);
+        let observed = simulated(&phase, &atoms(&phase), d_min[i]);
+        problem_of(
+            &phase,
+            &[],
+            &params,
+            Radiation::Neutron,
+            &observed,
+            contacts,
+        )
+        .unwrap()
+    });
+    (parts, values(&params))
+}
+
+#[test]
+fn lists_of_two_patterns_find_what_each_leaves_open() {
+    // One list is more than twice as long as the other.
+    let (parts, right) = blind([1.0, 1.6], &[]);
+    let [many, few] = [1.0, 1.6].map(|d_min| simulated(&salt(), &atoms(&salt()), d_min).len());
+    assert!(many > 2 * few, "{many} {few}");
+    each_leaves_atoms_open(&parts, &right, &Options::default());
+}
+
+#[test]
+fn trials_over_two_patterns_find_what_each_leaves_open() {
+    // One pattern does not see P, the other not Sr.
+    let params = kept_near(positions(&salt(), &[]).unwrap(), 0.1);
+    let unseen = [
+        [("Sr", 7.0), ("P", 0.0), ("O", 5.8)],
+        [("Sr", 0.0), ("P", 5.1), ("O", 5.8)],
+    ];
+    let parts = unseen.map(|lengths| {
+        let phase = with_lengths(salt(), &lengths);
+        let list = simulated(&phase, &atoms(&phase), 1.3);
+        problem_of(&phase, &[], &params, Radiation::Neutron, &list, &[]).unwrap()
+    });
+    let trials = Options {
+        runs: 4,
+        trials: 3000,
+        ..Options::default()
+    };
+    each_leaves_atoms_open(&parts, &values(&params), &trials);
+}
+
+#[test]
+fn points_of_two_profiles_find_what_each_leaves_open() {
+    let params = positions(&salt(), &[]).unwrap();
+    let parts = [0, 1].map(|i| {
+        let phase = with_lengths(salt(), &BLIND[i]);
+        let (squares, ..) = profile(&phase, &atoms(&phase), 4);
+        let setup = setup_of(&phase, Radiation::Neutron);
+        Problem::of_profile(&setup, &phase.name, &[], &params, &squares, &[]).unwrap()
+    });
+    each_leaves_atoms_open(&parts, &values(&params), &Options::default());
+}
+
+#[test]
+fn what_two_patterns_cannot_share_is_refused() {
+    let (parts, _) = blind([1.6, 1.6], &[]);
+    let reason = |parts: &[(f64, &Problem)]| {
+        let options = Options::default();
+        let report = search_several(parts, &options, &Control::default(), &|_| {});
+        report.err().unwrap().to_string()
+    };
+    let [one, two] = &parts;
+    for weight in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(reason(&[(1.0, one), (weight, two)]).contains("a number above 0"));
+    }
+    assert!(reason(&[]).contains("no pattern"));
+    let mut held = positions(&salt(), &[]).unwrap();
+    held.get_mut("A/P1/x").unwrap().state = State::Fixed;
+    let phase = with_lengths(salt(), &BLIND[1]);
+    let list = simulated(&phase, &atoms(&phase), 1.6);
+    let fewer = problem_of(&phase, &[], &held, Radiation::Neutron, &list, &[]).unwrap();
+    assert!(reason(&[(1.0, one), (1.0, &fewer)]).contains("the same parameters"));
+}
+
+#[test]
+fn contacts_count_once_beside_two_patterns() {
+    let phase = salt();
+    let shortest = distances(&phase, atoms(&phase)["P1"], atoms(&phase)["O1"])[0];
+    let contact = Contact::Nearest {
+        atom: "P1".into(),
+        to: vec!["O1".into()],
+        number: 1,
+        distance: shortest + 0.4,
+        sigma: 0.1,
+    };
+    let (parts, _) = blind([1.6, 1.6], &[contact]);
+    let options = Options {
+        start: Start::Present,
+        runs: 1,
+        temperatures: 1,
+        cycles: 1,
+        first_temperature: Some(0.0),
+        ..Options::default()
+    };
+    let weighted = [(1.0, &parts[0]), (3.0, &parts[1])];
+    let report = search_several(&weighted, &options, &Control::default(), &|_| {}).unwrap();
+    let run = &report.runs[0];
+    assert!(run.contacts > 0.0);
+    let cost = run.misfit + options.contact_weight * run.contacts;
+    assert!((run.cost - cost).abs() < 1.0e-9, "{run:?}");
 }

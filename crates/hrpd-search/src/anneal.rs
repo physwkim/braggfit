@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use hrpd_engine::Control;
 use serde::{Deserialize, Serialize};
 
+use crate::geometry::Vector;
 use crate::held::{Held, HeldSum};
 use crate::problem::Problem;
 use crate::random::Random;
@@ -150,6 +151,9 @@ pub struct Run {
     /// Σw(Iₒ − kI_c)² / ΣwIₒ², w = 1/σ²; of a whole profile the same of its points, without the
     /// background and the other phases.
     pub misfit: f64,
+    /// Of each pattern, where there are several: [`Self::misfit`] is their mean by the weights.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub misfits: Vec<f64>,
     /// Mean squared deviation of the contacts, in σ, each with the weight of its kind, and that of
     /// the sums held.
     pub contacts: f64,
@@ -238,6 +242,10 @@ pub(crate) trait Searched: Sync {
         options: &Options,
     ) -> Result<Self::Walk<'a>, SearchError>;
     fn anywhere(&self, random: &mut Random) -> <Self::Walk<'_> as Walk>::Point;
+    /// Of the atoms at [`Self::anywhere`], where they move.
+    fn places_tried(&self, _: &mut Random) -> Result<Vec<Vector>, SearchError> {
+        Ok(Vec::new())
+    }
     /// Of each variable the names and the ways between the limits, in the order of the moves.
     fn ranges(&self) -> Vec<Vec<(String, f64)>>;
     /// Of a parameter that moves by itself.
