@@ -14,7 +14,7 @@ use hrpd_magnetic::{
 };
 use hrpd_project::Snapshot;
 pub use hrpd_project::magnetic::{Moment, constant, moments, site, size};
-use hrpd_project::magnetic::{applied, form_factor, mode_model, multipoles};
+use hrpd_project::magnetic::{applied, form_factor, mode_model, multipoles, resolve_axes};
 use std::f64::consts::TAU;
 use std::fmt::Write;
 
@@ -843,7 +843,9 @@ pub fn read(
         let entries = entries.and_then(Value::as_array_mut).into_iter().flatten();
         let told = |error| format!("magnetic: {error}");
         for entry in entries {
+            let label = entry["site"].as_str().unwrap_or_default().to_owned();
             if let Some(factor) = entry.get_mut("form_factor") {
+                resolve_axes(factor, phase, &label).map_err(told)?;
                 *factor = json!(form_factor(factor.take(), &table).map_err(told)?);
             }
             if let Some(own) = entry.get_mut("multipoles") {

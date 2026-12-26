@@ -672,6 +672,18 @@ const PIECES: &[Entry] = &[
         "ORBITAL { degree = 2, radial = @, coefficients = [{ m = 0, real = 1 }], axes = [[0, 0, 1], [1, 0, 0]] } }",
     ),
     (
+        "axes = [\"O1\", \"O2\"]",
+        &[("O1", "Mn1 x,y,z+1"), ("O2", "Mn1")],
+        "ORBITAL { degree = 2, radial = { hydrogen = { shell = 3, zeta = 8 } }, \
+         coefficients = [{ m = 0, real = 1 }], @ } }",
+    ),
+    (
+        "axes = [\"O1 x,y,z+1\", \"O2\"]",
+        &[("O1", "Mn1"), ("O2", "Mn1")],
+        "ORBITAL { degree = 2, radial = { hydrogen = { shell = 3, zeta = 8 } }, \
+         coefficients = [{ m = 0, real = 1 }], @ } }",
+    ),
+    (
         "s = { radial = …, real = 0.2 }",
         &[("…", "{ hydrogen = { shell = 4, zeta = 5 } }")],
         "ORBITAL { degree = 2, radial = { hydrogen = { shell = 3, zeta = 8 } }, \

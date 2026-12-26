@@ -2457,6 +2457,26 @@ fn a_form_factor_is_given_as_pairs() {
     assert!(text.contains(&given.to_string()), "{text}");
     let short = ask(json!({ "table": [[0.0, 1.0], [0.1, 0.7]] }));
     assert!(short.unwrap_err().contains("table"));
+    let label = shared.snapshot().experiment.patterns[0].setup.phases[0].sites()[0]
+        .label
+        .clone();
+    let orbitals = |z: &str| {
+        ask(json!({ "orbitals": {
+            "degree": 2,
+            "radial": { "slater": { "power": 2, "zeta": 8.0 } },
+            "coefficients": [{ "m": 0, "real": 1.0 }],
+            "axes": [z, [1, 0, 0]],
+        } }))
+    };
+    orbitals(&format!("{label} x,y,z+1")).unwrap();
+    let snapshot = shared.snapshot();
+    let magnetic = json!(snapshot.experiment.patterns[0].setup.phases[0].magnetic);
+    let axes = &magnetic.to_string();
+    assert!(
+        axes.contains("\"axes\":[[0.0,0.0,1.0],[1.0,0.0,0.0]]"),
+        "{axes}"
+    );
+    assert!(orbitals("Xx9").unwrap_err().contains("no atom Xx9"));
 }
 
 #[test]

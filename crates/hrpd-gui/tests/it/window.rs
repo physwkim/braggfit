@@ -2297,6 +2297,21 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         assert_eq!(value(&screen, "orbital_i_1+"), 0.1);
         types(&mut screen, &field("s mixed in", "s"), "0.2");
         assert_eq!(value(&screen, "orbital_s"), 0.2);
+        let label = {
+            let snapshot = &screen.session().view().snapshot;
+            snapshot.experiment.patterns[0].setup.phases[0].sites()[0]
+                .label
+                .clone()
+        };
+        let named = format!("{label} x,y,z+1; {label} x+1,y,z");
+        types(&mut screen, &field("axes z, x", "axes"), &named);
+        screen.settle();
+        assert!(!screen.sees("the moment has gone"));
+        let written = {
+            let snapshot = &screen.session().view().snapshot;
+            serde_json::to_value(&snapshot.experiment.patterns[0].setup.phases[0].magnetic).unwrap()
+        };
+        assert!(written.to_string().contains("\"axes\":[["), "{written}");
         screen.settle();
         screen.picture("density-orbitals");
         picks(&mut screen, &field("density", "density"), "p orbitals");

@@ -604,7 +604,10 @@ form_factor = { orbitals = { degree = 2, radial = { hydrogen = { shell = 3, zeta
 ```
 
 `degree` is 1, 2 or 3; m > 0 has cos mφ, m < 0 sin |m|φ, so 0, 1, −1, 2, −2 of degree 2 are z², xz, yz, x²−y², xy. `axes`
-are lattice vectors along z and towards x. `radial` is `{ table = "…", ion = "…" }`, `{ hydrogen = { shell, zeta } }` with
+are lattice vectors along z and towards x, or the labels of the atoms that they point to, `axes = ["O1", "O2"]`: the nearest O1, and
+the nearest O2 more than 30° from the line of z; of several as near the first by the operations of the group, and
+`axes = ["O1 x,y,z+1", "O2"]` names another one. The vectors are taken once from the positions given, and stay when the atoms
+are refined. `radial` is `{ table = "…", ion = "…" }`, `{ hydrogen = { shell, zeta } }` with
 ζ = Z/(n a₀), or `{ slater = { power, zeta } }`, R going as rⁿ exp(−ζr). `s = { radial = …, real = 0.2 }` mixes an s orbital
 in. The first coefficient sets the scale; the others are the parameters `orbital_<m>`, `orbital_i_<m>` (only with
 `imaginary`), `orbital_s`, `orbital_i_s`, `zeta` and `zeta_s`. The mean over the orientations that the symmetry of the site

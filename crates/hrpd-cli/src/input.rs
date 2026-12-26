@@ -28,7 +28,7 @@ use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
 use hrpd_project::background::{self, Find};
 use hrpd_project::create::{Polarization, read_structure};
-use hrpd_project::magnetic::{form_factor, ion_table, multipoles};
+use hrpd_project::magnetic::{form_factor, ion_table, multipoles, resolve_axes};
 use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -1715,9 +1715,7 @@ impl PhaseFile {
             phase.intensities = Some(entry.read(directory)?);
         }
         if let Some(entry) = &self.magnetic {
-            let magnetic = SphericalAxes::new(phase.cell())
-                .map_err(Error::from)
-                .and_then(|axes| magnetic(entry.clone(), directory, &axes));
+            let magnetic = magnetic(entry.clone(), directory, phase);
             phase.magnetic = Some(magnetic.map_err(|error| {
                 EngineError::Unsupported(format!("{}: magnetic: {error}", self.name))
             })?);
@@ -1730,7 +1728,7 @@ impl PhaseFile {
             })?;
         }
         if let Some(entry) = &self.modulated {
-            let modulated = modulated(entry.clone(), directory);
+            let modulated = modulated(entry.clone(), directory, phase);
             phase.modulated = Some(modulated.map_err(|error| {
                 EngineError::Unsupported(format!("{}: modulated: {error}", self.name))
             })?);
@@ -1775,9 +1773,19 @@ fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
     move |path| ion_table(&directory.join(path))
 }
 
-fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
-    let found = form_factor(serde_json::to_value(&*own)?, read_table(directory))?;
-    *own = toml::Value::try_from(found)?;
+/// Of an entry with the label of its atom.
+fn read_form_factor(
+    entry: &mut toml::Value,
+    site: Option<toml::Value>,
+    directory: &Path,
+    phase: &Phase,
+) -> Result<(), Error> {
+    if let Some(own) = entry.get_mut("form_factor") {
+        let mut given = serde_json::to_value(&*own)?;
+        let label = site.as_ref().and_then(|site| site.as_str());
+        resolve_axes(&mut given, phase, label.unwrap_or_default())?;
+        *own = toml::Value::try_from(form_factor(given, read_table(directory))?)?;
+    }
     Ok(())
 }
 
@@ -1786,6 +1794,7 @@ fn with_form_factors(
     given: &BTreeMap<String, toml::Value>,
     directory: &Path,
 ) -> Result<(), Error> {
+    let placed = phase.clone();
     let mut own: Vec<(&str, &mut hrpd_engine::MagneticFormFactor)> = Vec::new();
     if let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments) {
         own.extend((atoms.iter_mut()).map(|atom| (&*atom.site, &mut atom.form_factor)));
@@ -1799,7 +1808,9 @@ fn with_form_factors(
         return Err("only for the moments that a magnetic CIF gives by atom".into());
     }
     for (label, value) in given {
-        let found = form_factor(serde_json::to_value(value)?, read_table(directory))?;
+        let mut value = serde_json::to_value(value)?;
+        resolve_axes(&mut value, &placed, label)?;
+        let found = form_factor(value, read_table(directory))?;
         let mut is_known = false;
         for (_, factor) in own.iter_mut().filter(|(site, _)| site == label) {
             **factor = found.clone();
@@ -1812,31 +1823,27 @@ fn with_form_factors(
     Ok(())
 }
 
-fn modulated(mut entry: toml::Table, directory: &Path) -> Result<Modulated, Error> {
+fn modulated(mut entry: toml::Table, directory: &Path, phase: &Phase) -> Result<Modulated, Error> {
     let atoms = entry.get_mut("atoms").and_then(|v| v.as_array_mut());
     for atom in atoms.into_iter().flatten() {
-        let moment = atom.get_mut("moment");
-        if let Some(own) = moment.and_then(|moment| moment.get_mut("form_factor")) {
-            read_form_factor(own, directory)?;
+        let site = atom.get("site").cloned();
+        if let Some(moment) = atom.get_mut("moment") {
+            read_form_factor(moment, site, directory, phase)?;
         }
     }
     Ok(entry.try_into()?)
 }
 
-fn magnetic(
-    mut entry: toml::Table,
-    directory: &Path,
-    axes: &SphericalAxes,
-) -> Result<Magnetic, Error> {
+fn magnetic(mut entry: toml::Table, directory: &Path, phase: &Phase) -> Result<Magnetic, Error> {
+    let axes = SphericalAxes::new(phase.cell())?;
     let moments = entry.get_mut("moments").and_then(|v| v.as_table_mut());
     let atoms = moments.into_iter().flat_map(|kinds| kinds.iter_mut());
     let atoms = atoms
         .filter_map(|(_, atoms)| atoms.as_array_mut())
         .flatten();
     for atom in atoms {
-        if let Some(own) = atom.get_mut("form_factor") {
-            read_form_factor(own, directory)?;
-        }
+        let site = atom.get("site").cloned();
+        read_form_factor(atom, site, directory, phase)?;
         if let Some(own) = atom.get_mut("multipoles") {
             let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
             *own = toml::Value::try_from(found)?;
@@ -1845,7 +1852,7 @@ fn magnetic(
     let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
     for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {
         if let Some(atom) = atom.as_table_mut() {
-            to_components(atom, axes)?;
+            to_components(atom, &axes)?;
         }
     }
     Ok(entry.try_into()?)

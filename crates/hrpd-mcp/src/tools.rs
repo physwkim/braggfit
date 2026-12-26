@@ -744,9 +744,12 @@ struct SetModel {
     /// the imaginary one, `theta` and `phi` of the axis across both and `chi`, the turn about it,
     /// and a moment may be given as {"size", "isize", "theta", "phi", "chi"}; for one atom of a
     /// circular helix chi is only the phase and stays fixed. Change `form` ("components" for
-    /// neither) in the structure as shown to change between them with the moment kept. `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
+    /// neither) in the structure as shown to change between them with the moment kept.
+    /// `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
     /// one's own as pairs of sin θ/λ (Å⁻¹) and value that reach every magnetic reflection, a
-    /// Slater density or orbitals; exponents zeta are in Å⁻¹. `multipoles` add to its density.
+    /// Slater density or orbitals; exponents zeta are in Å⁻¹. `axes` of orbitals are z and x as
+    /// lattice vectors, or labels of the atoms they point to (the nearest one, or "O1 x,y,z+1").
+    /// `multipoles` add to its density.
     /// Give those of the numbers that stay as list_models shows them.
     magnetic: Option<Value>,
     /// Waves of occupancy, position, displacement parameters and moment along the phase in every
@@ -3245,7 +3248,8 @@ impl Server {
             // an old one goes before all, a new one comes after both.
             let mut waves = None;
             if let (Some(given), Some(phase)) = (asked.modulated, &phase) {
-                let wanted = modulated::read(given, |path| table(server, path))?;
+                let own = magnetic::phase(&snapshot, Some(phase))?;
+                let wanted = modulated::read(given, &own, |path| table(server, path))?;
                 let set = |modulated| Command::SetModulated {
                     phase: phase.clone(),
                     modulated,
