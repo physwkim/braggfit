@@ -865,6 +865,13 @@ fn a_gaussian_width_of_a_reflection_asks_for_a_lorentzian_sample() {
 }
 
 #[test]
+fn two_wavelengths_need_their_ratio() {
+    let two = with(FILE, "LAMBDA 1.5 1.5 0.0", "LAMBDA 1.5 1.504");
+    let said = rewritten(&two).unwrap_err();
+    assert!(said.contains("the wavelengths is missing"), "{said}");
+}
+
+#[test]
 fn the_ratio_of_two_wavelengths_is_refined() {
     let two = with(FILE, "LAMBDA 1.5 1.5 0.0", "LAMBDA 1.5 1.504 0.5");
     assert!(

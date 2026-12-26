@@ -485,7 +485,7 @@ impl<'a> Maker<'a> {
                 "D2TOF" => &TIMES,
                 "LAMBDA" => {
                     wavelength = line.number(0, "the wavelength")?;
-                    if line.words.len() > 2 {
+                    if line.words.len() > 1 {
                         let [_, second, ratio] = line.numbers::<3>(0, "the wavelengths")?;
                         if ratio > 0.0 && second != wavelength {
                             (self.model.values).insert((place, RATIO.to_owned()), ratio);
