@@ -178,20 +178,28 @@ pub fn tables(
     let name = setting.file(FILE);
     let mut toml = format!("[{}]\nfile = \"{name}\"\n", setting.table("data"));
     let mut weighting = weighting(setting.pattern, log);
-    let follows = |m: &Member| m.contribution.orientation.item.rmu_c.get() > 0.9;
-    if let Some(own) = setting.phases.iter().find(|m| follows(m)) {
-        let line = own.contribution.orientation.line;
-        if weighting.is_some() {
-            log.drop(line, "RMuc", "weights divided by χ² beside those of Iwg");
-        } else if !setting.phases.iter().all(follows) {
-            log.drop(
-                line,
-                "RMuc",
-                "weights divided by χ² for some phases of a list",
-            );
-        } else {
-            weighting = Some("\"chi2\"".into());
-        }
+    let has_phases = is_mixed(&text);
+    let iwg = control.at(control.item.iwg);
+    if iwg.item == 1 && (has_phases || setting.scope.is_some()) {
+        let reason = "FullProf has equal weights only for a single list without phase numbers, and \
+                      takes 1/σ² here; weighting = \"common\" of data gives them";
+        log.note(iwg.line, "Iwg", reason);
+        weighting = None;
+    }
+    let follows = |m: &&Member| m.contribution.orientation.item.rmu_c.get() > 0.9;
+    if let Some(own) = setting.phases.iter().find(follows) {
+        let reason = match has_phases {
+            true => {
+                "in a list with several phases FullProf then takes only those with 1, with equal \
+                 weights, which its manual does not say; left off. weighting = \"chi2\" of data \
+                 divides the weights by the χ² of the list"
+            }
+            false => {
+                "the weights divided by χ² move no result in FullProf; left off. weighting = \
+                 \"chi2\" of data applies them"
+            }
+        };
+        log.note(own.contribution.orientation.line, "RMuc", reason);
     }
     if let Some(weighting) = weighting {
         writeln!(toml, "weighting = {weighting}").ok()?;
@@ -199,7 +207,7 @@ pub fn tables(
     let table = setting.table("data.intensities");
     write!(toml, "\n[{table}]\n{format}").ok()?;
     let factors_at = has_factors.then_some(toml.len());
-    if setting.scope.is_some() && !is_mixed(&text) {
+    if setting.scope.is_some() && !has_phases {
         writeln!(toml, "phase = \"{}\"", member.name).ok()?;
     }
     if kind.item.irf < 0 && !is_flipping {

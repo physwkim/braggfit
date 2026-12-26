@@ -243,7 +243,6 @@ fn what_a_list_cannot_say_is_refused_by_name() {
             "       2\n      51.00",
             "Ext-Model",
         ),
-        ("  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ", "RMuc"),
         ("  3.0000  0.0000    1 ", "  3.0000  0.0000    2 ", "Jtyp"),
     ] {
         let text = with(CRYSTAL, old, new);
@@ -713,7 +712,7 @@ fn half_of_the_wavelength_of_each_reflection_has_a_share() {
 }
 
 #[test]
-fn weights_follow_the_misfit_of_a_list() {
+fn weights_divided_by_the_misfit_are_left_off() {
     let text = with(CRYSTAL, "  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ");
     let plain = with(&text, "WGHT 0.05 0.3 0.0 0.0 0.0 0.33333 fixed\n", "");
     let sigma = with(
@@ -721,8 +720,9 @@ fn weights_follow_the_misfit_of_a_list() {
         "   0   3   0   0   0   0 ",
         "   0   0   0   0   0   0 ",
     );
-    let p = project(&sigma, TWINNED);
-    assert_eq!(p["data"]["weighting"].as_str(), Some("chi2"));
+    let done = convert(&sigma, Some(TWINNED), false).unwrap();
+    assert!(!done.files[0].1.contains("weighting"));
+    assert!(done.notes.iter().any(|n| n.item == "RMuc"));
 }
 
 #[test]
