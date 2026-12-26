@@ -1,4 +1,4 @@
-//! Waves along one wave vector, by the dictionaries of modulated and of magnetic structures
+//! Waves along up to three wave vectors, by the dictionaries of modulated and of magnetic structures
 //! (`cif_ms.dic`, `cif_mag.dic`).
 
 use std::collections::BTreeMap;
@@ -24,6 +24,7 @@ const WAVE: [&str; 3] = [
     "_cell_wave_vector_z",
 ];
 const HARMONIC: &str = "_atom_site_fourier_wave_vector";
+const MOST_WAVES: usize = 3;
 const COMMENSURATE: [&str; 3] = [
     "_atom_sites_modulation_global_phase_t_1",
     "_cell_commen_",
@@ -82,6 +83,7 @@ pub(super) fn is_modulated(block: &Block<'_, '_>) -> bool {
 fn written(block: &Block<'_, '_>, item: &str) -> Result<Vec<String>, String> {
     let plain = |text: &&str| {
         let own = text.to_lowercase().replace('t', "x4");
+        let own = own.replace('u', "x5").replace('v', "x6");
         own.chars().filter(|c| !c.is_whitespace()).collect()
     };
     Ok(block.values(item)?.iter().map(plain).collect())
@@ -96,14 +98,15 @@ pub(super) fn read(
     }
     let [own, centrings] = [OPERATION, CENTRING].map(|item| written(block, item));
     let (own, centrings) = (own.map_err(refuse)?, centrings.map_err(refuse)?);
+    let vectors = vectors(block).map_err(refuse)?;
     let parsed = |all: &[String]| -> Result<Vec<Operation>, EngineError> {
         let parse = |text: &String| {
             let made = Operation::parse(text).map_err(|error| refuse(error.to_string()))?;
             match made.extra.len() {
-                1 => Ok(made),
+                n if n == vectors.len() => Ok(made),
                 n => Err(refuse(format!(
-                    "{text}: {n} coordinates beyond the third, and only a structure with one \
-                     wave vector is read"
+                    "{text}: {n} coordinates beyond the third, and the wave vectors are {}",
+                    vectors.len()
                 ))),
             }
         };
@@ -111,14 +114,19 @@ pub(super) fn read(
     };
     let all = products(OPERATION, parsed(&own)?, parsed(&centrings)?).map_err(refuse)?;
 
-    let (wave, harmonics) = waves(block).map_err(refuse)?;
+    let named_waves = waves(block, &vectors).map_err(refuse)?;
     let mut notes = Vec::new();
     let windows = windows(block).map_err(refuse)?;
+    if vectors.len() > 1 && !windows.is_empty() {
+        return Err(refuse(
+            "a crenel in a structure with several wave vectors is not read".to_owned(),
+        ));
+    }
     let inside = inside(block, &windows, &mut notes).map_err(refuse)?;
     let (mut made, cell) = phase_of(phase, block, &all, &inside)?;
 
     let of = |stem: &str, axis: Option<&str>, names: &[&str]| -> Result<Series, EngineError> {
-        series(block, &harmonics, stem, axis, names).map_err(refuse)
+        series(block, &named_waves, vectors.len(), stem, axis, names).map_err(refuse)
     };
     let filling = of("_atom_site_occ_fourier", None, &[])?;
     let position = of("_atom_site_displace_fourier", Some("axis"), &AXES)?;
@@ -142,11 +150,37 @@ pub(super) fn read(
         )));
     }
 
+    let of_file = [&filling, &position, &isotropic, &anisotropic, &turning];
+    let given = (of_file.iter()).flat_map(|all| all.values().flat_map(|own| own.keys()));
+    let mut harmonics: Vec<Orders> = given.map(|(orders, _)| *orders).collect();
+    if vectors.len() == 1 {
+        let highest = harmonics.iter().map(|own| own[0]).max().unwrap_or(0);
+        harmonics = (1..=highest).map(|n| [n, 0, 0]).collect();
+    } else {
+        let mut next = 0;
+        while let Some(orders) = harmonics.get(next).copied() {
+            for made in all.iter().map(|own| before(orders, own)) {
+                let made = match is_opposite(made) {
+                    true => made.map(|n| -n),
+                    false => made,
+                };
+                if !harmonics.contains(&made) {
+                    harmonics.push(made);
+                }
+            }
+            next += 1;
+        }
+        harmonics.sort_by_key(|own| (total(*own), own.map(|n| -n)));
+        harmonics.dedup();
+    }
     let mut modulated = Modulated {
         operations: own.into_iter().chain(centrings).collect(),
-        wave,
-        further_waves: Vec::new(),
-        harmonics: Vec::new(),
+        wave: vectors[0],
+        further_waves: vectors[1..].to_vec(),
+        harmonics: match vectors.len() {
+            1 => Vec::new(),
+            n => harmonics.iter().map(|own| own[..n].to_vec()).collect(),
+        },
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     };
@@ -158,6 +192,7 @@ pub(super) fn read(
         beta.to_radians().sin() / b,
         gamma.to_radians().sin() / c,
     ];
+    let most = |count: usize| harmonics[..count].iter().map(|own| total(*own)).max();
     let mut highest = [0, 0];
     for site in &sites {
         let label = &site.label;
@@ -166,6 +201,7 @@ pub(super) fn read(
             label,
             xyz: site.xyz,
             keepers: &keepers,
+            harmonics: &harmonics,
         };
         let filling = place.held(filling.get(label), "occupancy", SMALL[0], 1, |_, _, _| 1.0)?;
         let position = place.held(position.get(label), "position", SMALL[0], 3, |own, i, j| {
@@ -223,13 +259,13 @@ pub(super) fn read(
         };
 
         let of_structure = [&filling, &position, &one, &six].map(Vec::len);
-        let bends = of_structure.into_iter().max().unwrap_or(0);
+        let bends = most(of_structure.into_iter().max().unwrap_or(0)).unwrap_or(0);
         highest[0] = highest[0].max(if crenel.is_some() {
             bends.max(1)
         } else {
             bends
         });
-        highest[1] = highest[1].max(waves.len());
+        highest[1] = highest[1].max(most(waves.len()).unwrap_or(0));
         let moment = (mean != [0.0; 3] || !waves.is_empty()).then(|| ModulatedMoment {
             form_factor: constant(),
             multipoles: Vec::new(),
@@ -279,7 +315,6 @@ pub(super) fn read(
             [0, waves] => waves,
             [bends, waves] => 2 * bends.max(waves),
         };
-        let order = u32::try_from(order).unwrap_or(HIGHEST);
         modulated.period = Period::Incommensurate { order };
         notes.push(format!(
             "satellites are taken up to order {order}: the file does not say how far they go"
@@ -326,14 +361,16 @@ struct Place<'a> {
     label: &'a str,
     xyz: [f64; 3],
     keepers: &'a [&'a Operation],
+    harmonics: &'a [Orders],
 }
 
 impl Place<'_> {
     /// The mean of what the operations that keep the atom make of its waves, harmonic by harmonic.
-    /// f(x₄) = Re G·exp(−2πi n x₄) of an operation x₄ → δ ± x₄ has G or G* times exp(2πi n δ).
+    /// With f = Re G(n)·exp(−2πi n·y), an operation y → W·y + δ of the phases y of the waves makes
+    /// G(n·W)·exp(2πi n·δ) of G(n), and G(−n) = G(n)*.
     fn held(
         &self,
-        given: Option<&BTreeMap<(u32, usize), Complex64>>,
+        given: Option<&BTreeMap<(Orders, usize), Complex64>>,
         what: &str,
         small: f64,
         count: usize,
@@ -342,20 +379,28 @@ impl Place<'_> {
         let Some(given) = given else {
             return Ok(Vec::new());
         };
-        let highest = given.keys().map(|(n, _)| *n).max().unwrap_or(0);
+        let of = |orders: Orders| -> Vec<Complex64> {
+            let at = |orders, j| given.get(&(orders, j)).copied().unwrap_or_default();
+            match is_opposite(orders) {
+                true => (0..count)
+                    .map(|j| at(orders.map(|n| -n), j).conj())
+                    .collect(),
+                false => (0..count).map(|j| at(orders, j)).collect(),
+            }
+        };
         let mut made = Vec::new();
-        for n in 1..=highest {
-            let own: Vec<Complex64> = (0..count)
-                .map(|j| given.get(&(n, j)).copied().unwrap_or_default())
-                .collect();
+        for orders in self.harmonics {
+            let own = of(*orders);
             let mut allowed = vec![Complex64::default(); count];
             for keeper in self.keepers {
-                let fourth = &keeper.extra[0];
-                let along = (0..3).map(|i| f64::from(fourth.index[i]) * self.xyz[i]);
-                let delay = f64::from(n) * (along.sum::<f64>() + fourth.translation);
+                let mut delay = 0.0;
+                for (n, wave) in orders.iter().zip(&keeper.extra) {
+                    let along = (0..3).map(|i| f64::from(wave.index[i]) * self.xyz[i]);
+                    delay += f64::from(*n) * (along.sum::<f64>() + wave.translation);
+                }
+                let before = of(before(*orders, keeper));
                 for (i, allowed) in allowed.iter_mut().enumerate() {
-                    let sum: Complex64 = (0..count).map(|j| turn(keeper, i, j) * own[j]).sum();
-                    let sum = if fourth.waves[0] < 0 { sum.conj() } else { sum };
+                    let sum: Complex64 = (0..count).map(|j| turn(keeper, i, j) * before[j]).sum();
                     *allowed += Complex64::cis(TAU * delay) * sum / self.keepers.len() as f64;
                 }
             }
@@ -366,37 +411,137 @@ impl Place<'_> {
             let given = norm(&mut own.iter().copied());
             check(
                 self.label,
-                &format!("{what}, harmonic {n},"),
+                &format!("{what}, harmonic {},", name(*orders, self.keepers)),
                 off,
                 given,
                 small,
             )?;
             made.push(allowed);
         }
+        while made.last().is_some_and(|own: &Vec<Complex64>| {
+            own.iter().all(|value| *value == Complex64::default())
+        }) {
+            made.pop();
+        }
         Ok(made)
     }
 }
 
-/// The wave vector and the harmonic that each name of a wave in the file stands for.
-fn waves(block: &Block<'_, '_>) -> Result<([f64; 3], BTreeMap<String, i32>), String> {
-    let mut wave = [0.0; 3];
-    for (own, item) in wave.iter_mut().zip(WAVE) {
-        let values = block.values(item)?;
-        if values.len() > 1 {
-            return Err("only a structure with one wave vector is read".to_owned());
+/// How often each wave vector is in a harmonic. Of a pair of opposite ones, that whose first number
+/// other than 0 is positive.
+pub(crate) type Orders = [i32; MOST_WAVES];
+
+pub(crate) fn is_opposite(orders: Orders) -> bool {
+    orders.iter().find(|n| **n != 0).is_some_and(|n| *n < 0)
+}
+
+pub(crate) fn total(orders: Orders) -> u32 {
+    orders.iter().map(|n| n.unsigned_abs()).sum()
+}
+
+/// The harmonic that the operation makes this one of.
+pub(crate) fn before(orders: Orders, own: &Operation) -> Orders {
+    let mut made = [0; MOST_WAVES];
+    for (n, wave) in orders.iter().zip(&own.extra) {
+        for (made, turned) in made.iter_mut().zip(&wave.waves) {
+            *made += n * turned;
         }
-        *own = block.number(item)?;
     }
-    if wave == [0.0; 3] {
-        return Err(format!("the wave vector ({}) is zero", WAVE[0]));
+    made
+}
+
+/// By the order of the superspace coordinates.
+fn vectors(block: &Block<'_, '_>) -> Result<Vec<[f64; 3]>, String> {
+    let ids = block.values("_cell_wave_vector_seq_id")?;
+    let columns = WAVE.map(|item| block.values(item));
+    let [x, y, z] = columns;
+    let columns = [x?, y?, z?];
+    let count = columns.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    if count > MOST_WAVES {
+        return Err(format!(
+            "{count} wave vectors, and at most {MOST_WAVES} are read"
+        ));
     }
-    let largest = (0..3).fold(0, |a, b| if wave[b].abs() > wave[a].abs() { b } else { a });
+    let mut found = vec![[0.0; 3]; count];
+    for (row, wave) in found.iter_mut().enumerate() {
+        for (i, own) in wave.iter_mut().enumerate() {
+            if count == 1 {
+                *own = block.number(WAVE[i])?;
+            } else if let Some(word) = columns[i].get(row) {
+                *own = number(WAVE[i], word)?;
+            }
+        }
+        if *wave == [0.0; 3] {
+            return Err(format!("the wave vector ({}) is zero", WAVE[0]));
+        }
+    }
+    if count > 1 && ids.len() == count {
+        let mut placed = vec![None; count];
+        for (id, wave) in ids.iter().zip(&found) {
+            let place = id.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            let place = place.and_then(|n| placed.get_mut(n));
+            *place.ok_or_else(|| format!("_cell_wave_vector_seq_id {id}: not 1 to {count}"))? =
+                Some(*wave);
+        }
+        found = (placed.into_iter().collect::<Option<_>>())
+            .ok_or("_cell_wave_vector_seq_id names a wave vector twice")?;
+    }
+    Ok(found)
+}
+
+/// The least orders of the wave vectors that make `own`.
+fn orders_of(own: [f64; 3], vectors: &[[f64; 3]]) -> Option<Orders> {
+    let highest = HIGHEST as i32;
+    let range = |i: usize| match vectors.get(i) {
+        Some(_) => -highest..=highest,
+        None => 0..=0,
+    };
+    let mut found: Option<Orders> = None;
+    for l in range(0) {
+        for m in range(1) {
+            for n in range(2) {
+                let orders = [l, m, n];
+                let made = [0, 1, 2].map(|i| {
+                    let parts = vectors.iter().zip(orders);
+                    parts.map(|(k, n)| f64::from(n) * k[i]).sum::<f64>()
+                });
+                let near = ROUNDING * f64::from(total(orders).max(1));
+                let is_near = (0..3).all(|i| (own[i] - made[i]).abs() <= near);
+                if is_near && found.is_none_or(|known| total(orders) < total(known)) {
+                    found = Some(orders);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The harmonic that each name of a wave in the file stands for.
+fn waves(block: &Block<'_, '_>, vectors: &[[f64; 3]]) -> Result<BTreeMap<String, Orders>, String> {
     let names = block.values(&format!("{HARMONIC}_seq_id"))?;
-    let single = block.values(&format!("{HARMONIC}_q1_coeff"))?;
+    let coefficients = [1, 2, 3].map(|i| block.values(&format!("{HARMONIC}_q{i}_coeff")));
+    let [first, second, third] = coefficients;
+    let coefficients = [first?, second?, third?];
     let mut found = BTreeMap::new();
     for (row, id) in names.iter().enumerate() {
-        let n = if let Some(word) = single.get(row) {
-            number(&format!("{HARMONIC}_q1_coeff"), word)?
+        let mut orders = [0; MOST_WAVES];
+        if coefficients.iter().any(|column| column.get(row).is_some()) {
+            for (i, column) in coefficients.iter().enumerate() {
+                let Some(word) = column.get(row) else {
+                    continue;
+                };
+                let n = number(&format!("{HARMONIC}_q{}_coeff", i + 1), word)?;
+                if n.fract() != 0.0 || n.abs() > f64::from(HIGHEST) {
+                    return Err(format!(
+                        "wave {id} is {n} times wave vector {}, not a whole number up to {HIGHEST}",
+                        i + 1
+                    ));
+                }
+                if n != 0.0 && i >= vectors.len() {
+                    return Err(format!("wave {id}: there is no wave vector {}", i + 1));
+                }
+                orders[i] = n as i32;
+            }
         } else {
             let mut own = [0.0; 3];
             for (own, axis) in own.iter_mut().zip(AXES) {
@@ -407,29 +552,32 @@ fn waves(block: &Block<'_, '_>) -> Result<([f64; 3], BTreeMap<String, i32>), Str
                 })?;
                 *own = number(&item, word)?;
             }
-            let n = (own[largest] / wave[largest]).round();
-            if (0..3).any(|i| (own[i] - n * wave[i]).abs() > ROUNDING * n.abs().max(1.0)) {
-                return Err(format!("wave {id} is no multiple of the wave vector"));
-            }
-            n
-        };
-        if n.fract() != 0.0 || n == 0.0 || n.abs() > f64::from(HIGHEST) {
-            return Err(format!(
-                "wave {id} is {n} times the wave vector, not 1 to {HIGHEST}"
-            ));
+            orders = orders_of(own, vectors)
+                .ok_or_else(|| format!("wave {id} is no sum of multiples of the wave vectors"))?;
         }
-        found.insert((*id).to_owned(), n as i32);
+        if orders == [0; MOST_WAVES] {
+            return Err(format!("wave {id} is 0 times the wave vector"));
+        }
+        found.insert((*id).to_owned(), orders);
     }
-    Ok((wave, found))
+    Ok(found)
+}
+
+/// Of a harmonic in a message: its number, or those of each wave.
+fn name(orders: Orders, keepers: &[&Operation]) -> String {
+    let count = keepers.first().map_or(1, |own| own.extra.len());
+    let all: Vec<String> = orders[..count].iter().map(ToString::to_string).collect();
+    all.join(" ")
 }
 
 /// By atom, and by harmonic and component: cosine + i sine.
-type Series = BTreeMap<String, BTreeMap<(u32, usize), Complex64>>;
+type Series = BTreeMap<String, BTreeMap<(Orders, usize), Complex64>>;
 
 /// One kind of waves, whose components are `names`; without an `axis` there is one alone.
 fn series(
     block: &Block<'_, '_>,
-    harmonics: &BTreeMap<String, i32>,
+    harmonics: &BTreeMap<String, Orders>,
+    count: usize,
     stem: &str,
     axis: Option<&str>,
     names: &[&str],
@@ -505,14 +653,24 @@ fn series(
         } else {
             Complex64::from_polar(a, -TAU * b)
         };
-        let n = harmonics.get(waves[row]).copied();
-        let n = n
-            .or_else(|| waves[row].parse().ok().filter(|_| harmonics.is_empty()))
-            .filter(|n: &i32| *n != 0 && n.unsigned_abs() <= HIGHEST)
-            .ok_or_else(|| format!("{HARMONIC}_seq_id does not list wave {}", waves[row]))?;
-        let sum = if n < 0 { sum.conj() } else { sum };
+        // Without a list, a number is a multiple of the one wave vector or one of several.
+        let by_number = || -> Option<Orders> {
+            let n: i32 = waves[row].parse().ok().filter(|_| harmonics.is_empty())?;
+            match count {
+                1 => (n != 0 && n.unsigned_abs() <= HIGHEST).then_some([n, 0, 0]),
+                _ => (n >= 1 && n as usize <= count)
+                    .then(|| std::array::from_fn(|i| i32::from(i + 1 == n as usize))),
+            }
+        };
+        let orders = harmonics.get(waves[row]).copied().or_else(by_number);
+        let orders =
+            orders.ok_or_else(|| format!("{HARMONIC}_seq_id does not list wave {}", waves[row]))?;
+        let (orders, sum) = match is_opposite(orders) {
+            true => (orders.map(|n| -n), sum.conj()),
+            false => (orders, sum),
+        };
         let of_atom = found.entry((*label).to_owned()).or_default();
-        if of_atom.insert((n.unsigned_abs(), component), sum).is_some() {
+        if of_atom.insert((orders, component), sum).is_some() {
             return Err(format!("a wave of {label} is given twice ({stem})"));
         }
     }
