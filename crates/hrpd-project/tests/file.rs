@@ -481,6 +481,10 @@ fn everything() -> Project {
     let revision = project.snapshot().revision;
     let bank = TimeOfFlight {
         relative_bins: Some(0.001 / 3.0),
+        curve: Some(SpectrumCurve {
+            range: [0.1 + 0.2, 1.0e6 / 3.0],
+            terms: 2,
+        }),
         ..TimeOfFlight::new(90.0, 5000.0, PulseShape::Crossover)
     };
     project

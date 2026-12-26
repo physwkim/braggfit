@@ -2546,6 +2546,12 @@ fn kind_of_data(term: &TermSpec) -> Option<&'static str> {
     }
 }
 
+fn common_curve(curves: Option<(SpectrumCurve, SpectrumCurve)>) -> Option<SpectrumCurve> {
+    let (curve, own) = curves.filter(|(curve, own)| curve.range == own.range)?;
+    let terms = curve.terms.min(own.terms);
+    Some(SpectrumCurve { terms, ..curve })
+}
+
 /// `wanted` with those of its parameters alone that mean the same in `own`, of the same [`kind_of_data`].
 fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
     let mut common = wanted.clone();
@@ -2562,6 +2568,8 @@ fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
             if wanted.absorption != own.absorption {
                 common.absorption = None;
             }
+            let alike = wanted.spectrum == own.spectrum;
+            common.curve = common_curve(common.curve.zip(own.curve).filter(|_| alike));
         }
         (
             TermSpec::EnergyDispersive(common),
@@ -2572,14 +2580,7 @@ fn common_to(own: &TermSpec, wanted: &TermSpec) -> TermSpec {
                 common.absorption = None;
             }
             let alike = wanted.spectrum == own.spectrum;
-            let curves = common.curve.zip(own.curve).filter(|_| alike);
-            common.curve =
-                curves
-                    .filter(|(curve, own)| curve.range == own.range)
-                    .map(|(curve, own)| SpectrumCurve {
-                        terms: curve.terms.min(own.terms),
-                        ..curve
-                    });
+            common.curve = common_curve(common.curve.zip(own.curve).filter(|_| alike));
         }
         (
             TermSpec::PairDistribution(common),

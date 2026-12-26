@@ -656,7 +656,7 @@ struct SetModel {
     /// angle `two_theta` of a pattern of energies, whose places are all in keV; it comes and goes
     /// with its data, by load_data, as `pair_distribution` does for a G(r), and here only its angle, `spectrum` ([keV, photons per keV]), `curve` and
     /// `absorption` change. `curve` is a factor of the spectrum with `terms` parameters
-    /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
+    /// `pattern/spectrum/i` over `range` (keV, or µs for the same key of `time_of_flight`), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
     /// coefficients have to cover the data. `intensities` is a list, loaded by load_data; here only
     /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction`, whose

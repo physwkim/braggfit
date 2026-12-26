@@ -763,6 +763,7 @@ struct BankEntry {
     dif_c: Option<f64>,
     pulse: PulseShape,
     spectrum: Option<SpectrumEntry>,
+    curve: Option<SpectrumCurve>,
     absorption: Option<AbsorptionEntry>,
 }
 
@@ -884,6 +885,7 @@ impl BankEntry {
         Ok(TimeOfFlight {
             relative_bins,
             spectrum,
+            curve: self.curve,
             absorption,
             ..TimeOfFlight::new(two_theta, dif_c, self.pulse)
         })
@@ -3431,6 +3433,16 @@ mod tests {
             terms("\"symmetric\"").unwrap(),
             expected(PulseShape::Symmetric, None, None)
         );
+        let TermSpec::TimeOfFlight(curved) =
+            &terms("\"symmetric\"\ncurve = { range = [5, 90], terms = 3 }").unwrap()[0]
+        else {
+            panic!("no bank");
+        };
+        let curve = SpectrumCurve {
+            range: [5.0, 90.0],
+            terms: 3,
+        };
+        assert_eq!(curved.curve, Some(curve));
         let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
         let points = measured.two_theta.iter().zip(&measured.intensity);
         let table = IncidentSpectrum::Table(points.map(|(t, y)| [*t, *y]).collect());

@@ -409,11 +409,10 @@ pub fn fillable(spec: &Value) -> Value {
         list.entry("half_wavelength").or_insert(json!(false));
         list.entry("domain_scales").or_insert(json!(false));
     }
-    if let Some(detector) = shown
-        .get_mut("energy_dispersive")
-        .and_then(Value::as_object_mut)
-    {
-        detector.entry("curve").or_insert(Value::Null);
+    for kind in ["energy_dispersive", "time_of_flight"] {
+        if let Some(own) = shown.get_mut(kind).and_then(Value::as_object_mut) {
+            own.entry("curve").or_insert(Value::Null);
+        }
     }
     let solid = shown.pointer_mut("/time_of_flight/absorption/cylinder");
     if let Some(solid) = solid.and_then(Value::as_object_mut) {

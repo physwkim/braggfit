@@ -468,6 +468,36 @@ const HOLLOW: Case = Case {
     ..RIETVELD
 };
 
+/// A spectrum of the beam that nothing but the known displacement tells from one of the atoms.
+const TIMES_CURVE: Case = Case {
+    prepare: |setup| {
+        bank(setup, PulseShape::BackToBack, Some(6.0e-4));
+        let mut bank = TimeOfFlight::of(setup).unwrap();
+        bank.curve = Some(SpectrumCurve {
+            range: [5000.0, 20000.0],
+            terms: 3,
+        });
+        setup.terms = vec![TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 30.0),
+        ("pattern/alpha1", 0.2),
+        ("pattern/beta0", 0.05),
+        ("pattern/spectrum/1", -0.6),
+        ("pattern/spectrum/2", -0.3),
+        ("pattern/spectrum/3", 0.15),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    free: |name| name != "g/Pb1/uiso",
+    ..RIETVELD
+};
+
 /// With the L edges of lead, and those of its attenuation, among the data.
 const ENERGIES: Case = Case {
     prepare: |setup| {
@@ -1934,6 +1964,7 @@ fn a_bank_recovers_the_truth() {
 fn energies_recover_the_truth() {
     recovers_the_truth(&ENERGIES);
     recovers_the_truth(&SPECTRUM_CURVE);
+    recovers_the_truth(&TIMES_CURVE);
 }
 
 #[test]

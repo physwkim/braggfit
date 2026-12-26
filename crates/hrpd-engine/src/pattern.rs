@@ -5690,7 +5690,25 @@ mod tests {
         }
         let (setup, params) = bank(None, pulse);
         check_params(&setup, params, &Intensities::All(&[]), false, 1.0e-6);
-        let (setup, params) = two_in_a_bank(pulse);
+        let (mut setup, mut params) = two_in_a_bank(pulse);
+        let mut curved = TimeOfFlight::of(&setup).unwrap();
+        curved.curve = Some(crate::SpectrumCurve {
+            range: [10000.0, 24000.0],
+            terms: 3,
+        });
+        let is_bank = |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::TimeOfFlight(_)));
+        let place = setup.terms.iter().position(is_bank).unwrap();
+        setup.terms[place] = (TermSpec::TimeOfFlight(curved))
+            .build(&setup.phases)
+            .unwrap();
+        for (i, value) in [(1, 0.5), (2, -0.3), (3, 0.1)] {
+            let state = State::Free {
+                min: None,
+                max: None,
+            };
+            let own = crate::Param { value, state };
+            params.insert(format!("pattern/spectrum/{i}"), own);
+        }
         let all = Intensities::All(&[]);
         check_params(
             &setup,

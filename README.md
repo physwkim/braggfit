@@ -1331,6 +1331,7 @@ two_theta = 152.9
 dif_c = 20752.1                    # µs/Å
 pulse = "back_to_back"             # or "ikeda_carpenter", "crossover", "symmetric"
 spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { range = […], coefficients = […] }
+curve = { range = [16000, 94000], terms = 3 } # a refinable factor of it, or all of it without one
 absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
 ```
 
@@ -1375,7 +1376,8 @@ reflection has the f′ and f″ of its own energy; within 0.2 % of an edge they
 `curve` is exp(Σ cᵢ Tᵢ), Chebyshev polynomials over a range that holds the data, 1 to 8 of them; the cᵢ are
 `pattern/spectrum/1` and so on. A smooth spectrum and the displacement parameters look alike, exactly so from two terms
 on, and it can take up the intensities that a wrong position leaves. So refine it on a phase of known structure with the
-positions and displacements fixed, then fix it; refined with those of the only phase, it gives a warning.
+positions and displacements fixed, then fix it; refined with those of the only phase, it gives a warning. That of a bank of
+times of flight is the same with its range in µs; FullProf has only a fixed spectrum there.
 
 A pair distribution function G(r) in 1/Å² over r in Å, reduced from a total-scattering measurement elsewhere, is a kind of
 data too (`load_pairs` in a project). It is fitted by itself or beside patterns that share its phases:
