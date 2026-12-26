@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::displacement::{Displacement, INDICES, matrix};
 use crate::experiment::{Patterns, Reflections, Stack};
-use crate::faults::{Atom, Count, Stacking, Thermal, Transition, Which};
+use crate::faults::{Atom, Count, Spread, Stacking, Thermal, Transition, Which};
 use crate::magnetic::AXES;
 use crate::pattern::Model;
 use crate::terms::Condition;
@@ -101,9 +101,8 @@ pub struct StackTransition {
     pub probability: Option<f64>,
     /// From the origin of one layer to that of the next, in cell edges.
     pub shift: [f64; 3],
-    /// Mean square deviation (Å²) from the shift, in the plane of the layers and normal to it.
     #[serde(default, skip_serializing_if = "sharp")]
-    pub spread: [f64; 2],
+    pub spread: Spread,
 }
 
 /// Layers of a crystal.
@@ -133,8 +132,8 @@ pub struct StackPiece {
     pub layers: Vec<String>,
 }
 
-fn sharp(spread: &[f64; 2]) -> bool {
-    *spread == [0.0; 2]
+fn sharp(spread: &Spread) -> bool {
+    *spread == Spread::default()
 }
 
 /// What a parameter of a stack is.
@@ -186,7 +185,8 @@ impl Stacked {
                 kinds.extend(transition.probability.map(|_| Kind::Probability(t)));
             }
             kinds.extend((0..3).map(|axis| Kind::Shift(t, axis)));
-            kinds.extend((0..2).map(|way| Kind::Spread(t, way)));
+            let spread = transition.spread.values().iter().enumerate();
+            kinds.extend(spread.map(|(way, _)| Kind::Spread(t, way)));
         }
         if let StackCount::Mean(_) = self.count {
             kinds.push(Kind::Count);
@@ -213,11 +213,21 @@ impl Stacked {
                     self.transitions[t].shift[axis],
                     [f64::NEG_INFINITY, f64::INFINITY],
                 ),
-                Kind::Spread(t, way) => (
-                    format!("stacking_{}_{}", t + 1, ["spread", "spread_normal"][way]),
-                    self.transitions[t].spread[way],
-                    [0.0, f64::INFINITY],
-                ),
+                Kind::Spread(t, way) => {
+                    let spread = &self.transitions[t].spread;
+                    let (name, least) = match spread {
+                        Spread::Plane(_) => (["", "_normal"][way], 0.0),
+                        Spread::Tensor(_) => (
+                            ["_11", "_22", "_33", "_23", "_13", "_12"][way],
+                            if way < 3 { 0.0 } else { f64::NEG_INFINITY },
+                        ),
+                    };
+                    (
+                        format!("stacking_{}_spread{name}", t + 1),
+                        spread.values()[way],
+                        [least, f64::INFINITY],
+                    )
+                }
                 Kind::Count => (
                     "layers".into(),
                     match self.count {
@@ -259,7 +269,7 @@ impl Stacked {
             match kind {
                 Kind::Probability(t) => self.transitions[t].probability = Some(value),
                 Kind::Shift(t, axis) => self.transitions[t].shift[axis] = value,
-                Kind::Spread(t, way) => self.transitions[t].spread[way] = value,
+                Kind::Spread(t, way) => self.transitions[t].spread.values_mut()[way] = value,
                 Kind::Count => self.count = StackCount::Mean(value),
                 Kind::Width(i) => {
                     if let Some(width) = &mut self.width {
@@ -308,8 +318,9 @@ impl Stacked {
             && self.width.is_some() == other.width.is_some()
             && self.texture.map(|own| own.axis) == other.texture.map(|own| own.axis)
             && pairs.all(|(own, other)| {
-                (&own.from, &own.to, own.probability.is_some())
-                    == (&other.from, &other.to, other.probability.is_some())
+                let kind =
+                    |own: &StackTransition| (own.probability.is_some(), own.spread.values().len());
+                (&own.from, &own.to, kind(own)) == (&other.from, &other.to, kind(other))
             })
             && match self.is_given() {
                 true => self.count == other.count,
@@ -884,7 +895,7 @@ mod tests {
             to: to.into(),
             probability,
             shift: [0.0, 0.0, 1.0],
-            spread: [0.0; 2],
+            spread: Spread::default(),
         };
         let layer = |name: &str| StackLayer {
             name: name.into(),

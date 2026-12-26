@@ -3351,11 +3351,17 @@ mod tests {
         }
         let stack = "symmetry = [\"x,y,z\"]\nfaults = { layers = [{ name = \"A\", atoms = [\"Pb1\", \"S1\", \"O1\"] }], \
                      transitions = [{ from = \"A\", to = \"A\", shift = [0, 0, 1] }, \
-                     { from = \"A\", to = \"A\", probability = 0.1, shift = [0, 0.5, 1] }], \
+                     { from = \"A\", to = \"A\", probability = 0.1, shift = [0, 0.5, 1], \
+                     spread = [0.02, 0.01, 0.01, 0, 0, 0.005] }], \
                      count = { mean = 40 } }";
         let given = project(neutron, stack).unwrap().snapshot();
         assert_eq!(given.params["g/stacking_2_probability"].value, 0.1);
         assert_eq!(given.params["g/layers"].value, 40.0);
+        assert_eq!(given.params["g/stacking_1_spread_normal"].value, 0.0);
+        assert_eq!(given.params["g/stacking_2_spread_12"].value, 0.005);
+        let three = stack.replace("0.01, 0.01, 0, 0, 0.005", "0.01, 0.01");
+        let error = project(neutron, &three).err().unwrap().to_string();
+        assert!(error.contains("a spread has two numbers"), "{error}");
         for (instrument, phase, message) in [
             ("", "", "an X-ray instrument needs a polarization"),
             (

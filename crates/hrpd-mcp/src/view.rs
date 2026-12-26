@@ -479,7 +479,8 @@ pub fn example_faults() -> Value {
             "transitions": [
                 { "from": "A", "to": "A", "probability": 0.2, "shift": [0.0, 0.0, 1.0], "spread": [0.0, 0.01] },
                 { "from": "A", "to": "B", "shift": [0.0, 0.5, 1.0] },
-                { "from": "B", "to": "A", "shift": [0.0, 0.5, 1.0] },
+                { "from": "B", "to": "A", "shift": [0.0, 0.5, 1.0],
+                    "spread": [0.02, 0.01, 0.01, 0.0, 0.0, 0.005] },
             ],
             "count": { "mean": 40.0 },
             "texture": { "axis": "scattering_vector", "march": 0.8 },

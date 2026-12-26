@@ -696,9 +696,11 @@ struct SetModel {
     /// the space group that of a single layer. `layers` name their atoms; each of the
     /// `transitions` has the `probability` that `to` comes after `from` (one of the same `from`
     /// has none: it takes the rest), the `shift` between the origins of the two in cell edges,
-    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it.
+    /// and `spread`, the mean square deviation (Å²) from it in the plane and normal to it, or six
+    /// numbers U11, U22, U33, U23, U13, U12 as of an atom in a CIF.
     /// `count` is "infinite", {"exactly": n} or {"mean": n} layers in a crystal. The parameters
-    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal of transition 1
+    /// are <phase>/stacking_1_probability, _x, _y, _z, _spread and _spread_normal
+    /// (_spread_11 to _spread_12 of six numbers) of transition 1
     /// and <phase>/layers of a mean, and start with the numbers given. `average`, {"cell": [a, b,
     /// c, α, β, γ], "group": "R -3 m"} or {"cycle": [1, 2], "group": …} with transitions that
     /// repeat, is the crystal whose reflections are marked; it does not change the pattern.

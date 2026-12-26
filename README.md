@@ -984,7 +984,7 @@ site lies in every way the site allows, in equal parts.
 ```toml
 symmetry = ["x,y,z"]                    # that of a single layer
 faults = { layers = [{ name = "A", atoms = ["C1"] }], transitions = [
-  { from = "A", to = "A", shift = [0.333, 0.667, 1] },
+  { from = "A", to = "A", shift = [0.333, 0.667, 1], spread = [0.01, 0.004] },
   { from = "A", to = "A", shift = [0.667, 0.333, 1], probability = 0.1 },
 ], count = { mean = 40 } }
 ```
@@ -995,7 +995,10 @@ layers is slow, and one that would take minutes is refused. `{ layers = ["A", "B
 the probabilities; where more than one transition leads from a layer to the next, `{ transitions = [1, 1, 2] }` gives their
 numbers instead. The time of such an order grows as the square of its length: with a cell of one atom and six threads a step of a fit takes
 1 s for 400 layers, 3 s for 800 and 15 s for 1600; one of more than a minute is refused. `<phase>/stacking_2_probability`, `…_x`, `…_y`, `…_z`,
-`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. Data may be angles, times of flight or
+`…_spread`, `…_spread_normal` and `<phase>/layers`, the mean, can be refined. `spread` is the mean square deviation (Å²) of the
+shift from its value, of every layer on its own: along any direction in the plane, and normal to it. Six numbers in its place are
+U11, U22, U33, U23, U13 and U12 of a deviation that differs with the direction, as those of an atom in a CIF, with the parameters
+`<phase>/stacking_2_spread_11` to `…_12`; they are the Fats-Waller terms of the FAULTS program, and may be below 0 along no direction. Data may be angles, times of flight or
 energies; the FAULTS program takes angles alone. Such a phase has a curve and no reflections, so what acts by reflection
 (texture of other planes, extinction, size or strain by direction, extraction) is refused beside it.
 The marks under the pattern are those of the cell of a layer. `average = { cycle = [1, 1, 1], group = "R -3 m" }` in `faults`

@@ -6,8 +6,8 @@ use hrpd_engine::{
     Average, Body, CellAxis, Component, DirectedPart, Experiment, ExtraSize, FourierMoment,
     HklRule, HklShift, IntensityList, Internal, Line, Link, ListKind, Magnetic, MagneticAtom,
     MagneticDomain, MagneticFormFactor, Member, Moments, Phase, RadialTerm, Radiation, Sampling,
-    Setup, SizeShape, StackCount, StackLayer, StackTransition, Stacked, State, StrainComponent,
-    StrainLaw, TermSpec, TextureAxis, Tls,
+    Setup, SizeShape, StackCount, StackLayer, StackSpread, StackTransition, Stacked, State,
+    StrainComponent, StrainLaw, TermSpec, TextureAxis, Tls,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{ChangeAxes, Command, Project, Reply, Snapshot};
@@ -839,7 +839,7 @@ fn faults_go_along_while_the_stacking_axis_stays() {
         to: "L".into(),
         probability,
         shift,
-        spread: [0.01, 0.002],
+        spread: StackSpread::Plane([0.01, 0.002]),
     };
     let faults = Stacked {
         layers: vec![StackLayer {
