@@ -519,6 +519,21 @@ fn size_of(atom: &str) -> Quantity {
     }
 }
 
+fn slopes_match(quantity: &Quantity, phases: &[Phase], params: &Params) {
+    let found = quantity.measure(phases, params).unwrap();
+    for (name, param) in params {
+        let at = |step: f64| {
+            let mut moved = params.clone();
+            moved.get_mut(name).unwrap().value += step;
+            quantity.measure(phases, &moved).unwrap().value
+        };
+        let step = 1e-5 * param.value.abs().max(1.0);
+        let slope = (at(step) - at(-step)) / (2.0 * step);
+        let own = found.by.get(name).copied().unwrap_or(0.0);
+        assert!((own - slope).abs() < 1e-7, "{name}: {own} for {slope}");
+    }
+}
+
 #[test]
 fn the_size_of_a_moment_and_its_slopes_are_those_of_its_vector() {
     let (plain, _) = in_oblique([0.5, 0.0, 0.5], true, true);
@@ -569,17 +584,7 @@ fn the_size_of_a_moment_and_its_slopes_are_those_of_its_vector() {
             let found = size_of(&atom.name).measure(&phases, &params).unwrap();
             assert!((found.value - share * length(&along)).abs() < 1e-9);
             assert!(!found.by.is_empty());
-            for (name, param) in &params {
-                let at = |step: f64| {
-                    let mut moved = params.clone();
-                    moved.get_mut(name).unwrap().value += step;
-                    size_of(&atom.name).measure(&phases, &moved).unwrap().value
-                };
-                let step = 1e-5 * param.value.abs().max(1.0);
-                let slope = (at(step) - at(-step)) / (2.0 * step);
-                let own = found.by.get(name).copied().unwrap_or(0.0);
-                assert!((own - slope).abs() < 1e-7, "{name}: {own} for {slope}");
-            }
+            slopes_match(&size_of(&atom.name), &phases, &params);
         }
     }
     let refused = |magnetic: Option<Magnetic>, atom: &str, why: &str| {
@@ -590,8 +595,89 @@ fn the_size_of_a_moment_and_its_slopes_are_those_of_its_vector() {
     };
     refused(None, "one", "no magnetic structure");
     refused(Some(plain), "three", "no magnetic atom three");
-    let (third, _) = in_oblique([1.0 / 3.0, 0.0, 0.0], false, true);
-    refused(Some(third), "one", "one propagation vector");
+}
+
+#[test]
+fn the_size_of_a_moment_with_waves_is_the_root_mean_square_over_the_cells() {
+    let (mut plain, _) = in_oblique([0.25, 0.0, 0.0], false, true);
+    plain
+        .waves
+        .extend([[0.0, 1.0 / 3.0, 0.0], [0.5, 0.0, 0.0], [0.0; 3]]);
+    let further = [
+        ([0.3, -0.7, 0.2], [0.9, 0.1, -0.4]),
+        ([0.6, 0.2, 0.5], [0.0; 3]),
+        ([-0.4, 0.8, 0.1], [0.0; 3]),
+    ];
+    let further = further.map(|(real, imaginary)| FourierMoment { real, imaginary });
+    let Moments::Atoms(atoms) = &mut plain.moments else {
+        unreachable!()
+    };
+    (atoms.iter_mut()).for_each(|atom| atom.moments.extend(further));
+    let own = atoms.clone();
+    let mut turned = plain.clone();
+    if let Moments::Atoms(atoms) = &mut turned.moments {
+        (atoms.iter_mut()).for_each(|atom| atom.form = hrpd_engine::MomentForm::Spherical);
+    }
+    // Each amplitude M as (0.6 + 0.8 i)·(0.6 − 0.8 i) M.
+    let sites = own.iter().map(|atom| MagneticSite {
+        name: atom.name.clone(),
+        site: atom.site.clone(),
+        images: vec!["x,y,z".into()],
+        form_factor: form_factor(),
+        multipoles: Vec::new(),
+        modes: (atom.moments.iter().enumerate())
+            .map(|(wave, m)| {
+                // One coefficient is enough where k is its own opposite.
+                let [c, s] = if wave < 2 { [0.6, 0.8] } else { [1.0, 0.0] };
+                BasisVector {
+                    wave,
+                    amplitudes: vec![std::array::from_fn(|i| {
+                        let (re, im) = (m.real[i], m.imaginary[i]);
+                        [c * re + s * im, c * im - s * re]
+                    })],
+                    domains: Vec::new(),
+                    real: c,
+                    imaginary: s,
+                }
+            })
+            .collect(),
+    });
+    let modes = Magnetic {
+        moments: Moments::Modes(sites.collect()),
+        ..plain.clone()
+    };
+    let axes = vectors(OBLIQUE);
+    for magnetic in [&plain, &turned, &modes] {
+        let phases = [oblique(Some(magnetic.clone()))];
+        let params = initial_parameters(&setup(phases[0].clone())).unwrap();
+        for atom in &own {
+            let mut squares = 0.0;
+            for cell in 0..12 {
+                let place = [f64::from(cell % 4), f64::from(cell / 4), 0.0];
+                let mut moment = [0.0; 3];
+                for (k, own) in plain.waves.iter().zip(&atom.moments) {
+                    let turn = std::f64::consts::TAU * (k[0] * place[0] + k[1] * place[1]);
+                    for (i, m) in moment.iter_mut().enumerate() {
+                        *m += (0..3)
+                            .map(|j| {
+                                let along =
+                                    own.real[j] * turn.cos() + own.imaginary[j] * turn.sin();
+                                along * axes[i][j] / OBLIQUE[j]
+                            })
+                            .sum::<f64>();
+                    }
+                }
+                squares += moment.iter().map(|m| m * m).sum::<f64>() / 12.0;
+            }
+            let found = size_of(&atom.name).measure(&phases, &params).unwrap();
+            assert!(
+                (found.value - squares.sqrt()).abs() < 1e-9,
+                "{}",
+                found.value
+            );
+            slopes_match(&size_of(&atom.name), &phases, &params);
+        }
+    }
 }
 
 #[test]

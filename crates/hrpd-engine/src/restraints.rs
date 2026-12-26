@@ -121,7 +121,7 @@ pub enum Quantity {
         atoms: [[Image; 2]; 2],
     },
     /// Size of the moment of this atom of a magnetic structure, the first image of one with basis
-    /// vectors, μ_B.
+    /// vectors, μ_B; the root of the mean square over the cells where these differ.
     Moment { phase: String, atom: String },
     /// Σ factor × parameter
     Sum(Vec<(f64, String)>),

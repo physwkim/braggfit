@@ -1142,8 +1142,9 @@ sigma = 0.001
 ```
 
 With more than one phase, `phase = "A"` says whose atoms they are. `moment = "Fe1"`, the name of a magnetic
-atom, in place of a distance holds the size of its moment (μ_B). It needs a structure with one propagation
-vector of zeros and halves, as with others the size changes from cell to cell; with basis vectors it is that of the first image. The R
+atom, in place of a distance holds the size of its moment (μ_B). With a propagation
+vector other than zeros and halves the size may change from cell to cell, and the root of its mean square over the cells is held: the
+moment itself in a round helix, 1/√2 of the largest in a sine wave. FullProf holds the real part there. With basis vectors it is the size at the first image. The R
 factors leave restraints out; the report prints each with its own χ². They need weights with a scale, so not
 `weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit; over MCP it is `export` of `cif`, in
