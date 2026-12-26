@@ -149,6 +149,11 @@ pub fn corrections() -> Vec<Value> {
         } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
+            "spectrum": null,
+            "absorption": { "plate_backwards": { "mu_t": 0.1, "per_angstrom": 0.1 } },
+        } }),
+        json!({ "time_of_flight": {
+            "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
             "spectrum": null, "absorption": { "exponential_linear": { "coefficient": 0.01 } },
         } }),
         json!({ "time_of_flight": {

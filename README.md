@@ -1495,7 +1495,8 @@ as = "fullprof:14,2"               # the second bank; or "gsas-times:2", "column
 In a project it is `as` of `load_data` and "read as" beside "Load data…". The same goes for energies and for G(r).
 
 `absorption` is also `{ exponential = { coefficient } }` for exp(−Aλ²), `{ exponential_linear = { coefficient } }` for
-exp(−Aλ), A being `pattern/absorption`, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
+exp(−Aλ), A being `pattern/absorption`, `{ plate_backwards = { mu_t, per_angstrom } }` for (1 − exp(−2μt))/2μt at any angle
+of the bank, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
 radius is `inner` times the outer one R of μR. `pattern/inner` can be refined where the drawing of the holder is not to be
 trusted; the absorption and the displacement parameters imitate it, so fix those first. `cylinder` takes a
 fixed `smallest = 0.01`, the transmission wherever it would be less. `annulus` takes the walls of its

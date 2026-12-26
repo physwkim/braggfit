@@ -295,7 +295,10 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
                 }) => {
                     vec![("muR", mu_r), ("muR_per_A", per_angstrom), ("inner", inner)]
                 }
-                Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
+                Some(
+                    BeamAbsorption::Plate { mu_t, per_angstrom }
+                    | BeamAbsorption::PlateBackwards { mu_t, per_angstrom },
+                ) => {
                     vec![("muT", mu_t), ("muT_per_A", per_angstrom)]
                 }
                 Some(
