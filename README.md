@@ -1845,7 +1845,8 @@ background, the peak shapes and the other phases stay as the Le Bail fit left th
 left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
 A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins, λ/2 and
-the `transmission` of a white beam but without extinction. One of a powder is not taken; it needs `intensities`.
+the `transmission` of a white beam but without extinction.
+The share of λ/2 stays at its value in every search: refine it afterwards. One of a powder is not taken; it needs `intensities`.
 
 One structure can be searched for that explains several patterns, of powders and crystals, X-rays and neutrons:
 

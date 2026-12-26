@@ -974,6 +974,25 @@ struct Candidate {
     wavelength: f64,
 }
 
+impl Candidate {
+    /// What light of half the wavelength adds in the same direction.
+    fn twice(&self, has_nuclear: bool) -> Self {
+        let magnetic: Vec<_> = (self.magnetic.iter())
+            .map(|hkl| hkl.map(|h| 2.0 * h))
+            .collect();
+        let whole = |hkl: &[f64; 3]| {
+            let near = hkl.map(f64::round);
+            let is_whole = (0..3).all(|i| (hkl[i] - near[i]).abs() < 1.0e-6);
+            is_whole.then(|| near.map(|h| h as i32))
+        };
+        Self {
+            nuclear: magnetic.first().and_then(whole).filter(|_| has_nuclear),
+            magnetic,
+            wavelength: 0.5 * self.wavelength,
+        }
+    }
+}
+
 impl Tried {
     /// By unit.
     fn candidates(&self, phase: &Phase) -> Result<Vec<Vec<Candidate>>, SearchError> {
@@ -1012,17 +1031,13 @@ impl Tried {
             Units::List(places) => {
                 let list = IntensityList::of(&self.setup)
                     .ok_or_else(|| input("the pattern is no list of intensities"))?;
-                if list.half_wavelength {
-                    return Err(input(
-                        "the search does not calculate the share of λ/2 in the intensities",
-                    ));
-                }
                 let number = |&i: &usize| self.setup.data.two_theta[i] as usize - 1;
                 let of = |i| {
-                    list.observations[number(i)]
-                        .iter()
-                        .map(of_component)
-                        .collect()
+                    let own = list.observations[number(i)].iter().map(of_component);
+                    match list.half_wavelength {
+                        true => own.flat_map(|own| [own.twice(has_nuclear), own]).collect(),
+                        false => own.collect(),
+                    }
                 };
                 Ok(places.iter().map(of).collect())
             }
