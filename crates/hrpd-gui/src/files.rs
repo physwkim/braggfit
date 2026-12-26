@@ -80,6 +80,10 @@ pub fn as_project(chosen: PathBuf) -> Result<PathBuf, String> {
     named(chosen, PROJECT)
 }
 
+pub fn as_control_file(chosen: PathBuf) -> Result<PathBuf, String> {
+    named(chosen, &["pcr"])
+}
+
 pub fn as_instrument(chosen: PathBuf) -> Result<PathBuf, String> {
     named(chosen, &["json"])
 }

@@ -32,6 +32,7 @@ use hrpd_project::beside::{self, Seen};
 use hrpd_project::change::Changed;
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Options};
+use hrpd_project::control_file::ControlFile;
 use hrpd_project::create::New;
 use hrpd_project::given;
 use hrpd_project::instrument::Given;
@@ -179,6 +180,8 @@ pub enum Action {
         pattern: String,
     },
     Export(Export, PathBuf),
+    /// Of the snapshot whose losses were shown.
+    ControlFile(Arc<Snapshot>, PathBuf),
     Combine(Combination, PathBuf),
     /// Writes that of a sequence that has ended.
     Table {
@@ -1475,6 +1478,11 @@ impl Worker {
                 let file = self.exported(&export, &path, &mut words)?;
                 std::fs::write(&path, file).map_err(|e| format!("{}: {e}", path.display()))?;
                 return Ok(said(words));
+            }
+            Action::ControlFile(of, path) => {
+                let made = ControlFile::new(&of, &path, true).map_err(|e| e.to_string())?;
+                made.write(true)?;
+                return Ok(said(format!("wrote {}", made.names())));
             }
             Action::Combine(asked, path) => {
                 let made = asked.run()?;
