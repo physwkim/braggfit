@@ -267,3 +267,12 @@ fn operators_about_an_odd_origin_come_back() {
     let written = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
     assert!(written.contains("SYMM"), "{written}");
 }
+
+#[test]
+fn a_table_of_form_factors_comes_back() {
+    let rows = "[[0.0, 8.0], [0.2, 5.5], [0.4, 3.0], [0.6, 2.0], [0.9, 1.5]]";
+    let table = format!("form_factors = {{ O1 = {{ table = {rows} }} }}\n");
+    let folder = made("table", &format!("{HEAD}{PHASE}{table}{VALUES}"));
+    let (ours, back) = comes_back(&folder, "plate");
+    same(&ours, &back);
+}

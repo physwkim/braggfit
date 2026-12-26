@@ -9,9 +9,9 @@ use phasesmith_crystallography::PreparedXrayScattering;
 use super::codes::Codes;
 use super::pattern::Plan;
 use super::{ExportError, Loss, at, number};
-use crate::convert::{OTHER_CURVES, species};
+use crate::convert::{OTHER_CURVES, Spline, species};
 use crate::model::{Form, Scattering};
-use crate::text::At;
+use crate::text::{At, Number};
 
 /// The program loses its place in the file after a table of more.
 const POINTS: usize = 56;
@@ -97,12 +97,12 @@ impl Kinds {
                     line(kind, *anomalous, 0, Form::Gaussians(at(row)))
                 }
                 curve => {
-                    let points = (0..POINTS).map(|i| {
-                        // Closer where the curve bends.
-                        let s = (i as f64 / (POINTS - 1) as f64).powf(1.5) / shortest;
-                        at([number(2000.0 * s), number(height(curve, s))])
-                    });
-                    line(kind, *anomalous, 0, Form::Table(points.collect()))
+                    let given = match curve {
+                        Curve::Own(FormFactor::Table(given)) => given.as_slice(),
+                        _ => &[],
+                    };
+                    let points = points(shortest, given, |s| height(curve, s));
+                    line(kind, *anomalous, 0, Form::Table(points))
                 }
             },
         });
@@ -115,6 +115,26 @@ fn is_known(name: &str, key: &str) -> bool {
     !OTHER_CURVES.contains(&key) && species(name).as_deref() == Some(key)
 }
 
+fn points(shortest: f64, given: &[[f64; 2]], height: impl Fn(f64) -> f64) -> Vec<At<[Number; 2]>> {
+    let row = |s: f64| at([number(2000.0 * s), number(height(s))]);
+    // The spline through its own points and others on it is the same one.
+    if (2..=POINTS).contains(&given.len()) {
+        let parts = (POINTS - 1) / (given.len() - 1);
+        let part = |pair: &[[f64; 2]], i: usize| {
+            pair[0][0] + (pair[1][0] - pair[0][0]) * i as f64 / parts as f64
+        };
+        let inner = (given.windows(2)).flat_map(|pair| (0..parts).map(move |i| part(pair, i)));
+        let last = given[given.len() - 1][0];
+        return inner.chain([last]).map(row).collect();
+    }
+    let point = |i: usize| {
+        // Closer where the curve bends.
+        let s = (i as f64 / (POINTS - 1) as f64).powf(1.5) / shortest;
+        row(s)
+    };
+    (0..POINTS).map(point).collect()
+}
+
 fn height(curve: &Curve, s: f64) -> f64 {
     match curve {
         Curve::Table(key) => PreparedXrayScattering::new([key.as_str()])
@@ -124,20 +144,21 @@ fn height(curve: &Curve, s: f64) -> f64 {
             let terms = terms.iter().map(|[a, b]| a * (-b * s * s).exp());
             constant + terms.sum::<f64>()
         }
-        Curve::Own(FormFactor::Table(points)) => {
-            let after = points.partition_point(|[x, _]| *x < s);
-            let (Some(last), Some(first)) = (points.last(), points.first()) else {
-                return 0.0;
-            };
-            if after == 0 {
-                return first[1];
-            }
-            if after == points.len() {
-                return last[1];
-            }
-            let ([a, f], [b, g]) = (points[after - 1], points[after]);
-            f + (g - f) * (s - a) / (b - a)
-        }
+        Curve::Own(FormFactor::Table(points)) => between(points, s),
+    }
+}
+
+/// The natural spline of the calculation through the points, level beyond.
+fn between(points: &[[f64; 2]], s: f64) -> f64 {
+    let at: Vec<f64> = points.iter().map(|[x, _]| *x).collect();
+    let heights: Vec<f64> = points.iter().map(|[_, y]| *y).collect();
+    let Some(ends) = at.first().zip(at.last()) else {
+        return 0.0;
+    };
+    let x = s.clamp(*ends.0, *ends.1);
+    match Spline::new(&at) {
+        Some(spline) if at.len() > 1 => spline.height(&heights, x),
+        _ => heights[0],
     }
 }
 
