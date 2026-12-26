@@ -255,8 +255,16 @@ impl SearchMoments {
         let problem = problem?
             .joined(&periodic)
             .and_then(|own| own.switched(&self.either))
+            .and_then(|own| own.costing(search.cost))
             .map_err(words)?;
-        let report = (problem.search(&search.options, control, finished)).map_err(words)?;
+        let mut options = search.options.clone();
+        let steps = search.options.steps.iter();
+        options.steps = steps.map(|(name, step)| (inside(name), *step)).collect();
+        for held in &mut options.sums {
+            let sum = held.sum.iter();
+            held.sum = sum.map(|(name, factor)| (inside(name), *factor)).collect();
+        }
+        let report = (problem.search(&options, control, finished)).map_err(words)?;
         let mut warnings = problem.warnings();
         warnings.extend(alike(&report.solutions));
         // What the sizes of the moments go with, for [`crate::Command::TakeSolution`] to keep.
@@ -282,10 +290,8 @@ impl SearchMoments {
             let mut all = lines.clone();
             let named = named.into_iter();
             all.extend(named.map(|(name, value)| (outside(&name, start, member), value)));
-            let restraints = match search.contacts.is_empty() {
-                true => None,
-                false => Some(problem.restraints(values).map_err(words)?),
-            };
+            let contacts = problem.restraints(values).map_err(words)?;
+            let restraints = search.held(contacts);
             Ok(Candidate {
                 atoms: problem.atoms(values).map_err(words)?,
                 moments,

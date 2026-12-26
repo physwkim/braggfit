@@ -12,7 +12,7 @@ use hrpd_engine::{
     Outcome, Params, Phase, Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
 };
 use hrpd_search::{
-    Around, Contact, Observed, Options, Overlap, Problem, Reflection, Run, Sum, group,
+    Around, Contact, Cost, Observed, Options, Overlap, Problem, Reflection, Run, Scale, Sum, group,
     observed_points, positions, read_intensities,
 };
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,13 @@ pub struct Search {
     /// Compares the structures with every point of the pattern, not with the intensities of the
     /// fit: what overlaps needs no `overlap` then.
     pub profile: bool,
+    /// Left out: absolute deviations for flipping ratios, and otherwise squares.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
+    /// Of atoms alone: `kept` compares the intensities times the scale of the phase in the project,
+    /// where the best scale is found for each trial otherwise. For moments it is in [`Self::moments`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Scale>,
     pub options: Options,
 }
 
@@ -171,11 +178,11 @@ impl Solved {
         };
         let mut kept = Vec::new();
         for old in all.drain(..) {
-            let mut same = false;
+            let mut found = false;
             for new in own {
-                same = same || same_distance(&old.quantity, &new.quantity, next)?;
+                found = found || same(&old.quantity, &new.quantity, next)?;
             }
-            if !same {
+            if !found {
                 kept.push(old);
             }
         }
@@ -209,8 +216,12 @@ impl Solved {
     }
 }
 
-/// Whether symmetry makes two distances one, whichever atom of the pair comes first.
-fn same_distance(a: &Quantity, b: &Quantity, of: &Snapshot) -> Result<bool, EngineError> {
+/// Whether these are one quantity: of two distances also by symmetry, whichever atom of the pair
+/// comes first.
+fn same(a: &Quantity, b: &Quantity, of: &Snapshot) -> Result<bool, EngineError> {
+    if a == b {
+        return Ok(true);
+    }
     let (
         Quantity::Distance { phase, atoms },
         Quantity::Distance {
@@ -226,9 +237,6 @@ fn same_distance(a: &Quantity, b: &Quantity, of: &Snapshot) -> Result<bool, Engi
         labels.sort();
         labels
     };
-    if a == b {
-        return Ok(true);
-    }
     if phase != other_phase || pair(atoms) != pair(others) {
         return Ok(false);
     }
@@ -255,6 +263,19 @@ fn refuse<T>(reason: String) -> Result<T, String> {
     Err(reason)
 }
 
+/// Of the phase in the project; where the domains have their own, the largest of them.
+fn scale(start: &Snapshot, member: usize, phase: &str) -> f64 {
+    let first = joint::outside(&format!("{phase}/scale"), start, member);
+    let value = |name: &String| start.params.get(name).map(|own| own.value);
+    let list = IntensityList::of(&start.experiment.patterns[member].setup);
+    let others = (2..).map_while(|n| value(&format!("{first}{n}")));
+    let own = value(&first).unwrap_or(0.0);
+    match list.is_some_and(|list| list.domain_scales) {
+        true => others.fold(own, f64::max),
+        false => own,
+    }
+}
+
 /// The intensities that a list of a crystal has of the phase alone.
 fn listed(
     list: &IntensityList,
@@ -273,7 +294,10 @@ fn listed(
         ..
     } = &patterns[member];
     if list.flipping.is_some() {
-        return refuse("flipping ratios are no intensities".into());
+        return refuse(
+            "flipping ratios are no intensities to find atoms with: search the moments with them"
+                .into(),
+        );
     }
     let Some(sigma) = setup.data.sigma.clone().or_else(|| setup.sigma()) else {
         return refuse("the intensities of the list have no σ: choose the weights".into());
@@ -356,7 +380,10 @@ impl Search {
         let patterns = &snapshot.experiment.patterns;
         match (&self.pattern, &patterns[..]) {
             (None, [_]) => Ok(0),
-            (None, _) => refuse("name the pattern that the search is for".into()),
+            (None, _) => refuse(
+                "a search is over one pattern: name it, and refine the solution with all of them"
+                    .into(),
+            ),
             (Some(name), patterns) => match patterns.iter().position(|m| m.name == *name) {
                 Some(position) => Ok(position),
                 None => refuse(format!("no pattern is named {name}")),
@@ -530,6 +557,14 @@ impl Search {
         });
         for (name, state) in free.chain(self.fixed.iter().map(|name| (name, State::Fixed))) {
             let Some(param) = params.get_mut(name) else {
+                let last = name.rsplit('/').next().unwrap_or_default();
+                let number = last.strip_prefix("domain").unwrap_or_default();
+                if number.parse::<usize>().is_ok() {
+                    return refuse(format!(
+                        "{name} is the share of a domain, which a search holds: refine it with the \
+                         solution"
+                    ));
+                }
                 return refuse(format!("{name} is no {what}"));
             };
             if let State::Tied(formula) = &param.state {
@@ -575,6 +610,20 @@ impl Search {
             }
             if self.profile && (self.intensities.is_some() || self.own_list(snapshot)?.is_some()) {
                 return refuse("a list of intensities has no profile to search with".into());
+            }
+            self.options.check().map_err(words)?;
+            if self.points.is_some() && self.overlap.first.is_some() {
+                return refuse("`first` counts intensities, not `points` of a profile".into());
+            }
+            if self.scale.is_some() && self.moments.is_some() {
+                return refuse("the `scale` of a search for moments is in `moments`".into());
+            }
+            if self.profile && self.cost == Some(Cost::Absolute) {
+                return refuse(
+                    "the points of a profile are compared by squares: absolute deviations are of \
+                     intensities"
+                        .into(),
+                );
             }
             if self.profile && self.overlap != Overlap::default() {
                 return refuse("a search with the whole profile has no use for `overlap`".into());
@@ -674,6 +723,23 @@ impl Search {
         }
     }
 
+    /// `contacts` with the sums that the runs held, for the refinement after them.
+    fn held(&self, contacts: Vec<Restraint>) -> Option<Vec<Restraint>> {
+        if self.contacts.is_empty() && self.options.sums.is_empty() {
+            return None;
+        }
+        let sums = self.options.sums.iter().map(|own| Restraint {
+            quantity: Quantity::Sum(
+                (own.sum.iter())
+                    .map(|(name, factor)| (*factor, name.clone()))
+                    .collect(),
+            ),
+            target: own.value,
+            sigma: own.sigma,
+        });
+        Some(contacts.into_iter().chain(sums).collect())
+    }
+
     fn atoms(&self, inputs: &Inputs<'_>, fitted: Option<LeBail>) -> Result<Ended, String> {
         let Inputs {
             start,
@@ -706,12 +772,15 @@ impl Search {
             if self.overlap.equal {
                 list.iter_mut().for_each(|own| own.sigma = 1.0);
             }
+            self.overlap.cut(&mut list);
             list
         } else {
             let list = self
                 .own_list(start)?
                 .ok_or("the search has no intensities")?;
-            listed(&list, start, member, name, self.overlap)?
+            let mut list = listed(&list, start, member, name, self.overlap)?;
+            self.overlap.cut(&mut list);
+            list
         };
         let bodies = &start.experiment.bodies;
         let contacts = &self.contacts;
@@ -720,17 +789,27 @@ impl Search {
             None => Problem::new(&setup, name, bodies, params, &observed, contacts),
         };
         let problem = problem.and_then(|own| own.joined(&self.periodic));
-        let problem = problem.map_err(words)?;
+        let mut problem = problem.map_err(words)?;
+        if let Some(cost) = self.cost {
+            problem = problem.costing(cost).map_err(words)?;
+        }
+        if self.scale == Some(Scale::Kept) {
+            problem = problem.scaled(scale(start, member, name)).map_err(words)?;
+            // For [`Command::TakeSolution`] to keep.
+            let of = joint::outside(&format!("{name}/scale"), start, member);
+            if let Some(own) = start.params.get(&of)
+                && !matches!(own.state, State::Tied(_))
+            {
+                lines.insert(of, own.value);
+            }
+        }
         let report =
             hrpd_search::search(&problem, &self.options, control, finished).map_err(words)?;
         let cell = self.phase(&setup)?.cell();
         let candidates = (report.solutions.into_iter())
             .map(|solution| {
                 let values = &report.runs[solution.runs[0]].values;
-                let restraints = match self.contacts.is_empty() {
-                    true => None,
-                    false => Some(problem.restraints(values)?),
-                };
+                let restraints = self.held(problem.restraints(values)?);
                 let mut all = lines.clone();
                 all.extend(values.clone());
                 Ok(Candidate {

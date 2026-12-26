@@ -1,14 +1,16 @@
 //! What is asked of a search for a structure, and what its solutions look like.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, State};
+use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, Quantity, State};
+use hrpd_mcp::restraints;
 use hrpd_mcp::search::positions;
 use hrpd_mcp::valence;
 use hrpd_project::search::{Candidate, SearchMoments};
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved, guarded};
-use hrpd_search::{Around, Contact, Options, Overlap, Scale, Weights};
+use hrpd_search::{Around, Contact, Cost, HeldSum, Options, Overlap, Scale, Start, Weights};
 
 use crate::cells::{parse_value, parse_whole};
 use crate::model::region;
@@ -372,6 +374,80 @@ fn around(own: Option<Around>) -> [String; 2] {
     [distance.unwrap_or_default(), angle.to_string()]
 }
 
+/// What each run does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Run {
+    /// Anneals from values at random.
+    Anywhere,
+    /// Anneals from the present values.
+    Present,
+    /// Draws structures at random and refines the best.
+    Trials,
+}
+
+impl Run {
+    fn of(options: &Options) -> Self {
+        match options.start {
+            _ if options.trials > 0 => Self::Trials,
+            Start::Anywhere => Self::Anywhere,
+            Start::Present => Self::Present,
+        }
+    }
+}
+
+/// How many structures a run draws at random where nobody has said it.
+const TRIALS: usize = 5000;
+
+fn trials(options: &Options) -> String {
+    match options.trials {
+        0 => TRIALS.to_string(),
+        own => own.to_string(),
+    }
+}
+
+/// A sum of parameters that a search holds, as it is typed.
+#[derive(Clone, Debug, Default)]
+pub struct Sum {
+    /// As in a restraint, "1 A/x + 2 A/y".
+    pub terms: String,
+    pub value: String,
+    pub sigma: String,
+}
+
+impl From<HeldSum> for Sum {
+    fn from(own: HeldSum) -> Self {
+        let terms = own.sum.into_iter().map(|(name, factor)| (factor, name));
+        Self {
+            terms: Quantity::Sum(terms.collect()).to_string(),
+            value: own.value.to_string(),
+            sigma: own.sigma.to_string(),
+        }
+    }
+}
+
+impl Sum {
+    fn read(&self) -> Result<HeldSum, String> {
+        let wrong = || {
+            let terms = &self.terms;
+            format!("held sum: “{terms}” is not of the form 1 A/O1/x + -2 A/O2/x")
+        };
+        let number = |text: &str| parse_value(text).map_err(|reason| format!("held sum: {reason}"));
+        let read = restraints::parse(&format!("sum: {} = 0 ± 1", self.terms));
+        let Quantity::Sum(terms) = read.map_err(|_| wrong())?.quantity else {
+            return Err(wrong());
+        };
+        let mut sum = BTreeMap::new();
+        for (factor, name) in terms {
+            *sum.entry(name).or_insert(0.0) += factor;
+        }
+        Ok(HeldSum {
+            sum,
+            value: number(&self.value)?,
+            sigma: number(&self.sigma)?,
+        })
+    }
+}
+
 /// The search as it is typed.
 #[derive(Clone, Debug)]
 pub struct Form {
@@ -392,11 +468,24 @@ pub struct Form {
     pub weights: [String; 7],
     /// Empty for the one that the search finds.
     pub first_temperature: String,
+    pub run: Run,
+    /// For [`Run::Trials`].
+    pub trials: String,
+    /// The largest first move of single parameters.
+    pub steps: Vec<[String; 2]>,
+    pub fixed_steps: bool,
+    pub last_step: String,
+    pub least_accepted: String,
+    pub settling: String,
+    pub sums: Vec<Sum>,
     pub same_within: String,
     pub overlap_within: String,
     pub overlap_error: String,
     /// Every intensity counts alike, whatever its esd.
     pub equal: bool,
+    /// How many intensities count, from the start of the list; empty for all.
+    pub first: String,
+    pub cost: Option<Cost>,
     /// Every point of the pattern in place of the intensities.
     pub profile: bool,
     /// Those of the input, in place of the rigid bodies of the model.
@@ -473,10 +562,20 @@ impl Default for Form {
             contact_weight: options.contact_weight.to_string(),
             weights: typed(options.weights),
             first_temperature: first_temperature(&options),
+            run: Run::of(&options),
+            trials: trials(&options),
+            steps: Vec::new(),
+            fixed_steps: options.fixed_steps,
+            last_step: options.last_step.to_string(),
+            least_accepted: options.least_accepted.to_string(),
+            settling: options.settling.to_string(),
+            sums: Vec::new(),
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
             equal: overlap.equal,
+            first: String::new(),
+            cost: None,
             profile: false,
             bodies: None,
             apart: BTreeSet::new(),
@@ -525,10 +624,22 @@ impl Form {
             contact_weight: options.contact_weight.to_string(),
             weights: typed(options.weights),
             first_temperature: first_temperature(&options),
+            run: Run::of(&options),
+            trials: trials(&options),
+            steps: (options.steps.into_iter())
+                .map(|(name, step)| [name, step.to_string()])
+                .collect(),
+            fixed_steps: options.fixed_steps,
+            last_step: options.last_step.to_string(),
+            least_accepted: options.least_accepted.to_string(),
+            settling: options.settling.to_string(),
+            sums: options.sums.into_iter().map(Sum::from).collect(),
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
             equal: overlap.equal,
+            first: overlap.first.map(|own| own.to_string()).unwrap_or_default(),
+            cost: search.cost,
             profile: search.profile,
             bodies: search.bodies,
             apart: BTreeSet::new(),
@@ -541,7 +652,7 @@ impl Form {
             contacts: search.contacts.into_iter().map(Near::from).collect(),
             sought,
             largest: moments.largest.to_string(),
-            scale: moments.scale,
+            scale: moments.scale.or(search.scale),
             either: moments.either,
         };
         form.follow(experiment);
@@ -606,6 +717,12 @@ impl Form {
             true => self.of_list(experiment),
             false => self.list.is_some(),
         }
+    }
+
+    /// Whether the intensities are compared one by one, and not the points of a profile.
+    #[must_use]
+    pub fn counts(&self, experiment: &Experiment) -> bool {
+        !self.profile && !(self.points.is_some() && self.has_list(experiment))
     }
 
     fn bodies(&self, experiment: &Experiment) -> Vec<Body> {
@@ -775,8 +892,14 @@ impl Form {
                     within: number("overlap", &self.overlap_within)?,
                     error: number("added error", &self.overlap_error)?,
                     equal: self.equal,
+                    first: match self.first.trim() {
+                        text if text.is_empty() || !self.counts(experiment) => None,
+                        text => NonZeroUsize::new(whole("first intensities", text, 1)?),
+                    },
                 },
             },
+            cost: self.cost.filter(|_| !self.profile),
+            scale: self.scale.filter(|_| !self.sought.moments()),
             profile: self.profile,
             moments: self.asked(self.either.clone())?,
             options: Options {
@@ -792,6 +915,26 @@ impl Form {
                     "" => None,
                     text => Some(number("first temperature", text)?),
                 },
+                start: match self.run {
+                    Run::Present => Start::Present,
+                    Run::Anywhere | Run::Trials => Start::Anywhere,
+                },
+                trials: match self.run {
+                    Run::Trials => whole("structures", &self.trials, 1)?,
+                    Run::Anywhere | Run::Present => 0,
+                },
+                steps: (self.steps.iter())
+                    .map(|[name, step]| {
+                        let step = parse_value(step);
+                        let step = step.map_err(|reason| format!("first step of {name}: {reason}"));
+                        Ok((name.clone(), step?))
+                    })
+                    .collect::<Result<_, String>>()?,
+                fixed_steps: self.fixed_steps,
+                last_step: number("last step", &self.last_step)?,
+                least_accepted: number("least taken", &self.least_accepted)?,
+                settling: whole("settling cycles", &self.settling, 0)?,
+                sums: self.sums.iter().map(Sum::read).collect::<Result<_, _>>()?,
                 same_within: number("one structure within", &self.same_within)?,
             },
         })
@@ -1150,7 +1293,10 @@ mod tests {
                 within: 0.6,
                 error: 0.04,
                 equal: true,
+                first: None,
             },
+            cost: Some(Cost::Absolute),
+            scale: Some(Scale::Kept),
             profile: false,
             options: Options {
                 seed: 7,
@@ -1165,6 +1311,22 @@ mod tests {
                     ..Weights::default()
                 },
                 first_temperature: Some(0.3),
+                start: Start::Present,
+                trials: 0,
+                steps: [("sulfate/Pb/z".to_owned(), 0.02)].into(),
+                fixed_steps: true,
+                last_step: 0.002,
+                least_accepted: 0.05,
+                settling: 4,
+                sums: vec![HeldSum {
+                    sum: [
+                        ("sulfate/Pb/x".to_owned(), 1.0),
+                        ("sulfate/Pb/z".to_owned(), -0.5),
+                    ]
+                    .into(),
+                    value: 0.1,
+                    sigma: 0.01,
+                }],
                 same_within: 0.4,
             },
             moments: None,
@@ -1174,11 +1336,35 @@ mod tests {
         assert_eq!(notes, Vec::<String>::new());
         let whole = Search {
             overlap: Overlap::default(),
+            cost: None,
             profile: true,
             ..search.clone()
         };
         let (form, _) = Form::of(whole.clone(), &snapshot);
         assert_eq!(form.read(&snapshot).unwrap(), whole);
+        let drawn = Search {
+            points: None,
+            overlap: Overlap {
+                first: NonZeroUsize::new(12),
+                ..Overlap::default()
+            },
+            options: Options {
+                trials: 300,
+                ..Options::default()
+            },
+            ..search.clone()
+        };
+        let (mut form, _) = Form::of(drawn.clone(), &snapshot);
+        assert_eq!(form.read(&snapshot).unwrap(), drawn);
+        form.sums.push(Sum {
+            terms: "sulfate/Pb/x".into(),
+            ..Sum::default()
+        });
+        let refused = form.read(&snapshot).unwrap_err();
+        assert!(
+            refused.starts_with("held sum: “sulfate/Pb/x” is not"),
+            "{refused}"
+        );
 
         let other = Search {
             phase: Some("sulphate".into()),

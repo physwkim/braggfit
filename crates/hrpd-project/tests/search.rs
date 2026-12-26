@@ -8,11 +8,11 @@ use hrpd_engine::{
     Body, Experiment, Formula, Image, IntensityFormat, ListFile, ListKind, Member, Quantity,
     Restraint, State, TermSpec, TextureAxis,
 };
-use hrpd_project::search::Found;
+use hrpd_project::search::{Found, SearchMoments};
 use hrpd_project::{
     Caller, Command, End, Job, Kind, Method, Project, ProjectError, Reply, Search, Solved,
 };
-use hrpd_search::{Around, Contact, Options, Overlap};
+use hrpd_search::{Around, Contact, Cost, HeldSum, Options, Overlap, Scale, Start};
 
 use common::{project, refine, setup, sqrt};
 
@@ -1155,4 +1155,150 @@ fn a_structure_is_found_from_the_whole_profile() {
         let error = start(&project, search).unwrap_err().to_string();
         assert!(error.contains(reason), "{error}");
     }
+}
+
+/// The atoms as they are, in the search that `change` makes of one step of nothing.
+fn as_they_are(project: &Project, change: impl Fn(&mut Search)) -> Arc<Found> {
+    let mut search = Search {
+        options: Options {
+            runs: 1,
+            cycles: 1,
+            temperatures: 1,
+            first_temperature: Some(0.0),
+            start: Start::Present,
+            ..Options::default()
+        },
+        ..Search::default()
+    };
+    change(&mut search);
+    found(project, search)
+}
+
+fn put_right(project: &Project) {
+    for (label, xyz) in TRUTH {
+        for (axis, value) in ["x", "y", "z"].into_iter().zip(xyz) {
+            set(project, &format!("g/{label}/{axis}"), value);
+        }
+    }
+}
+
+#[test]
+fn the_scale_of_the_project_is_kept_for_lists_and_for_a_fit() {
+    for (half, scales) in [(0.3, false), (0.0, true)] {
+        let project = project(50);
+        list_of_a_crystal(&project, "pattern", "", half, scales);
+        put_right(&project);
+        let now = project.snapshot();
+        let made = hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+        let data = &now.experiment.patterns[0].setup.data.intensity;
+        let by = data.iter().sum::<f64>() / made[0].calculated.iter().sum::<f64>();
+        for name in ["g/scale", "g/scale2"] {
+            if let Some(own) = now.params.get(name) {
+                set(&project, name, by * own.value);
+            }
+        }
+        for cost in [Cost::Squares, Cost::Absolute] {
+            let kept = |search: &mut Search| {
+                search.scale = Some(Scale::Kept);
+                search.cost = Some(cost);
+            };
+            let there = as_they_are(&project, kept).candidates[0].cost;
+            assert!(there < 1.0e-3, "{there} {scales} {cost:?}");
+        }
+        let first = project.snapshot().params["g/scale"].value;
+        set(&project, "g/scale", 2.0 * first);
+        if scales {
+            let second = project.snapshot().params["g/scale2"].value;
+            set(&project, "g/scale2", 2.0 * second);
+        }
+        let far = as_they_are(&project, |search| search.scale = Some(Scale::Kept));
+        assert!(far.candidates[0].cost > 0.1);
+        let fitted = as_they_are(&project, |search| search.scale = Some(Scale::Fitted));
+        assert!(fitted.candidates[0].cost < 1.0e-3);
+    }
+
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let (name, state) = ("g/scale".into(), State::Fixed);
+    project.execute(Command::SetState { name, state }).unwrap();
+    let true_scale = project.snapshot().params["g/scale"].value;
+    let at = |by: f64| {
+        set(&project, "g/scale", by * true_scale);
+        let found = as_they_are(&project, |search| search.scale = Some(Scale::Kept));
+        found.candidates[0].cost
+    };
+    let [right, wrong] = [at(1.0), at(1.5)];
+    assert!(right < 0.02 && wrong > 0.1, "{right} {wrong}");
+}
+
+#[test]
+fn the_first_of_a_list_are_searched_and_sums_come_with_the_solution() {
+    let project = project(50);
+    let count = list_of_a_crystal(&project, "pattern", "", 0.0, false);
+    let first = |n: usize| Overlap {
+        first: std::num::NonZeroUsize::new(n),
+        ..Overlap::default()
+    };
+    let all = as_they_are(&project, |search| search.overlap = first(count + 5));
+    assert_eq!(all.observed, count);
+
+    // The lattice of the sums is that of the true structure.
+    let held = HeldSum {
+        sum: [("g/Pb1/x".to_owned(), 1.0), ("g/O1/x".to_owned(), 1.0)].into(),
+        value: 0.75,
+        sigma: 1.0e-3,
+    };
+    let search = Search {
+        overlap: first(40),
+        limits: [
+            ("g/Pb1/x".to_owned(), [0.05, 0.25]),
+            ("g/O1/x".to_owned(), [0.5, 0.7]),
+        ]
+        .into(),
+        options: Options {
+            contact_weight: 1.0,
+            sums: vec![held],
+            ..options(2)
+        },
+        ..Search::default()
+    };
+    let found = found(&project, search);
+    assert_eq!(found.observed, 40);
+    let solved = found.candidates[0].solved.clone();
+    let taken = |times: usize| {
+        for _ in 0..times {
+            let solved = solved.clone();
+            project.execute(Command::TakeSolution(solved)).unwrap();
+        }
+        let now = project.snapshot();
+        let sum = now.params["g/Pb1/x"].value + now.params["g/O1/x"].value;
+        assert!((sum - 0.75).abs() < 5.0e-3, "{sum}");
+        let kept = restraints(&project);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(matches!(&kept[0].quantity, Quantity::Sum(terms) if terms.len() == 2));
+    };
+    taken(1);
+    taken(1);
+}
+
+#[test]
+fn settings_that_say_nothing_are_refused() {
+    let project = unsolved();
+    let refused = |change: &dyn Fn(&mut Search)| {
+        let mut search = Search::default();
+        change(&mut search);
+        start(&project, search).unwrap_err().to_string()
+    };
+    let absolute = refused(&|search| {
+        search.profile = true;
+        search.cost = Some(Cost::Absolute);
+    });
+    assert!(absolute.contains("compared by squares"), "{absolute}");
+    let below = refused(&|search| search.options.first_temperature = Some(-1.0));
+    assert!(below.contains("temperature"), "{below}");
+    let twice = refused(&|search| {
+        search.moments = Some(SearchMoments::default());
+        search.scale = Some(Scale::Kept);
+    });
+    assert!(twice.contains("is in `moments`"), "{twice}");
 }

@@ -1,6 +1,7 @@
 //! Parameters with limits that a walk moves one by one, some of them in pairs of which one is zero.
 
 use crate::anneal::Move;
+use crate::problem::started;
 use crate::random::Random;
 use crate::walk::folded;
 use crate::{SearchError, input};
@@ -115,6 +116,41 @@ impl Knobs {
             point.values[at] = low + (high - low) * random.unit();
         }
         point
+    }
+
+    /// `values` themselves, as a place to start from.
+    pub fn present(&self, values: Vec<f64>) -> Result<Settings, SearchError> {
+        let mut point = Settings {
+            side: vec![0; self.variables.len()],
+            values,
+        };
+        for (i, own) in self.variables.iter().enumerate() {
+            let [a, b] = own.at;
+            if a != b && point.values[a] == 0.0 {
+                point.side[i] = 1;
+            }
+            let other = own.at[1 - point.side[i]];
+            if a != b && point.values[other] != 0.0 {
+                return Err(input(format!(
+                    "neither {} nor {} is zero, so no search can start there",
+                    self.names[a], self.names[b]
+                )));
+            }
+            let at = own.at[point.side[i]];
+            let Range { low, high, repeats } = self.ranges[at];
+            point.values[at] = started(&self.names[at], point.values[at], [low, high], repeats)?;
+        }
+        Ok(point)
+    }
+
+    /// As [`crate::anneal::Searched::ranges`].
+    pub fn moving(&self) -> Vec<Vec<(String, f64)>> {
+        let way = |&at: &usize| {
+            let Range { low, high, .. } = self.ranges[at];
+            (self.names[at].clone(), high - low)
+        };
+        let own = self.variables.iter();
+        own.map(|own| own.at.iter().map(way).collect()).collect()
     }
 
     fn within(&self, at: usize, value: f64) -> f64 {

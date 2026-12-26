@@ -2,10 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Component, Extinction, ExtinctionModel, Formula, FourierMoment, IntensityList, Line, ListKind,
-    Magnetic, MagneticAtom, MagneticFormFactor, March, Member, Moments, Phase, RadialTerm,
-    Radiation, Sampling, ScatteringLength, Setup, State, TermSpec, TextureAxis, Weighting,
-    calculate, parameters,
+    Component, Extinction, ExtinctionModel, Flipping, Formula, FourierMoment, IntensityList, Line,
+    ListKind, Magnetic, MagneticAtom, MagneticFormFactor, March, Member, Moments, Phase,
+    RadialTerm, Radiation, Sampling, ScatteringLength, Setup, State, TermSpec, TextureAxis,
+    Weighting, calculate, parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_project::search::{Found, SearchMoments};
@@ -241,6 +241,7 @@ fn moments_by_size_and_angles_come_back_so_and_what_has_no_meaning_is_refused() 
         with(&|search| search.limits = [own.clone()].into())
     };
     assert!(limits("A/Mn1/x").contains("no moment parameter of A"));
+    assert!(limits("A/domain2").contains("refine it with the solution"));
     assert!(limits("A/one/size").contains("no moment parameter of A"));
     let refused = with(&|search| search.bodies = Some(Vec::new()));
     assert!(refused.contains("no use for `bodies`"), "{refused}");
@@ -428,4 +429,57 @@ fn moments_are_found_from_the_points_of_a_profile_over_the_own_list() {
     let reply = powder.execute(Command::Search(Box::new(search)));
     let refused = reply.map(|_| ()).unwrap_err().to_string();
     assert!(refused.contains("the pattern is none"), "{refused}");
+}
+
+#[test]
+fn flipping_ratios_give_the_moments_of_the_project() {
+    let mut own = over(setup([0.0; 3], IN_THE_CELL), &hkls());
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        domain_scales: false,
+        flipping: Some(Flipping {
+            field: [0.3, 1.0, 0.2],
+            polarization: 0.93,
+            flipper: 0.97,
+        }),
+        observations: Arc::new(
+            (hkls().into_iter())
+                .map(|hkl| {
+                    vec![Component {
+                        hkl,
+                        ..Component::default()
+                    }]
+                })
+                .collect(),
+        ),
+    });
+    own.terms = vec![list.build(&own.phases).unwrap()];
+    let truth = parameters(&own).unwrap();
+    let made = calculate(&own, &truth).unwrap().calculated;
+    let data = Arc::make_mut(&mut own.data);
+    data.sigma = Some(made.iter().map(|_| 0.01).collect());
+    data.intensity = made;
+    let project = unsolved(own);
+    let mut alone = search();
+    alone.options.runs = 6;
+    let found = found(&project, alone);
+    assert_eq!(found.observed, hkls().len());
+    take(&project, &found);
+    let Ok(Reply::Calculated { patterns, .. }) =
+        project.execute(Command::Calculate { revision: None })
+    else {
+        panic!("no ratios");
+    };
+    let snapshot = project.snapshot();
+    let ratios = &snapshot.experiment.patterns[0].setup.data.intensity;
+    let pairs = ratios.iter().zip(&patterns[0].calculated);
+    let far = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    assert!(far < 0.01, "{far}");
+
+    let mut atoms = search();
+    atoms.moments = None;
+    let reply = project.execute(Command::Search(Box::new(atoms))).unwrap();
+    let refused = format!("{:?}", reply.job().unwrap().wait().end.unwrap());
+    assert!(refused.contains("search the moments"), "{refused}");
 }

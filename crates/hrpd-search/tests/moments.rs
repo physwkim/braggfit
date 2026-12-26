@@ -1,15 +1,17 @@
 mod made;
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Component, Control, Formula, IntensityList, ListKind, Moments, Params, Setup, State, TermSpec,
-    calculate,
+    Component, Control, Flipping, Formula, Harmonic, IntensityList, ListKind, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Params, Period, Setup, State, TermSpec, calculate,
+    parameters,
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
-    Intensities, MomentProblem, Options, ProfilePoint, Report, Scale, SearchError, moments,
-    search_moments,
+    Intensities, MomentProblem, Options, Overlap, ProfilePoint, Report, Scale, SearchError, Start,
+    moments, search_moments,
 };
 
 use made::{EXACT, OVERLAP, Values, areas, free, in_the_cell, known, over_a_list, truth, turning};
@@ -144,8 +146,8 @@ fn a_moment_by_its_size_and_angles_is_searched_by_components() {
     }
 }
 
-#[test]
-fn a_list_of_intensities_gives_the_moments() {
+/// The list of a crystal with 1 % of σ, and its parameters.
+fn crystal(flipping: Option<Flipping>) -> (Setup, Params) {
     let mut setup = in_the_cell();
     let hkls = (-3..=3).flat_map(|h| (-3..=3).flat_map(move |k| (0..=3).map(move |l| [h, k, l])));
     let observations: Vec<Vec<Component>> = (hkls.filter(|hkl| *hkl != [0; 3]))
@@ -166,25 +168,37 @@ fn a_list_of_intensities_gives_the_moments() {
         kind: ListKind::Crystal,
         half_wavelength: false,
         domain_scales: false,
-        flipping: None,
+        flipping,
         observations: Arc::new(observations),
     });
     setup.background_terms = 0;
     setup.terms = vec![list.build(&setup.phases).unwrap()];
-    let values = known(&setup);
+    let values = match flipping {
+        Some(_) => parameters(&setup).unwrap(),
+        None => known(&setup),
+    };
     let intensity = calculate(&setup, &values).unwrap().calculated;
     setup.data = Arc::new(Pattern {
         two_theta: setup.data.two_theta.clone(),
         sigma: Some(intensity.iter().map(|v| 0.01 * v + 0.01).collect()),
         intensity,
     });
+    (setup, values)
+}
+
+#[test]
+fn a_list_of_intensities_gives_the_moments() {
+    let (setup, values) = crystal(None);
     let mut all = moments(&setup, "A", &values).unwrap();
     let truth = truth(&all);
     free(&mut all, -5.0, 5.0);
     bare(&mut all);
-    let problem =
-        MomentProblem::new(&setup, "A", &values, &all, Intensities::List(EXACT), None).unwrap();
-    assert_eq!(problem.observed(), count);
+    let new = |overlap| {
+        let own = Intensities::List(overlap);
+        MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap()
+    };
+    let problem = new(EXACT);
+    assert_eq!(problem.observed(), setup.data.intensity.len());
     let report = run(&problem);
     let best = report.best().unwrap();
     assert!(
@@ -192,6 +206,107 @@ fn a_list_of_intensities_gives_the_moments() {
         "{:?}",
         best.values
     );
+    let first = Overlap {
+        first: NonZeroUsize::new(20),
+        ..EXACT
+    };
+    assert_eq!(new(first).observed(), 20);
+}
+
+#[test]
+fn flipping_ratios_give_the_moments_with_their_sign() {
+    let flipping = Flipping {
+        field: [0.3, 1.0, 0.2],
+        polarization: 0.93,
+        flipper: 0.97,
+    };
+    let (setup, values) = crystal(Some(flipping));
+    let mut all = moments(&setup, "A", &values).unwrap();
+    let truth = truth(&all);
+    free(&mut all, -5.0, 5.0);
+    let own = Intensities::List(EXACT);
+    let new = |all: &Params| MomentProblem::new(&setup, "A", &values, all, own, None).unwrap();
+    let still = Options {
+        runs: 1,
+        cycles: 1,
+        temperatures: 1,
+        first_temperature: Some(0.0),
+        start: Start::Present,
+        ..Options::default()
+    };
+    let there = search_moments(&new(&all), &still, &Control::default(), &|_| {}).unwrap();
+    assert!(there.runs[0].misfit < 1.0e-6, "{}", there.runs[0].misfit);
+
+    bare(&mut all);
+    let problem = new(&all);
+    assert_eq!(problem.observed(), setup.data.intensity.len());
+    let report = run(&problem);
+    let best = report.best().unwrap();
+    let far = |truth: &Values| {
+        let each = truth
+            .iter()
+            .map(|(name, own)| (best.values[name] - own).abs());
+        each.fold(0.0, f64::max)
+    };
+    let inverted: Values = (truth.iter())
+        .map(|(name, own)| match name.contains("one") {
+            true => (name.replace("one", "two"), *own),
+            false => (name.replace("two", "one"), *own),
+        })
+        .collect();
+    assert!(
+        far(&truth).min(far(&inverted)) < 0.01,
+        "{:?} {truth:?}",
+        best
+    );
+}
+
+#[test]
+fn the_moments_of_a_superspace_structure_are_found() {
+    let mut setup = in_the_cell();
+    let phase = &mut setup.phases[0];
+    let Moments::Atoms(atoms) = phase.magnetic.take().unwrap().moments else {
+        unreachable!()
+    };
+    phase.modulated = Some(Modulated {
+        operations: vec!["-x1,-x2,-x3,-x4".into()],
+        wave: [0.13, 0.21, 0.37],
+        period: Period::Incommensurate { order: 1 },
+        atoms: vec![ModulatedAtom {
+            site: atoms[0].site.clone(),
+            occupancy: Vec::new(),
+            position: Vec::new(),
+            displacement: Vec::new(),
+            crenel: None,
+            moment: Some(ModulatedMoment {
+                form_factor: atoms[0].form_factor.clone(),
+                mean: [0.5, 1.4, -1.1],
+                waves: vec![Harmonic {
+                    cosine: [1.2, -0.7, 2.1],
+                    sine: [0.4, 1.5, -0.3],
+                }],
+            }),
+        }],
+    });
+    let values = known(&setup);
+    let mut all = moments(&setup, "A", &values).unwrap();
+    let truth = truth(&all);
+    assert_eq!(truth.len(), 9, "{truth:?}");
+    free(&mut all, -4.0, 4.0);
+    bare(&mut all);
+    let list = areas(&setup);
+    let own = Intensities::Areas(&list, OVERLAP);
+    let problem = MomentProblem::new(&setup, "A", &values, &all, own, None).unwrap();
+    let best = run(&problem).best().unwrap().values.clone();
+    // The mean and the wave have a sign each.
+    for wave in [false, true] {
+        let part = |all: &Values| -> Values {
+            let own = all.iter().filter(|(name, _)| name.contains('_') == wave);
+            own.map(|(name, value)| (name.clone(), *value)).collect()
+        };
+        let away = off(&part(&best), &part(&truth));
+        assert!(away < 0.05, "{away} {best:?} {truth:?}");
+    }
 }
 
 #[test]

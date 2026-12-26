@@ -859,6 +859,20 @@ const PIECES: &[Entry] = &[
     ),
     ("profile = true", &[], "[search]\n@"),
     ("equal = true", &[], "[search]\noverlap = { @ }"),
+    ("cost = \"squares\"", &[], "[search]\n@"),
+    ("start = \"present\"", &[], "[search]\noptions = { @ }"),
+    ("fixed_steps = true", &[], "[search]\noptions = { @ }"),
+    ("trials = 5000", &[], "[search]\noptions = { @ }"),
+    (
+        "steps = { \"A/Pb/x\" = 0.02 }",
+        &[("A/", "PbSO4/")],
+        "[search]\noptions = { @ }",
+    ),
+    (
+        "sums = [{ sum = { \"A/O1/x\" = 1, \"A/O2/x\" = -2 }, value = 0.11, sigma = 0.001 }]",
+        &[("A/", "PbSO4/")],
+        "[search]\noptions = { @ }",
+    ),
     (
         "atoms = true",
         &[],

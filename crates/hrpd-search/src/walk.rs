@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::SearchError;
-use crate::anneal::{Move, Options, Run, Searched, Walk};
+use crate::anneal::{Move, Options, Run, Searched, Start, Walk};
 use crate::geometry::{Vector, about, compose};
 use crate::problem::{Exchange, Moving, Point, Problem, Variable};
 use crate::random::Random;
@@ -189,6 +189,10 @@ impl<'a> Now<'a> {
 impl Walk for Now<'_> {
     type Point = Point;
 
+    fn value(&self, point: &Point, at: usize) -> f64 {
+        point.scalars[at]
+    }
+
     fn moves(&self) -> [usize; 2] {
         [self.problem.variables.len(), self.problem.exchanges.len()]
     }
@@ -264,7 +268,23 @@ impl Searched for Problem {
     type Walk<'a> = Now<'a>;
 
     fn start<'a>(&'a self, random: &mut Random, options: &Options) -> Result<Now<'a>, SearchError> {
-        Now::new(self, self.anywhere(random), options)
+        let point = match options.start {
+            Start::Anywhere => self.anywhere(random),
+            Start::Present => self.present()?,
+        };
+        Now::new(self, point, options)
+    }
+
+    fn anywhere(&self, random: &mut Random) -> Point {
+        Problem::anywhere(self, random)
+    }
+
+    fn ranges(&self) -> Vec<Vec<(String, f64)>> {
+        Problem::ranges(self)
+    }
+
+    fn place_of(&self, name: &str) -> Option<usize> {
+        Problem::place_of(self, name)
     }
 
     fn ended(&self, now: &Now<'_>, number: usize, temperatures: usize) -> Run {

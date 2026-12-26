@@ -542,3 +542,76 @@ fn every_kind_of_known_geometry_is_typed_and_searched_with() {
     let job = screen.session().view().search.clone().unwrap();
     assert!(matches!(job.end, Some(End::Search { .. })), "{:?}", job.end);
 }
+
+#[test]
+fn how_a_run_anneals_is_typed_and_searched_with() {
+    let input = asking("search-runs", "");
+    let mut screen = Screen::opened("", &input, SIZES[0]);
+    screen.tool("Search for a structure");
+    screen.settle();
+    screen.click("More about the search");
+    screen.until("the rest of the form", |s| s.sees("few.int"));
+    screen.harness.run_steps(20);
+    let choose = |screen: &mut Screen, list: &str, words: &str| {
+        screen.reach(list);
+        screen.click(list);
+        screen.take(words);
+        screen.harness.run_steps(3);
+    };
+    for button in ["Add a held sum", "Add a first step"] {
+        screen.reach(button);
+        screen.click(button);
+        screen.harness.run_steps(3);
+    }
+    choose(
+        &mut screen,
+        "each run of the search",
+        "anneals from the present values",
+    );
+    choose(
+        &mut screen,
+        "compared by of the search",
+        "R, whatever the errors",
+    );
+    choose(&mut screen, "scale of the search", "that of the project");
+    screen.reach("parameter of first step 1");
+    screen.click("parameter of first step 1");
+    screen.harness.run_steps(3);
+    screen.click_button("sulfate/Pb/x");
+    for (field, text) in [
+        ("terms of held sum 1", "1 sulfate/Pb/x + -1 sulfate/so4/x"),
+        ("value of held sum 1", "0.1"),
+        ("tolerance of held sum 1", "0.01"),
+        ("first intensities of the search", "12"),
+        ("last step of the search", "0.002"),
+        ("least taken of the search", "0.05"),
+        ("size of first step 1", "0.03"),
+    ] {
+        screen.reach(field);
+        screen.typed(field, text);
+    }
+    pictures(&mut screen, "search-annealing");
+    let ended = search(&mut screen).end;
+    let Some(End::Search { found, .. }) = ended else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(found.observed, 12);
+    let held = found.candidates[0].solved.restraints.iter().flatten();
+    let held: Vec<String> = held.map(hrpd_mcp::restraints::text).collect();
+    assert_eq!(
+        held,
+        ["sum: 1 sulfate/Pb/x + -1 sulfate/so4/x = 0.1 ± 0.01"]
+    );
+
+    choose(
+        &mut screen,
+        "each run of the search",
+        "draws at random, refines the best",
+    );
+    screen.reach("structures of the search");
+    screen.typed("structures of the search", "20");
+    assert!(!screen.sees("Add a first step"));
+    screen.picture("search-random");
+    let ended = search(&mut screen).end;
+    assert!(matches!(ended, Some(End::Search { .. })), "{ended:?}");
+}

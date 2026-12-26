@@ -11,7 +11,7 @@ use hrpd_engine::{
     parameters,
 };
 
-use crate::anneal::{Move, Options, Report, Run, Searched, Walk, runs};
+use crate::anneal::{Move, Options, Report, Run, Searched, Start, Walk, runs};
 use crate::contacts::Contact;
 use crate::data::{Observed, Reflection, Sum, cell, together};
 use crate::geometry::Vector;
@@ -23,7 +23,7 @@ use crate::moments::{
 use crate::problem::{Point, Problem};
 use crate::random::Random;
 use crate::scattering::Complex;
-use crate::target::Target;
+use crate::target::{Cost, Target};
 use crate::{SearchError, input, walk};
 
 /// Below this part of the largest ones a value is rounding.
@@ -465,6 +465,12 @@ impl JointProblem {
                 (units, groups, Target::of_profile(squares)?)
             }
             Intensities::List(overlap) => {
+                if IntensityList::of(&setup).is_some_and(|list| list.flipping.is_some()) {
+                    return Err(input(
+                        "flipping ratios are searched for moments alone: hold the atoms, which \
+                         intensities without a field place better",
+                    ));
+                }
                 let (places, observed) = listed(&setup, phase, overlap)?;
                 let groups = (0..places.len()).map(|i| vec![i]).collect();
                 (Units::List(places), groups, Target::of_sums(&observed))
@@ -755,6 +761,14 @@ impl JointProblem {
         }
     }
 
+    /// Without a `cost` it is [`Cost::Squares`].
+    pub fn costing(mut self, cost: Option<Cost>) -> Result<Self, SearchError> {
+        if let Some(cost) = cost {
+            self.target = self.target.costing(cost)?;
+        }
+        Ok(self)
+    }
+
     /// With the two limits of these parameters as one place, positions and moments.
     pub fn joined(mut self, names: &[String]) -> Result<Self, SearchError> {
         let (own, positions): (Vec<_>, Vec<_>) =
@@ -788,7 +802,7 @@ impl JointProblem {
     /// How many intensities there are.
     #[must_use]
     pub fn observed(&self) -> usize {
-        self.target.count()
+        self.target.observed()
     }
 
     /// As [`Problem::atoms`].
@@ -1087,6 +1101,14 @@ impl Now<'_> {
 impl Walk for Now<'_> {
     type Point = Place;
 
+    fn value(&self, point: &Place, at: usize) -> f64 {
+        let knobs = &point.beside.values;
+        match at.checked_sub(knobs.len()) {
+            None => knobs[at],
+            Some(at) => point.atoms.scalars[at],
+        }
+    }
+
     fn moves(&self) -> [usize; 2] {
         let [a, b] = [self.atoms.moves(), self.problem.knobs.moves()];
         [a[0] + b[0], a[1] + b[1]]
@@ -1230,9 +1252,12 @@ impl Searched for JointProblem {
     type Walk<'a> = Now<'a>;
 
     fn start<'a>(&'a self, random: &mut Random, options: &Options) -> Result<Now<'a>, SearchError> {
-        let point = Place {
-            atoms: self.positions.anywhere(random),
-            beside: self.knobs.anywhere(self.values.clone(), random),
+        let point = match options.start {
+            Start::Anywhere => Searched::anywhere(self, random),
+            Start::Present => Place {
+                atoms: self.positions.present()?,
+                beside: self.knobs.present(self.values.clone())?,
+            },
         };
         let mut now = Now {
             problem: self,
@@ -1247,6 +1272,25 @@ impl Searched for JointProblem {
         };
         now.place(point)?;
         Ok(now)
+    }
+
+    fn anywhere(&self, random: &mut Random) -> Place {
+        Place {
+            atoms: self.positions.anywhere(random),
+            beside: self.knobs.anywhere(self.values.clone(), random),
+        }
+    }
+
+    fn ranges(&self) -> Vec<Vec<(String, f64)>> {
+        let mut all = self.positions.ranges();
+        all.extend(self.knobs.moving());
+        all
+    }
+
+    /// The knobs before the atoms.
+    fn place_of(&self, name: &str) -> Option<usize> {
+        let atom = || Some(self.knobs.names.len() + self.positions.place_of(name)?);
+        self.knobs.place(name).or_else(atom)
     }
 
     fn ended(&self, now: &Now<'_>, number: usize, temperatures: usize) -> Run {

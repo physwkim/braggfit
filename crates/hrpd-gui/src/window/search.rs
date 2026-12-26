@@ -8,14 +8,14 @@ use hrpd_mcp::search::{doubts, still_fixed};
 use hrpd_mcp::valence;
 use hrpd_project::search::{Candidate, Found, moment_names};
 use hrpd_project::{Command, End, JobStatus, Snapshot};
-use hrpd_search::Scale;
+use hrpd_search::{Cost, Scale};
 
 use super::desk::{Desk, caption, colored, fact, heading, long_name, name};
 use super::{Purpose, Request};
 use crate::cells::{limits, number, parse_optional};
 use crate::plot::Colors;
 use crate::search::{
-    Drawing, Form, KINDS, Near, Sought, Vector, distance, drawing_of, parts, taken,
+    Drawing, Form, KINDS, Near, Run, Sought, Vector, distance, drawing_of, parts, taken,
 };
 use crate::session::{Action, Subject};
 
@@ -398,29 +398,110 @@ fn moved(ui: &mut Ui, colors: &Colors, form: &mut Form, experiment: &Experiment)
     });
 }
 
+/// A choice among `all`, on a line of the form.
+fn one_of<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    colors: &Colors,
+    label: &str,
+    about: &str,
+    now: &mut T,
+    all: &[(T, &str)],
+) {
+    ui.horizontal(|ui| {
+        caption(ui, colors, label);
+        let whole = format!("{label} of the search");
+        let shown = all.iter().find(|(own, _)| own == now);
+        let combo = ComboBox::from_id_salt(&whole).width(200.0);
+        let combo = combo.selected_text(shown.map_or("", |(_, words)| words));
+        let shown = combo.show_ui(ui, |ui| {
+            for (own, words) in all {
+                ui.selectable_value(now, *own, *words);
+            }
+        });
+        name(ui.ctx(), shown.response.on_hover_text(about).id, &whole);
+    });
+}
+
+const FITTED: (Option<Scale>, &str) = (Some(Scale::Fitted), "fitted to each trial");
+const KEPT: (Option<Scale>, &str) = (Some(Scale::Kept), "that of the project");
+
 /// How large the moments may be, and what sets their size.
 fn size(ui: &mut Ui, colors: &Colors, form: &mut Form) {
     let about = "μB, on either side of 0, where there are no limits";
     line(ui, colors, "largest moment", about, &mut form.largest);
-    let words = |scale: Option<Scale>| match scale {
-        None => "fitted where nuclei scatter too",
-        Some(Scale::Fitted) => "fitted to each trial",
-        Some(Scale::Kept) => "that of the project",
-    };
-    ui.horizontal(|ui| {
-        caption(ui, colors, "scale");
-        let combo = ComboBox::from_id_salt("scale of the search").width(200.0);
-        let shown = combo.selected_text(words(form.scale)).show_ui(ui, |ui| {
-            for scale in [None, Some(Scale::Fitted), Some(Scale::Kept)] {
-                ui.selectable_value(&mut form.scale, scale, words(scale));
+    let about = "Moments alone do not tell the scale from their size: then it must be right in \
+                 the project";
+    let all = [(None, "fitted where nuclei scatter too"), FITTED, KEPT];
+    one_of(ui, colors, "scale", about, &mut form.scale, &all);
+}
+
+/// Sums of parameters that are held during the search.
+fn sums(ui: &mut Ui, colors: &Colors, form: &mut Form) {
+    let mut gone = None;
+    for (index, sum) in form.sums.iter_mut().enumerate() {
+        let own = |what: &str| format!("{what} of held sum {}", index + 1);
+        ui.horizontal_wrapped(|ui| {
+            text(ui, &own("terms"), &mut sum.terms, 260.0);
+            ui.label("=");
+            text(ui, &own("value"), &mut sum.value, 50.0);
+            ui.label("±");
+            text(ui, &own("tolerance"), &mut sum.sigma, 50.0);
+            let remove = ui.button("×");
+            name(
+                ui.ctx(),
+                remove.id,
+                &format!("Remove held sum {}", index + 1),
+            );
+            if remove.clicked() {
+                gone = Some(index);
             }
         });
-        let shown = shown.response.on_hover_text(
-            "Moments alone do not tell the scale from their size: then it must be right in the \
-             project",
-        );
-        name(ui.ctx(), shown.id, "scale of the search");
+    }
+    if let Some(index) = gone {
+        form.sums.remove(index);
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Add a held sum").clicked() {
+            form.sums.push(Default::default());
+        }
+        let about = "of parameters, such as 1 A/O1/x + -2 A/O2/x = 0.1 ± 0.01";
+        ui.label(colored(about, colors.muted));
     });
+}
+
+/// How far single parameters move at first.
+fn steps(ui: &mut Ui, colors: &Colors, form: &mut Form, names: &[String]) {
+    let mut gone = None;
+    for (index, [parameter, step]) in form.steps.iter_mut().enumerate() {
+        let own = |what: &str| format!("{what} of first step {}", index + 1);
+        ui.horizontal(|ui| {
+            let names = names.iter().map(String::as_str);
+            choice(ui, &own("parameter"), parameter, names, 180.0);
+            ui.label("±");
+            text(ui, &own("size"), step, 60.0);
+            let remove = ui.button("×");
+            name(
+                ui.ctx(),
+                remove.id,
+                &format!("Remove first step {}", index + 1),
+            );
+            if remove.clicked() {
+                gone = Some(index);
+            }
+        });
+    }
+    if let Some(index) = gone {
+        form.steps.remove(index);
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Add a first step").clicked() {
+            form.steps.push(Default::default());
+        }
+        let about = "of one parameter; the others begin with half their range";
+        ui.label(colored(about, colors.muted));
+    });
+    ui.checkbox(&mut form.fixed_steps, "keep the first steps")
+        .on_hover_text("Otherwise they follow the share of the moves that are taken");
 }
 
 /// Pairs of parameters of which one at a time is not 0.
@@ -455,6 +536,41 @@ fn pairs(ui: &mut Ui, colors: &Colors, form: &mut Form, moments: &Params) {
         }
         ui.label(colored("of a pair one is 0", colors.muted));
     });
+}
+
+/// How a run cools down, moves and ends.
+fn annealing(ui: &mut Ui, colors: &Colors, form: &mut Form, names: &[String]) {
+    for (label, about, value) in [
+        ("temperatures", "at most", &mut form.temperatures),
+        (
+            "cooling",
+            "of one temperature to the next",
+            &mut form.cooling,
+        ),
+        (
+            "first temperature",
+            "in units of the cost; empty: found by itself",
+            &mut form.first_temperature,
+        ),
+        (
+            "last step",
+            "of the range: a run with smaller steps is over",
+            &mut form.last_step,
+        ),
+        (
+            "least taken",
+            "0 to 1: a run that takes fewer moves is over",
+            &mut form.least_accepted,
+        ),
+        (
+            "settling cycles",
+            "at each temperature, not counted in that share",
+            &mut form.settling,
+        ),
+    ] {
+        line(ui, colors, label, about, value);
+    }
+    steps(ui, colors, form, names);
 }
 
 impl Search {
@@ -573,11 +689,15 @@ impl Search {
         if sought.moments() {
             size(ui, colors, form);
         }
+        let mut names = Vec::new();
         match form.positions(snapshot) {
             Err(reason) => {
                 ui.label(colored(format!("⚠ {reason}"), colors.critical));
             }
             Ok(positions) => {
+                let moves = positions.iter();
+                let moves = moves.filter(|(_, param)| !matches!(param.state, State::Tied(_)));
+                names.extend(moves.map(|(name, _)| name.clone()));
                 let (weakens, rest): (Vec<_>, Vec<_>) =
                     (positions.iter()).partition(|(name, _)| is_extinction(name));
                 let (inner, outer): (Vec<_>, Vec<_>) =
@@ -610,6 +730,7 @@ impl Search {
         if sought.atoms() {
             known(ui, colors, form, snapshot, requests);
         }
+        sums(ui, colors, form);
 
         heading(ui, "Intensities");
         ui.horizontal(|ui| {
@@ -682,21 +803,44 @@ impl Search {
                     "Whatever its error: for a list whose weak reflections have errors too small \
                      for a rough model",
                 );
+            let about = "What tells how far a structure is from the data";
+            let all = [
+                (None, "squares, but the R of flipping ratios"),
+                (Some(Cost::Squares), "squares over the errors"),
+                (Some(Cost::Absolute), "R, whatever the errors"),
+            ];
+            one_of(ui, colors, "compared by", about, &mut form.cost, &all);
+        }
+        if form.counts(&snapshot.experiment) {
+            let about = "count, from the start of the list; empty: all";
+            line(ui, colors, "first intensities", about, &mut form.first);
+        }
+        if !sought.moments() {
+            let about = "That of the project must be right";
+            let before = form.scale == Some(Scale::Kept);
+            let mut kept = before;
+            let all = [(false, FITTED.1), (true, KEPT.1)];
+            one_of(ui, colors, "scale", about, &mut kept, &all);
+            if kept != before {
+                form.scale = kept.then_some(Scale::Kept);
+            }
         }
 
         heading(ui, "Annealing");
+        let all = [
+            (Run::Anywhere, "anneals from random values"),
+            (Run::Present, "anneals from the present values"),
+            (Run::Trials, "draws at random, refines the best"),
+        ];
+        let about = "Only annealing goes on from what it has found";
+        one_of(ui, colors, "each run", about, &mut form.run, &all);
+        if form.run == Run::Trials {
+            let about = "drawn at random in each run";
+            line(ui, colors, "structures", about, &mut form.trials);
+        } else {
+            annealing(ui, colors, form, &names);
+        }
         for (label, about, value) in [
-            ("temperatures", "at most", &mut form.temperatures),
-            (
-                "cooling",
-                "of one temperature to the next",
-                &mut form.cooling,
-            ),
-            (
-                "first temperature",
-                "in units of the cost; empty: found by itself",
-                &mut form.first_temperature,
-            ),
             (
                 "weight of geometry",
                 "of all that is known, against the misfit",

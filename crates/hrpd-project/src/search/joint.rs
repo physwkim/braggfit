@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use hrpd_engine::{Control, Member, Params, Phase, Restraint, State};
 use hrpd_search::{
-    Intensities, JointProblem, MomentProblem, Options, Report, Run, Scale, SearchError,
+    Cost, Intensities, JointProblem, MomentProblem, Options, Report, Run, Scale, SearchError,
     beside_positions, search_joint, search_moments,
 };
 
@@ -31,6 +31,13 @@ impl Either {
         match self {
             Self::Moments(own) => own.switched(pairs).map(Self::Moments),
             Self::Joint(own) => own.switched(pairs).map(Self::Joint),
+        }
+    }
+
+    pub fn costing(self, cost: Option<Cost>) -> Result<Self, SearchError> {
+        match self {
+            Self::Moments(own) => own.costing(cost).map(Self::Moments),
+            Self::Joint(own) => own.costing(cost).map(Self::Joint),
         }
     }
 

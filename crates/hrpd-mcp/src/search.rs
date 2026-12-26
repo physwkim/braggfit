@@ -1,6 +1,7 @@
 //! A search for the structure of a phase: how it is asked for, and what it found.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use hrpd_engine::{Body, Experiment, Params, Phase, State};
@@ -70,8 +71,41 @@ pub struct Search {
     contact_weight: Option<f64>,
     /// The kinds of contacts against one another.
     weights: Option<Weights>,
-    /// The temperature to start at, in units of the cost; found by trial if left out.
+    /// The temperature to start at, in units of the cost; found by trial if left out. 0 takes no
+    /// move for the worse.
     first_temperature: Option<f64>,
+    /// `present` starts every run at the values of the project, `anywhere`, as if left out, at
+    /// random within the limits.
+    start: Option<Start>,
+    /// Above 0, each run draws this many structures at random within the limits, without annealing,
+    /// and refines the best of them.
+    trials: Option<usize>,
+    /// The largest first move of a parameter, by name, in its own unit (positions in parts of the
+    /// cell); for the others half the way between their limits.
+    #[serde(default)]
+    steps: BTreeMap<String, f64>,
+    /// true keeps the steps as they are at first; otherwise they follow the share of moves taken.
+    fixed_steps: Option<bool>,
+    /// A run ends when all steps are this small as parts of the way between the limits, 0.01 if
+    /// left out.
+    last_step: Option<f64>,
+    /// A run ends at a temperature where no more than this share of the moves is taken, from 0 to
+    /// 1; 0 if left out, which with moving steps ends nothing.
+    least_accepted: Option<f64>,
+    /// The first cycles of each temperature that do not count in that share; 0 if left out.
+    settling: Option<usize>,
+    /// Linear sums of parameters held during the search, each as a contact is; they come with the
+    /// solution as restraints.
+    #[serde(default)]
+    sums: Vec<HeldSum>,
+    /// `squares` of the deviations over σ, or `absolute`: Σ|obs - calc| / Σ obs whatever the σ, the
+    /// usual R of intensities. Left out, absolute for flipping ratios and otherwise squares. Not
+    /// with `profile`.
+    cost: Option<Cost>,
+    /// For atoms alone; that of moments is in `moments`. `kept` compares the intensities at the
+    /// scale of the project, which must then be right; `fitted`, as if left out, at the best one of
+    /// each trial.
+    scale: Option<Scale>,
     /// Two runs with no atom farther apart than this, 0.3 Å if left out, found one structure.
     same_within: Option<f64>,
     /// Reflections nearer to the next one than this times their mean width count as one, 0.7 if
@@ -82,6 +116,9 @@ pub struct Search {
     /// true lets every intensity count alike, whatever its standard uncertainty: for a list whose
     /// weak reflections have uncertainties too small for a model that is still rough.
     equal_weights: Option<bool>,
+    /// Only this many intensities count, from the start of the list; those of a Le Bail fit are in
+    /// the order of the angle.
+    first: Option<NonZeroUsize>,
     /// true compares the structures with every point of the pattern, in place of the intensities
     /// of the Le Bail fit: slower, but nothing is lost where reflections overlap. Not with a list
     /// or an overlap.
@@ -98,7 +135,8 @@ struct Moments {
     /// true moves the atoms and rigid bodies together with the moments: `limits`, `periodic` and
     /// `fixed` may then name positions as well, `bodies`, `around` and `contacts` may be given,
     /// and `same_within` is in Å. The extinction of a single crystal is searched where it has
-    /// `limits`, except that of Sabine. Not for flipping ratios, which are refined.
+    /// `limits`, except that of Sabine. Not for flipping ratios, which give the moments of atoms
+    /// that stay.
     #[serde(skip_serializing_if = "Option::is_none")]
     atoms: Option<bool>,
     /// Components and amplitudes without limits are searched up to this on either side of 0, in
@@ -121,6 +159,50 @@ struct Moments {
 enum Scale {
     Fitted,
     Kept,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Start {
+    Anywhere,
+    Present,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Cost {
+    Squares,
+    Absolute,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HeldSum {
+    /// The factor of each parameter by its name, as {"A/O1/x": 1, "A/O2/x": -2}. Only parameters
+    /// that move by themselves.
+    sum: BTreeMap<String, f64>,
+    /// What factors times parameters add up to.
+    value: f64,
+    /// How far off it may be during the search.
+    sigma: f64,
+}
+
+impl From<Scale> for hrpd_search::Scale {
+    fn from(scale: Scale) -> Self {
+        match scale {
+            Scale::Fitted => Self::Fitted,
+            Scale::Kept => Self::Kept,
+        }
+    }
+}
+
+impl From<hrpd_search::Scale> for Scale {
+    fn from(scale: hrpd_search::Scale) -> Self {
+        match scale {
+            hrpd_search::Scale::Fitted => Self::Fitted,
+            hrpd_search::Scale::Kept => Self::Kept,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
@@ -424,18 +506,35 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
             repulsion: unusual(options.weights.repulsion, usual.options.weights.repulsion),
         }),
         first_temperature: options.first_temperature,
+        start: (options.start == hrpd_search::Start::Present).then_some(Start::Present),
+        trials: unusual(options.trials, usual.options.trials),
+        steps: options.steps,
+        fixed_steps: options.fixed_steps.then_some(true),
+        last_step: unusual(options.last_step, usual.options.last_step),
+        least_accepted: unusual(options.least_accepted, usual.options.least_accepted),
+        settling: unusual(options.settling, usual.options.settling),
+        sums: (options.sums.into_iter())
+            .map(|own| HeldSum {
+                sum: own.sum,
+                value: own.value,
+                sigma: own.sigma,
+            })
+            .collect(),
+        cost: search.cost.map(|cost| match cost {
+            hrpd_search::Cost::Squares => Cost::Squares,
+            hrpd_search::Cost::Absolute => Cost::Absolute,
+        }),
+        scale: search.scale.map(Scale::from),
         same_within: unusual(options.same_within, usual.options.same_within),
         overlap_within: unusual(overlap.within, usual.overlap.within),
         overlap_error: unusual(overlap.error, usual.overlap.error),
         equal_weights: overlap.equal.then_some(true),
+        first: overlap.first,
         profile: search.profile.then_some(true),
         moments: search.moments.map(|own| Moments {
             atoms: own.atoms.then_some(true),
             largest: unusual(own.largest, SearchMoments::default().largest),
-            scale: own.scale.map(|scale| match scale {
-                hrpd_search::Scale::Fitted => Scale::Fitted,
-                hrpd_search::Scale::Kept => Scale::Kept,
-            }),
+            scale: own.scale.map(Scale::from),
             either: own.either,
         }),
     };
@@ -479,6 +578,11 @@ impl Search {
             contacts: (self.contacts.into_iter())
                 .map(|near| Contact::from(near).with_table(|path| folders.input(&path)))
                 .collect(),
+            cost: self.cost.map(|cost| match cost {
+                Cost::Squares => hrpd_search::Cost::Squares,
+                Cost::Absolute => hrpd_search::Cost::Absolute,
+            }),
+            scale: self.scale.map(Into::into),
             ..hrpd_project::Search::default()
         };
         let options = &mut search.options;
@@ -498,18 +602,31 @@ impl Search {
         put(&mut options.weights.valences, weights.valences);
         put(&mut options.weights.repulsion, weights.repulsion);
         options.first_temperature = self.first_temperature;
+        if let Some(Start::Present) = self.start {
+            options.start = hrpd_search::Start::Present;
+        }
+        put(&mut options.trials, self.trials);
+        options.steps = self.steps;
+        put(&mut options.fixed_steps, self.fixed_steps);
+        put(&mut options.last_step, self.last_step);
+        put(&mut options.least_accepted, self.least_accepted);
+        put(&mut options.settling, self.settling);
+        let sums = self.sums.into_iter().map(|own| hrpd_search::HeldSum {
+            sum: own.sum,
+            value: own.value,
+            sigma: own.sigma,
+        });
+        options.sums = sums.collect();
         put(&mut options.same_within, self.same_within);
         put(&mut search.overlap.within, self.overlap_within);
         put(&mut search.overlap.error, self.overlap_error);
         put(&mut search.overlap.equal, self.equal_weights);
+        search.overlap.first = self.first;
         put(&mut search.profile, self.profile);
         search.moments = self.moments.map(|own| SearchMoments {
             atoms: own.atoms.unwrap_or_default(),
             largest: own.largest.unwrap_or(SearchMoments::default().largest),
-            scale: own.scale.map(|scale| match scale {
-                Scale::Fitted => hrpd_search::Scale::Fitted,
-                Scale::Kept => hrpd_search::Scale::Kept,
-            }),
+            scale: own.scale.map(Into::into),
             either: own.either,
         });
         Ok(search)
@@ -628,4 +745,58 @@ pub fn still_fixed(snapshot: &Snapshot, solved: &Solved) -> Vec<String> {
         (snapshot.params.get(name)).is_some_and(|param| param.state == State::Fixed)
     });
     positions
+}
+
+#[cfg(test)]
+mod tests {
+    use hrpd_search::{Cost, HeldSum, Options, Overlap, Scale, Start};
+
+    use super::*;
+
+    #[test]
+    fn the_arguments_ask_for_the_same_search_again() {
+        let input = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/search.toml");
+        let snapshot = hrpd_cli::open(std::path::Path::new(input))
+            .unwrap()
+            .1
+            .snapshot();
+        let folders = Folders::new(&std::env::temp_dir(), None).unwrap();
+        let annealed = Options {
+            first_temperature: Some(0.0),
+            start: Start::Present,
+            steps: [("A/Pb/x".to_owned(), 0.02)].into(),
+            sums: vec![HeldSum {
+                sum: [("A/O1/x".to_owned(), 1.0), ("A/O2/x".to_owned(), -2.0)].into(),
+                value: 0.1,
+                sigma: 0.01,
+            }],
+            fixed_steps: true,
+            last_step: 0.002,
+            least_accepted: 0.05,
+            settling: 4,
+            ..Options::default()
+        };
+        let drawn = Options {
+            trials: 300,
+            ..Options::default()
+        };
+        for options in [annealed, drawn] {
+            let search = hrpd_project::Search {
+                options,
+                overlap: Overlap {
+                    first: NonZeroUsize::new(12),
+                    ..Overlap::default()
+                },
+                cost: Some(Cost::Absolute),
+                scale: Some(Scale::Kept),
+                ..hrpd_project::Search::default()
+            };
+            let mut asked = arguments(search.clone());
+            asked["base_revision"] = json!(0);
+            let read: Search = serde_json::from_value(asked).unwrap();
+            assert_eq!(read.of(&snapshot, &folders).unwrap(), search);
+        }
+        let usual = arguments(hrpd_project::Search::default());
+        assert_eq!(usual, json!({}));
+    }
 }

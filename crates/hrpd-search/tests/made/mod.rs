@@ -19,12 +19,14 @@ pub const EXACT: Overlap = Overlap {
     within: 0.0,
     error: 0.0,
     equal: false,
+    first: None,
 };
 
 pub const OVERLAP: Overlap = Overlap {
     within: 0.4,
     error: 0.01,
     equal: false,
+    first: None,
 };
 
 pub fn atom(name: &str, image: &str, real: [f64; 3], imaginary: [f64; 3]) -> MagneticAtom {

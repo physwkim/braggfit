@@ -1729,9 +1729,12 @@ fixed = ["A/Pb/y"]                            # stay where they are
 limits = { "A/so4/theta" = [0, 90], "A/so4/chi" = [0, 120] }
 # around = { distance = 0.4, angle = 30 }     # Å and degrees on either side of the present values, where there are no limits
 periodic = ["A/so4/chi"]                      # its two limits are one place; at other limits a move turns back
-options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within
+options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, first_temperature, contact_weight, weights, same_within and what is told below
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 # overlap = { equal = true }                  # every intensity counts alike, whatever its σ
+# overlap = { first = 50 }                    # only that many intensities count, from the start of the list
+# cost = "absolute"                           # Σ|obs − calc| / Σ obs whatever the σ, the usual R; otherwise squares over σ
+# scale = "kept"                              # compares at the scale of the project instead of the best one of each trial
 intensities = "list.int"                      # in place of those of the pattern
 # points = "list.spr"                         # the points of a profile as sums over the reflections of that list
 # profile = true                              # compares every point of the pattern; without the two lines above
@@ -1757,6 +1760,17 @@ when the last bond is turned clockwise from the first, seen along the middle one
 in which a farther neighbour counts for less (Hoppe, 1979). Leave valence sums a `sigma` of about 1: a tight one keeps most runs
 from finding the structure. `repulsion` keeps ions of like charge apart: for each atom the sum of
 q₁q₂·(1/d − 1/reach) over its neighbours within `reach` (up to 4.5 Å) is held to 0, `sigma` in e²/Å.
+
+How a run anneals is set in `options`. Temperature n is `first_temperature` · `cooling`ⁿ⁻¹; with a first temperature of 0
+only moves for the better are taken. `start = "present"` begins at the values of the project in place of random ones. The
+steps begin at half the way between the limits, or for a parameter named in `steps = { "A/Pb/x" = 0.02 }` at that much, and
+follow the share of the moves taken unless `fixed_steps = true`. A run ends after `temperatures`, when all steps are below
+`last_step` (0.01) of the way between the limits, or where no more than the share `least_accepted` of the moves is taken;
+the first `settling` cycles of a temperature do not count in that share. `trials = 5000` takes that many random structures in
+place of annealing and refines the best one of each run.
+
+`sums = [{ sum = { "A/O1/x" = 1, "A/O2/x" = -2 }, value = 0.11, sigma = 0.001 }]` in the options holds linear sums of
+parameters that move by themselves, each like a contact. They come with the solution as restraints.
 
 With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
 background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
@@ -1795,7 +1809,9 @@ Intensities of moments alone tell their size only with a known scale, so refine 
 `scale` it is fitted if some of the intensities are of nuclei, and kept if not. `either` is for coefficients that are purely real or
 purely imaginary. A powder pattern leaves much open, such as moments all turned about together: solutions that explain it equally
 well are named. The moments are searched by their components along the axes; one given by size and angles gets its size and
-angles back, but none of these can be tied. A file of `intensities` is for atoms only, and flipping ratios are refused.
+angles back, but none of these can be tied. A file of `intensities` is for atoms only. A pattern of flipping ratios gives the
+moments too, by the mean absolute deviation unless `cost = "squares"`; the atoms have to stay. The shares of magnetic domains are
+held: refine them with the solution.
 
 `atoms = true` in it moves the atoms in the same runs, for a structure of which neither the positions nor the moments are known:
 
