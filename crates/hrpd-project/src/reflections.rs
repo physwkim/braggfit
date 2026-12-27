@@ -203,7 +203,9 @@ pub fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectError> {
         }
         let x = &member.setup.data.two_theta;
         if let (Some(first), Some(last)) = (x.first(), x.last()) {
-            list.retain(|own| (*first..=*last).contains(&own.position));
+            // One on the first or last point is inside, whatever the rounding of its angle.
+            let within = 1.0e-9 * last.abs();
+            list.retain(|own| (first - within..=last + within).contains(&own.position));
         }
         list.sort_by(|a, b| a.position.total_cmp(&b.position));
         Reflections {

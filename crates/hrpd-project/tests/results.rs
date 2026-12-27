@@ -507,3 +507,35 @@ fn an_extracted_reflection_is_listed_by_its_measured_share() {
     assert!(!kept.is_empty() && kept.len() < whole.len());
     assert_eq!(list().iter().map(|own| own.0).collect::<Vec<_>>(), kept);
 }
+
+/// Its angle comes back from the d-spacing with a rounding error.
+#[test]
+fn a_reflection_on_the_last_point_is_listed() {
+    let list = |setup| match Project::new(setup)
+        .unwrap()
+        .execute(Command::Reflections { revision: None })
+    {
+        Ok(Reply::Reflections { mut patterns, .. }) => patterns.remove(0).list,
+        other => panic!("{other:?}"),
+    };
+    let own = list(setup(20)).swap_remove(4);
+    let ends = [
+        own.position.next_down(),
+        own.position,
+        own.position.next_up(),
+    ];
+    for (last, is_there) in ends
+        .map(|x| (x, true))
+        .into_iter()
+        .chain([(own.position - 1.0e-3, false)])
+    {
+        let mut setup = setup(20);
+        let data = Arc::make_mut(&mut setup.data);
+        let count = data.two_theta.partition_point(|x| *x < last - 1.0e-6);
+        data.two_theta.truncate(count);
+        data.two_theta.push(last);
+        data.intensity.truncate(count + 1);
+        let found = list(setup).iter().any(|one| one.hkl == own.hkl);
+        assert_eq!(found, is_there, "{last}");
+    }
+}

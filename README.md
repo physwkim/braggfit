@@ -1356,7 +1356,7 @@ that remains is said by name and does not stop the rest. `--out survey.csv` writ
 are those above and hold for every file. Over MCP it is `survey_structures`, a job, in the window "Many structures" below the map.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
 over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
-`hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data with d, position, width, |F|² observed and
+`hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data (those centred outside, which a Le Bail fit takes along, are left out) with d, position, width, |F|² observed and
 calculated and the real and imaginary part of F; as a table, or as a CIF by the name of the file. The observed values
 are Rietveld's partition of the data by the model. Their esd comes from the σ of the data alone, with the model, its
 background and the shares taken as exact, so it is too small where reflections overlap; there is none for data without σ
