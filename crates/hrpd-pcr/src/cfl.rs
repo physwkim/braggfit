@@ -416,7 +416,7 @@ impl Crystal {
             let name = head.word(1, "the name")?;
             let kind = head.word(2, "the kind of coordinates")?;
             // The place, its codewords, the atoms, and the axes where they are given.
-            let last = next + 2 + count.max(0.0) as usize;
+            let last = (count.max(0.0) as usize).saturating_add(next + 2);
             let mut own = lines
                 .get(next..last)
                 .ok_or_else(|| head.refuse("the file ends before its last atom"))?

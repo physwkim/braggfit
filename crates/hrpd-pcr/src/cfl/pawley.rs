@@ -3444,10 +3444,10 @@ impl Maker<'_> {
                 let count = count as usize;
                 match line.keyword.as_str() {
                     "CHEBYCHEV" | "CHEBYSHEV" => {
-                        found = Some((line, true, more(count + 1)?));
+                        found = Some((line, true, more(count.saturating_add(1))?));
                     }
                     "LINEAR_INTERPOLATION" => {
-                        let mut own = more(2 * count)?;
+                        let mut own = more(count.saturating_mul(2))?;
                         match count {
                             0 => return Err(line.refuse("no point")),
                             // The program holds it over the whole range.
@@ -3461,7 +3461,7 @@ impl Maker<'_> {
                                           they multiply, and the program finds no pattern";
                             return Err(line.refuse(reason));
                         }
-                        let mut own = more(count + 1)?;
+                        let mut own = more(count.saturating_add(1))?;
                         own.iter_mut().for_each(|(_, value)| *value = 0.0);
                         found = Some((line, true, own));
                         let reason = "refined as Chebyshev terms of the same degree, which make \
