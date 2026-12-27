@@ -619,6 +619,10 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         plots.push(lines.numbers("range to plot", &["2Th1", "2Th2", "pattern"], 1)?);
     }
 
+    if let Some(param) = lines.numbered.get(&u32::MAX) {
+        let reason = format!("{} is no codeword", param.item.code);
+        return Err(Issue::new(param.line, "codeword", reason));
+    }
     Ok(Pcr {
         title,
         layout,

@@ -122,6 +122,12 @@ fn what_the_reader_cannot_hold_is_refused() {
 }
 
 #[test]
+fn a_codeword_beyond_any_parameter_is_refused() {
+    let text = with(SINGLE, "   161.00     0.00", "   1e308      0.00");
+    assert!(reason(&text).contains("no codeword"));
+}
+
+#[test]
 fn an_older_file_has_no_axial_terms() {
     let text = with(
         SINGLE,
