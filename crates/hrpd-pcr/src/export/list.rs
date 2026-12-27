@@ -8,12 +8,13 @@ use hrpd_engine::{
 use super::codes::Codes;
 use super::magnetic::is_opposite_to_itself;
 use super::pattern::{Plan, Scope, leave_term, leave_term_for};
-use super::{Files, Loss, Source, at, constant, number};
+use super::{Files, Loss, Source, at, constant};
 use crate::convert::repeats;
 use crate::model::{
     Background, DomainScales, ListExtinction, ListScale, Optics, Param, Pattern, PatternControl,
     PatternOutput, Range, Shifts, WHITE,
 };
+use crate::text::Number;
 
 /// The program's |F|² is in barn.
 const NEUTRON: f64 = 0.01;
@@ -170,7 +171,7 @@ pub fn pattern<'a>(
         true => format!("{}.int", source.stem),
         false => format!("{}_{}.int", source.stem, member.name),
     };
-    let text = file(source, member, list, &listing, phases, absorption);
+    let text = file(source, member, list, &listing, phases, absorption, codes);
     match text {
         Ok(text) => files.push((name.clone(), text)),
         Err(reason) => codes.leave(here("data"), reason, Loss::File),
@@ -178,7 +179,8 @@ pub fn pattern<'a>(
 
     let pattern = Pattern {
         active: at(true),
-        weight: (!is_alone || phases.len() > 1).then(|| at(number(member.weight))),
+        weight: (!is_alone || phases.len() > 1)
+            .then(|| at(codes.number(here("weight"), member.weight))),
         control: at(PatternControl {
             job: match listing.shortest {
                 Some(_) => WHITE,
@@ -292,6 +294,7 @@ fn file(
     listing: &Listing,
     phases: &[Phase],
     absorption: Option<f64>,
+    codes: &mut Codes,
 ) -> Result<String, &'static str> {
     let setup = &member.setup;
     let data = &setup.data;
@@ -429,7 +432,7 @@ fn file(
     if has_vectors && numbers.is_none() {
         let _ = writeln!(text, "{}", vectors.listed.len());
         for (place, vector) in vectors.listed.iter().enumerate() {
-            let [x, y, z] = vector.map(|v| number(v).get());
+            let [x, y, z] = vector.map(|v| codes.number("a propagation vector", v).get());
             let _ = writeln!(text, "{} {x:?} {y:?} {z:?}", place + 1);
         }
     }
@@ -548,7 +551,7 @@ pub fn scale(
     let scale = if listing.field.is_some() {
         // A ratio has none, and that of the program is of the moments alone.
         codes.claim(&scale);
-        constant(1.0)
+        constant(Number::from(1))
     } else {
         codes.scaled(&scale, 1.0 / gain)
     };

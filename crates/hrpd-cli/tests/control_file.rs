@@ -459,6 +459,22 @@ fn the_depth_of_the_beam_in_a_plate_is_a_shift_where_no_width_shows_it() {
     assert!(!refused.status.success());
 }
 
+#[test]
+fn a_value_that_is_no_number_is_named_and_never_a_zero() {
+    let specimen = "[specimen.plate]\nmu_per_cm = 0.0\n";
+    let folder = made("no-number", &format!("{HEAD}{specimen}{PHASE}{VALUES}"));
+    for more in [&[][..], &["--anyway"]] {
+        let args = [&["pcr", "p.toml", "--out", "w.pcr"], more].concat();
+        let ran = run(HRPD, &folder, &args);
+        let said = String::from_utf8(ran.stderr).unwrap();
+        assert!(
+            !ran.status.success() && said.contains("pattern/mu: it would be -inf"),
+            "{said}"
+        );
+        assert!(!folder.join("w.pcr").exists());
+    }
+}
+
 /// The largest difference in % that the command tells, and all that it tells.
 fn apart(said: &str) -> f64 {
     let (_, rest) = said.split_once("the curve of the file is ").expect(said);

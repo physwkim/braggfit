@@ -4,12 +4,13 @@ use hrpd_engine::{ExtraSize, HklShift, SizeShape, TermSpec, laue_class};
 
 use super::codes::Codes;
 use super::pattern::{Plan, leave_term};
-use super::{Loss, at, number};
+use super::{Loss, at};
 use crate::convert::VARIANCE;
 use crate::convert::anisotropy::Crystal;
 use crate::convert::anisotropy::inverse::{Correlation, Law};
 use crate::convert::strain_unit;
 use crate::model::{Block, Contribution, Param};
+use crate::text::Number;
 
 /// The first profile function that reads a share of the strain.
 const FIRST_SHARED: i32 = 7;
@@ -112,9 +113,7 @@ impl Writer<'_, '_, '_> {
 
     fn axis(&mut self, vector: [i32; 3]) -> Option<Block> {
         let planes = self.crystal.planes(vector)?;
-        Some(Block::Plain(at(planes
-            .map(|i| number(f64::from(i)))
-            .to_vec())))
+        Some(Block::Plain(at(planes.map(Number::from).to_vec())))
     }
 
     fn shifts(&mut self) -> Vec<Block> {
@@ -264,7 +263,7 @@ impl Writer<'_, '_, '_> {
                 made.anisotropic.extend(lines);
                 if kind == 4 && model == 1 {
                     made.anisotropic
-                        .push(Block::Plain(at(vec![number(0.0); 3])));
+                        .push(Block::Plain(at(vec![Number::default(); 3])));
                 }
                 model
             }),
@@ -280,7 +279,7 @@ impl Writer<'_, '_, '_> {
             made.anisotropic.extend(lines(&none, counts));
             if kind == 4 && model == 1 {
                 made.anisotropic
-                    .push(Block::Plain(at(vec![number(0.0); 3])));
+                    .push(Block::Plain(at(vec![Number::default(); 3])));
             }
             Some(model)
         });
@@ -369,8 +368,8 @@ impl Writer<'_, '_, '_> {
                 numbers.push(self.codes.scaled(&name, 1.0));
             }
             for hkl in there {
-                let indices = hkl.map(|i| number(f64::from(i)));
-                let indices = indices.into_iter().chain([number(0.0)]).collect();
+                let indices = hkl.map(Number::from);
+                let indices = indices.into_iter().chain([Number::default()]).collect();
                 let line = Block::Special(at(indices), numbers.clone());
                 made.anisotropic.push(line);
                 made.control.item.nsp_ref += 1;

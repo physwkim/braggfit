@@ -2,9 +2,9 @@ use std::f64::consts::{LN_2, PI};
 
 use hrpd_engine::{Asymmetry, PeakShape, Sampling, Setup, Symmetric};
 
+use super::Loss;
 use super::codes::Codes;
 use super::pattern::{Plan, WIDTH};
-use super::{Loss, number};
 use crate::model::{Contribution, Param};
 use crate::text::Number;
 
@@ -262,11 +262,11 @@ fn width_of_lines(setup: &Setup) -> f64 {
 pub fn limit(below: &[Option<f64>], pattern: &str, codes: &mut Codes) -> Number {
     let mut given = below.iter().flatten();
     let Some(first) = given.next() else {
-        return number(180.0);
+        return Number::from(180);
     };
     if given.any(|other| other != first) {
         let reason = "the phases have different ones, and a pattern has one";
         codes.leave(format!("asymmetry_below of {pattern}"), reason, Loss::Curve);
     }
-    number(*first)
+    codes.number(format!("asymmetry_below of {pattern}"), *first)
 }

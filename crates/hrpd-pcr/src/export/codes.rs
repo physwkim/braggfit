@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hrpd_engine::{EngineError, Param as Value, Params, Resolved, State};
 
-use super::{Left, Loss, at, number};
+use super::{Left, Loss, at};
 use crate::model::{Coded, Limit, Param};
-use crate::text::At;
+use crate::text::{At, Number};
 
 /// Below this share of the change of another value the codeword has no digits for it.
 const SMALLEST: f64 = 1.0e-4;
@@ -75,6 +75,17 @@ impl<'a> Codes<'a> {
         if !self.left.contains(&item) {
             self.left.push(item);
         }
+    }
+
+    /// Nine digits, which is more than the program keeps. There is no file with a value that is not
+    /// finite.
+    pub fn number(&mut self, what: impl Into<String>, value: f64) -> Number {
+        let rounded = format!("{value:.8e}").parse().unwrap_or(value);
+        Number::new(rounded).unwrap_or_else(|| {
+            let reason = format!("it would be {value}, which a .pcr cannot hold");
+            self.leave(what, reason, Loss::File);
+            Number::default()
+        })
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -164,15 +175,17 @@ impl<'a> Codes<'a> {
             }
         }
         rates.retain(|_, rate| rate.abs() > 1.0e-12);
+        let names: Vec<&str> = terms.iter().map(|(name, _)| name.as_str()).collect();
+        let names = names.join(" and ");
+        // No sign for a zero.
+        let written = self.number(&names, value + 0.0);
         let fixed = at(Coded {
-            // No sign for a zero.
-            value: number(value + 0.0),
+            value: written,
             ..Coded::default()
         });
         let Some((&master, &rate)) = rates.first_key_value() else {
             return fixed;
         };
-        let names: Vec<&str> = terms.iter().map(|(name, _)| name.as_str()).collect();
         if rates.len() > 1 || is_bent {
             let reason = if is_bent {
                 "its tie is not a straight one, and a codeword is; it is written fixed"
@@ -180,7 +193,7 @@ impl<'a> Codes<'a> {
                 "it moves with several refined parameters, and a codeword has one; it is written \
                  fixed"
             };
-            self.leave(names.join(" and "), reason, Loss::Refinement);
+            self.leave(names, reason, Loss::Refinement);
             return fixed;
         }
         let most = self.most.entry(master).or_insert(rate);
@@ -192,7 +205,7 @@ impl<'a> Codes<'a> {
         if share.abs() < SMALLEST {
             let reason = "it moves too little with its parameter for a codeword; it is written \
                           fixed";
-            self.leave(names.join(" and "), reason, Loss::Refinement);
+            self.leave(names, reason, Loss::Refinement);
             return fixed;
         }
         let next = self.given.len() + 1;
@@ -205,9 +218,10 @@ impl<'a> Codes<'a> {
         }
         let size = (10 * index) as f64 + share.abs();
         let code = (size * 1.0e6).round() / 1.0e6 * share.signum();
+        let code = self.number(format!("the codeword of {names}"), code);
         at(Coded {
-            value: number(value),
-            code: crate::text::Number::new(code).unwrap_or_default(),
+            value: written,
+            code,
         })
     }
 
@@ -226,11 +240,13 @@ impl<'a> Codes<'a> {
             None => value + side * rate.signum() * far,
         };
         let (low, high) = (end(min, -1.0), end(max, 1.0));
+        let what = format!("the limits of {name}");
+        let [low, high] = [low.min(high), low.max(high)].map(|end| self.number(&what, end));
         self.limits.push(at(Limit {
             parameter: index as i32,
-            low: number(low.min(high)),
-            high: number(low.max(high)),
-            step: number(0.0),
+            low,
+            high,
+            step: Number::default(),
             bound: 0,
             name: name.chars().filter(|c| !c.is_whitespace()).collect(),
         }));

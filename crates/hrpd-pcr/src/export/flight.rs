@@ -5,7 +5,7 @@ use hrpd_engine::{
 
 use super::codes::Codes;
 use super::pattern::{Plan, Scope};
-use super::{Loss, at, number};
+use super::{Loss, at};
 use crate::model::{Contribution, Flight, FlightLaw, FlightProfile, Param, ThermalLaw};
 use crate::read::{IKEDA_CARPENTER, THOMPSON_COX_HASTINGS, TWO_SPECTRA};
 
@@ -138,7 +138,7 @@ pub fn law(bank: &TimeOfFlight, setup: &Setup, scope: Scope, codes: &mut Codes) 
         iabscor: at(kind),
         law,
         thermal,
-        two_theta: at(number(bank.two_theta)),
+        two_theta: at(codes.number(format!("two_theta of {}", scope.pattern), bank.two_theta)),
     }
 }
 
@@ -213,7 +213,7 @@ pub fn profile(
         (3, _) => own.abs1 = sum("absorption", gain),
         (4, Some(BeamAbsorption::Cylinder { smallest, .. })) => {
             own.abs1 = sum("muR_per_A", gain);
-            own.abs2.item.value = number(smallest.unwrap_or(0.0));
+            own.abs2.item.value = codes.number("smallest", smallest.unwrap_or(0.0));
         }
         (5, _) => {
             own.abs1 = sum("muR_per_A", gain);

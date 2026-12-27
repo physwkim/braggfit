@@ -12,12 +12,13 @@ use super::codes::Codes;
 use super::energy::{self, Scale};
 use super::list::Listing;
 use super::superspace::has_widths;
-use super::{ExportError, Files, Loss, Source, at, flight, list, number};
+use super::{ExportError, Files, Loss, Source, at, flight, list};
 use crate::convert::{NEUTRON, TIMES, VARIANCE, VISIBLE};
 use crate::model::{
     Background, Microabsorption, Optics, Param, Pattern, PatternControl, PatternOutput, Point,
     Range, Shifts,
 };
+use crate::text::Number;
 
 const CHEBYSHEV: usize = 24;
 const POWERS: usize = 6;
@@ -171,7 +172,7 @@ pub fn pattern<'a>(
             TermSpec::FixedIncidence { incidence } => {
                 specimens += 1;
                 ilo = Some(1);
-                range.psd = number(*incidence);
+                range.psd = codes.number(here("incidence"), *incidence);
                 factor = 0.5;
             }
             TermSpec::Transmission { incidence, .. } => {
@@ -181,7 +182,7 @@ pub fn pattern<'a>(
                     None => ilo = Some(2),
                     Some(angle) => {
                         ilo = Some(4);
-                        range.psd = number(*angle);
+                        range.psd = codes.number(here("incidence"), *angle);
                         factor = thickness;
                     }
                 }
@@ -205,7 +206,8 @@ pub fn pattern<'a>(
             TermSpec::Capillary { .. } => {
                 let name = own(codes, "muR");
                 // A positive value is a polynomial there, which fails above 1.
-                optics.mu_r = number(-codes.constant(&name, "the absorption"));
+                let absorption = codes.constant(&name, "the absorption");
+                optics.mu_r = codes.number(name, -absorption);
             }
             TermSpec::LineAbsorption { line: 1, .. } => {
                 let name = own(codes, "muR2");
@@ -244,7 +246,7 @@ pub fn pattern<'a>(
             }
             TermSpec::Overflow { two_theta } => {
                 if setup.data.two_theta.first().is_some_and(|x| x < two_theta) {
-                    range.sent0 = number(*two_theta);
+                    range.sent0 = codes.number(here("overflow"), *two_theta);
                 }
             }
             TermSpec::ResolutionFile {
@@ -319,7 +321,7 @@ pub fn pattern<'a>(
                 let mu = codes.constant(&name, "the absorption of the plate");
                 // Of the mean depth, sin θ / 2μ.
                 let shift = (5.0 / (mu * radius)).to_degrees();
-                shifts.sysin.item.value = number(-shift);
+                shifts.sysin.item.value = codes.number(format!("the shift by {name}"), -shift);
                 let reason = "only the mean shift of the peaks by the depth of the beam is \
                               written, as SySin, and not their broadening";
                 codes.leave(here("transparency"), reason, Loss::Curve);
@@ -373,8 +375,8 @@ pub fn pattern<'a>(
     }
     if let Some(second) = second_mu_r.filter(|second| *second != 0.0 || optics.mu_r.get() != 0.0) {
         // The sign of the first selects the law of both.
-        optics.mu_r = number(-told(-optics.mu_r.get()));
-        optics.second_mu_r = number(told(second));
+        optics.mu_r = codes.number(here("muR"), -told(-optics.mu_r.get()));
+        optics.second_mu_r = codes.number(here("muR2"), told(second));
     }
     if specimens > 1 {
         let reason = "two arrangements of the specimen at once";
@@ -391,22 +393,22 @@ pub fn pattern<'a>(
         control.uni = 2;
     } else if let Some(ilo @ (2 | 4)) = ilo {
         control.ilo = ilo;
-        optics.mu_r = number(thickness);
-        optics.second_mu_r = number(second_thickness.unwrap_or(0.0));
-        optics.rpolarz = number(1.0);
-        optics.cthm = number((1.0 - constant) / constant);
+        optics.mu_r = codes.number(here("mu_t"), thickness);
+        optics.second_mu_r = codes.number(here("mu_t2"), second_thickness.unwrap_or(0.0));
+        optics.rpolarz = Number::from(1);
+        optics.cthm = codes.number(here("polarization"), (1.0 - constant) / constant);
         factor *= if is_neutron { NEUTRON } else { 0.5 };
     } else {
         // Only the common arrangements and one other have a law for a specimen about the axis.
         let is_common = ilo.is_none();
         if is_common && !is_neutron && (about_axis || polarization <= 0.0) {
             control.ilo = 3;
-            optics.rpolarz = number(1.0 - polarization);
+            optics.rpolarz = codes.number(here("polarization"), 1.0 - polarization);
             factor *= 0.5;
         } else {
             control.ilo = ilo.unwrap_or(0);
             if control.ilo != -1 && !is_neutron {
-                optics.cthm = number((1.0 - constant) / constant);
+                optics.cthm = codes.number(here("polarization"), (1.0 - constant) / constant);
                 factor *= 0.5 / constant;
             }
             if is_neutron {
@@ -424,18 +426,18 @@ pub fn pattern<'a>(
     }
 
     let two = (setup.lines.len() > 2).then(|| two_lines(setup, codes, &own));
-    optics.lambda1 = number(setup.wavelength());
-    optics.lambda2 = number(
-        setup
-            .lines
-            .get(1)
-            .map_or(setup.wavelength(), |l| l.wavelength),
-    );
+    optics.lambda1 = codes.number(here("wavelength"), setup.wavelength());
+    let second = setup.lines.get(1);
+    let second = second.map_or(setup.wavelength(), |line| line.wavelength);
+    optics.lambda2 = codes.number(here("wavelength"), second);
     if let Some([first, second]) = two {
-        optics.lambda1 = number(first.wavelength);
-        optics.lambda2 = number(second.wavelength);
+        optics.lambda1 = codes.number(here("wavelength"), first.wavelength);
+        optics.lambda2 = codes.number(here("wavelength"), second.wavelength);
         let ratio = second.weight / first.weight;
-        optics.ratio = number(if has_second_widths { -ratio } else { ratio });
+        optics.ratio = codes.number(
+            here("ratio"),
+            if has_second_widths { -ratio } else { ratio },
+        );
         let reason = format!(
             "a pattern has two lines at most; two are written for the {}: {:.6} Å and {:.6} Å \
              with the ratio {ratio:.4}",
@@ -451,15 +453,18 @@ pub fn pattern<'a>(
         {
             ratio *= thickness / second;
         }
-        optics.ratio = number(if has_second_widths { -ratio } else { ratio });
+        optics.ratio = codes.number(
+            here("ratio"),
+            if has_second_widths { -ratio } else { ratio },
+        );
     }
     let wavelength = own(codes, "wavelength");
     if codes.has(&wavelength) {
         let now = codes.value(&wavelength);
         let first = two.as_ref().map_or(now, |[first, _]| first.wavelength);
-        optics.lambda1 = number(first);
+        optics.lambda1 = codes.number(here("wavelength"), first);
         if setup.lines.len() < 2 {
-            optics.lambda2 = number(now);
+            optics.lambda2 = codes.number(here("wavelength"), now);
         } else if !codes.is_fixed(&wavelength) && !wavelength_of_second {
             let reason = "the second line keeps its wavelength in the program";
             codes.leave(&wavelength, reason, Loss::Refinement);
@@ -472,7 +477,8 @@ pub fn pattern<'a>(
     }
     let second = own(codes, "wavelength2");
     if two.is_none() && codes.has(&second) {
-        optics.lambda2 = number(codes.constant(&second, "the second wavelength"));
+        let now = codes.constant(&second, "the second wavelength");
+        optics.lambda2 = codes.number(second, now);
     }
 
     let flight = (bank.as_ref()).map(|bank| flight::law(bank, setup, scope, codes));
@@ -527,15 +533,16 @@ pub fn pattern<'a>(
 
     let kept = &setup.data.two_theta;
     let [low, high] = [kept.first(), kept.last()].map(|x| x.copied().unwrap_or(0.0));
-    range.min = number(low);
-    range.max = number(high);
-    optics.bkpos = number(centre([low, high]));
-    optics.wdt = number(60.0);
+    range.min = codes.number(here("range"), low);
+    range.max = codes.number(here("range"), high);
+    optics.bkpos = codes.number(here("range"), centre([low, high]));
+    optics.wdt = Number::from(60);
 
     let whole = source.measured.get(&member.name).unwrap_or(&setup.data);
     let mut steps: Vec<f64> = whole.two_theta.windows(2).map(|x| x[1] - x[0]).collect();
     steps.sort_by(f64::total_cmp);
-    range.step = number(steps.get(steps.len() / 2).copied().unwrap_or(0.0));
+    let step = steps.get(steps.len() / 2).copied().unwrap_or(0.0);
+    range.step = codes.number(here("step"), step);
     control.iwg = match &setup.weighting {
         None => 0,
         Some(Weighting::Sqrt) => 0,
@@ -560,13 +567,15 @@ pub fn pattern<'a>(
     ));
     let excluded = source.excluded.get(&member.name);
     let excluded = (excluded.into_iter().flatten()).filter(|[from, to]| *to > low && *from < high);
-    let excluded = excluded.map(|ends| at(ends.map(number))).collect();
+    let excluded = excluded
+        .map(|ends| at(ends.map(|end| codes.number(here("excluded"), end))))
+        .collect();
     let background = background(setup, codes, scope, [low, high]);
     cut_background(setup, codes, scope, [low, high]);
 
     let pattern = Pattern {
         active: at(true),
-        weight: (!is_alone).then(|| at(number(member.weight))),
+        weight: (!is_alone).then(|| at(codes.number(here("weight"), member.weight))),
         control: at(control),
         data: (!is_alone).then(|| at(name)),
         resolution,
@@ -831,7 +840,7 @@ fn background(setup: &Setup, codes: &mut Codes, scope: Scope, ends: [f64; 2]) ->
                     }
                 }
                 made.push(Point {
-                    two_theta: number(*x),
+                    two_theta: codes.number(format!("the background of {}", scope.pattern), *x),
                     value: codes.sum(&terms),
                 });
             }
@@ -846,7 +855,10 @@ fn background(setup: &Setup, codes: &mut Codes, scope: Scope, ends: [f64; 2]) ->
             }
             if made.len() == 1 {
                 let mut other = made[0];
-                other.two_theta = number(points[0][0] + 1.0);
+                other.two_theta = codes.number(
+                    format!("the background of {}", scope.pattern),
+                    points[0][0] + 1.0,
+                );
                 made.push(other);
             }
             if is_spline && made.len() <= 5 {

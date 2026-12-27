@@ -8,7 +8,7 @@ use phasesmith_crystallography::PreparedXrayScattering;
 
 use super::codes::Codes;
 use super::pattern::Plan;
-use super::{ExportError, Loss, at, number};
+use super::{ExportError, Loss, at};
 use crate::convert::{OTHER_CURVES, Spline, species};
 use crate::model::{Form, Scattering};
 use crate::text::{At, Number};
@@ -79,22 +79,23 @@ impl Kinds {
         let there = || self.moments.iter().filter(|own| own.is_there[pattern]);
         let is_table = there().any(|own| plain(&own.curve).is_none());
         let line = |own: &Carrier| {
+            let what = format!("form factor {}", own.name);
             let form = match plain(&own.curve).filter(|_| !is_table) {
-                Some(row) => Form::Gaussians(at(row.map(number).to_vec())),
+                Some(row) => Form::Gaussians(at(row.map(|v| codes.number(&what, v)).to_vec())),
                 None => {
                     let given = match &own.curve {
                         MagneticCurve::Table(given) => given.as_slice(),
                         _ => &[],
                     };
-                    let points = points(shortest, given, |s| strength(&own.curve, s));
+                    let points = points(shortest, given, |s| strength(&own.curve, s), &what, codes);
                     joined(&points, &own.name, |s| strength(&own.curve, s), codes);
                     Form::Table(points)
                 }
             };
             at(Scattering {
                 name: own.name.clone(),
-                dfp: number(0.0),
-                dfpp: number(0.0),
+                dfp: Number::default(),
+                dfpp: Number::default(),
                 ity: 1,
                 form,
             })
@@ -125,40 +126,49 @@ impl Kinds {
                 Curve::Own(FormFactor::Table(_)) => true,
             },
         });
-        let line = |kind: &Kind, [real, imaginary]: [f64; 2], ity, form| {
+        let line = |kind: &Kind, pair: [f64; 2], ity, form, codes: &mut Codes| {
+            let what = format!("f′ or f″ or the length of {}", kind.name);
+            let [dfp, dfpp] = pair.map(|v| codes.number(&what, v));
             at(Scattering {
                 name: kind.name.clone(),
-                dfp: number(real),
-                dfpp: number(imaginary),
+                dfp,
+                dfpp,
                 ity,
                 form,
             })
         };
-        let lines = powers().map(|(kind, power)| match power {
-            Power::Length(length) => {
-                let tenth = length.map(|b| b / 10.0);
-                line(kind, tenth, 0, Form::Tabulated)
+        let lines = powers().map(|(kind, power)| {
+            let what = format!("form factor {}", kind.name);
+            match power {
+                Power::Length(length) => {
+                    let tenth = length.map(|b| b / 10.0);
+                    line(kind, tenth, 0, Form::Tabulated, codes)
+                }
+                Power::Cloud { curve, anomalous } => match curve {
+                    Curve::Table(key) if is_known(&kind.name, key) => {
+                        line(kind, *anomalous, 2, Form::Tabulated, codes)
+                    }
+                    Curve::Own(FormFactor::Gaussians { terms, constant }) if !is_table => {
+                        let mut row: Vec<_> = terms
+                            .iter()
+                            .flatten()
+                            .map(|v| codes.number(&what, *v))
+                            .collect();
+                        row.resize(8, Number::default());
+                        row.push(codes.number(&what, *constant));
+                        line(kind, *anomalous, 0, Form::Gaussians(at(row)), codes)
+                    }
+                    curve => {
+                        let given = match curve {
+                            Curve::Own(FormFactor::Table(given)) => given.as_slice(),
+                            _ => &[],
+                        };
+                        let points = points(shortest, given, |s| height(curve, s), &what, codes);
+                        joined(&points, &kind.name, |s| height(curve, s), codes);
+                        line(kind, *anomalous, 0, Form::Table(points), codes)
+                    }
+                },
             }
-            Power::Cloud { curve, anomalous } => match curve {
-                Curve::Table(key) if is_known(&kind.name, key) => {
-                    line(kind, *anomalous, 2, Form::Tabulated)
-                }
-                Curve::Own(FormFactor::Gaussians { terms, constant }) if !is_table => {
-                    let mut row: Vec<_> = terms.iter().flatten().copied().map(number).collect();
-                    row.resize(8, number(0.0));
-                    row.push(number(*constant));
-                    line(kind, *anomalous, 0, Form::Gaussians(at(row)))
-                }
-                curve => {
-                    let given = match curve {
-                        Curve::Own(FormFactor::Table(given)) => given.as_slice(),
-                        _ => &[],
-                    };
-                    let points = points(shortest, given, |s| height(curve, s));
-                    joined(&points, &kind.name, |s| height(curve, s), codes);
-                    line(kind, *anomalous, 0, Form::Table(points))
-                }
-            },
         });
         let mut lines: Vec<_> = lines.collect();
         lines.extend(self.magnetic_lines(pattern, shortest, codes));
@@ -183,8 +193,14 @@ fn joined(points: &[At<[Number; 2]>], name: &str, height: impl Fn(f64) -> f64, c
     }
 }
 
-fn points(shortest: f64, given: &[[f64; 2]], height: impl Fn(f64) -> f64) -> Vec<At<[Number; 2]>> {
-    let row = |s: f64| at([number(2000.0 * s), number(height(s))]);
+fn points(
+    shortest: f64,
+    given: &[[f64; 2]],
+    height: impl Fn(f64) -> f64,
+    what: &str,
+    codes: &mut Codes,
+) -> Vec<At<[Number; 2]>> {
+    let mut row = |s: f64| at([2000.0 * s, height(s)].map(|v| codes.number(what, v)));
     // The spline through its own points and others on it is the same one.
     if (2..=POINTS).contains(&given.len()) {
         let parts = (POINTS - 1) / (given.len() - 1);

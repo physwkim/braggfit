@@ -12,7 +12,7 @@ use super::codes::Codes;
 use super::magnetic::{Along, along};
 use super::pattern::Plan;
 use super::scattering::Kinds;
-use super::{Loss, at, number};
+use super::{Loss, at};
 use crate::convert::{
     BOHR, cartesian, expanded, frame, harmonic, mean_size, orders, rotations_at, symmetrized,
 };
@@ -220,7 +220,7 @@ impl Shape<'_> {
         let density = Density {
             values,
             exponents: Some(at(powers)),
-            frame: Some(at(turned(&USUAL, &back))),
+            frame: Some(at(turned(&USUAL, &back, codes))),
         };
         Ok(("MULT", density))
     }
@@ -285,7 +285,7 @@ impl Shape<'_> {
         let density = Density {
             values,
             exponents: Some(at(powers)),
-            frame: Some(at(turned(&local, &back))),
+            frame: Some(at(turned(&local, &back, codes))),
         };
         Ok((kind, density))
     }
@@ -300,9 +300,10 @@ impl Shape<'_> {
             let sign = if m % 2 == 0 { 1.0 } else { -1.0 };
             let pair = match given {
                 None => [Param::default(); 2],
-                Some(given) if Some(given.m) == first => {
-                    polar([given.real, given.imaginary.unwrap_or(0.0)].map(|v| sign * v))
-                }
+                Some(given) if Some(given.m) == first => polar(
+                    [given.real, given.imaginary.unwrap_or(0.0)].map(|v| sign * v),
+                    codes,
+                ),
                 Some(given) => self.coefficient(&order(m), given.imaginary.is_some(), sign, codes),
             };
             // The first has no phase in the file.
@@ -366,9 +367,12 @@ impl Shape<'_> {
             size if size > 1.0e-9 => first.conj() / size,
             _ => Complex64::ONE,
         };
-        let part = |value: Complex64| {
+        let mut part = |value: Complex64| {
             let own = value * phase;
-            polar([own.re, own.im].map(|v| if v.abs() < 1.0e-9 { 0.0 } else { v }))
+            polar(
+                [own.re, own.im].map(|v| if v.abs() < 1.0e-9 { 0.0 } else { v }),
+                codes,
+            )
         };
         let mut values: Vec<Param> = listed(highest)
             .flat_map(|m| part(turned[&m] * if m % 2 == 0 { 1.0 } else { -1.0 }))
@@ -396,7 +400,8 @@ impl Shape<'_> {
             return [codes.scaled(&real, sign), Param::default()];
         }
         let what = "a coefficient of size and phase in the program";
-        polar([real, imaginary].map(|name| sign * codes.constant(&name, what)))
+        let parts = [real, imaginary].map(|name| sign * codes.constant(&name, what));
+        polar(parts, codes)
     }
 
     /// The model, the power or shell, and the exponent.
@@ -441,11 +446,12 @@ fn times(a: &Matrix, b: &Matrix) -> Matrix {
     a.map(|row| [0, 1, 2].map(|j| (0..3).map(|i| row[i] * b[i][j]).sum()))
 }
 
-fn polar([real, imaginary]: [f64; 2]) -> [Param; 2] {
+fn polar([real, imaginary]: [f64; 2], codes: &mut Codes) -> [Param; 2] {
+    let mut fixed = |value| super::constant(codes.number("a coefficient of a density", value));
     if imaginary == 0.0 {
-        return [real, 0.0].map(super::constant);
+        return [real, 0.0].map(&mut fixed);
     }
-    [real.hypot(imaginary), imaginary.atan2(real).to_degrees()].map(super::constant)
+    [real.hypot(imaginary), imaginary.atan2(real).to_degrees()].map(&mut fixed)
 }
 
 /// Axes with z along one lattice vector and x towards another.
@@ -468,7 +474,7 @@ fn upright(to: &Matrix, z: [f64; 3], x: [f64; 3]) -> Option<Matrix> {
 }
 
 /// The angle and the direction in the cell that the usual axes are turned about.
-fn turned(axes: &Matrix, back: &Matrix) -> Axes {
+fn turned(axes: &Matrix, back: &Matrix, codes: &mut Codes) -> Axes {
     let cos = ((axes[0][0] + axes[1][1] + axes[2][2] - 1.0) / 2.0).clamp(-1.0, 1.0);
     // The rows are the axes, so that the matrix is that of the turn back.
     let twice = [0, 1, 2].map(|i| {
@@ -496,7 +502,7 @@ fn turned(axes: &Matrix, back: &Matrix) -> Axes {
     let size = about.iter().map(|v| v * v).sum::<f64>().sqrt();
     let about = back.map(|row| (0..3).map(|i| row[i] * about[i] / size).sum::<f64>());
     let [x, y, z] = about;
-    Axes::Turned([angle.to_degrees(), x, y, z].map(number))
+    Axes::Turned([angle.to_degrees(), x, y, z].map(|v| codes.number("the axes of a density", v)))
 }
 
 /// `Fe3` of the ion of a form factor, if it is one of the element.

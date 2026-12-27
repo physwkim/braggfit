@@ -18,13 +18,13 @@ use super::phase::{
     Settled, asks_for_more, contribution, domains, reciprocal, site_names, upstream,
 };
 use super::scattering::Kinds;
-use super::{ExportError, Loss, at, constant, number};
+use super::{ExportError, Loss, at, constant};
 use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, tensors};
 use crate::convert::{cis, triplet};
 use crate::model::{
     Atom, Beta, Moment, MomentSymmetry, Param, Phase, PhaseControl, PhaseExtra, Site, Symmetry,
 };
-use crate::text::At;
+use crate::text::{At, Number};
 
 const AXES: [&str; 3] = ["x", "y", "z"];
 const PARTS: [&str; 6] = ["mx", "my", "mz", "ix", "iy", "iz"];
@@ -241,9 +241,13 @@ fn domain_lines(images: &[Image], names: &[String], codes: &mut Codes) -> Vec<At
     lines.push(match opposite {
         Some(i) => {
             let first = codes.linear(1.0 - total, &terms);
-            line(&SAME, &[first, constant(codes.value(&names[i]))], twin)
+            let second = codes.number(&names[i], codes.value(&names[i]));
+            line(&SAME, &[first, constant(second)], twin)
         }
-        None => line(&SAME, &[constant(1.0 - total)], twin),
+        None => {
+            let rest = codes.number("the share of the domain as it is", 1.0 - total);
+            line(&SAME, &[constant(rest)], twin)
+        }
     });
     lines
 }
@@ -1450,7 +1454,7 @@ fn waves(
             if codes.has(&name) {
                 codes.scaled(&name, 1.0)
             } else {
-                constant(k[i])
+                constant(codes.number(&name, k[i]))
             }
         })
     });
@@ -1991,7 +1995,7 @@ pub fn phase(
             nvk,
             ..PhaseControl::default()
         }),
-        atz: number(0.0),
+        atz: Number::default(),
         extra: (by_class != 0 || domains != 0 || plans.len() == 1 && has_more).then(|| {
             at(PhaseExtra {
                 sol: by_class,

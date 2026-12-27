@@ -2,7 +2,7 @@ use hrpd_engine::{EnergyDispersive, Phase, Setup};
 
 use super::codes::Codes;
 use super::pattern::Scope;
-use super::{Loss, at, number};
+use super::{Loss, at};
 use crate::convert::{SMALLEST_ANGLE, per_wavelength};
 use crate::model::{Energy, EnergyLaw};
 
@@ -62,7 +62,7 @@ pub fn law(
     let energy = Energy {
         iabscor: at(0),
         law,
-        two_theta: at(number(two_theta)),
+        two_theta: at(codes.number(here("two_theta"), two_theta)),
     };
     let c = gain / unit;
     (energy, Scale { c, gain })

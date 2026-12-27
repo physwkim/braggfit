@@ -17,7 +17,7 @@ use super::pattern::{Plan, Scope, leave_term};
 use super::scattering::Kinds;
 use super::shape::{limit, shape};
 use super::superspace::Space;
-use super::{ExportError, Files, Loss, at, constant, flight, list, number};
+use super::{ExportError, Files, Loss, at, constant, flight, list};
 use crate::convert::{COMPONENTS, DISPLACEMENT, INDICES, TOLERANCE, directions, repeats, tensors};
 use crate::model::{
     Atom, Beta, Cell, Contribution, ContributionControl, Orientation, Param, Phase, PhaseControl,
@@ -191,7 +191,7 @@ fn phase(
         }
         space.dress(seeing.unwrap_or(first_plan), &mut atoms, kinds, codes)?;
         let limits = there().map(|plan| largest_s(plan, codes));
-        superspace = Some(space.header(limits.fold(0.0, f64::max)));
+        superspace = Some(space.header(limits.fold(0.0, f64::max), codes));
         waves.extend(space.waves(codes));
     }
     let mut commands = Vec::new();
@@ -265,7 +265,7 @@ fn phase(
             },
             ..PhaseControl::default()
         }),
-        atz: number(atz),
+        atz: codes.number(format!("ATZ of {name}"), atz),
         extra: (by_class != 0 || domains != 0 || jvi != 0 || is_alone && has_more).then(|| {
             at(PhaseExtra {
                 jvi,
@@ -396,7 +396,7 @@ pub fn contribution(
             ..ContributionControl::default()
         }),
         orientation: at(Orientation {
-            pr3: number(1.0),
+            pr3: Number::from(1),
             ..Orientation::default()
         }),
         sample: Sample::default(),
@@ -423,10 +423,11 @@ pub fn contribution(
             (false, true) if listing.field.is_none() => -4,
             _ => 4,
         };
-        made.shape.pref1 = constant(1.0);
+        made.shape.pref1 = constant(Number::from(1));
         // 0 stands for 1.
         let weight = listing.weight(place);
-        made.orientation.item.rmu_a = number(if weight == 1.0 { 0.0 } else { weight });
+        let written = if weight == 1.0 { 0.0 } else { weight };
+        made.orientation.item.rmu_a = codes.number(format!("weight of {}", phase.name), written);
         let gain = match listing.field {
             Some(_) => plan.factor * points / repeats(phase.space_group()).powi(2),
             None => plan.factor * points,
@@ -441,7 +442,7 @@ pub fn contribution(
             None
         }
     };
-    let is_none = constant(1.0);
+    let is_none = constant(Number::from(1));
     made.shape.pref1 = is_none;
     let mut textured = 1.0;
     let mut shifts: Vec<Param> = Vec::new();
@@ -527,13 +528,13 @@ pub fn contribution(
     made.sample.scale = if codes.has(&scale) {
         codes.scaled(&scale, 1.0 / (plan.factor * points * textured))
     } else {
-        constant(1.0)
+        constant(Number::from(1))
     };
     Ok((made, below))
 }
 
 fn orient(made: &mut Contribution, direction: [i32; 3]) {
-    let [pr1, pr2, pr3] = direction.map(|i| number(f64::from(i)));
+    let [pr1, pr2, pr3] = direction.map(Number::from);
     let orientation = &mut made.orientation.item;
     (orientation.pr1, orientation.pr2, orientation.pr3) = (pr1, pr2, pr3);
 }

@@ -9,7 +9,7 @@ use super::codes::Codes;
 use super::pattern::{Plan, Scope};
 use super::phase::reciprocal;
 use super::scattering::Kinds;
-use super::{ExportError, Loss, at, constant, number};
+use super::{ExportError, Loss, at};
 use crate::convert::{COMPONENTS, DISPLACEMENT, Harmonic, Keepers, WaveMatrix, names_of};
 use crate::convert::{axial, group_of, polar, repeats_of, scalar, tensor, wave_directions};
 use crate::mcif::superspace::total;
@@ -386,7 +386,7 @@ impl<'a> Space<'a> {
     }
 
     /// `limit` is the largest sin θ/λ of the patterns.
-    pub fn header(&self, limit: f64) -> Superspace {
+    pub fn header(&self, limit: f64, codes: &mut Codes) -> Superspace {
         let mut generators: Vec<_> = (self.own.operations.iter())
             .map(|text| at(operator(text, 3 + self.waves.len())))
             .collect();
@@ -411,7 +411,7 @@ impl<'a> Space<'a> {
                 .map(|own| at(own.orders[..waves].to_vec()))
                 .collect(),
             orders: (0..waves).map(|wave| at(highest(wave))).collect(),
-            limits: vec![at(number(limit)); waves],
+            limits: vec![at(codes.number("the largest sin θ/λ", limit)); waves],
         }
     }
 
@@ -601,8 +601,8 @@ impl<'a> Space<'a> {
     ) -> Crenel {
         let Some(crenel) = &own.crenel else {
             return Crenel {
-                centre: constant(0.0),
-                width: constant(0.0),
+                centre: Param::default(),
+                width: Param::default(),
                 positions: Vec::new(),
                 tensors: Vec::new(),
             };

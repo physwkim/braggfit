@@ -180,12 +180,12 @@ fn build(source: &Source, codes: &mut Codes) -> Result<(Pcr, Files), ExportError
         }),
         commands: Vec::new(),
         cycles: at(Cycles {
-            ncy: number(cycles.min(99) as f64),
-            eps: number(0.1),
-            r_at: number(1.0),
-            r_an: number(1.0),
-            r_pr: number(1.0),
-            r_gl: number(1.0),
+            ncy: Number::from(cycles.min(99) as i32),
+            eps: codes.number("Eps", 0.1),
+            r_at: Number::from(1),
+            r_an: Number::from(1),
+            r_pr: Number::from(1),
+            r_gl: Number::from(1),
         }),
         refined: at(codes.names.len() as i32),
         patterns,
@@ -204,15 +204,9 @@ fn at<T>(item: T) -> At<T> {
     At { line: 0, item }
 }
 
-fn constant(value: f64) -> Param {
+fn constant(value: Number) -> Param {
     at(Coded {
-        value: number(value),
+        value,
         code: Number::default(),
     })
-}
-
-/// Nine digits, which is more than the program keeps.
-fn number(value: f64) -> Number {
-    let rounded = format!("{value:.8e}").parse().unwrap_or(value);
-    Number::new(rounded).unwrap_or_default()
 }
