@@ -366,6 +366,25 @@ fn a_background_below_zero_is_written_only_by_points() {
     }
 }
 
+#[test]
+fn a_measured_or_filtered_background_below_zero_is_named_as_missing_alone() {
+    let head = HEAD.replace("excluded = [[60.0, 61.0]]", "");
+    for (parts, missing) in [
+        ("[background]\nfile = \"b.xy\"\n", "the measured background"),
+        ("[background]\nfilter = 101\n", "the filtered background"),
+    ] {
+        let values = VALUES
+            .replace("value = 50.0", "value = 4.0")
+            .replace("\"pattern/background/2\" = -4.0", "");
+        let folder = made("below", &format!("{head}{parts}{PHASE}{values}"));
+        std::fs::write(folder.join("b.xy"), "20 -30\n100 -30\n").unwrap();
+        let ran = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+        let said = String::from_utf8(ran.stderr).unwrap();
+        assert!(said.contains(missing), "{said}");
+        assert!(!said.contains("which the program takes as zero"), "{said}");
+    }
+}
+
 /// Tails that end before the next lines.
 fn narrow() -> String {
     VALUES
