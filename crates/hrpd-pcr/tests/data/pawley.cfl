@@ -1,0 +1,34 @@
+TITLE made up
+PATTERN_One 1
+  Patt_Type Neutrons Powder CW
+  Format_file FREE
+  PATT_FILE one.dat
+  Profile_function TCH_pVoigt
+  LAMBDA 1.5 1.5 0.0
+  ZERO 0.02
+  UVWXY 0.2 -0.1 0.1 0.03 0.05
+  BACKGD
+    Chebychev 2
+    100.0 5.0 1.0
+  END_BACKGD
+END_PATTERN_One
+PHASE_Salt
+  Cell 5.6 5.6 5.6 90 90 90
+  Spgr F m -3 m
+  SPECIAL_REFLECTIONS
+  2 0 0 3.0 10.0 6.0
+  END_SPECIAL_REFLECTIONS
+END_PHASE_Salt
+PAWLEY
+  Overlap_Fraction 0.2
+  Restraint_Weight 3.0
+  Ncycles 12
+END_PAWLEY
+COMMANDS
+PATTERN_One
+VARY ZERO
+END_PATTERN_One
+PHASE_Salt
+VARY CELL
+END_PHASE_Salt
+END_COMMANDS

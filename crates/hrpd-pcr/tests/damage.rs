@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use hrpd_pcr::{Data, Input, Options, Pcr, convert, convert_with};
+use hrpd_pcr::{Data, Input, Options, Pcr, asks_for_pairs, asks_for_pawley, asks_for_search};
+use hrpd_pcr::{convert_pairs, convert_search, convert_with, rewrite_pawley};
 
 const REPLACEMENTS: &[&str] = &[
     "",
@@ -18,6 +19,9 @@ const REPLACEMENTS: &[&str] = &[
     "é",
     "!",
 ];
+
+const TABLE: &str = r#"{"Fe3+": {"j0": [0.4, 12.0, 0.6, 5.0, 0.0, 1.0, 0.0],
+    "j2": [1.0, 15.0, 0.5, 6.0, 0.0, 1.0, 0.0], "j4": [0.2, 9.0, 0.1, 4.0, 0.0, 1.0, 0.0]}}"#;
 
 fn read(text: &str) {
     if let Ok(reading) = Pcr::parse(text) {
@@ -38,7 +42,12 @@ fn read(text: &str) {
                     radius_mm: None,
                     drop_unsupported,
                 };
-                if let Err(reasons) = convert(&reading.pcr, Some(&data), &options) {
+                let input = Input {
+                    data: Some(data.clone()),
+                    magnetic_form_factors: Some(TABLE.to_owned()),
+                    ..Input::default()
+                };
+                if let Err(reasons) = convert_with(&reading.pcr, &[input], &options) {
                     assert!(!reasons.is_empty(), "{text}");
                 }
             }
@@ -46,7 +55,26 @@ fn read(text: &str) {
     }
 }
 
+fn read_crystal(text: &str) {
+    let beside = |_: &str| Some("1 0 1 20.5 0.1\n0 2 0 11.0 0.2\n2 0 0 31.25 0.2\n".to_owned());
+    if asks_for_search(text) {
+        let _ = convert_search("own", text, &beside);
+    }
+    if asks_for_pairs(text) {
+        let _ = convert_pairs("own", text, &beside);
+    }
+    if asks_for_pawley(text)
+        && let Ok(made) = rewrite_pawley(text, &beside)
+    {
+        read(&made.text);
+    }
+}
+
 fn read_all(texts: &[String]) {
+    all(texts, read);
+}
+
+fn all(texts: &[String], read: fn(&str)) {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     std::thread::scope(|scope| {
         for first in 0..threads {
@@ -163,6 +191,101 @@ fn times_of_flight() {
     let text = include_str!("data/flight.pcr");
     read_all(&damage(text, 1));
     read_all(&garble(text));
+}
+
+#[test]
+fn rigid_bodies() {
+    let text = include_str!("data/rigid-bodies.pcr");
+    read_all(&damage(text, 1));
+    read_all(&garble(text));
+    // From an atom so far away all others are seen along one line, the axis of a satellite.
+    let far = (text.replacen("1.35000  2.10000", "99999.0  2.10000", 1)).replacen(
+        "15.00000  3.02000",
+        "15.00000  2.03000",
+        1,
+    );
+    read_all(&damage(&far, 7));
+}
+
+#[test]
+fn moments() {
+    let text = include_str!("data/magnetic.pcr");
+    read_all(&damage(text, 1));
+    let block = "\nMoments\nCOMMANDS\nmagdom u,v,w, 0.0 : 0.4 11.0\nmagdom u,-v,w, 0.0 : 0.6 0.0\n\
+                 MDLIM 1 2.5\nEND COMMANDS\n";
+    let text = text.replacen("\nMoments\n", block, 1);
+    read_all(&damage(&text, 7));
+    read_all(&garble(&text));
+}
+
+#[test]
+fn waves_of_moments() {
+    let text = include_str!("data/modulated.pcr");
+    read_all(&damage(text, 1));
+    read_all(&garble(text));
+}
+
+#[test]
+fn energies() {
+    let text = include_str!("data/energies.pcr");
+    read_all(&damage(text, 1));
+    read_all(&garble(text));
+}
+
+#[test]
+fn magnetic_densities() {
+    let text = include_str!("data/density.pcr");
+    let ratios = "Made up\n(3i4,2f10.6,i5,f8.5)\n 0.9 2 0 0.95 0.931 0 0 0\n   \
+                  1   0   0  1.200000  0.010000    1 1.00000\n   \
+                  2   0   1  1.200000  0.010000    1 0.90000\n   \
+                  1   2   2  1.200000  0.010000    1 0.50000\n";
+    let convert = |text: &str, ratios: String| {
+        let Ok(reading) = Pcr::parse(text) else {
+            return false;
+        };
+        let input = Input {
+            list: Some(ratios),
+            magnetic_form_factors: Some(TABLE.to_owned()),
+            ..Input::default()
+        };
+        convert_with(&reading.pcr, &[input], &Options::default()).is_ok()
+    };
+    assert!(convert(text, ratios.to_owned()));
+    for text in [damage(text, 1), garble(text)].concat() {
+        convert(&text, ratios.to_owned());
+    }
+    for ratios in [damage(ratios, 1), garble(ratios)].concat() {
+        convert(text, ratios);
+    }
+}
+
+#[test]
+fn crystal_files() {
+    let texts = [
+        include_str!("data/pawley.cfl"),
+        include_str!("data/pairs.cfl"),
+        include_str!("data/molecule.cfl"),
+    ];
+    for text in texts {
+        assert!(asks_for_search(text) || asks_for_pairs(text) || asks_for_pawley(text));
+        all(&damage(text, 1), read_crystal);
+        all(&garble(text), read_crystal);
+    }
+    // Every item by itself as a number beyond any file.
+    for text in texts {
+        let large = |item: &str| item.parse::<f64>().is_ok();
+        let numbers = text.split_whitespace().filter(|item| large(item));
+        let huge = numbers.map(|item| {
+            let start = item.as_ptr() as usize - text.as_ptr() as usize;
+            [
+                &text[..start],
+                "18446744073709551615",
+                &text[start + item.len()..],
+            ]
+            .concat()
+        });
+        all(&huge.collect::<Vec<_>>(), read_crystal);
+    }
 }
 
 /// Set by `scripts/check-examples.sh`.
