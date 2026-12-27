@@ -565,6 +565,16 @@ fn a_list_gives_the_order_of_a_satellite() {
 }
 
 #[test]
+fn an_order_beyond_any_harmonic_is_refused() {
+    let phase = Phase {
+        harmonics: &["1", "2147483647"],
+        ..Phase::default()
+    };
+    let reason = Pcr::parse(&phase.text()).err().unwrap().to_string();
+    assert!(reason.contains("no order of a harmonic"), "{reason}");
+}
+
+#[test]
 fn a_structure_has_the_satellites_of_its_list_alone() {
     let line = "Dcos-Dsin-1: 0.01 0.0 0.0 0.0 0.0 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n";
     let refined = waves("D", GENERAL, 1, line).text();

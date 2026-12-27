@@ -1458,7 +1458,14 @@ fn superspace(lines: &mut Lines, mut kinds: At<String>, waves: usize) -> Result<
                     return Err(Issue::new(heading.number, "Q_coeff", reason));
                 }
                 let harmonics = repeat(count, || {
-                    integers(lines, "Q_coeff", &["n1", "n2", "n3"][..waves])
+                    let own = integers(lines, "Q_coeff", &["n1", "n2", "n3"][..waves])?;
+                    match own.item.iter().find(|n| n.unsigned_abs() >= 1000) {
+                        Some(n) => {
+                            let reason = format!("{n} is no order of a harmonic");
+                            Err(Issue::new(own.line, "Q_coeff", reason))
+                        }
+                        None => Ok(own),
+                    }
                 })?;
                 nuclear_waves(lines, &mut kinds)?;
                 return Ok(Superspace {
