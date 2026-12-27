@@ -13,6 +13,8 @@ use super::desk::colored;
 use crate::plot::Colors;
 
 pub(super) struct Form {
+    /// For the answer to its question for the file.
+    pub(super) alive: Arc<()>,
     /// What was shown is what is written, whatever changes meanwhile.
     pub(super) of: Arc<Snapshot>,
     lost: Answer<Lost>,
@@ -32,7 +34,11 @@ impl Form {
             let read = |path: &Path| Ok(reader(Source::File(path))?.project);
             Lost::of(&snapshot, &read)
         });
-        Self { of, lost }
+        Self {
+            alive: Arc::default(),
+            of,
+            lost,
+        }
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context, colors: &Colors) -> Step {

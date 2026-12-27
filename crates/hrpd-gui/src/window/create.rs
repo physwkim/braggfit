@@ -1,6 +1,7 @@
 //! The form for a new refinement.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use egui::{Button, ComboBox, Grid, ScrollArea, Ui};
 use hrpd_engine::Weighting;
@@ -186,6 +187,8 @@ const LONG: f64 = 50.0;
 
 #[derive(Default)]
 pub struct Form {
+    /// For the answers to its questions for files.
+    pub alive: Arc<()>,
     patterns: Vec<(PathBuf, Result<Data, String>)>,
     /// Of the files with more than one.
     frame: String,

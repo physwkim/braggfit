@@ -416,6 +416,12 @@ impl View {
         steps(&self.history)
     }
 
+    /// What tells the open project from those before it: the first of its snapshots, as the
+    /// numbers go on when another one takes its place.
+    pub fn project(&self) -> Option<u64> {
+        self.history.first().map(|start| start.revision)
+    }
+
     pub fn at(&self, revision: u64) -> Option<&Arc<Snapshot>> {
         self.history.iter().find(|s| s.revision == revision)
     }

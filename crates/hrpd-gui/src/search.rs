@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, Quantity, State};
 use hrpd_mcp::restraints;
@@ -52,6 +53,8 @@ pub enum Near {
         pairs: String,
         table: Option<PathBuf>,
         sigma: String,
+        /// For the answer to its question for the table.
+        alive: Arc<()>,
     },
     Repulsion {
         charges: String,
@@ -110,6 +113,7 @@ impl Near {
             pairs: String::new(),
             table: None,
             sigma: "0.2".into(),
+            alive: Arc::default(),
         }
     }
 
@@ -208,6 +212,7 @@ impl Near {
                 pairs: pairs.join("; "),
                 table,
                 sigma: sigma.to_string(),
+                alive: Arc::default(),
             },
             Contact::Repulsion {
                 charges,
@@ -301,6 +306,7 @@ impl Near {
                 pairs,
                 table,
                 sigma,
+                alive: _,
             } => {
                 valence::pairs(pairs)?;
                 let pairs = pairs.split(';').map(str::trim);

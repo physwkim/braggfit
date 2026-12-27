@@ -6,6 +6,7 @@ mod common;
 mod control_file;
 mod create;
 mod crystal;
+mod dialogs;
 mod draw;
 mod energies;
 mod groups;

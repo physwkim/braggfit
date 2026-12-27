@@ -45,8 +45,8 @@ mod williamson_hall;
 mod zone;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::{
@@ -97,7 +97,7 @@ pub enum Other {
 }
 
 /// What files are asked for.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Purpose {
     Open,
     SaveAs,
@@ -135,8 +135,8 @@ pub enum Purpose {
     /// Of a pattern that is searched together with the first one, or of the first.
     SearchList(Option<String>),
     SearchPoints(Option<String>),
-    /// Of what is known, by its place.
-    SearchValences(usize),
+    /// Of what is known, by what lives as long as its line.
+    SearchValences(Weak<()>),
     /// To be merged.
     CrystalData,
     /// Of a fit without a structure.
@@ -202,8 +202,17 @@ pub enum Request {
     Draw(String, Mode),
 }
 
+/// Whom an answer is for: it is dropped once one of these is gone.
+struct Asker {
+    /// Lives as long as the form or the line of it that asked.
+    form: Option<Weak<()>>,
+    /// As [`View::project`] has it.
+    project: Option<u64>,
+}
+
 struct Picked {
     purpose: Purpose,
+    asker: Asker,
     /// What the person saw when they asked.
     base: u64,
     paths: Vec<PathBuf>,
@@ -408,6 +417,8 @@ enum Leaving {
 
 #[derive(Default)]
 struct PcrForm {
+    /// For the answers to its questions for files.
+    alive: Arc<()>,
     path: PathBuf,
     data: Option<PathBuf>,
     /// The data beside the file are not wanted either.
@@ -775,6 +786,73 @@ impl App {
         Arc::strong_count(&self.dialogs) > 1
     }
 
+    fn asker(&self, purpose: &Purpose) -> Asker {
+        let of_form = |alive: Option<&Arc<()>>| Asker {
+            form: Some(alive.map(Arc::downgrade).unwrap_or_default()),
+            project: None,
+        };
+        let project = self.session.view().project();
+        match purpose {
+            Purpose::NewData
+            | Purpose::NewStructures
+            | Purpose::Instrument
+            | Purpose::KeepInstrument { .. } => of_form(self.new.as_ref().map(|form| &form.alive)),
+            Purpose::PcrData | Purpose::PcrIons => {
+                of_form(self.pcr.as_ref().map(|form| &form.alive))
+            }
+            Purpose::ControlFile => of_form(self.control_file.as_ref().map(|form| &form.alive)),
+            Purpose::SearchValences(line) => Asker {
+                form: Some(line.clone()),
+                project,
+            },
+            // These tools are always there and work on files of their own.
+            Purpose::CalculatorCif
+            | Purpose::CalculatorMolecule
+            | Purpose::CalculatorFile
+            | Purpose::ChangeData
+            | Purpose::Efficiency
+            | Purpose::CrystalData => Asker {
+                form: None,
+                project: None,
+            },
+            Purpose::Open
+            | Purpose::SaveAs
+            | Purpose::Export(_)
+            | Purpose::ArchiveFiles
+            | Purpose::Combine(_)
+            | Purpose::InstrumentOnto
+            | Purpose::Pcr
+            | Purpose::SequenceFiles
+            | Purpose::SequenceList
+            | Purpose::SequenceFilesOf { .. }
+            | Purpose::SequenceTable
+            | Purpose::TableOf { .. }
+            | Purpose::SearchList(_)
+            | Purpose::SearchPoints(_)
+            | Purpose::ExtractedList
+            | Purpose::TrialCells
+            | Purpose::Coefficients
+            | Purpose::Data { .. }
+            | Purpose::Resolution { .. }
+            | Purpose::Background { .. }
+            | Purpose::Phase { .. }
+            | Purpose::Intensities { .. }
+            | Purpose::Ions
+            | Purpose::Irreps { .. }
+            | Purpose::ValenceTable
+            | Purpose::SurveyFiles => Asker {
+                form: None,
+                project,
+            },
+        }
+    }
+
+    fn is_there(&self, asker: &Asker) -> bool {
+        let form = asker.form.as_ref();
+        form.is_none_or(|form| form.strong_count() > 0)
+            && (asker.project.is_none() || asker.project == self.session.view().project())
+    }
+
     fn ask(&self, ctx: &egui::Context, purpose: Purpose) {
         let place = self.session.place();
         let folder = match &purpose {
@@ -785,12 +863,13 @@ impl App {
         let base = self.session.view().snapshot.revision;
         let wait = (self.chooser)(question);
         let (picks, ctx) = (self.picks.clone(), ctx.clone());
-        let open = Arc::clone(&self.dialogs);
+        let (open, asker) = (Arc::clone(&self.dialogs), self.asker(&purpose));
         let thread = std::thread::Builder::new().name("files".into());
         // Nobody waits for a dialog that is still open when the window closes.
         let _ = thread.spawn(move || {
             let picked = Picked {
                 purpose,
+                asker,
                 base,
                 paths: wait(),
                 _open: open,
@@ -810,12 +889,21 @@ impl App {
     fn take(&mut self, ctx: &egui::Context, picked: Picked) {
         let Picked {
             purpose,
+            asker,
             base,
             paths,
             _open,
         } = picked;
-        let Some(path) = paths.first().cloned() else {
-            self.after_save = None;
+        let path = paths.first().filter(|_| self.is_there(&asker)).cloned();
+        let Some(path) = path else {
+            if matches!(purpose, Purpose::SaveAs) {
+                self.after_save = None;
+            }
+            if let Some(name) = paths.first().and_then(|path| path.file_name()) {
+                let name = name.to_string_lossy();
+                let text = format!("{name} was not used: what it was chosen for is closed");
+                self.notice = Some((true, text));
+            }
             return;
         };
         let change = |command| Action::Change(vec![command]);
@@ -989,10 +1077,13 @@ impl App {
                 }
                 return;
             }
-            Purpose::SearchValences(index) => {
-                let known = self.search.form.contacts.get_mut(index);
-                if let Some(Near::Valences { table, .. }) = known {
-                    *table = Some(path);
+            Purpose::SearchValences(line) => {
+                for known in &mut self.search.form.contacts {
+                    if let Near::Valences { table, alive, .. } = known
+                        && std::ptr::eq(line.as_ptr(), Arc::as_ptr(alive))
+                    {
+                        *table = Some(path.clone());
+                    }
                 }
                 return;
             }
@@ -3170,7 +3261,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.answers();
-        while let Ok(picked) = self.picked.try_recv() {
+        // What was sent before may put another project here.
+        while !self.session.pending()
+            && let Ok(picked) = self.picked.try_recv()
+        {
             self.take(&ctx, picked);
         }
         if ctx.input(|input| input.viewport().close_requested()) && !self.closing {

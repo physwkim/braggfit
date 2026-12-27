@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use egui::{
     Align2, Button, CollapsingHeader, Color32, ComboBox, FontId, Grid, ProgressBar, ScrollArea,
     Sense, Stroke, TextEdit, Ui, pos2, vec2,
@@ -211,6 +213,7 @@ fn known(
                     pairs,
                     table,
                     sigma,
+                    alive,
                 } => {
                     ui.label("bond valence sums are the charges ±");
                     text(ui, &own("tolerance"), sigma, 40.0);
@@ -229,7 +232,9 @@ fn known(
                     ui.label(colored("table", colors.muted));
                     let button = ui.button("Choose a table…");
                     if button.clicked() {
-                        requests.push(Request::Files(Purpose::SearchValences(index)));
+                        requests.push(Request::Files(Purpose::SearchValences(Arc::downgrade(
+                            alive,
+                        ))));
                     }
                     let file = table.as_ref().and_then(|path| path.file_name());
                     let file = file.map_or("none".into(), |file| file.to_string_lossy());

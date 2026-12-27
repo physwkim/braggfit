@@ -1,6 +1,7 @@
 //! The whole window, drawn without a display.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -51,6 +52,8 @@ pub struct Screen {
     pub harness: Box<Harness<'static, App>>,
     /// Given in turn to whoever asks for files.
     pub picks: Arc<Mutex<Vec<Vec<PathBuf>>>>,
+    /// Asked in place of `picks`, once.
+    late: Arc<Mutex<Option<Receiver<Vec<PathBuf>>>>>,
     /// The name for a new file that the last question came with.
     pub offered: Arc<Mutex<Option<String>>>,
 }
@@ -71,16 +74,22 @@ impl Screen {
         };
         let picks = Arc::new(Mutex::new(Vec::<Vec<PathBuf>>::new()));
         let offered = Arc::new(Mutex::new(None));
+        let late = Arc::new(Mutex::new(None::<Receiver<Vec<PathBuf>>>));
         let chooser = {
             let (picks, offered) = (Arc::clone(&picks), Arc::clone(&offered));
+            let late = Arc::clone(&late);
             Box::new(move |question: hrpd_gui::files::Question| {
                 *offered.lock().unwrap() = question.new;
+                if let Some(late) = late.lock().unwrap().take() {
+                    return Box::new(move || late.recv().unwrap_or_default())
+                        as hrpd_gui::files::Pending;
+                }
                 let mut picks = picks.lock().unwrap();
                 let paths = match picks.is_empty() {
                     true => Vec::new(),
                     false => picks.remove(0),
                 };
-                Box::new(move || paths) as hrpd_gui::files::Pending
+                Box::new(move || paths)
             })
         };
         let (input, home) = (input.map(Path::to_owned), folder);
@@ -104,6 +113,7 @@ impl Screen {
         Self {
             harness: Box::new(harness),
             picks,
+            late,
             offered,
         }
     }
@@ -325,6 +335,22 @@ impl Screen {
     pub fn pick_all(&mut self, paths: &[&Path]) {
         let paths = paths.iter().map(|path| path.to_path_buf()).collect();
         self.picks.lock().unwrap().push(paths);
+    }
+
+    /// The next question for a file stays open until something is sent.
+    pub fn pick_later(&mut self) -> Sender<Vec<PathBuf>> {
+        let (sender, receiver) = channel();
+        *self.late.lock().unwrap() = Some(receiver);
+        sender
+    }
+
+    /// Answers a question that nobody waits for any more.
+    #[track_caller]
+    pub fn too_late(&mut self, asked: &Sender<Vec<PathBuf>>, path: &Path) {
+        asked.send(vec![path.to_owned()]).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        let words = format!("{name} was not used: what it was chosen for is closed");
+        self.until("the late answer", |s| s.sees(&words));
     }
 
     pub fn close_button(&mut self) {
