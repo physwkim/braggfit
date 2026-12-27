@@ -296,7 +296,7 @@ fn a_beam_polarized_in_the_plane_comes_back() {
     ];
     for specimen in specimens {
         let specimen = format!("[specimen.{specimen}\n");
-        let folder = made("in-plane", &format!("{head}{specimen}{PHASE}{VALUES}"));
+        let folder = made("in-plane", &format!("{head}{specimen}{PHASE}{}", narrow()));
         let (ours, back) = comes_back(&folder, "plate");
         same_curve(&ours, &back);
     }
@@ -366,6 +366,44 @@ fn a_background_below_zero_is_written_only_by_points() {
     }
 }
 
+/// Tails that end before the next lines.
+fn narrow() -> String {
+    VALUES
+        .replace("\"pattern/U\" = 0.002", "\"pattern/U\" = 0.0")
+        .replace("\"pattern/V\" = -0.001", "\"pattern/V\" = 0.0")
+        .replace("\"pattern/X\" = 0.02", "\"pattern/X\" = 0.0")
+}
+
+#[test]
+fn a_plate_that_shades_a_line_near_the_data_is_refused() {
+    let narrow = narrow();
+    for (incidence, mu_t, values, is_refused) in [
+        // The last line is at 176.4°, and with these widths the tails reach far.
+        (2.0, 0.5, VALUES, false),
+        (10.0, 0.5, VALUES, true),
+        (10.0, 0.0, VALUES, false),
+        // The tails end some 3° below the first line beyond 150°.
+        (30.0, 0.5, narrow.as_str(), false),
+    ] {
+        let specimen =
+            format!("[specimen.transmission]\nmu_t = {mu_t:?}\nincidence = {incidence:?}\n");
+        let folder = made("shaded", &format!("{HEAD}{specimen}{PHASE}{values}"));
+        let args = ["pcr", "p.toml", "--out", "w.pcr"];
+        let ran = run(HRPD, &folder, &args);
+        let said = String::from_utf8(ran.stderr).unwrap();
+        let named = said.contains("the inclined plate of");
+        assert_eq!(
+            (named, !ran.status.success()),
+            (is_refused, is_refused),
+            "{incidence} {mu_t}: {said}"
+        );
+        if is_refused {
+            let said = done(HRPD, &folder, &[&args[..], &["--anyway"]].concat());
+            assert!(said.contains("the inclined plate of"), "{said}");
+        }
+    }
+}
+
 #[test]
 fn a_line_without_absorption_comes_back() {
     let across = "transmission]\nincidence = 30.0";
@@ -383,7 +421,7 @@ fn a_line_without_absorption_comes_back() {
             "radiation = \"neutron\"",
         );
         let phase = PHASE.replace("anomalous = \"table\"\n", "");
-        let values = VALUES.replace("value = 1e-3", "value = 1.0");
+        let values = narrow().replace("value = 1e-3", "value = 1.0");
         let lines = format!(
             "[[instrument.line]]\nwavelength = 1.2\nweight = 1.0\n[[instrument.line]]\n\
              wavelength = 1.3\nweight = 0.5\n{name} = {second:?}\n\

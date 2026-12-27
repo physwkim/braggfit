@@ -1,9 +1,11 @@
 use std::f64::consts::PI;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use hrpd_engine::{
-    BackgroundSpec, EnergyDispersive, IntensityList, Interpolation, Line, LorentzLaw, Member,
-    Phase, Radiation, Setup, TermSpec, TimeOfFlight, Weighting, background_part_at,
+    BackgroundSpec, Cause, EnergyDispersive, Extracted, IntensityList, Interpolation, Line,
+    LorentzLaw, Member, Phase, Radiation, Reflection, Setup, TermSpec, TimeOfFlight, Weighting,
+    background_part_at, observed_intensities,
 };
 
 use hrpd_io::Pattern as Curve;
@@ -536,7 +538,7 @@ pub fn pattern<'a>(
     range.min = codes.number(here("range"), low);
     range.max = codes.number(here("range"), high);
     optics.bkpos = codes.number(here("range"), centre([low, high]));
-    optics.wdt = Number::from(60);
+    optics.wdt = codes.number("Wdt", TAILS);
 
     let whole = source.measured.get(&member.name).unwrap_or(&setup.data);
     let mut steps: Vec<f64> = whole.two_theta.windows(2).map(|x| x[1] - x[0]).collect();
@@ -572,6 +574,10 @@ pub fn pattern<'a>(
         .collect();
     let background = background(setup, codes, scope, [low, high]);
     cut_background(setup, codes, scope, [low, high]);
+    if ilo == Some(4) {
+        let thick = [thickness, second_thickness.unwrap_or(thickness)].map(|own| own > told(0.0));
+        lines_behind_the_plate(source, member, 180.0 - range.psd.get(), high, thick, codes)?;
+    }
 
     let pattern = Pattern {
         active: at(true),
@@ -757,6 +763,88 @@ fn cut_background(setup: &Setup, codes: &mut Codes, scope: Scope, [low, high]: [
     }
 }
 
+/// A line that leaves the plate on the side of the source, beyond `limit`, has no intensity. The
+/// path that the program takes for it is negative, and its tail then hides the pattern.
+fn lines_behind_the_plate(
+    source: &Source,
+    member: &Member,
+    limit: f64,
+    high: f64,
+    thick: [bool; 2],
+    codes: &mut Codes,
+) -> Result<(), ExportError> {
+    let first = member.setup.wavelength();
+    let absorbed = member.setup.lines.iter().zip(thick);
+    let absorbed: Vec<_> = absorbed
+        .filter(|(_, is_thick)| *is_thick)
+        .map(|(line, _)| line.wavelength)
+        .collect();
+    if absorbed.is_empty() {
+        return Ok(());
+    }
+    let longest = absorbed.iter().copied().fold(first, f64::max);
+    let on = |two_theta: f64, factor: f64| {
+        let sine = (0.5 * two_theta).to_radians().sin() * factor;
+        (sine < 1.0).then(|| 2.0 * sine.asin().to_degrees())
+    };
+    let Some(from) = on(limit, first / longest).filter(|from| *from < LAST) else {
+        return Ok(());
+    };
+    let mut behind = source.experiment.clone();
+    behind.restraints.clear();
+    let mut place = 0;
+    for (at, own) in behind.patterns.iter_mut().enumerate() {
+        if own.name == member.name {
+            place = at;
+            let count = 200_u32;
+            let step = (LAST - from) / f64::from(count);
+            own.setup.data = Arc::new(Curve {
+                two_theta: (0..=count).map(|i| from + f64::from(i) * step).collect(),
+                intensity: (0..=count).map(|_| 0.0).collect(),
+                sigma: None,
+            });
+        }
+    }
+    // A Le Bail phase has to be given something, and has no lines in the answer.
+    let nothing = Extracted {
+        phase: String::new(),
+        hkl: [0.0; 3],
+        multiplicity: 1,
+        cause: Cause::Nuclear,
+        position: 0.0,
+        width: 0.0,
+        voigt: None,
+        area: 0.0,
+        esd: None,
+        held: false,
+        factor: 0.0,
+        covariances: Vec::new(),
+    };
+    let given = vec![vec![nothing]; behind.patterns.len()];
+    let found = observed_intensities(&behind, source.params, &given)?;
+    let reach = |own: &Reflection| {
+        let width = own.width?;
+        let places = absorbed.iter();
+        let places = places.filter_map(|own_length| on(own.position, own_length / first));
+        places
+            .filter(|two_theta| *two_theta > limit)
+            .find(|two_theta| two_theta - TAILS * width < high)
+    };
+    if let Some(two_theta) = found[place].reflections.iter().find_map(reach) {
+        let reason = format!(
+            "the program lets the intensity of a line beyond 2\u{3b8} = {limit:.2}\u{b0}, which the \
+             plate shades, grow without bound, and the tail of that at {two_theta:.2}\u{b0} reaches \
+             the data"
+        );
+        codes.leave(
+            format!("the inclined plate of {}", member.name),
+            &reason,
+            Loss::Program,
+        );
+    }
+    Ok(())
+}
+
 fn background(setup: &Setup, codes: &mut Codes, scope: Scope, ends: [f64; 2]) -> Background {
     let own = |codes: &Codes, name: &str| {
         let name = format!("pattern/background/{name}");
@@ -925,6 +1013,11 @@ fn background(setup: &Setup, codes: &mut Codes, scope: Scope, ends: [f64; 2]) ->
         }
     }
 }
+
+/// How far the program calculates a peak, in FWHM.
+const TAILS: f64 = 60.0;
+/// Degrees of 2θ up to which lines behind a plate are looked for; the widths have no end at 180.
+const LAST: f64 = 179.9;
 
 /// The width parameters of the program are those of the full width, ours variances.
 pub const WIDTH: f64 = 1.0 / VARIANCE;
