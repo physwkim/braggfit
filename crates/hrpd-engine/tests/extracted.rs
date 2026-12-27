@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Control, Experiment, Extracted, Line, Member, Params, Phase, PulseShape, Radiation, Sampling,
-    Setup, State, Status, TermSpec, TimeOfFlight, amplitudes, calculate, esd_of_sum,
-    initial_parameters, lebail, rietveld,
+    Setup, State, Status, TermSpec, TimeOfFlight, amplitudes, calculate, calculate_extracted,
+    esd_of_sum, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -317,6 +317,40 @@ fn a_reflection_centred_just_outside_the_data_takes_part() {
             }
         }
     }
+}
+
+/// Its width, not a fixed angle, says how far outside it may be.
+#[test]
+fn a_broad_reflection_takes_part_from_further_away() {
+    let (mut setup, mut params) = made(Radiation::XRay { polarization: 0.5 });
+    params.get_mut("pattern/W").unwrap().value = 1.62;
+    // 1.9 degrees before 2 1 1 at 53.99 degrees, which is 3 wide.
+    let data = Arc::make_mut(&mut setup.data);
+    let count = data.two_theta.partition_point(|x| *x <= 52.09);
+    data.two_theta.truncate(count);
+    data.intensity.truncate(count);
+    data.sigma.as_mut().unwrap().truncate(count);
+    setup.data = Arc::new(Pattern {
+        intensity: calculate(&setup, &params).unwrap().calculated,
+        ..Pattern::clone(&setup.data)
+    });
+    let outcome = lebail(&setup, &params, &Control::default()).unwrap();
+    let found = &outcome.patterns[0].extracted;
+    let sum = |one: &Extracted| one.hkl.iter().map(|h| h * h).sum::<f64>();
+    let last = found.iter().map(sum).fold(0.0, f64::max);
+    assert_eq!(last, 6.0, "{found:?}");
+
+    // It stays when the lines have become narrow.
+    params.get_mut("pattern/W").unwrap().value = 4.0e-3;
+    params.get_mut("pattern/X").unwrap().value = 0.5;
+    setup.phases[0].lebail = true;
+    let end = |own: Vec<Extracted>| {
+        let one = Experiment::from(setup.clone());
+        let y = calculate_extracted(&one, &params, &[own]).unwrap();
+        *y[0].calculated.last().unwrap()
+    };
+    let others = found.iter().filter(|one| sum(one) < 6.0).cloned();
+    assert!(end(found.clone()) > end(others.collect()) + 1.0e-3);
 }
 
 /// The slow decay of a pulse reaches much further into the data than the width of the peak.

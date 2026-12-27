@@ -452,6 +452,8 @@ pub(crate) struct Model<'a> {
     /// By phase the reflections whose intensities were extracted before. They take part and no
     /// others, so that the sum has the same terms as that of the fit, to the last digit.
     known: HashMap<String, HashSet<[i64; 3]>>,
+    /// How far beyond the end of the data the shortest spacing of these lies.
+    known_beyond: f64,
     /// First and last Bragg angle of the data, where the reflections were chosen.
     ends: [f64; 2],
 }
@@ -1541,6 +1543,7 @@ impl<'a> Model<'a> {
             observed: Vec::new(),
             farthest: 0.0,
             known: HashMap::new(),
+            known_beyond: 0.0,
             ends: data_ends(setup),
         })
     }
@@ -2216,6 +2219,8 @@ impl<'a> Model<'a> {
         for one in extracted {
             let own = self.known.entry(one.phase.clone()).or_default();
             own.insert(extracted::key(one.hkl));
+            let beyond = self.beyond_short_end(one.position);
+            self.known_beyond = self.known_beyond.max(beyond);
         }
         self.with_reflections(params)
     }
@@ -2278,7 +2283,7 @@ impl<'a> Model<'a> {
         // intensities at `params`.
         let step = |distance: f64| (distance / least).log2().ceil().max(0.0) as usize;
         let groups = Groups::of(self.setup, limit);
-        let mut margin = least;
+        let mut margin = (least + self.known_beyond).min(most);
         if self.terms.bank().is_some() {
             let (lines, angle) = self.edge(params, 0.0)?;
             self.farthest = ((0.5 * angle).to_radians().sin() / lines[0].wavelength).powi(2);
@@ -2289,6 +2294,12 @@ impl<'a> Model<'a> {
         let mut keep: Vec<Vec<bool>> = loop {
             let (lines, high) = self.edge(params, margin)?;
             self.generate(params, (&lines, high))?;
+            // Twice, as lines get wider towards 180°.
+            let reach = 2.0 * self.extracted_reach(params)?;
+            if margin < reach.min(most) {
+                margin = reach.min(most);
+                continue;
+            }
             if !structural {
                 break vec![Vec::new(); self.phases.len()];
             }
@@ -2453,6 +2464,45 @@ impl<'a> Model<'a> {
                 .is_some_and(|t| inside.contains(&t.position))
         };
         Ok(d.iter().enumerate().map(observed).collect())
+    }
+
+    fn beyond_short_end(&self, position: f64) -> f64 {
+        let x = &self.setup.data.two_theta;
+        match self.terms.bank() {
+            Some(bank) if bank.grows_with_spacing() => x[0] - position,
+            _ => position - x[x.len() - 1],
+        }
+    }
+
+    /// How far beyond the end of the data an extracted reflection may lie and still take part.
+    fn extracted_reach(&self, params: &Params) -> Result<f64, EngineError> {
+        let bank = self.terms.bank();
+        let x = &self.setup.data.two_theta;
+        let values = self.values(params)?;
+        let line = self.lines(params)?[0];
+        let mut reach = 0.0f64;
+        let phases = self.phases.iter().enumerate();
+        for (p, phase) in phases.filter(|(_, phase)| phase.extracted) {
+            let indices = self.indices(p, params)?;
+            let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
+            let cell = self.cell(p, params)?;
+            for (r, &hkl) in indices.iter().enumerate() {
+                let placed = self
+                    .ray(p, (hkl, self.kind(p, r)), cell, (0, line), d[r])
+                    .and_then(|ray| self.place(ray, &values));
+                let arc = placed.map(|placed| self.arc(placed, &values)).transpose()?;
+                let Some(arc) = arc.flatten() else { continue };
+                let [low, high] = arc.body(bank.is_some());
+                reach = reach.max(match bank {
+                    // Widths go about with the time.
+                    Some(bank) if bank.grows_with_spacing() => {
+                        (high - arc.position + arc.wide()) * x[0] / arc.position
+                    }
+                    _ => arc.position - low + arc.wide(),
+                });
+            }
+        }
+        Ok(reach)
     }
 
     /// By reflection, how many of its widths [`Arc::body`] of the reference line and of the nearest
