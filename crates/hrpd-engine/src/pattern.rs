@@ -34,7 +34,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc as Shared, Mutex, OnceLock, PoisonError};
 
-use hrpd_magnetic::Complex64;
+use hrpd_magnetic::{Complex64, Summands};
 use phasesmith_crystallography::{
     CellGeometry, P1ParameterLayout, ScatteringAmplitudeUnit, ScatteringBatch,
     StructureFactorBatchView, UnitCell, calculate_powder_structure_factor_selected_with_context,
@@ -854,6 +854,8 @@ struct Remembered {
 struct Structure {
     /// Multiplicity times mean |F|², at unit scale.
     intensity: Vec<f64>,
+    /// What rounding alone can leave of each; empty where they are given or of a grid.
+    rounding: Vec<f64>,
     /// Parameter-major.
     derivatives: Vec<f64>,
     /// By the six U_ij of every site, parameter-major; empty if all sites are isotropic.
@@ -864,6 +866,31 @@ struct Structure {
     by_shell: Vec<f64>,
     /// By [`crate::Stacked::parameters`], parameter-major.
     by_fault: Vec<f64>,
+}
+
+/// The intensity of a satellite with its rounding, and the slopes.
+type OfSatellite = ([f64; 2], Vec<(By, f64)>);
+
+impl Structure {
+    /// A reflection whose terms cancel is calculated as nothing.
+    fn settled(mut self) -> Self {
+        let count = self.intensity.len();
+        for (r, rounding) in self.rounding.iter().enumerate() {
+            // A NaN is not nothing, and stays.
+            if self.intensity[r] <= *rounding {
+                self.intensity[r] = 0.0;
+                for slopes in [
+                    &mut self.derivatives,
+                    &mut self.by_tensor,
+                    &mut self.by_own,
+                    &mut self.by_shell,
+                ] {
+                    (slopes.iter_mut().skip(r).step_by(count)).for_each(|slope| *slope = 0.0);
+                }
+            }
+        }
+        self
+    }
 }
 
 /// The first of `reflections`, for a message.
@@ -1256,6 +1283,58 @@ struct Atoms<'a> {
     displacements: &'a [Displacement],
 }
 
+/// Of the scattering vector as an image sees it, by which U_ij count.
+fn products(lengths: &[f64; 3], hkl: [f64; 3], rotation: &[[i32; 3]; 3]) -> [f64; 6] {
+    let own: [f64; 3] = std::array::from_fn(|i| {
+        let turned = (0..3).map(|k| hkl[k] * f64::from(rotation[k][i]));
+        lengths[i] * turned.sum::<f64>()
+    });
+    INDICES.map(|(i, j)| if i == j { 1.0 } else { 2.0 } * own[i] * own[j])
+}
+
+/// By reflection.
+fn terms_of_atoms(
+    phase: &PhaseModel,
+    geometry: &CellGeometry,
+    s: &[f64],
+    atoms: &Atoms,
+    scattering: &ScatteringBatch,
+) -> Result<Vec<Summands>, EngineError> {
+    use std::f64::consts::PI;
+    let sites = phase.sites.len();
+    let lengths = displacement::reciprocal_lengths(geometry);
+    let images = (phase.lattice.space_group())
+        .expand_sites(atoms.xyz, COORDINATE_TOLERANCE)
+        .map_err(upstream)?;
+    Ok(execution().map_ordered(s.len(), 16, |r| {
+        let hkl = phase.hkl[r].map(f64::from);
+        let sum = hkl.iter().map(|h| h.abs()).sum();
+        let mut terms = Summands::default();
+        let mut last = None;
+        for (&site, rotation) in (images.source_site.iter()).zip(&images.representative_rotation) {
+            let at = r * sites + site;
+            let size = match (&atoms.displacements[site], last) {
+                (Displacement::Isotropic(_), Some((of, size))) if of == site => size,
+                (displacement, _) => {
+                    let exponent = match displacement {
+                        Displacement::Isotropic(u) => EIGHT_PI_SQUARED * u * s[r] * s[r],
+                        Displacement::Anisotropic(tensor) => {
+                            let products = products(&lengths, hkl, rotation);
+                            let sum = products.iter().zip(tensor).map(|(h, u)| h * u);
+                            2.0 * PI * PI * sum.sum::<f64>()
+                        }
+                    };
+                    let length = scattering.real[at].abs() + scattering.imag[at].abs();
+                    atoms.occupancy[site].abs() * length * (-exponent).exp()
+                }
+            };
+            last = Some((site, size));
+            terms.add(size, sum, 0);
+        }
+        terms
+    }))
+}
+
 /// Derivatives of the multiplicity times the mean |F|² of the Friedel mates by the U_ij, or of
 /// |F|² of the reflection itself.
 ///
@@ -1283,13 +1362,7 @@ fn by_tensor(
         let mut slopes = vec![[[0.0; 2]; 6]; sites];
         let places = images.source_site.iter().zip(&images.fractional_xyz);
         for ((&site, xyz), rotation) in places.zip(&images.representative_rotation) {
-            let own: [f64; 3] = std::array::from_fn(|i| {
-                lengths[i]
-                    * (0..3)
-                        .map(|k| hkl[k] * f64::from(rotation[k][i]))
-                        .sum::<f64>()
-            });
-            let products = INDICES.map(|(i, j)| if i == j { 1.0 } else { 2.0 } * own[i] * own[j]);
+            let products = products(&lengths, hkl, rotation);
             let exponent = match &atoms.displacements[site] {
                 Displacement::Isotropic(u) => EIGHT_PI_SQUARED * u * s[r] * s[r],
                 Displacement::Anisotropic(tensor) => {
@@ -3368,10 +3441,7 @@ impl<'a> Model<'a> {
             return Ok(vec![Structure {
                 intensity: listed.map(|value| value.unwrap_or(0.0)).collect(),
                 derivatives: vec![0.0; 6 * d.len()],
-                by_tensor: Vec::new(),
-                by_own: Vec::new(),
-                by_shell: Vec::new(),
-                by_fault: Vec::new(),
+                ..Structure::default()
             }]);
         }
         if self.phases[p].sites.is_empty() {
@@ -3389,7 +3459,8 @@ impl<'a> Model<'a> {
         if let Some(flipping) = self.terms.list().and_then(|list| list.flipping.as_ref())
             && self.phases[p].waves.is_some()
         {
-            return self.polarized(p, d, params, flipping);
+            let structures = self.polarized(p, d, params, flipping)?;
+            return Ok(structures.into_iter().map(Structure::settled).collect());
         }
         self.check_tables_of_moments(p, d, params)?;
         self.calculated(p, (d, self.last_peak(params)?), params)
@@ -3432,21 +3503,16 @@ impl<'a> Model<'a> {
                     };
                     let strength = now.evaluate(&satellites[r], &domains, length, &counts, spread);
                     let by: Vec<_> = now.derivatives(&strength).collect();
-                    (strength.intensity, by)
+                    ([strength.intensity, strength.rounding], by)
                 });
                 self.add_satellites(p, structure, &strengths);
             }
         }
-        Ok(structures)
+        Ok(structures.into_iter().map(Structure::settled).collect())
     }
 
     /// Goes on with the satellites in every column.
-    fn add_satellites(
-        &self,
-        p: usize,
-        structure: &mut Structure,
-        strengths: &[(f64, Vec<(By, f64)>)],
-    ) {
+    fn add_satellites(&self, p: usize, structure: &mut Structure, strengths: &[OfSatellite]) {
         let phase = &self.phases[p];
         let (nuclear, count) = (phase.hkl.len(), phase.count());
         let layout = P1ParameterLayout {
@@ -3472,8 +3538,9 @@ impl<'a> Model<'a> {
         structure.by_own = vec![0.0; own * count];
         let shells = phase.shells.iter().map(ShellModel::count).sum::<usize>();
         structure.by_shell = wider(&structure.by_shell, shells);
-        for (r, (intensity, slopes)) in (nuclear..).zip(strengths) {
+        for (r, ([intensity, rounding], slopes)) in (nuclear..).zip(strengths) {
             structure.intensity.push(*intensity);
+            structure.rounding.push(*rounding);
             for &(by, slope) in slopes {
                 let (values, column) = match by {
                     By::Cell(i) => (&mut structure.derivatives, i),
@@ -3511,12 +3578,12 @@ impl<'a> Model<'a> {
         let xyz = self.coordinates(p, params)?;
         let occupancy = self.site_values(p, params, "occ")?;
         let displacements = self.displacements(p, params)?;
+        let atoms = Atoms {
+            xyz: &xyz,
+            occupancy: &occupancy,
+            displacements: &displacements,
+        };
         if !phase.shells.is_empty() {
-            let atoms = Atoms {
-                xyz: &xyz,
-                occupancy: &occupancy,
-                displacements: &displacements,
-            };
             return self.shelled(p, &s, params, &atoms, &scattering, mates_apart);
         }
         let by_tensor = match displacements
@@ -3527,16 +3594,13 @@ impl<'a> Model<'a> {
                 phase,
                 &geometry,
                 &s,
-                &Atoms {
-                    xyz: &xyz,
-                    occupancy: &occupancy,
-                    displacements: &displacements,
-                },
+                &atoms,
                 [&scattering.real, &scattering.imag],
                 mates_apart,
             )?,
             false => Vec::new(),
         };
+        let terms = terms_of_atoms(phase, &geometry, &s, &atoms, &scattering)?;
         // PhaseSmith takes no negative displacement and no tensor that is not positive definite.
         // An isotropic part makes them so, and the scattering factor takes it out again.
         let lifts: Vec<f64> = (displacements.iter())
@@ -3632,6 +3696,16 @@ impl<'a> Model<'a> {
                 own.for_each(|slope| *slope = -*slope);
             }
         }
+        let rounding = terms.iter().enumerate().map(|(r, terms)| {
+            let partial = phase.partial.get(r).map_or(0.0, |[a, b]| a.hypot(*b));
+            // With P the squares are what is added up.
+            let whole = match partial == 0.0 {
+                true => terms.rounding(),
+                false => 2.0 * (terms.size() + partial),
+            };
+            phase.multiplicity[r] as f64 * terms.rounding() * whole
+        });
+        let rounding = rounding.collect();
         // |F + P|² = |F|² + 2 Re(F P*) + |P|².
         let partial = phase.partial.iter().enumerate();
         for (r, &[a, b]) in partial.filter(|(_, own)| **own != [0.0; 2]) {
@@ -3662,11 +3736,10 @@ impl<'a> Model<'a> {
         }
         Ok(Structure {
             intensity: result.values.intensity,
+            rounding,
             derivatives: result.d_intensity,
             by_tensor,
-            by_own: Vec::new(),
-            by_shell: Vec::new(),
-            by_fault: Vec::new(),
+            ..Structure::default()
         })
     }
 

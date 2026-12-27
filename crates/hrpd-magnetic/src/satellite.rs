@@ -1,11 +1,12 @@
 use crate::cell::{apply, dot, form};
 use crate::factor::{
-    Aspherical, Cause, Change, Damping, Moments, add, along, damping, perpendicular,
+    Aspherical, Cause, Change, Damping, Moments, add, along, damping, oblique, perpendicular,
 };
 use crate::legendre::{gauss, polynomials};
 use crate::modulated::MOST_WAVES;
 use crate::modulated::{ModulatedPart, Section, Term};
 use crate::operation::{turn, turn_moment};
+use crate::rounding::Summands;
 use crate::superspace::{Along, Member};
 use crate::{
     Displacement, LENGTH_PER_MAGNETON, ModulatedAtom, ModulatedParameter, ModulatedStructure,
@@ -67,6 +68,7 @@ impl ModulatedStructure {
             square_by: &square_by,
         };
         let mut total = Amplitude::default();
+        let mut terms = [Summands::default(); 2];
         let mut total_by = vec![Amplitude::default(); square_by.len()];
         let of_densities: usize = density.counts.iter().sum();
         let of_spreads: usize = spread.counts.iter().sum();
@@ -106,7 +108,8 @@ impl ModulatedStructure {
                     spread: (spread.at)(number, turned),
                 };
                 let by_shape = [&mut *by_density, &mut *by_spread];
-                self.add_image(&place, &image, &mut total, &mut total_by, by_shape);
+                let total = (&mut total, &mut terms);
+                self.add_image(&place, &image, total, &mut total_by, by_shape);
             }
         }
 
@@ -142,7 +145,10 @@ impl ModulatedStructure {
         let scale = f64::from(reflection.multiplicity);
         let magneton = LENGTH_PER_MAGNETON * LENGTH_PER_MAGNETON;
         let spacing = square.sqrt().recip();
+        let [of_nuclei, of_moments] = terms.map(|terms| terms.rounding());
+        let of_moments = of_moments * oblique(&self.cell, q, square);
         Strength {
+            rounding: scale * (of_nuclei.powi(2) + magneton * of_moments.powi(2)),
             spacing,
             spacing_by: square_by
                 .iter()
@@ -234,7 +240,7 @@ impl ModulatedStructure {
         &self,
         place: &Place,
         image: &Image,
-        total: &mut Amplitude,
+        (total, [of_nuclei, of_moments]): (&mut Amplitude, &mut [Summands; 2]),
         total_by: &mut [Amplitude],
         [by_density, by_spread]: [&mut [Amplitude]; 2],
     ) {
@@ -272,6 +278,16 @@ impl ModulatedStructure {
             form_factor: (factor, factor_slope),
         } = scattering;
         total.add(length, factor, &whole);
+        let sum = (0..3).map(|a| {
+            let order = orders.iter().map(|m| f64::from(m.abs())).sum::<f64>();
+            (hkl[a].abs() + order) * atom.position[a].abs().max(1.0)
+        });
+        let (sum, size) = (sum.sum(), (share * damping.value).abs());
+        let spread_size = spread.as_ref().map_or(1.0, |s| s.value.norm().max(1.0));
+        let [nuclear, moment] = mean.sizes;
+        let length_size = length.re.abs() + length.im.abs();
+        of_nuclei.add(size * spread_size * length_size * nuclear, sum, nodes.len());
+        of_moments.add(size * factor.norm() * moment, sum, nodes.len());
         let spread_by = |by: Complex64| Part {
             nuclear: bare * by,
             ..Part::default()
@@ -648,6 +664,7 @@ fn mean(
     let orders = orders.map(f64::from);
     let mut mean = Mean {
         whole: Part::default(),
+        sizes: [0.0; 2],
         slope: Part::default(),
         shifted: [Part::default(); 3],
         widened: vec![Part::default(); if is_widened { 6 } else { 0 }],
@@ -688,6 +705,8 @@ fn mean(
             mean.shifted[a].add(shift[a].0 * full, now);
         }
         mean.whole.add(full, now);
+        mean.sizes[0] += full.norm();
+        mean.sizes[1] += full.norm() * now.iter().map(|m| m.abs()).sum::<f64>();
         mean.slope.add_part(1.0, &slope);
         for (widened, u) in mean.widened.iter_mut().zip(&vibration) {
             widened.add(u.0 * full, now);
@@ -881,6 +900,8 @@ impl Node {
 /// Means over x₄, x₅ and x₆.
 struct Mean {
     whole: Part,
+    /// Of the filling and of the moment at every node, whatever they cancel to.
+    sizes: [f64; 2],
     /// Of the derivative along [`direction`].
     slope: Part,
     /// Times each component of the displacement.
