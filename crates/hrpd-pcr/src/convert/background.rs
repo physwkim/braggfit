@@ -134,6 +134,18 @@ impl Background {
         }
     }
 
+    /// The amplitudes and distances of the waves in Q.
+    pub fn waves(&self) -> Vec<Param> {
+        match self {
+            Self::Debye {
+                amplitudes,
+                distances,
+                ..
+            } => [&amplitudes[..], distances].concat(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The function of 2θ and, where it is a polynomial, its number of terms. `scan` is the range
     /// of the data the program reads, `half` where the first cosine is −1.
     fn function(
@@ -164,6 +176,35 @@ impl Background {
                 (Box::new(function), Some(terms))
             }
         }
+    }
+
+    /// The lowest value at these places, None for a background by points or a file; `momentum` is
+    /// 4π sin θ/λ of a place.
+    pub fn lowest(
+        &self,
+        places: &[f64],
+        origin: f64,
+        half: f64,
+        scan: [f64; 2],
+        momentum: impl Fn(f64) -> f64,
+    ) -> Option<f64> {
+        if self.smooth().is_empty() {
+            return None;
+        }
+        let (smooth, _) = self.function(values(self.smooth()), origin, half, scan);
+        let inverse = values(self.inverse());
+        let waves = values(&self.waves());
+        let (amplitudes, distances) = waves.split_at(waves.len() / 2);
+        let waves = (amplitudes.iter().zip(distances)).filter(|(a, r)| **a != 0.0 && **r != 0.0);
+        let at = |x: &f64| {
+            let inverse: f64 = (1..).zip(&inverse).map(|(n, c)| c / x.powi(n)).sum();
+            let wave = |(amplitude, distance): (&f64, &f64)| {
+                let phase = momentum(*x) * distance;
+                amplitude * phase.sin() / phase
+            };
+            smooth(*x) + inverse + waves.clone().map(wave).sum::<f64>()
+        };
+        places.iter().map(at).min_by(f64::total_cmp)
     }
 
     /// Series over `range` of what is not a term of the engine by itself; each of the `moves` is

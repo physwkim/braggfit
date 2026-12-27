@@ -3,6 +3,7 @@
 //! The manual gives the calibration; what the widths and the sample do on the scale of energy is
 //! from calculations with the program.
 
+use std::f64::consts::PI;
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
@@ -72,6 +73,11 @@ impl Law {
             c2: file.calibration[1] + value(own.law.ste2),
             widths: file.widths,
         })
+    }
+
+    /// 4π sin θ/λ at an energy.
+    pub fn momentum(&self, energy: f64) -> f64 {
+        2.0 * PI * per_wavelength(self.two_theta) * energy
     }
 
     /// What a variance of 1/d² there is times here. The width by strain is c·√c·d·√ΣS there, which

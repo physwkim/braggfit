@@ -78,6 +78,7 @@ fn converted(made: &Rewritten) -> Conversion {
         further_background: made.further_background[0].clone(),
         least_background: made.least_background,
         held_background: made.held_background,
+        background_below_zero: true,
         ratio_code: made.ratio_codes[0],
         magnetic_operations: made.magnetic_operations.clone(),
         ..Input::default()

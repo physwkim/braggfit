@@ -303,6 +303,40 @@ fn a_beam_polarized_in_the_plane_comes_back() {
 }
 
 #[test]
+fn a_background_below_zero_is_written_only_by_points() {
+    let points = "[background]\npoints = [[20.0, -30.0], [100.0, -30.0]]\n";
+    let inverse = "[background]\ninverse = { at = 20.0, terms = 1 }\n";
+    let debye = "[background]\ndistances = [2.5]\n";
+    let waves = "\"pattern/background/debye1\" = 200.0\n";
+    let cases = [
+        ("", "-5.0", "", true),
+        ("", "4.0", "", false),
+        (
+            inverse,
+            "4.0",
+            "\"pattern/background/inverse1\" = -20.0\n",
+            true,
+        ),
+        (debye, "4.0", waves, true),
+        (points, "0.0", "", false),
+    ];
+    for (parts, constant, more, is_refused) in cases {
+        let values = VALUES
+            .replace("value = 50.0", &format!("value = {constant}"))
+            .replace("\"pattern/background/2\" = -4.0", "");
+        let folder = made("below", &format!("{HEAD}{parts}{PHASE}{values}{more}"));
+        let ran = run(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+        let said = String::from_utf8(ran.stderr).unwrap();
+        let named = said.contains("which the program takes as zero");
+        assert_eq!(
+            (named, !ran.status.success()),
+            (is_refused, is_refused),
+            "{parts}{said}"
+        );
+    }
+}
+
+#[test]
 fn a_line_without_absorption_comes_back() {
     let across = "transmission]\nincidence = 30.0";
     let cases = [

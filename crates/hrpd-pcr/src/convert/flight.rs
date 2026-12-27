@@ -183,6 +183,20 @@ pub fn time(flight: &Flight, d: f64) -> f64 {
     share * (zero + c * d) + (1.0 - share) * (zero_t + c_t * d - b_t / d)
 }
 
+/// The spacing with its peak at a time, by halving.
+pub fn spacing(flight: &Flight, at: f64) -> f64 {
+    let (mut low, mut high) = (1.0e-3, 1.0e3);
+    for _ in 0..60 {
+        let middle = 0.5 * (low + high);
+        if time(flight, middle) < at {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 /// Whether phases of a bank differ in the widths, the pulse or the absorption.
 pub fn own_widths(setting: &Setting) -> bool {
     let absorption = [term("", ABS1), term("", ABS2)];

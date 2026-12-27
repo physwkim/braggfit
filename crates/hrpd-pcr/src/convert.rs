@@ -151,6 +151,8 @@ pub struct Input {
     pub least_background: Option<f64>,
     /// For how many iterations the background stays as it is, for a program that has that.
     pub held_background: usize,
+    /// For a program that lets a function of the background fall below zero.
+    pub background_below_zero: bool,
     /// Folded with the peaks of all phases, for a program that has it.
     pub folded: Option<Folded>,
     /// Peaks with two sides over times of flight, for a program that has them. The control file has
@@ -1271,6 +1273,9 @@ fn curve(
     };
     let mut terms = 1;
     let mut parts = background(setting, &data, &mut terms, links, log);
+    if !setting.input.background_below_zero {
+        cut_background(setting, &data, law.as_ref(), log);
+    }
     parts.push_str(&background_peaks(
         &setting.input.background_peaks,
         links,
@@ -1988,6 +1993,44 @@ fn no_polynomial(terms: &mut usize, links: &mut Links) {
     links.set("pattern/background/0", 0.0);
 }
 
+/// Of the highest intensity: a background no further below zero counts as zero.
+pub(crate) const VISIBLE: f64 = 1.0e-3;
+
+/// Where the first cosine of the background is −1.
+fn first_node(setting: &Setting, data: &Observed) -> f64 {
+    match setting.pattern.flight {
+        Some(_) => data.scan[1],
+        None => 180.0,
+    }
+}
+
+/// The program takes a function below zero as zero at each point, but not a line through points.
+fn cut_background(setting: &Setting, data: &Observed, law: Option<&energy::Law>, log: &mut Log) {
+    let given = &setting.pattern.background;
+    let momentum = |x: f64| match (&setting.pattern.flight, law) {
+        (Some(flight), _) => 2.0 * PI / flight::spacing(flight, x),
+        (_, Some(law)) => law.momentum(x),
+        _ => {
+            let wavelength = setting.pattern.optics.item.lambda1.get();
+            4.0 * PI * (0.5 * x).to_radians().sin() / wavelength
+        }
+    };
+    let origin = setting.pattern.optics.item.bkpos.get();
+    let half = first_node(setting, data);
+    let lowest = given.lowest(&data.kept.two_theta, origin, half, data.scan, momentum);
+    let highest = data.kept.intensity.iter().copied().fold(0.0, f64::max);
+    let Some(lowest) = lowest.filter(|lowest| *lowest < -VISIBLE * highest) else {
+        return;
+    };
+    let reason = format!("falls to {lowest:.3}, which the program takes as zero");
+    let parts = [given.smooth(), given.inverse(), &given.waves()].concat();
+    if parts.iter().any(|param| param.item.is_refined()) {
+        log.note(given.line(), "background", reason);
+    } else {
+        log.drop(given.line(), "background", reason);
+    }
+}
+
 /// The background; returns the keys of its table besides the polynomial of `terms` terms.
 fn background(
     setting: &Setting,
@@ -2062,10 +2105,7 @@ fn background(
         log.fatal(setting.pattern.optics.line, "Bkpos", "is zero");
         return keys;
     }
-    let half = match setting.pattern.flight {
-        Some(_) => data.scan[1],
-        None => 180.0,
-    };
+    let half = first_node(setting, data);
     let coefficients = given.smooth();
     let unit = |i: usize| {
         let mut row = vec![0.0; coefficients.len()];

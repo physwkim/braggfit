@@ -388,6 +388,7 @@ fn rewritten(
         further_background: made.further_background[index].clone(),
         least_background: made.least_background,
         held_background: made.held_background,
+        background_below_zero: true,
         folded: made.folded[index],
         split_over_times: made.split_over_times[index],
         ratio_code: made.ratio_codes[index],

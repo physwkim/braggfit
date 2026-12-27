@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use hrpd_engine::{
     BackgroundSpec, EnergyDispersive, IntensityList, Interpolation, Line, LorentzLaw, Member,
-    Phase, Radiation, Setup, TermSpec, TimeOfFlight, Weighting,
+    Phase, Radiation, Setup, TermSpec, TimeOfFlight, Weighting, background_part_at,
 };
 
 use hrpd_io::Pattern as Curve;
@@ -13,7 +13,7 @@ use super::energy::{self, Scale};
 use super::list::Listing;
 use super::superspace::has_widths;
 use super::{ExportError, Files, Loss, Source, at, flight, list, number};
-use crate::convert::{NEUTRON, TIMES, VARIANCE};
+use crate::convert::{NEUTRON, TIMES, VARIANCE, VISIBLE};
 use crate::model::{
     Background, Microabsorption, Optics, Param, Pattern, PatternControl, PatternOutput, Point,
     Range, Shifts,
@@ -562,6 +562,7 @@ pub fn pattern<'a>(
     let excluded = (excluded.into_iter().flatten()).filter(|[from, to]| *to > low && *from < high);
     let excluded = excluded.map(|ends| at(ends.map(number))).collect();
     let background = background(setup, codes, scope, [low, high]);
+    cut_background(setup, codes, scope, [low, high]);
 
     let pattern = Pattern {
         active: at(true),
@@ -708,6 +709,43 @@ fn chebyshev(order: usize) -> Vec<f64> {
         last = std::mem::replace(&mut own, next);
     }
     own
+}
+
+/// Points are written as points, which the program does not cut.
+fn cut_background(setup: &Setup, codes: &mut Codes, scope: Scope, [low, high]: [f64; 2]) {
+    let part = setup.background_parts.first().map(|part| part.spec());
+    if matches!(part, Some(Some(BackgroundSpec::Points { .. }))) {
+        return;
+    }
+    let value = |name: &str| codes.value(&scope.name(codes, name));
+    let coefficients: Vec<f64> = (0..setup.background_terms)
+        .map(|i| value(&format!("pattern/background/{i}")))
+        .collect();
+    let is_written = matches!(
+        part,
+        Some(Some(
+            BackgroundSpec::Debye { .. } | BackgroundSpec::Inverse { .. }
+        ))
+    );
+    let at = |x: &f64| {
+        let angle = ((2.0 * x - low - high) / (high - low).max(1.0e-9))
+            .clamp(-1.0, 1.0)
+            .acos();
+        let terms = (0..).zip(&coefficients);
+        let series: f64 = terms.map(|(i, c)| c * (f64::from(i) * angle).cos()).sum();
+        let part = is_written.then(|| background_part_at(setup, 0, *x, |name| Ok(value(name))));
+        series + part.and_then(Result::ok).unwrap_or(0.0)
+    };
+    let lowest = setup.data.two_theta.iter().map(at).fold(0.0, f64::min);
+    let highest = (setup.data.intensity.iter().copied()).fold(0.0, f64::max);
+    if lowest < -VISIBLE * highest {
+        let reason = format!("falls to {lowest:.3}, which the program takes as zero");
+        codes.leave(
+            format!("the background of {}", scope.pattern),
+            &reason,
+            Loss::Program,
+        );
+    }
 }
 
 fn background(setup: &Setup, codes: &mut Codes, scope: Scope, ends: [f64; 2]) -> Background {

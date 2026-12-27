@@ -896,6 +896,37 @@ fn every_background_is_the_same_function() {
     }
 }
 
+#[test]
+fn a_function_of_the_background_below_zero_is_told() {
+    let none = "  0 0 0 0 0 0\n";
+    let of = |codes: &str, constant: &str| format!("  {constant} 0 0 0 0 0\n  {codes} 0 0 0 0 0\n");
+    let rows = |kind: &str, codes: &str| match kind {
+        "0" => of(codes, "-30.0"),
+        "-5" => of(codes, "-30.0") + &none.repeat(6),
+        "-4" => of(codes, "-30.0") + &none.repeat(4),
+        "-3" => of(codes, "1.0") + "  0 0 0 -100.0 0 0\n" + none,
+        _ => {
+            let waves = "  300.0 0 0 0 0 0\n  0 0 0 0 0 0\n  2.5 0 0 0 0 0\n";
+            of(codes, "1.0") + waves + none
+        }
+    };
+    let told = "which the program takes as zero";
+    for kind in ["0", "-5", "-4", "-3", "-1"] {
+        let said = refusal(&with_background(kind, &rows(kind, "0")));
+        assert!(said.contains(told), "{kind}: {said}");
+        assert!(
+            background(kind, &rows(kind, "171.0"))
+                .notes()
+                .contains(told)
+        );
+    }
+    assert!(!background("0", &of("0", "30.0")).notes().contains(told));
+    let points: Vec<_> = (0..8)
+        .map(|i| (20.0 + 12.0 * f64::from(i), -30.0, 0.0))
+        .collect();
+    assert!(!project(&with_spline(&points)).notes().contains(told));
+}
+
 /// The background at `x` after its free terms are moved, with the others by their ties.
 fn moved(p: &Project, by: f64, x: f64) -> f64 {
     let free = |name: &str| p.value(name) + if p.is_free(name) { by } else { 0.0 };
