@@ -927,6 +927,27 @@ fn a_function_of_the_background_below_zero_is_told() {
     assert!(!project(&with_spline(&points)).notes().contains(told));
 }
 
+#[test]
+fn a_measured_or_filtered_background_below_zero_stays() {
+    let input = Input {
+        background: Some(Data {
+            two_theta: vec![20.0, 100.0],
+            intensity: vec![-30.0, -30.0],
+            ..Data::default()
+        }),
+        ..Input::default()
+    };
+    for (kind, rows) in [
+        ("1", "  1.0 0.0 0.0 0.0\n  0.0 0 0 0\n"),
+        ("-2", "    101\n"),
+    ] {
+        let text = with_background(kind, rows);
+        let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+        assert!(!p.notes().contains("as zero"), "{kind}: {}", p.notes());
+        assert!(p.toml["background"].get("least").is_none());
+    }
+}
+
 /// The background at `x` after its free terms are moved, with the others by their ties.
 fn moved(p: &Project, by: f64, x: f64) -> f64 {
     let free = |name: &str| p.value(name) + if p.is_free(name) { by } else { 0.0 };
