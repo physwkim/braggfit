@@ -352,6 +352,9 @@ fn what_a_list_cannot_say_is_refused_by_name() {
     assert!(missing.contains("is missing"), "{missing}");
     let broken = refusal(CRYSTAL, "Made up\n(3i4,2f8.1,i4)\n");
     assert!(broken.contains("the list of intensities"), "{broken}");
+    let countless = format!("Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n {}\n", u64::MAX);
+    let broken = refusal(CRYSTAL, &countless);
+    assert!(broken.contains("the list of intensities"), "{broken}");
     for (old, new, item) in [
         ("1.0   0   4   0", "1.0   0   0   0", "Irf"),
         ("  3.0000  0.0000    1 ", "  3.0000  0.0000    2 ", "Jtyp"),

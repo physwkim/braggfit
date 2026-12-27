@@ -918,7 +918,7 @@ fn vectors(line: &str) -> Option<usize> {
     if line.split_whitespace().count() != 1 {
         return Some(0);
     }
-    line.trim().parse::<usize>().ok().map(|n| 1 + n)
+    line.trim().parse::<u32>().ok().map(|n| 1 + n as usize)
 }
 
 /// Where the fourth integer of a Fortran format is and how wide.
