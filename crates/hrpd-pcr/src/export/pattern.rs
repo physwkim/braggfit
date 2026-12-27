@@ -154,6 +154,7 @@ pub fn pattern<'a>(
     let mut about_axis = is_neutron;
     let mut thickness = 0.0;
     let mut second_thickness = None;
+    let mut second_mu_r = None;
     let mut ratio_of_lines = 1.0;
     let mut wavelength_of_second = false;
     let mut specimens = 0;
@@ -175,17 +176,13 @@ pub fn pattern<'a>(
             }
             TermSpec::Transmission { incidence, .. } => {
                 specimens += 1;
-                thickness = codes.constant(&own(codes, "mu_t"), "the absorption");
+                thickness = told(codes.constant(&own(codes, "mu_t"), "the absorption"));
                 match incidence {
                     None => ilo = Some(2),
                     Some(angle) => {
                         ilo = Some(4);
                         range.psd = number(*angle);
                         factor = thickness;
-                        if thickness == 0.0 {
-                            let reason = "without absorption this Ilo has no intensity";
-                            codes.leave(here("incidence"), reason, Loss::Curve);
-                        }
                     }
                 }
             }
@@ -212,11 +209,11 @@ pub fn pattern<'a>(
             }
             TermSpec::LineAbsorption { line: 1, .. } => {
                 let name = own(codes, "muR2");
-                optics.second_mu_r = number(codes.constant(&name, "the absorption"));
+                second_mu_r = Some(codes.constant(&name, "the absorption"));
             }
             TermSpec::LineThickness { line: 1, .. } => {
                 let name = own(codes, "mu_t2");
-                second_thickness = Some(codes.constant(&name, "the absorption"));
+                second_thickness = Some(told(codes.constant(&name, "the absorption")));
             }
             TermSpec::Pitschke { .. } => {
                 let [c, tau] = ["roughness_c", "roughness_tau"].map(|name| own(codes, name));
@@ -374,6 +371,11 @@ pub fn pattern<'a>(
             }
         }
     }
+    if let Some(second) = second_mu_r.filter(|second| *second != 0.0 || optics.mu_r.get() != 0.0) {
+        // The sign of the first selects the law of both.
+        optics.mu_r = number(-told(-optics.mu_r.get()));
+        optics.second_mu_r = number(told(second));
+    }
     if specimens > 1 {
         let reason = "two arrangements of the specimen at once";
         codes.leave(here("specimen"), reason, Loss::Curve);
@@ -443,7 +445,7 @@ pub fn pattern<'a>(
     } else if let Some(second) = setup.lines.get(1) {
         let mut ratio = second.weight / setup.lines[0].weight * ratio_of_lines;
         if control.ilo == 4
-            && let Some(second) = second_thickness.filter(|second| *second != 0.0)
+            && let Some(second) = second_thickness
         {
             ratio *= thickness / second;
         }
@@ -598,6 +600,14 @@ pub fn pattern<'a>(
         list: None,
     };
     Ok((pattern, plan))
+}
+
+/// The program takes an absorption of 0 for one that is not given; the least that counts for it.
+fn told(absorption: f64) -> f64 {
+    match absorption {
+        0.0 => 1.0e-4,
+        own => own,
+    }
 }
 
 fn centre([low, high]: [f64; 2]) -> f64 {

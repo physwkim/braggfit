@@ -273,16 +273,48 @@ fn a_capillary_comes_back() {
     assert_eq!(ours.params["pattern/muR"].value, 0.6);
     assert!(back.params.contains_key("pattern/muR"));
     same(&ours, &back);
+    assert_eq!(of_the_lines(&folder, "muR"), -0.6);
+}
+
+/// Item `name` of the line with the wavelengths.
+fn of_the_lines(folder: &Path, name: &str) -> f64 {
     let written = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
     let mut lines = written.lines();
     let names = lines.find(|line| line.contains("Cthm")).unwrap();
-    let column = names[1..].split_whitespace().position(|name| name == "muR");
-    let value = lines
-        .next()
-        .unwrap()
-        .split_whitespace()
-        .nth(column.unwrap());
-    assert_eq!(value.unwrap().parse(), Ok(-0.6));
+    let column = names[1..].split_whitespace().position(|own| own == name);
+    let mut values = lines.next().unwrap().split_whitespace();
+    values.nth(column.unwrap()).unwrap().parse().unwrap()
+}
+
+#[test]
+fn a_line_without_absorption_comes_back() {
+    let across = "transmission]\nincidence = 30.0";
+    let cases = [
+        ("capillary", "capillary]", "mu_r", [0.0, 1.6], [-1e-4, 1.6]),
+        ("capillary", "capillary]", "mu_r", [0.8, 0.0], [-0.8, 1e-4]),
+        ("plate", "transmission]", "mu_t", [0.0, 0.8], [1e-4, 0.8]),
+        ("plate", "transmission]", "mu_t", [0.8, 0.0], [0.8, 1e-4]),
+        ("plate", across, "mu_t", [0.0, 0.8], [1e-4, 0.8]),
+        ("plate", across, "mu_t", [0.8, 0.0], [0.8, 1e-4]),
+    ];
+    for (geometry, specimen, name, [first, second], written) in cases {
+        let head = HEAD.replace(
+            "wavelength = 1.2\npolarization = 0.9",
+            "radiation = \"neutron\"",
+        );
+        let phase = PHASE.replace("anomalous = \"table\"\n", "");
+        let values = VALUES.replace("value = 1e-3", "value = 1.0");
+        let lines = format!(
+            "[[instrument.line]]\nwavelength = 1.2\nweight = 1.0\n[[instrument.line]]\n\
+             wavelength = 1.3\nweight = 0.5\n{name} = {second:?}\n\
+             [specimen.{specimen}\n{name} = {first:?}\n"
+        );
+        let folder = made("bare-line", &format!("{head}{lines}{phase}{values}"));
+        let (ours, back) = comes_back(&folder, geometry);
+        same_curve(&ours, &back);
+        let found = ["muR", "2nd-muR"].map(|name| of_the_lines(&folder, name));
+        assert_eq!(found, written, "{specimen}");
+    }
 }
 
 #[test]
