@@ -19,6 +19,8 @@ pub struct Corners {
 /// Distance of the straight lines from the curve, in parts of the largest height.
 const CLOSE: f64 = 1.0e-3;
 const STEP: f64 = 1.0e-9;
+/// Lines between two points, beyond any curve that a background has.
+const MOST_PARTS: f64 = 1.0e4;
 
 impl<'a> Spline<'a> {
     /// Nothing where the equations have no solution, as with two points at one place.
@@ -66,8 +68,9 @@ impl<'a> Spline<'a> {
         shares.iter().zip(heights).map(|(s, y)| s[0] * y).sum()
     }
 
-    /// The curve over `range`, level before the first written point.
-    pub fn corners(&self, heights: &[f64], range: [f64; 2]) -> Corners {
+    /// The curve over `range`, level before the first written point. Nothing where it swings too
+    /// far between two points to be drawn.
+    pub fn corners(&self, heights: &[f64], range: [f64; 2]) -> Option<Corners> {
         let [low, high] = range;
         let first = self.at[0];
         let mut ends: Vec<f64> = (self.at.iter().copied())
@@ -100,10 +103,14 @@ impl<'a> Spline<'a> {
             let bend = [from, to].map(|x| of(&self.shares(i, x), 1).abs());
             let sag = bend[0].max(bend[1]) * (to - from).powi(2) / 8.0;
             let parts = if is_level || largest == 0.0 {
-                1
+                1.0
             } else {
-                (sag / (CLOSE * largest)).sqrt().ceil().max(1.0) as usize
+                (sag / (CLOSE * largest)).sqrt().ceil().max(1.0)
             };
+            if parts > MOST_PARTS {
+                return None;
+            }
+            let parts = parts as usize;
             for part in 0..=parts {
                 let x = from + (to - from) * part as f64 / parts as f64;
                 let now = shares(x);
@@ -123,7 +130,7 @@ impl<'a> Spline<'a> {
                 }
             }
         }
-        corners
+        Some(corners)
     }
 }
 
@@ -160,7 +167,10 @@ mod tests {
             let a = 1.0 - b;
             a * y[1] + b * y[2] + (a * a * a - a) * 6400.0 / 6.0 * bend
         };
-        let corners = Spline::new(&at).unwrap().corners(&y, [20.0, 100.0]);
+        let corners = Spline::new(&at)
+            .unwrap()
+            .corners(&y, [20.0, 100.0])
+            .unwrap();
         assert!(corners.at.windows(2).all(|w| w[0] < w[1]));
         let height = |k: usize| -> f64 { (0..3).map(|i| corners.shares[i][k] * y[i]).sum() };
         let first = corners.at.iter().position(|x| *x == 60.0).unwrap();

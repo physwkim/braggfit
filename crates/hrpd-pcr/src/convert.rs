@@ -2320,7 +2320,11 @@ fn through_corners(
         log.fatal(line, "background", reason);
         return String::new();
     };
-    let Corners { at, shares } = spline.corners(&heights, range);
+    let Some(Corners { at, shares }) = spline.corners(&heights, range) else {
+        let reason = "the spline swings too far between two of its points";
+        log.fatal(line, "background", reason);
+        return String::new();
+    };
     let height =
         |knot: usize| -> f64 { shares.iter().zip(&heights).map(|(s, y)| s[knot] * y).sum() };
     // The height at the end of the data is that of the last point.

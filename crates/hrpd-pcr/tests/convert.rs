@@ -3551,3 +3551,11 @@ fn the_sine_shift_of_a_pattern_is_one_number_of_all_its_phases() {
     assert!(p.is_free("pattern/displacement"));
     assert!(p.toml.get("specimen").is_none());
 }
+
+#[test]
+fn a_spline_that_swings_beyond_any_background_is_refused() {
+    let rows = [30.0, 40.0, 40.0 + 1.0e-9, 60.0, 80.0, 100.0];
+    let rows = rows.map(|x| (x, if x == 40.0 { 500.0 } else { 120.0 - x }, 0.0));
+    let reason = refusal(&with_spline(&rows));
+    assert!(reason.contains("swings too far"), "{reason}");
+}
