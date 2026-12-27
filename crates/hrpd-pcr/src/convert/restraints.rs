@@ -67,6 +67,9 @@ fn image(turn: f64, translation: [f64; 3], group: &SpaceGroup) -> Result<String,
     if !known {
         return Err(format!("{turn} is not a number of the manual's rotations"));
     }
+    if translation.iter().any(|v| v.abs() >= 1000.0) {
+        return Err("a translation of 1000 cells or more".into());
+    }
     let axes = ROTATIONS[number as usize - 1];
     let sign = if turn < 0.0 { -1 } else { 1 };
     let rotation = axes.map(|axis| row(axis).map(|v| sign * v));

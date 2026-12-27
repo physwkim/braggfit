@@ -2615,6 +2615,8 @@ fn restraints_that_a_project_cannot_hold() {
     );
     let nameless = reasons("Zn S 25 0.0 0.0 0.0 1.989 0.002\n");
     assert!(nameless.contains("no atom is called S"), "{nameless}");
+    let far = reasons("Zn O 25 1e18 0.0 0.0 1.989 0.002\n");
+    assert!(far.contains("1000 cells"), "{far}");
     let short = reasons("Zn O 25 0.0 0.0 0.0 1.989\n");
     assert!(short.contains("numbers are missing"), "{short}");
 }
