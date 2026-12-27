@@ -265,6 +265,10 @@ fn what_is_not_the_same_shell_here_is_refused() {
     refused(&kind("TORE"), "only spherical shells");
     refused(&kind("SPHE"), "f3 = 0");
     let harmonics = |harmonics| Site { harmonics, ..CUBIC }.cubic();
+    refused(
+        &harmonics("klj 0 1 0 0 0 1 0 0 0 1\n 0 1\n"),
+        "1 to 12 coefficients",
+    );
     refused(&harmonics("klj 1 1 1 0 0 1 0 0 0 1\n 0 1\n"), "no rotation");
     refused(&harmonics("klj 1 1 0 0 0 1 0 0 0 1\n 4 1\n"), "l = 0");
     refused(

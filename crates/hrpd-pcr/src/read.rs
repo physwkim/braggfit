@@ -1859,8 +1859,9 @@ fn object(lines: &mut Lines, kind: &str) -> Result<Object> {
     let numbers = split(&words[1..]);
     let count = parse_number(line, "Ncoeff", numbers[0])?;
     let count = whole(line.number, "Ncoeff", count)?;
-    let Some(count) = usize::try_from(count).ok().filter(|n| *n <= 12) else {
-        let reason = "an object has at most 12 coefficients";
+    let count = usize::try_from(count).ok();
+    let Some(count) = count.filter(|n| (1..=12).contains(n)) else {
+        let reason = "an object has 1 to 12 coefficients";
         return Err(Issue::new(line.number, "Ncoeff", reason));
     };
     let axes = match numbers.len() - 1 {
