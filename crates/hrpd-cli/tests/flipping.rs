@@ -1,11 +1,14 @@
 //! A list of flipping ratios from the input to the result.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
 #[test]
 fn flipping_ratios_are_calculated_and_refined() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("flipping");
+    let folder = scratch::folder().join("flipping");
     std::fs::create_dir_all(&folder).unwrap();
     let hkls = (0..4).flat_map(|h| (0..4).flat_map(move |k| (1..4).map(move |l| [h, k, l])));
     let hkls: Vec<_> = hkls.collect();

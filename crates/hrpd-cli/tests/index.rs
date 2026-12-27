@@ -2,6 +2,8 @@
 
 #[path = "../../hrpd-index/tests/support/pattern.rs"]
 mod pattern;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -16,7 +18,7 @@ fn hrpd(folder: &Path, args: &[&str]) -> Output {
 
 #[test]
 fn the_cell_of_a_pattern_is_found() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("index-cli");
+    let folder = scratch::folder().join("index-cli");
     std::fs::create_dir_all(&folder).unwrap();
     let two_theta: Vec<f64> = (0..10_000).map(|i| 5.0 + 0.005 * f64::from(i)).collect();
     let cell = [4.76, 4.76, 6.12, 90.0, 90.0, 120.0];
@@ -149,7 +151,7 @@ fn the_cell_of_a_pattern_is_found() {
 
 #[test]
 fn the_cells_of_a_mixture_are_found_one_after_another() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("index-mixture");
+    let folder = scratch::folder().join("index-mixture");
     std::fs::create_dir_all(&folder).unwrap();
     let two_theta: Vec<f64> = (0..10_000).map(|i| 5.0 + 0.005 * f64::from(i)).collect();
     let other = |h, k, l| {

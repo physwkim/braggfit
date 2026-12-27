@@ -1,12 +1,13 @@
 //! `hrpd layers` on stacks whose rods and spots are known.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn folder(name: &str, [beta, gamma]: [f64; 2], transitions: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("layers")
-        .join(name);
+    let folder = scratch::folder().join("layers").join(name);
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let cif = format!(

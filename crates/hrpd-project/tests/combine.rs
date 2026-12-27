@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 
 use hrpd_io::{Loaded, Pattern};
@@ -7,7 +10,7 @@ use hrpd_project::combine::{Combination, Combined, How, Scaling};
 mod nxazint;
 
 fn file(name: &str, text: &str) -> PathBuf {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("combine");
+    let folder = scratch::folder().join("combine");
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join(name);
     std::fs::write(&path, text).unwrap();

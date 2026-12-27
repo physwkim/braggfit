@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -25,7 +28,7 @@ fn valences(options: &[&str]) -> (Output, String) {
 
 #[test]
 fn a_pair_by_hand_goes_before_the_table() {
-    let table = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-valences.cif");
+    let table = scratch::folder().join("made-valences.cif");
     std::fs::write(&table, TABLE).unwrap();
     let table = table.to_str().unwrap();
     let charges = ["--charges", "Pb=2, S=6, O=-2"];
@@ -76,7 +79,7 @@ fn what_is_missing_is_named() {
 #[test]
 fn many_structures_stand_side_by_side() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");
-    let made = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let made = scratch::folder();
     let broken = made.join("broken.cif");
     std::fs::write(&broken, "data_broken\n").unwrap();
     let survey = |options: &[&str]| {

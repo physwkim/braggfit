@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -11,7 +14,7 @@ fn density(options: &[&str]) -> Output {
 #[test]
 fn the_name_of_the_file_says_whether_it_is_the_map_or_its_peaks() {
     let written = |name: &str| {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let path = scratch::folder().join(name);
         let path = path.to_str().unwrap();
         let done = density(&["--map", "calculated", "--peaks", "2", "--out", path]);
         let said = String::from_utf8_lossy(&done.stderr).into_owned();
@@ -45,7 +48,7 @@ fn the_name_of_the_file_says_whether_it_is_the_map_or_its_peaks() {
     assert!(vectors.contains(" origin 0.000 0.000\n"), "{vectors}");
     let (done, said, _) = written("density.mem");
     assert!(!done && said.contains("observed or a difference"), "{said}");
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("entropy.mem");
+    let path = scratch::folder().join("entropy.mem");
     let done = density(&["--map", "observed", "--out", path.to_str().unwrap()]);
     assert!(done.status.success(), "{done:?}");
     let text = std::fs::read_to_string(path).unwrap();
@@ -60,7 +63,7 @@ fn the_name_of_the_file_says_whether_it_is_the_map_or_its_peaks() {
 /// Twice the amplitude over the volume is the height of a wave.
 #[test]
 fn a_map_is_made_of_coefficients_in_a_file() {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("coefficients.txt");
+    let path = scratch::folder().join("coefficients.txt");
     std::fs::write(&path, "# one wave\n0 0 2 180 25 9\n").unwrap();
     let path = path.to_str().unwrap();
     let made = |options: &[&str]| density(&[&["--from", path], options].concat());
@@ -89,7 +92,7 @@ fn a_map_is_made_of_coefficients_in_a_file() {
 
 #[test]
 fn a_map_that_was_written_is_read_again() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let peaks = |options: &[&str]| -> Vec<Vec<String>> {
         let done = density(&[options, &["--peaks", "2"]].concat());
         assert!(done.status.success(), "{done:?}");
@@ -125,7 +128,7 @@ fn a_map_that_was_written_is_read_again() {
 #[test]
 fn reflections_go_out_for_charge_flipping() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("flip.inflip");
+    let path = scratch::folder().join("flip.inflip");
     let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
     let done = command
         .arg("reflections")
@@ -163,7 +166,7 @@ fn a_plane_is_printed_drawn_and_written() {
         assert!((fields[2] - fields[3] - 0.5).abs() < 3.0e-5, "{line}");
     }
     let write = |name: &str, more: &[&str]| {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let path = scratch::folder().join(name);
         let done = density(&[&plane, more, &["--out", path.to_str().unwrap()]].concat());
         let said = String::from_utf8_lossy(&done.stderr).into_owned();
         (done.status.success(), said, path)

@@ -1,4 +1,6 @@
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
@@ -28,7 +30,7 @@ use hrpd_project::{
 use common::{project, refine, setup, sqrt};
 
 fn directory(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = scratch::folder().join(name);
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
     path

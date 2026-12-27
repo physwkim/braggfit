@@ -1,6 +1,8 @@
 //! The tools, called over HTTP as a client does.
 
 mod list;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 mod setup;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,10 +86,7 @@ struct Place {
 
 impl Place {
     fn new(name: &str, project: Option<Project>) -> Self {
-        // The packages of the workspace share this directory.
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("hrpd-mcp")
-            .join(name);
+        let root = scratch::folder().join(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("project")).unwrap();
         // The server names files by the path with links and `..` resolved.
@@ -5474,9 +5473,7 @@ fn few() -> String {
 
 /// The folder of a project with the example, and its server.
 fn example(name: &str) -> Place {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("hrpd-mcp")
-        .join(name);
+    let root = scratch::folder().join(name);
     let _ = std::fs::remove_dir_all(&root);
     let folder = root.join("project");
     std::fs::create_dir_all(&folder).unwrap();

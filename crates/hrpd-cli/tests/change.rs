@@ -1,11 +1,14 @@
-use std::path::{Path, PathBuf};
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Self {
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let folder = scratch::folder().join(name);
         std::fs::create_dir_all(&folder).unwrap();
         Self(folder)
     }

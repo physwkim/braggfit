@@ -1,5 +1,8 @@
 //! Every command on an input without a phase.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -13,7 +16,7 @@ fn hrpd(folder: &Path, args: &[&str]) -> Output {
 
 #[test]
 fn a_pattern_without_a_phase_is_calculated_and_refined() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("phaseless-cli");
+    let folder = scratch::folder().join("phaseless-cli");
     std::fs::create_dir_all(&folder).unwrap();
     let points = (0..500).map(|i| format!("{:.2} {}\n", 10.0 + 0.1 * f64::from(i), 50 + i % 7));
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();

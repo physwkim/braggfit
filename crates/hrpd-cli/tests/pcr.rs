@@ -1,6 +1,8 @@
 //! The program `hrpd-pcr`.
 
-use std::path::Path;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::process::Command;
 
 const LIST: &str = include_str!("../../hrpd-pcr/tests/data/list.pcr");
@@ -11,7 +13,7 @@ const MOMENTS: &str = include_str!("../../hrpd-pcr/tests/data/magnetic.pcr");
 
 #[test]
 fn the_program_names_its_option_for_the_table() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("table-option");
+    let folder = scratch::folder().join("table-option");
     std::fs::create_dir_all(&folder).unwrap();
     let [pcr, table, out] = ["a.pcr", "table.json", "out"].map(|name| folder.join(name));
     std::fs::write(&pcr, MOMENTS).unwrap();
@@ -38,7 +40,7 @@ fn the_program_names_its_option_for_the_table() {
 
 #[test]
 fn a_list_of_intensities_is_converted() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pcr-list");
+    let folder = scratch::folder().join("pcr-list");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("a.pcr"), LIST).unwrap();
@@ -62,7 +64,7 @@ fn a_list_of_intensities_is_converted() {
 
 #[test]
 fn the_user_can_say_how_the_specimen_was_held() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pcr-geometry");
+    let folder = scratch::folder().join("pcr-geometry");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let mixture = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");
@@ -90,7 +92,7 @@ fn the_user_can_say_how_the_specimen_was_held() {
 
 #[test]
 fn the_user_can_say_how_cold_the_sample_was() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pcr-temperature");
+    let folder = scratch::folder().join("pcr-temperature");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let text = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");
@@ -114,7 +116,7 @@ fn the_user_can_say_how_cold_the_sample_was() {
 
 #[test]
 fn the_data_beside_a_control_file_are_read() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pcr-beside");
+    let folder = scratch::folder().join("pcr-beside");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let text = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");

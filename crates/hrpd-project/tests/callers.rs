@@ -1,6 +1,8 @@
 //! Several callers of one project: who did what, and a change that comes too late.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
@@ -29,7 +31,7 @@ fn scale(value: f64) -> Command {
 }
 
 fn file(name: &str) -> PathBuf {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("callers");
+    let directory = scratch::folder().join("callers");
     std::fs::create_dir_all(&directory).unwrap();
     directory.join(name)
 }

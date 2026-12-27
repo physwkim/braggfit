@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -19,7 +22,7 @@ fn hrpd(folder: &Path, args: &[&str]) -> Output {
 
 #[test]
 fn the_command_writes_the_difference_of_the_tool() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("contrast");
+    let folder = scratch::folder().join("contrast");
     std::fs::create_dir_all(&folder).unwrap();
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
     std::fs::copy(cif, folder.join("general.cif")).unwrap();

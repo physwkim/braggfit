@@ -1,8 +1,10 @@
 //! One call is one step, and undo and redo move along the steps.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use hrpd_engine::State;
@@ -149,7 +151,7 @@ fn the_last_freed_are_those_of_the_last_step_that_freed_any() {
 
 #[test]
 fn a_file_keeps_the_steps() {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps");
+    let directory = scratch::folder().join("steps");
     std::fs::create_dir_all(&directory).unwrap();
     let project = new();
     change(&project, &[free("g/scale"), sqrt()]);

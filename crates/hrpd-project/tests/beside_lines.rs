@@ -1,8 +1,10 @@
 //! A Le Bail fit of a project whose other patterns have no lines.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use hrpd_engine::{
@@ -40,7 +42,7 @@ fn member(name: &str) -> Member {
 }
 
 fn list(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("beside-lines-{name}.hkl"));
+    let path = scratch::folder().join(format!("beside-lines-{name}.hkl"));
     let lines = (1..5).flat_map(|h| (1..4).map(move |k| format!("{h} {k} 1 {} 1\n", h * k)));
     std::fs::write(&path, lines.collect::<String>()).unwrap();
     path
@@ -151,7 +153,7 @@ fn a_fit_that_left_out_a_list_is_saved_and_undone() {
     let before = project.snapshot();
     fitted(&project);
     let after = project.snapshot();
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("beside-lines.hrpd");
+    let path = scratch::folder().join("beside-lines.hrpd");
     let _ = std::fs::remove_file(&path);
     let save = Command::Save { path: path.clone() };
     project.execute(save).unwrap();
@@ -217,7 +219,7 @@ fn a_sequence_leaves_out_the_list_but_not_its_own_files() {
     let text: String = points
         .map(|(x, y)| format!("{x} {y} {}\n", y.sqrt()))
         .collect();
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let (file, table) = (
         folder.join("beside-lines.xye"),
         folder.join("beside-lines.csv"),

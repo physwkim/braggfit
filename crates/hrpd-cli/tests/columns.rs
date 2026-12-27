@@ -1,5 +1,8 @@
 //! The first column of what `hrpd calc` writes is named after the axis of the pattern.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -7,7 +10,7 @@ use std::process::Command;
 fn the_first_column_has_the_name_of_the_axis() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let tiny = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("columns");
+    let folder = scratch::folder().join("columns");
     std::fs::create_dir_all(&folder).unwrap();
     let times: String = (0..200)
         .map(|i| format!("{} 100 10\n", 10000 + 20 * i))
@@ -63,7 +66,7 @@ fn the_first_column_has_the_name_of_the_axis() {
 #[test]
 fn a_g_of_r_is_not_read_as_a_pattern_over_angles() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("misplaced");
+    let folder = scratch::folder().join("misplaced");
     std::fs::create_dir_all(&folder).unwrap();
     let points: String = (1..50)
         .map(|i| format!("{} 0.1\n", 0.1 * f64::from(i)))
@@ -91,7 +94,7 @@ fn a_g_of_r_is_not_read_as_a_pattern_over_angles() {
 fn an_input_names_the_bank_of_its_file() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let tiny = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bank-of-input");
+    let folder = scratch::folder().join("bank-of-input");
     std::fs::create_dir_all(&folder).unwrap();
     let bank = |own: u32| {
         let line = |i| format!("{} 0.{own} 0.01\n", 10000 + 20 * i);

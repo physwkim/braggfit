@@ -1,3 +1,6 @@
+#[path = "support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 
 use hrpd_io::{Loaded, Pattern, frames, quantities};
@@ -8,7 +11,7 @@ mod nxazint;
 use nxazint::Azint;
 
 fn place(name: &str) -> PathBuf {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("azint");
+    let folder = scratch::folder().join("azint");
     std::fs::create_dir_all(&folder).unwrap();
     folder.join(name)
 }

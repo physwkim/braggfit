@@ -2,6 +2,8 @@
 
 #[path = "../../hrpd-index/tests/support/pattern.rs"]
 mod pattern;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -34,7 +36,7 @@ fn hrpd(folder: &Path, args: &[&str]) -> Output {
 
 #[test]
 fn the_vector_of_the_extra_peaks_is_found() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("waves-cli");
+    let folder = scratch::folder().join("waves-cli");
     std::fs::create_dir_all(&folder).unwrap();
     let cell = [5.6, 5.6, 7.4, 90.0, 90.0, 90.0];
     let mut extra = Vec::new();

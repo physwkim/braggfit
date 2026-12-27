@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -264,7 +267,7 @@ fn a_cif_in_another_code_than_utf_8_is_read() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
     let mut text = b"# by H. M\xfcller\n".to_vec();
     text.extend(std::fs::read(&data).unwrap());
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("latin.cif");
+    let file = scratch::folder().join("latin.cif");
     std::fs::write(&file, text).unwrap();
     let [latin, plain] = [&file, &data].map(|path| {
         let sites = Phase::from_cif("g", path).unwrap().sites();

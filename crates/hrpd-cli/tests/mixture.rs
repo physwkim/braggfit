@@ -1,5 +1,8 @@
 //! `hrpd rietveld` with one phase whose intensities it takes from the data.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -41,14 +44,14 @@ cif = "{}"
         main.display(),
         other.display()
     );
-    let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let input = scratch::folder().join(name);
     std::fs::write(&input, text).unwrap();
     input
 }
 
 #[test]
 fn a_phase_without_known_atoms_is_fitted_beside_one_with_a_structure() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let [grid, made, data] = ["grid.xy", "made.xy", "data.xy"].map(|name| folder.join(name));
     let points = (0..1600).map(|i| format!("{:.2} 1\n", 14.0 + 0.02 * f64::from(i)));
     std::fs::write(&grid, points.collect::<String>()).unwrap();
@@ -102,7 +105,7 @@ fn a_phase_without_known_atoms_is_fitted_beside_one_with_a_structure() {
 
 #[test]
 fn a_magnetic_phase_without_atoms_needs_extracted_intensities() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let grid = folder.join("neutrons.xy");
     std::fs::write(&grid, "14 1\n14.1 1\n").unwrap();
     let wave = "[phase.magnetic]\nwaves = [[0, 0, 0.5]]\nmoments = { atoms = [] }\n[parameters]";

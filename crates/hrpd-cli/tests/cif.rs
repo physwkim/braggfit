@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -22,7 +25,7 @@ fn the_structure_is_that_of_the_project() {
     let known = structure(&project.snapshot(), None, None).unwrap();
     assert_eq!(String::from_utf8(printed.stdout).unwrap(), known);
 
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("structure.cif");
+    let path = scratch::folder().join("structure.cif");
     let done = run(&["--phase", "g", "--out", path.to_str().unwrap()]);
     assert!(done.status.success() && done.stdout.is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), known);
@@ -41,7 +44,7 @@ fn the_ending_chooses_the_program_that_reads_the_structure() {
         ("cel", "CELL "),
         ("stin", "P "),
     ] {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("structure.{ending}"));
+        let path = scratch::folder().join(format!("structure.{ending}"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd"));
         let done = (command.arg("cif").arg(&input).arg("--out").arg(&path)).output();
         let done = done.unwrap();
@@ -59,7 +62,7 @@ fn the_ending_chooses_the_program_that_reads_the_structure() {
 #[test]
 fn an_archive_takes_the_items_of_another_file() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let (items, out) = (folder.join("items.cif"), folder.join("archive.cif"));
     let run = |given: &str| {
         std::fs::write(&items, given).unwrap();
@@ -83,7 +86,7 @@ fn an_archive_takes_the_items_of_another_file() {
 #[test]
 fn a_report_has_the_title_the_tables_and_the_picture() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("report");
+    let folder = scratch::folder().join("report");
     std::fs::create_dir_all(&folder).unwrap();
     let items =
         "data_x\n_publ_section_title 'Lead_1 & H~2~O at 5\\%'\n_publ_author_name 'Other, A.'\n";
@@ -129,7 +132,7 @@ fn a_report_has_the_title_the_tables_and_the_picture() {
 #[test]
 fn a_drawing_is_that_of_the_project() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let look = Look {
         cells: Some([1, 2, 1]),
         bonds: Some(Coordination {
@@ -168,7 +171,7 @@ fn a_drawing_is_that_of_the_project() {
 #[test]
 fn a_drawing_of_one_representation_is_that_of_the_project() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-representation.vesta");
+    let path = scratch::folder().join("one-representation.vesta");
     let run = |words: &[&str]| {
         let mut own = Command::new(env!("CARGO_BIN_EXE_hrpd"));
         own.arg("draw").arg(&input).args(words).arg("--out");
@@ -206,7 +209,7 @@ fn a_drawing_of_one_representation_is_that_of_the_project() {
 #[test]
 fn a_magnetic_cif_is_written_and_read_with_its_form_factors() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("magnetic-cif");
+    let folder = scratch::folder().join("magnetic-cif");
     std::fs::create_dir_all(&folder).unwrap();
     let start = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
     let start = start.replace("tiny.xye", data.join("tiny.xye").to_str().unwrap());
@@ -322,7 +325,7 @@ fn of_neutrons(folder: &Path, file: &str, further: &str) -> std::path::PathBuf {
 
 #[test]
 fn a_structure_is_the_same_in_the_og_setting_and_in_its_magnetic_cell() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("og-setting");
+    let folder = scratch::folder().join("og-setting");
     std::fs::create_dir_all(&folder).unwrap();
     let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/made_up_ions.txt");
     let factor = format!(
@@ -380,7 +383,7 @@ _space_group_symop_magn_centering.xyz\n1 x,y,z,+1\n2 x,y,z+1/2,-1";
 
 #[test]
 fn the_moments_of_a_superspace_cif_take_the_form_factors_of_the_phase() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("superspace-cif");
+    let folder = scratch::folder().join("superspace-cif");
     std::fs::create_dir_all(&folder).unwrap();
     let helix = "_cell_wave_vector.x 0\n_cell_wave_vector.y 0\n_cell_wave_vector.z 0.21
 loop_\n_space_group_symop_magn_ssg_operation.id\n_space_group_symop_magn_ssg_operation.algebraic

@@ -1,4 +1,6 @@
-use std::path::Path;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::sync::Arc;
 
 use hrpd_engine::{
@@ -495,7 +497,7 @@ fn moments_are_found_from_the_points_of_a_profile_over_the_own_list() {
         let value = 0.5 * (one + other) + 7.0;
         text += &format!(" {n} 9 {n} {n} {value:.6} 1.0 0.0 7.0\n 0.5\n");
     }
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let path = folder.join("made.spr");
     std::fs::write(&path, text).unwrap();
 

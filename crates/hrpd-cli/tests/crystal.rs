@@ -1,5 +1,8 @@
 //! What the command line does with a crystal and no project.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -13,7 +16,7 @@ fn hrpd(folder: &Path, args: &[&str]) -> Output {
 
 #[test]
 fn intensities_of_a_crystal_are_merged() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal-cli");
+    let folder = scratch::folder().join("crystal-cli");
     std::fs::create_dir_all(&folder).unwrap();
     // By hand: weights 1 and 1/4 give 102 with an esd of 4.
     let list = "x 0.001 0.002 0.003 100.0 1.0\ny-0.001-0.002 0.003 110.0 2.0\n\
@@ -65,7 +68,7 @@ fn intensities_of_a_crystal_are_merged() {
 
 #[test]
 fn a_crystal_is_merged_by_operations() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal-operations-cli");
+    let folder = scratch::folder().join("crystal-operations-cli");
     std::fs::create_dir_all(&folder).unwrap();
     let run = |list: &str, more: &[&str]| {
         std::fs::write(folder.join("a.dat"), list).unwrap();
@@ -123,8 +126,8 @@ fn a_crystal_is_merged_by_operations() {
 
 #[test]
 fn the_usual_cell_of_a_primitive_one_is_printed() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let done = hrpd(folder, &["cell", "3.98808 3.98808 3.98808 60 60 60"]);
+    let folder = scratch::folder();
+    let done = hrpd(&folder, &["cell", "3.98808 3.98808 3.98808 60 60 60"]);
     let said = String::from_utf8(done.stdout).unwrap();
     let cube = said.lines().find(|line| line.starts_with("cubic F"));
     let words: Vec<&str> = cube.expect(&said).split_whitespace().collect();
@@ -134,7 +137,7 @@ fn the_usual_cell_of_a_primitive_one_is_printed() {
     );
 
     let same = hrpd(
-        folder,
+        &folder,
         &["cell", "5.64 5.64 5.64 90 90 90", "--lattice", "f"],
     );
     let same = String::from_utf8(same.stdout).unwrap();
@@ -143,13 +146,13 @@ fn the_usual_cell_of_a_primitive_one_is_printed() {
         "{same}"
     );
 
-    let refused = hrpd(folder, &["cell", "3 4 5 60 60 170"]);
+    let refused = hrpd(&folder, &["cell", "3 4 5 60 60 170"]);
     assert!(!refused.status.success());
 }
 
 #[test]
 fn a_phase_is_saved_on_other_axes() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("axes");
+    let folder = scratch::folder().join("axes");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -194,9 +197,9 @@ fn a_phase_is_saved_on_other_axes() {
 
 #[test]
 fn groups_are_listed_and_one_is_printed() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let said = |args: &[&str]| {
-        let done = hrpd(folder, args);
+        let done = hrpd(&folder, args);
         assert!(done.status.success(), "{done:?}");
         String::from_utf8(done.stdout).unwrap()
     };
@@ -229,15 +232,15 @@ fn groups_are_listed_and_one_is_printed() {
     let average = said(&["magnetic-subgroups", wave, "--all"]);
     assert!(average.contains("average P-1"), "{average}");
 
-    let refused = hrpd(folder, &["groups", "Pnmb"]);
+    let refused = hrpd(&folder, &["groups", "Pnmb"]);
     assert!(!refused.status.success());
 }
 
 #[test]
 fn a_twin_law_is_printed_as_reduce_takes_it() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let cell = ["--cell", "5 5 5 90 90 90", "--group"];
-    let run = |more: &[&str]| hrpd(folder, &[&["twins"][..], &cell, more].concat());
+    let run = |more: &[&str]| hrpd(&folder, &[&["twins"][..], &cell, more].concat());
     let done = run(&["F m -3 m", "--index", "3"]);
     let said = String::from_utf8(done.stdout).unwrap();
     assert!(said.contains("180.00° about [1 1 1], reticular"), "{said}");
@@ -253,8 +256,8 @@ fn a_twin_law_is_printed_as_reduce_takes_it() {
 
 #[test]
 fn a_twin_law_is_found_from_the_domains() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let run = |args: &[&str]| hrpd(folder, &[&["twin-domains"], args].concat());
+    let folder = scratch::folder();
+    let run = |args: &[&str]| hrpd(&folder, &[&["twin-domains"], args].concat());
     let done = run(&[
         "--supercell",
         "3 0 0; 0 1 0; 0 0 1",
@@ -278,10 +281,10 @@ fn a_twin_law_is_found_from_the_domains() {
 
 #[test]
 fn small_calculations_are_printed() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let cubic = ["--cell", "5 5 5 90 90 90"];
     let run = |asked: &[&str], cell: &[&str], more: &[&str]| {
-        let done = hrpd(folder, &[&["calculator"], asked, cell, more].concat());
+        let done = hrpd(&folder, &[&["calculator"], asked, cell, more].concat());
         let words = String::from_utf8_lossy(&done.stderr).into_owned();
         assert!(done.status.success(), "{words}");
         String::from_utf8(done.stdout).unwrap()
@@ -332,7 +335,7 @@ fn small_calculations_are_printed() {
     let form = ["--group", "P m -3 m", "1 0 0 0.1", "-1 0 0 0.1"];
     let said = run(&["faces"], &cubic, &form);
     assert!(said.contains("volume   0.008000000 mm³"), "{said}");
-    let jana = Path::new(env!("CARGO_TARGET_TMPDIR")).join("salt.m50");
+    let jana = scratch::folder().join("salt.m50");
     std::fs::write(&jana, "cell 5.64 5.64 5.64 90 90 90\nlambda 0.71\nend\n").unwrap();
     let said = run(&["file", jana.to_str().unwrap()], &[], &[]);
     std::fs::remove_file(&jana).unwrap();
@@ -378,7 +381,7 @@ fn small_calculations_are_printed() {
         ),
         (&wrong, "wrong.cif: "),
     ] {
-        let refused = hrpd(folder, &[&["calculator"], asked].concat());
+        let refused = hrpd(&folder, &[&["calculator"], asked].concat());
         assert!(!refused.status.success());
         let told = String::from_utf8_lossy(&refused.stderr);
         assert!(told.contains(reason), "{told}");
@@ -392,13 +395,16 @@ fn small_calculations_are_printed() {
     let chosen = ["--subgroups", "2", "--subgroup", "1"];
     let said = run(&["symmetry", "P 1 21/m 1"], &[], &chosen);
     assert!(said.contains("Left cosets"), "{said}");
-    let refused = hrpd(folder, &["calculator", "symmetry", "62", "--subgroup", "1"]);
+    let refused = hrpd(
+        &folder,
+        &["calculator", "symmetry", "62", "--subgroup", "1"],
+    );
     assert!(!refused.status.success());
 }
 
 #[test]
 fn a_molecule_becomes_a_rigid_body_of_an_input() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("molecule-body");
+    let folder = scratch::folder().join("molecule-body");
     std::fs::create_dir_all(&folder).unwrap();
     let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
     let grid = (0..400).map(|i| format!("{:.2} 1\n", 10.0 + 0.1 * f64::from(i)));
@@ -461,7 +467,7 @@ fn a_molecule_becomes_a_rigid_body_of_an_input() {
 
 #[test]
 fn a_plane_of_the_reciprocal_lattice_has_intensities_and_settings_on_it() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plane-cli");
+    let folder = scratch::folder().join("plane-cli");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("a.txt"), "1 0 0 25 1\n0 2 0 9 1\n").unwrap();
     // With a = 5 Å and λ = 1.5 Å, sin θ of 1 0 0 is 0.15: ω = 8.62693°, along the scattering

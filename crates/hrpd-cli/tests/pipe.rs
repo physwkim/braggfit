@@ -1,12 +1,15 @@
 //! A reader that stops before the end, as `head` does.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 #[test]
 fn a_run_goes_on_quietly_without_a_reader() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pipe.xy");
+    let out = scratch::folder().join("pipe.xy");
     let _ = std::fs::remove_file(&out);
     let [input, file] = [&input, &out].map(|path| path.to_str().unwrap());
     for args in [&["params", input][..], &["calc", input, "--out", file]] {

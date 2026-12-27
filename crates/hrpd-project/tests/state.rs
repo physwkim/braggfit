@@ -1,4 +1,6 @@
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -55,7 +57,7 @@ fn a_phase_takes_given_intensities_and_its_atoms_back() {
             value: 7.0,
         })
         .unwrap();
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("given.int");
+    let path = scratch::folder().join("given.int");
     std::fs::write(&path, "one\ntwo\n0 0 2 2 30.0\n0 1 1 4 20.0\n").unwrap();
     let load = Command::LoadIntensities {
         pattern: "pattern".into(),
@@ -1008,7 +1010,7 @@ fn a_term_that_goes_takes_the_values_of_single_patterns_along() {
 
 #[test]
 fn files_give_a_resolution_and_a_background() {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("instrument-files");
+    let directory = scratch::folder().join("instrument-files");
     std::fs::create_dir_all(&directory).unwrap();
     let (law, empty) = (directory.join("made.irf"), directory.join("empty.xye"));
     std::fs::write(
@@ -1216,7 +1218,7 @@ fn a_displacement_below_zero_is_refined_saved_and_reopened() {
             state: limits.clone(),
         })
         .unwrap();
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("below-zero.json");
+    let path = scratch::folder().join("below-zero.json");
     (project.execute(Command::Save { path: path.clone() })).unwrap();
     let opened = Project::open(&path).unwrap();
     assert_eq!(opened.snapshot().params[name].state, limits);
@@ -1231,7 +1233,7 @@ fn a_displacement_below_zero_is_refined_saved_and_reopened() {
 #[test]
 fn a_phase_starts_from_a_shelx_file() {
     let project = project(50);
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-up.res");
+    let path = scratch::folder().join("made-up.res");
     let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT 1\nSFAC PB O\nFVAR 1 0.02\n\
                 PB1 1 10 10 10 10.5 21\nO1 2 0.1 0.2 0.3 11 0.01\nHKLF 4\n";
     std::fs::write(&path, text).unwrap();
@@ -1251,7 +1253,7 @@ fn a_phase_starts_from_a_shelx_file() {
 #[test]
 fn a_phase_brings_the_ties_and_restraints_of_its_shelx_file() {
     let project = project(50);
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-up-ties.res");
+    let path = scratch::folder().join("made-up-ties.res");
     let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nFLAT O1 H1\nDFIX 0.9 O1 H1\n\
                 O1 1 0.1 0.2 0.3 11 0.01\nAFIX 3\nH1 2 0.3 0.2 0.3 11 -1.2\nHKLF 4\n";
     std::fs::write(&path, text).unwrap();
@@ -1278,7 +1280,7 @@ fn a_phase_brings_the_ties_and_restraints_of_its_shelx_file() {
 #[test]
 fn a_phase_brings_the_rigid_groups_of_its_shelx_file() {
     let project = project(50);
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-up-group.res");
+    let path = scratch::folder().join("made-up-group.res");
     let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nAFIX 9\n\
                 O1 1 0.1 0.2 0.3 11 0.01\nH1 2 0.3 0.25 0.3 11 0.01\n\
                 H2 2 0.1 0.3 0.42 11 0.01\nAFIX 0\nHKLF 4\n";
@@ -1300,7 +1302,7 @@ fn a_phase_brings_the_rigid_groups_of_its_shelx_file() {
 fn no_atom_of_a_cif_goes_without_a_word() {
     let project = project(50);
     let cif = |rest: &str| {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lost-atom.cif");
+        let path = scratch::folder().join("lost-atom.cif");
         let source =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
         let source = std::fs::read_to_string(source).unwrap();

@@ -1,11 +1,14 @@
 //! The means of equivalent satellites go out as a list that is read again.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
 #[test]
 fn merged_satellites_are_a_list_to_load_again() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("merged");
+    let folder = scratch::folder().join("merged");
     std::fs::create_dir_all(&folder).unwrap();
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
     let input = |name: &str, file: &str, format: &str| {
@@ -83,7 +86,7 @@ moments = [{{ real = [0, 0, 3] }}]
 
 #[test]
 fn merged_reflections_of_a_crystal_go_to_shelxs() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("merged-shelxs");
+    let folder = scratch::folder().join("merged-shelxs");
     std::fs::create_dir_all(&folder).unwrap();
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
     let text = format!(

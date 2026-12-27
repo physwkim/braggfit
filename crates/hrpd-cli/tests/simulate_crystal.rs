@@ -1,5 +1,8 @@
 //! The reflections of a simulated crystal, and what a refinement makes of them.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -81,7 +84,7 @@ fn rows(text: &str) -> Vec<Vec<f64>> {
 
 #[test]
 fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
-    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal"));
+    let place = Place(scratch::folder().join("crystal"));
     std::fs::create_dir_all(&place.0).unwrap();
     let write = |name: &str, text: String| std::fs::write(place.0.join(name), text).unwrap();
     write("model.toml", input("", 2.0, 0.5));
@@ -145,7 +148,7 @@ fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
 
 #[test]
 fn a_model_with_what_a_crystal_alone_has_is_simulated() {
-    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("crystal-alone"));
+    let place = Place(scratch::folder().join("crystal-alone"));
     std::fs::create_dir_all(&place.0).unwrap();
     let made = |change: &dyn Fn(String) -> String| {
         let text = change(input("", 2.0, 0.5));
@@ -199,7 +202,7 @@ fn square(place: &Place, moment: [f64; 3], domain2: Option<f64>) -> Vec<([i32; 3
 
 #[test]
 fn a_domain_turned_by_a_quarter_has_the_moment_along_the_other_axis() {
-    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("domains"));
+    let place = Place(scratch::folder().join("domains"));
     std::fs::create_dir_all(&place.0).unwrap();
     let cif = "data_square\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 7\n\
                _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
@@ -223,7 +226,7 @@ fn a_domain_turned_by_a_quarter_has_the_moment_along_the_other_axis() {
 
 #[test]
 fn an_orientation_is_compared_with_the_cell_of_the_parameters() {
-    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("oriented"));
+    let place = Place(scratch::folder().join("oriented"));
     std::fs::create_dir_all(&place.0).unwrap();
     let text = input("", 2.0, 0.5) + "\"g/a\" = 10.0\n";
     std::fs::write(place.0.join("model.toml"), text).unwrap();
@@ -239,7 +242,7 @@ fn an_orientation_is_compared_with_the_cell_of_the_parameters() {
 
 #[test]
 fn the_representations_of_shifts_and_of_moments_are_listed() {
-    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("representations"));
+    let place = Place(scratch::folder().join("representations"));
     std::fs::create_dir_all(&place.0).unwrap();
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/oxide.cif");
     let text = format!(
@@ -309,7 +312,7 @@ fn the_representations_of_shifts_and_of_moments_are_listed() {
 /// FullProf's file of a white beam names no phases, so each has its own.
 #[test]
 fn two_phases_in_a_white_beam_have_a_list_each() {
-    let place = Place(Path::new(env!("CARGO_TARGET_TMPDIR")).join("white"));
+    let place = Place(scratch::folder().join("white"));
     std::fs::create_dir_all(&place.0).unwrap();
     let write = |name: &str, text: String| std::fs::write(place.0.join(name), text).unwrap();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data");

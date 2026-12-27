@@ -1,5 +1,8 @@
 //! A phase on other axes is the same crystal.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::sync::Arc;
 
 use hrpd_engine::{
@@ -563,7 +566,7 @@ fn a_file_brings_the_new_axes_back() {
     let project = xray(MONOCLINIC);
     state(&project, "g/O1/x", FREE);
     change(&project, TO_C, [0.0; 3]);
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("axes.hrpd");
+    let path = scratch::folder().join("axes.hrpd");
     project
         .execute(Command::Save { path: path.clone() })
         .unwrap();

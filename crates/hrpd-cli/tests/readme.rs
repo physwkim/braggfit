@@ -3,6 +3,9 @@
 
 #![cfg(unix)]
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -86,9 +89,7 @@ fn same_examples<'a>(
 
 /// A new folder with structures and lists that the examples name. All of them are made up.
 fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("readme")
-        .join(name);
+    let folder = scratch::folder().join("readme").join(name);
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     folder

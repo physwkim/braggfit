@@ -1,6 +1,7 @@
 //! A phase of an input that comes from a structure file of SHELX.
 
-use std::path::Path;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use hrpd_cli::input::Input;
 use hrpd_engine::State;
@@ -8,7 +9,7 @@ use hrpd_project::Snapshot;
 
 #[test]
 fn an_input_takes_a_shelx_file_for_a_cif() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shelx-cli");
+    let folder = scratch::folder().join("shelx-cli");
     std::fs::create_dir_all(&folder).unwrap();
     let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
@@ -31,7 +32,7 @@ fn an_input_takes_a_shelx_file_for_a_cif() {
 
 #[test]
 fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shelx-ties");
+    let folder = scratch::folder().join("shelx-ties");
     std::fs::create_dir_all(&folder).unwrap();
     let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
@@ -85,7 +86,7 @@ fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
 
 #[test]
 fn an_input_keeps_the_rigid_groups_of_its_shelx_file() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shelx-group");
+    let folder = scratch::folder().join("shelx-group");
     std::fs::create_dir_all(&folder).unwrap();
     let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
@@ -134,7 +135,7 @@ fn an_input_keeps_the_rigid_groups_of_its_shelx_file() {
 
 #[test]
 fn an_input_tells_of_a_displacement_below_zero_in_its_structure_file() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("below-zero");
+    let folder = scratch::folder().join("below-zero");
     std::fs::create_dir_all(&folder).unwrap();
     let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();

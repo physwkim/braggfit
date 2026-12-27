@@ -1,6 +1,9 @@
 //! What a control file leaves open.
 
-use std::path::{Path, PathBuf};
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
+use std::path::PathBuf;
 
 use hrpd_project::control::{Beside, Geometry, Options, convert, questions};
 
@@ -12,7 +15,7 @@ fn with(text: &str, old: &str, new: &str) -> String {
 }
 
 fn written(name: &str, text: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("control");
+    let folder = scratch::folder().join("control");
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join(name);
     std::fs::write(&path, text).unwrap();

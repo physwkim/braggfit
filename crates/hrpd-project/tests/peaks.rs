@@ -1,8 +1,10 @@
 //! The list of peaks of a pattern: found, changed by hand, kept with its fit and its file.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use hrpd_engine::{Experiment, State, TermSpec};
 use hrpd_index::Search;
@@ -50,7 +52,7 @@ fn places(project: &Project) -> Vec<f64> {
 }
 
 fn path(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("peaks-{name}"));
+    let path = scratch::folder().join(format!("peaks-{name}"));
     let _ = std::fs::remove_file(&path);
     path
 }

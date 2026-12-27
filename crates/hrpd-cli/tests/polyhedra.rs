@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -16,7 +19,7 @@ fn a_polyhedron_is_listed_with_its_corners_and_contacts() {
     for part in ["Pb1 with ", "volume ", "mean distance ", "Pb – O: "] {
         assert!(text.contains(part), "{part} in {text}");
     }
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sulfur.dat");
+    let file = scratch::folder().join("sulfur.dat");
     let path = file.to_str().unwrap();
     let options = ["--centre", "S", "--reach", "3.2"];
     let done = run(&[&options[..], &["--shape", path]].concat());

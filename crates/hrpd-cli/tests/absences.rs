@@ -1,5 +1,8 @@
 //! `hrpd absences` on a list of profile matching.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::fmt::Write as _;
 use std::process::Command;
 
@@ -12,7 +15,7 @@ fn a_list_gives_its_groups() {
         let place = 5.0 * (at as f64 + 1.0);
         let _ = writeln!(text, "0 0 {l} 2 {counts} 1.0 {place} 0.05");
     }
-    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("absences");
+    let folder = scratch::folder().join("absences");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("own.hkl"), text).unwrap();
     let run = |more: &[&str]| {

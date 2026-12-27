@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::sync::Arc;
 
 use hrpd_engine::*;
@@ -61,8 +63,7 @@ fn heights(titanium: &str, oxygen: &str, radiation: Radiation) -> ([f64; 2], Vec
     let cif = include_str!("data/oxide.cif")
         .replace("TI", titanium)
         .replace("OXYGEN", oxygen);
-    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{titanium}{oxygen}-{radiation:?}.cif"));
+    let file = scratch::folder().join(format!("{titanium}{oxygen}-{radiation:?}.cif"));
     std::fs::write(&file, cif).unwrap();
     let mut phase = Phase::from_cif("p", &file).unwrap();
     phase.anomalous = Anomalous::default();

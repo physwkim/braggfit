@@ -1,5 +1,8 @@
 //! What `hrpd rietveld` says about the moments that it refined.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -39,7 +42,7 @@ name = "m"
 site = "Pb1"
 form_factor = [{ weight = 1, order = 0, gaussians = [[0, 0], [0, 0], [0, 0]], constant = 1 }]
 "#;
-    let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("moments-{name}"));
+    let input = scratch::folder().join(format!("moments-{name}"));
     std::fs::write(&input, text + magnetic + "moments = " + moments).unwrap();
     input
 }
@@ -294,7 +297,7 @@ fn the_moment_of_a_modulated_atom_has_the_multipoles_of_an_ion() {
 
 #[test]
 fn a_note_of_the_engine_is_no_warning() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let general = data.join("../../../hrpd-engine/tests/data/general.cif");
     let cif = std::fs::read_to_string(general).unwrap();

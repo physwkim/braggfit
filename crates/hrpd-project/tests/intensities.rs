@@ -1,6 +1,8 @@
 //! Lists of integrated intensities loaded into a pattern of angles.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -16,7 +18,7 @@ use hrpd_project::{ChangeAxes, Command, End, Method, Project, ProjectError};
 use common::{project, refine, sqrt};
 
 fn write(name: &str, text: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("intensities-{name}"));
+    let path = scratch::folder().join(format!("intensities-{name}"));
     std::fs::write(&path, text).unwrap();
     path
 }

@@ -1,13 +1,15 @@
 //! A phase of an input that comes from a crystal file of the programs around `FullProf`.
 
-use std::path::Path;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::process::Command;
 
 use hrpd_cli::input::Input;
 
 #[test]
 fn an_input_takes_the_molecule_of_a_crystal_file() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfl");
+    let folder = scratch::folder().join("cfl");
     std::fs::create_dir_all(&folder).unwrap();
     let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
@@ -40,7 +42,7 @@ fn an_input_takes_the_molecule_of_a_crystal_file() {
 /// A cubic cell of 5.01 Å drawn with a width of its own; the file starts from 5.00 Å.
 #[test]
 fn a_pawley_refinement_becomes_a_le_bail_fit() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfl_pawley");
+    let folder = scratch::folder().join("cfl_pawley");
     std::fs::create_dir_all(&folder).unwrap();
     let mut lines: Vec<(f64, f64)> = Vec::new();
     for sum in 1..=14 {
@@ -96,7 +98,7 @@ fn a_pawley_refinement_becomes_a_le_bail_fit() {
 
 #[test]
 fn a_crystal_file_with_a_measured_g_of_r_is_converted_and_refined() {
-    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfl-pairs");
+    let folder = scratch::folder().join("cfl-pairs");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let phase = |a: f64| {
@@ -146,7 +148,7 @@ fn a_crystal_file_with_a_measured_g_of_r_is_converted_and_refined() {
 
 #[test]
 fn an_input_takes_the_structure_of_a_powder_cell_file() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cel");
+    let folder = scratch::folder().join("cel");
     std::fs::create_dir_all(&folder).unwrap();
     let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();

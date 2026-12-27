@@ -1,5 +1,8 @@
 //! `hrpd peaks` from a file of data to a saved list.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -24,7 +27,7 @@ fn table(path: &Path) -> Vec<(f64, bool)> {
 
 #[test]
 fn the_peaks_are_found_changed_and_kept_in_the_project() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("peaks-cli");
+    let folder = scratch::folder().join("peaks-cli");
     std::fs::create_dir_all(&folder).unwrap();
     let truth = [15.02, 21.37, 30.555, 38.4];
     let points = (0..1500).map(|i| {
@@ -154,7 +157,7 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
 
 #[test]
 fn widths_over_times_go_to_a_file_for_the_pulse_of_the_pattern() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("widths-of-times");
+    let folder = scratch::folder().join("widths-of-times");
     std::fs::create_dir_all(&folder).unwrap();
     let place = |n: i32| 5000.0 * 1.7 * 1.1f64.powi(n);
     let row = |i: i32| {

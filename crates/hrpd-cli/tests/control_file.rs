@@ -1,5 +1,8 @@
 //! `hrpd pcr`, and `hrpd-pcr convert` on what it wrote.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -11,7 +14,7 @@ const HRPD: &str = env!("CARGO_BIN_EXE_hrpd");
 const CONVERT: &str = env!("CARGO_BIN_EXE_hrpd-pcr");
 
 fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("control-{name}"));
+    let folder = scratch::folder().join(format!("control-{name}"));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     folder
@@ -1152,10 +1155,8 @@ fn waves_of_two_vectors_come_back() {
                 \"c/kx\" = { value = 0.24, refine = true }\n";
     let (ours, back) = modulated("two-waves", &neutrons, &phase, free);
     same_curve(&ours, &back);
-    let written = std::fs::read_to_string(
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join("control-two-waves/w.pcr"),
-    )
-    .unwrap();
+    let written =
+        std::fs::read_to_string(scratch::folder().join("control-two-waves/w.pcr")).unwrap();
     let is_short = |line: &str| line.starts_with("Fe1 ") && line.contains(" -2 ");
     assert!(written.lines().any(is_short), "{written}");
     for name in ["c/Fe1/y_s1", "c/kx"] {
@@ -1386,7 +1387,7 @@ fn domains_come_back(name: &str, has_functions: bool, lines: &[&str], more: usiz
     let (first, second) = from_files(name, &[("a.pcr", &text), ("a.int", WAVED)], "capillary");
     same(&first, &second);
     // The program takes the vectors by their number: those of the phase, then their opposites.
-    let list = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("control-{name}/b.int"));
+    let list = scratch::folder().join(format!("control-{name}/b.int"));
     let list = std::fs::read_to_string(list).unwrap();
     let vectors: Vec<&str> = list.lines().skip(4).take(2).collect();
     assert_eq!(vectors, ["1 0.0 0.0 0.3", "2 0.0 0.0 -0.3"]);
@@ -1496,7 +1497,7 @@ fn turned_crystals_with_an_opposite_component_are_not_written() {
         "MAGDOM u,v,w, 0.0 : 0.4 0.0 twin",
     ];
     domains_come_back("opposite-twins", false, &lines, 0);
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("control-opposite-twins");
+    let folder = scratch::folder().join("control-opposite-twins");
     let path = folder.join("first/project.toml");
     let text = std::fs::read_to_string(&path).unwrap();
     let turns = "turns_atoms = true";

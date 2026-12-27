@@ -1,6 +1,8 @@
 //! Regions left out of a pattern have to act as if their points were not in the file.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use common::{project, refine, setup, sqrt};
 const PATTERN: &str = "pattern";
 
 fn directory(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("excluded-{name}"));
+    let path = scratch::folder().join(format!("excluded-{name}"));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
     path

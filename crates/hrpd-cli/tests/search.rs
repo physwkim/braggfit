@@ -1,5 +1,8 @@
 //! `hrpd search` from the input to the refinement of what it found.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +17,7 @@ fn hrpd(arguments: &[&Path]) -> (i32, String) {
 }
 
 fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let folder = scratch::folder().join(name);
     std::fs::create_dir_all(&folder).unwrap();
     folder
 }

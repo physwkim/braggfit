@@ -1,10 +1,13 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
 #[test]
 fn what_is_written_is_read_as_the_same_restraints() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("restraints");
+    let folder = scratch::folder().join("restraints");
     std::fs::create_dir_all(&folder).unwrap();
     let cif = data.join("../../../hrpd-engine/tests/data/corundum.cif");
     std::fs::copy(cif, folder.join("corundum.cif")).unwrap();

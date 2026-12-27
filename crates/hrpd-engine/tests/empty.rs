@@ -1,6 +1,8 @@
 //! Inputs that lack something: an answer or an error that says what, never a panic.
 
-use std::path::Path;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::sync::Arc;
 
 use hrpd_engine::*;
@@ -43,7 +45,7 @@ fn cif(low: f64, high: f64, atoms: bool) -> Phase {
         true => &text,
         false => text.split("loop_").next().unwrap(),
     };
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{low}-{high}-{atoms}.cif"));
+    let file = scratch::folder().join(format!("{low}-{high}-{atoms}.cif"));
     std::fs::write(&file, text).unwrap();
     Phase::from_cif("oxide", &file).unwrap()
 }

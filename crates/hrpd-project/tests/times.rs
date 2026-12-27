@@ -1,6 +1,8 @@
 //! Times of flight loaded into a pattern of angles.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::{Path, PathBuf};
 
@@ -17,7 +19,7 @@ use hrpd_project::{Author, Caller, Command, Method, Project, Snapshot, VERSION};
 use common::{project, refine, setup, sqrt};
 
 fn write(name: &str, step: f64) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("times-{name}"));
+    let path = scratch::folder().join(format!("times-{name}"));
     let times = (0..900).map(|i| step * 1000.0 * 1.001f64.powi(i));
     let lines: String = times.map(|time| format!("{time:.3} 7\n")).collect();
     std::fs::write(&path, lines).unwrap();
@@ -226,7 +228,7 @@ fn a_pattern_of_angles_becomes_one_of_times_in_one_step() {
     }
     assert_eq!(again.params["pattern/difC"].value, 4003.0);
 
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("times-one.json");
+    let file = scratch::folder().join("times-one.json");
     let _ = std::fs::remove_file(&file);
     project
         .execute(Command::Save { path: file.clone() })
@@ -628,7 +630,7 @@ fn a_bank_with_another_pulse_keeps_its_calibration() {
 
 #[test]
 fn a_bank_of_an_instrument_file_of_gsas_goes_onto_a_pattern_of_times() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let file = folder.join("times-old.PRM");
     let bank_of = |kind: i32| {
         let text = format!(

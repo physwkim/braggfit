@@ -1,5 +1,8 @@
 //! The frames of an area detector on the command line.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,7 +22,7 @@ fn hrpd(arguments: &[&str], folder: &Path) -> (i32, String) {
 }
 
 fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let folder = scratch::folder().join(name);
     std::fs::create_dir_all(&folder).unwrap();
     folder
 }

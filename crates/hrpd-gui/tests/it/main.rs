@@ -25,6 +25,8 @@ mod pictures;
 mod reach;
 mod resolution;
 mod result;
+#[path = "../../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 mod screen;
 mod search;
 mod session;

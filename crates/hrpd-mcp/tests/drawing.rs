@@ -1,5 +1,8 @@
 //! Files for drawing programs against structures whose atoms and moments are worked out by hand.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::path::Path;
@@ -778,7 +781,7 @@ fn schakal_and_struplo_get_every_atom_of_the_cells() {
 
 #[test]
 fn vesta_opens_a_map_of_the_same_cell_with_the_structure() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("drawing-map");
+    let folder = scratch::folder().join("drawing-map");
     std::fs::create_dir_all(&folder).unwrap();
     let screw = screw();
     let look = |name: &str, cells| Look {

@@ -2,9 +2,11 @@
 //! refused in words.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use hrpd_engine::{
     Amount, Anomalous, EnergyDispersive, IntensityFormat, ListFile, PulseShape, Setup, State,
@@ -48,7 +50,7 @@ fn converges(project: &Project, method: Method) {
 }
 
 fn path(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("phaseless-{name}"));
+    let path = scratch::folder().join(format!("phaseless-{name}"));
     let _ = std::fs::remove_file(&path);
     path
 }

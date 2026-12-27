@@ -1,4 +1,6 @@
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -372,7 +374,7 @@ fn the_amplitude_that_positions_are_tied_to_is_searched() {
 
 #[test]
 fn the_list_of_a_le_bail_fit_leads_to_the_structure() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overlap-list");
+    let folder = scratch::folder().join("overlap-list");
     std::fs::create_dir_all(&folder).unwrap();
     let project = unsolved();
     let refused = project.snapshot().overlap_list("pattern", "g").unwrap_err();
@@ -645,7 +647,7 @@ fn the_cell_and_the_zero_of_the_fit_come_with_the_solution() {
 #[test]
 fn a_list_of_intensities_takes_the_place_of_the_fit() {
     let project = unsolved();
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search.int");
+    let path = scratch::folder().join("search.int");
     std::fs::write(
         &path,
         "made up\n(3i4,2f12.3)\n1.0 0 0\n   0   2   0      10.0  1.0\n   \
@@ -752,8 +754,7 @@ fn list_of_a_crystal(
     half: f64,
     scales: bool,
 ) -> usize {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("search-{pattern}-{half}-{scales}.hkl"));
+    let path = scratch::folder().join(format!("search-{pattern}-{half}-{scales}.hkl"));
     let load = |text: String| {
         std::fs::write(&path, text).unwrap();
         let list = Command::LoadIntensityList {
@@ -835,7 +836,7 @@ fn a_project_with_a_list_of_a_crystal_is_searched_from_it() {
 
 #[test]
 fn equal_intensities_count_alike_whatever_their_errors() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let dir = scratch::folder();
     let ends = |project: &Project, file: Option<&Path>, equal: bool| {
         let search = Search {
             intensities: file.map(Into::into),
@@ -898,7 +899,7 @@ fn equal_intensities_count_alike_whatever_their_errors() {
 #[test]
 fn a_list_of_a_white_beam_is_searched_with_its_transmission() {
     let project = project(50);
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-white.hkl");
+    let path = scratch::folder().join("search-white.hkl");
     let rows: Vec<_> = (0..64)
         .map(|i| {
             let transmission = [0.9, 0.3, 0.6][i % 3];
@@ -1110,7 +1111,7 @@ fn patterns_that_say_nothing_of_the_structure_are_refused() {
 #[test]
 fn a_list_of_a_powder_is_refused_with_what_to_do() {
     let project = project(1);
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-powder.hkl");
+    let path = scratch::folder().join("search-powder.hkl");
     std::fs::write(&path, "1 0 1 25 1\n0 2 1 36 2\n").unwrap();
     let list = Command::LoadIntensityList {
         pattern: "pattern".into(),
@@ -1137,7 +1138,7 @@ fn a_refinement_of_nothing_but_zeros_is_refused() {
     let method = Method::Rietveld;
     let error = project.execute(Command::Refine { method }).unwrap_err();
     assert!(error.to_string().contains("load its data file first"));
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("zeros.json");
+    let path = scratch::folder().join("zeros.json");
     project.execute(Command::Save { path }).unwrap();
     (project.execute(Command::Calculate { revision: None })).unwrap();
 }
@@ -1145,7 +1146,7 @@ fn a_refinement_of_nothing_but_zeros_is_refused() {
 #[test]
 fn without_data_a_list_is_searched_and_the_rest_is_refused() {
     let bare = Project::without_data((*project(1).snapshot().experiment).clone()).unwrap();
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-bare.hkl");
+    let path = scratch::folder().join("search-bare.hkl");
     std::fs::write(&path, "1 0 1 25 1\n0 2 1 36 2\n1 1 1 9 1\n").unwrap();
     let before = bare.snapshot();
     assert!(!before.has_data() && before.measured("pattern").is_none());
@@ -1201,7 +1202,7 @@ fn without_data_a_list_is_searched_and_the_rest_is_refused() {
 #[test]
 fn a_list_with_partial_structure_factors_is_refused_with_what_to_do() {
     let project = project(1);
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-partial.int");
+    let path = scratch::folder().join("search-partial.int");
     let text = "made up\n(3i4,2f8.2,2f8.3)\n1 0 0\n   \
                 1   0   1   25.00    1.00   0.500  -0.250\n   \
                 0   2   1   36.00    1.00   0.000   0.000\n";
@@ -1237,7 +1238,7 @@ fn a_history_has_data_throughout_or_nowhere() {
     let without = || Project::without_data((*full.snapshot().experiment).clone()).unwrap();
     let import =
         |into: &Project, other: &Project| into.import(Caller::default(), "a.pcr".into(), other);
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-imported.json");
+    let path = scratch::folder().join("search-imported.json");
     let save = |project: &Project| project.execute(Command::Save { path: path.clone() });
     let bare = without();
     for (into, other) in [(&bare, &full), (&full, &bare)] {

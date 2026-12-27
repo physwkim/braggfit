@@ -1,5 +1,8 @@
 //! `hrpd mcp` over stdio against the same work done by the command line.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,10 +22,7 @@ use client::Client;
 const HRPD: &str = env!("CARGO_BIN_EXE_hrpd");
 
 fn place(name: &str) -> PathBuf {
-    // The packages of the workspace share this directory.
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("hrpd-cli")
-        .join(name);
+    let folder = scratch::folder().join(name);
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     folder

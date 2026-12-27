@@ -1,5 +1,8 @@
 //! Molecules of files as Z-matrices; every geometry is made here.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 
 use hrpd_crystal::{
@@ -9,7 +12,7 @@ use hrpd_crystal::{
 use hrpd_engine::{Body, Internal, Link};
 
 fn write(name: &str, text: &str) -> PathBuf {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("molecules");
+    let folder = scratch::folder().join("molecules");
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join(name);
     std::fs::write(&path, text).unwrap();

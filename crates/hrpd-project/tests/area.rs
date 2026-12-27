@@ -1,10 +1,11 @@
-use std::path::PathBuf;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use hrpd_project::area::{Area, Limits};
 use hrpd_project::change::Source;
 
 fn source(name: &str, x: impl IntoIterator<Item = f64>, y: impl Fn(f64) -> [f64; 2]) -> Source {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("area");
+    let folder = scratch::folder().join("area");
     std::fs::create_dir_all(&folder).unwrap();
     let line = |x: f64| {
         let [y, sigma] = y(x);

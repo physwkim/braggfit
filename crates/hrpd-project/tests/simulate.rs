@@ -1,8 +1,8 @@
 //! Simulated data and what a refinement makes of them.
 
 mod common;
-
-use std::path::Path;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use hrpd_project::{Command, End, Method, Project, Reply, Simulation, Steps};
 
@@ -52,7 +52,7 @@ fn a_refinement_finds_the_model_and_a_chi2_of_one() {
             ..asked(seed)
         };
         let data = simulated(&project, made).unwrap();
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("simulated-{seed}.xye"));
+        let path = scratch::folder().join(format!("simulated-{seed}.xye"));
         let sigma = data.sigma.as_deref().unwrap();
         let columns = [&data.two_theta[..], &data.intensity, sigma];
         std::fs::write(&path, hrpd_io::table(&["x", "y", "s"], &columns)).unwrap();

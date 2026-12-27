@@ -1,7 +1,5 @@
 //! Pictures of every panel, to be looked at.
 
-use std::path::Path;
-
 use egui::{Rect, pos2};
 use egui_kittest::Harness;
 use hrpd_gui::plot::{colors, draw_marks};
@@ -175,7 +173,7 @@ fn magnetic_marks_stand_apart_from_nuclear_ones() {
             });
         harness.run();
         let image = harness.render().unwrap();
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hrpd-gui/pictures");
+        let folder = crate::scratch::folder().join("hrpd-gui/pictures");
         std::fs::create_dir_all(&folder).unwrap();
         image
             .save(folder.join(format!("marks-{dark}.png")))

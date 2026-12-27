@@ -1,6 +1,8 @@
 //! G(r) loaded into a pattern of angles.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +30,7 @@ fn pairs() -> PairDistribution {
 }
 
 fn path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pairs-{name}"))
+    scratch::folder().join(format!("pairs-{name}"))
 }
 
 fn write(name: &str, r: &[f64], g: &[f64]) -> PathBuf {

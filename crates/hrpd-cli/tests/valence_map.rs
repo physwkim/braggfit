@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -36,7 +39,7 @@ fn a_map_of_mismatch_and_one_of_energy_are_made() {
         "{said}"
     );
     // Made up.
-    let ions = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ions.txt");
+    let ions = scratch::folder().join("ions.txt");
     let lines = "Pb2+ 0.13 1.2 9\nS6+ 0.1 0.3 4\nO2- 0.2 1.4\n";
     std::fs::write(&ions, lines).unwrap();
     let table = ["--table", ions.to_str().unwrap()];
@@ -48,7 +51,7 @@ fn a_map_of_mismatch_and_one_of_energy_are_made() {
     let done = run(&["--pair", "Pb2+ O2- 2.112", "--energy"]);
     let said = String::from_utf8_lossy(&done.stderr);
     assert!(said.contains("needs one with softness"), "{said}");
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("valence-map.ccp4");
+    let path = scratch::folder().join("valence-map.ccp4");
     let more = ["--radii", "Pb=1.19, S=0.29", "--screening", "0.75", "--out"];
     let done = run(&[&energy, &more[..], &[path.to_str().unwrap()]].concat());
     let said = String::from_utf8_lossy(&done.stderr);

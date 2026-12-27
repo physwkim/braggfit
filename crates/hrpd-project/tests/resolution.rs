@@ -1,5 +1,8 @@
 //! The widths of an instrument from the peaks of a pattern.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -139,7 +142,7 @@ fn a_resolution_file_of_the_pattern_gives_way() {
     let snapshot = project.snapshot();
     let pattern = name(&snapshot);
     let found = gaussian(&snapshot).run(&snapshot).unwrap();
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("resolution");
+    let folder = scratch::folder().join("resolution");
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("own.irf");
     std::fs::write(&path, found.file(&path).unwrap()).unwrap();
@@ -185,7 +188,7 @@ fn a_pattern_gives_its_widths_to_a_file() {
     let file = file_of_pattern(&project.snapshot(), &pattern).unwrap();
     assert_eq!(own(&file), own(&found.file(Path::new("w.irf")).unwrap()));
 
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("of-pattern.irf");
+    let path = scratch::folder().join("of-pattern.irf");
     std::fs::write(&path, file).unwrap();
     let load = Command::LoadResolution {
         pattern: pattern.clone(),

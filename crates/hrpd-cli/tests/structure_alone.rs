@@ -1,7 +1,10 @@
 //! A CIF in place of an input, and the esds that it gives distances and valences.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use hrpd_cli::{open, open_structure};
 use hrpd_mcp::Source;
@@ -11,7 +14,7 @@ use hrpd_mcp::view::geometry;
 use hrpd_project::{Command, Project};
 
 fn written(name: &str, group: &str, atoms: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("structure_alone");
+    let folder = scratch::folder().join("structure_alone");
     fs::create_dir_all(&folder).unwrap();
     let path = folder.join(name);
     let text = format!(

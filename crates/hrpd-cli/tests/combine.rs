@@ -1,9 +1,11 @@
-use std::path::Path;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::process::Command;
 
 #[test]
 fn a_difference_of_two_files_is_written_as_data() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("combine-cli");
+    let folder = scratch::folder().join("combine-cli");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("sample.xye"), "10 100 3\n11 200 6\n").unwrap();
     std::fs::write(folder.join("empty.xye"), "10 40 8\n11 50 16\n").unwrap();
@@ -38,7 +40,7 @@ fn a_difference_of_two_files_is_written_as_data() {
 
 #[test]
 fn what_was_read_in_another_way_is_said_of_each_file() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("combine-remarks");
+    let folder = scratch::folder().join("combine-remarks");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
         folder.join("old.dat"),

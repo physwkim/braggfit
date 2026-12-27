@@ -1,5 +1,8 @@
 //! `hrpd fragment`: atoms by label, as a Z-matrix and a rigid body.
 
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -22,7 +25,7 @@ const INPUT: &str = "[instrument]\nwavelength = 1.2\npolarization = 0.5\n\
 
 #[test]
 fn atoms_given_by_label_become_a_z_matrix_and_a_body() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fragment-cli");
+    let folder = scratch::folder().join("fragment-cli");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("a.cif"), CIF).unwrap();
     let points: String = (0..90).map(|i| format!("{} 5 1\n", 10 + i)).collect();

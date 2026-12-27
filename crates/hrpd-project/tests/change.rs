@@ -1,3 +1,6 @@
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
+
 use std::path::PathBuf;
 
 use hrpd_io::Pattern;
@@ -6,7 +9,7 @@ use hrpd_project::change::{Adjust, Change, Changed, Ground, Layout, Scale, Sourc
 use hrpd_project::peaks::{Filter, Smoothing};
 
 fn source(name: &str, text: &str) -> Source {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("change");
+    let folder = scratch::folder().join("change");
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join(name);
     std::fs::write(&path, text).unwrap();
@@ -78,7 +81,7 @@ fn counts_get_their_errors_and_the_file_reads_as_data() {
     assert!(text.starts_with(head), "{text}");
     assert!(text.contains("# x slope sigma\n"));
     assert_eq!(Pattern::parse(&text).unwrap(), found.pattern);
-    let place = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("change/slope.h5");
+    let place = scratch::folder().join("change/slope.h5");
     assert!(found.write(&place).unwrap_err().contains(".xye"));
 }
 
@@ -193,7 +196,7 @@ fn the_efficiency_of_a_flat_sample_corrects_what_the_same_detector_counts() {
     assert!((middle - 0.9).abs() < 1.0e-3, "{middle}");
     assert_eq!(made.column, "efficiency");
 
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("change");
+    let folder = scratch::folder().join("change");
     let by = folder.join("share.xy");
     let text = places()
         .filter(|x| *x != 59.0)
@@ -354,7 +357,7 @@ fn a_smoothed_level_has_the_errors_of_a_mean() {
 
 #[test]
 fn a_file_is_read_in_the_layout_that_is_named() {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("change");
+    let folder = scratch::folder().join("change");
     std::fs::create_dir_all(&folder).unwrap();
     let write = |name: &str, text: &str| {
         let path = folder.join(name);

@@ -1,6 +1,8 @@
 //! X-ray energies loaded into a pattern of angles.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +15,7 @@ use hrpd_project::{Command, Method, Project};
 use common::{project, refine, sqrt};
 
 fn write(name: &str, first: f64) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("energies-{name}"));
+    let path = scratch::folder().join(format!("energies-{name}"));
     let lines: String = (0..500)
         .map(|i| format!("{:.2} 7\n", first + 0.02 * f64::from(i)))
         .collect();
@@ -286,7 +288,7 @@ fn the_bank_that_is_named_is_loaded_from_a_file_of_several() {
         let lines: String = (0..900).map(line).collect();
         format!("BANK {number} 900 900 FXYE\n{lines}")
     };
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let folder = scratch::folder();
     let path = folder.join("banks-of-energies.dat");
     let text = format!(
         "made up\n# two banks\n{}{}",

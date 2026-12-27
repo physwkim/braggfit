@@ -373,7 +373,7 @@ impl Screen {
     pub fn picture(&mut self, name: &str) {
         let image = self.harness.render().unwrap();
         let size = (image.width(), image.height());
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hrpd-gui/pictures");
+        let folder = crate::scratch::folder().join("hrpd-gui/pictures");
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{name}-{}x{}.png", size.0, size.1));
         image.save(path).unwrap();

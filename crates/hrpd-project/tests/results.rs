@@ -1,6 +1,8 @@
 //! What an HDF5 file of a project says to a program that does not know hrpd.
 
 mod common;
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -13,7 +15,7 @@ use rust_hdf5::H5File;
 use common::{project, refine, setup, sqrt};
 
 fn path(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = scratch::folder().join(name);
     let _ = std::fs::remove_file(&path);
     path
 }
