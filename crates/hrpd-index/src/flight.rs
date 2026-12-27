@@ -344,7 +344,9 @@ impl Pulse {
         let half = 0.5 * value(top);
         let side = |to: f64| {
             let [mut inside, mut outside] = [top, top + to];
-            while value(outside) > half {
+            // The first step is beyond the half height, unless the parts are out of all proportion.
+            let mut steps = 0..60;
+            while value(outside) > half && steps.next().is_some() {
                 outside += to;
             }
             for _ in 0..60 {

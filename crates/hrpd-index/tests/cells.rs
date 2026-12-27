@@ -456,6 +456,25 @@ fn a_search_is_told_of_and_stops() {
 }
 
 #[test]
+fn lines_at_spacings_next_to_nothing_end_a_search() {
+    let lines: Vec<Line> = (1..=20)
+        .map(|n| Line {
+            q: f64::from(n) * 1.0e250,
+            tolerance: 1.0e246,
+            ..line(f64::from(n), TOLERANCE)
+        })
+        .collect();
+    let options = Options {
+        methods: vec![Method::Dichotomy],
+        systems: vec![System::Orthorhombic],
+        volume: Some(100.0),
+        ..Options::default()
+    };
+    let found = index(&lines, &options, 1, &mut |_| {}, &|| false).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
 fn what_makes_no_sense_is_refused_in_words() {
     let lines = lines(cells(System::Cubic)[0], 0.0, 0, 1, |_| 0.1);
     let refused = |lines: &[Line], options: Options| {

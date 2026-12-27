@@ -402,8 +402,9 @@ impl Hunt<'_, '_> {
             _ => largest,
         };
         let mut shells = vec![[0.0, largest]];
-        if method == Method::Dichotomy && system >= System::Orthorhombic {
-            let mut to = 0.5 * even;
+        let mut to = 0.5 * even;
+        // Lines at spacings next to nothing leave no volume to begin with.
+        if method == Method::Dichotomy && system >= System::Orthorhombic && to > 0.0 {
             let mut from = 0.0;
             shells.clear();
             while from < largest {

@@ -225,6 +225,15 @@ fn structure_factors_of_a_list_take_the_place_of_the_atoms() {
 }
 
 #[test]
+fn a_cell_without_a_volume_has_no_field() {
+    let text = crystal("P 1", "MULT", MULTIPOLES);
+    let flat = text.replace(" 90 90 90\n", " 20 90 150\n");
+    assert_ne!(flat, text);
+    let refused = refusal(&flat, &ratios(across_c));
+    assert!(refused.contains("a cell without a volume"), "{refused}");
+}
+
+#[test]
 fn half_the_wavelength_is_not_taken_over_to_ratios() {
     let text = crystal("P 1", "MULT", MULTIPOLES);
     let shared = text.replace(

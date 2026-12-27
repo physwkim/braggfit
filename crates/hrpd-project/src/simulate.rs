@@ -115,16 +115,13 @@ pub(crate) fn simulated(
         ));
     }
     let counts = asked.counts.unwrap_or(highest);
-    if !(counts > 0.0 && counts <= MOST_COUNTS && highest > 0.0) {
+    let scale = counts / highest;
+    if !(counts > 0.0 && counts <= MOST_COUNTS && scale > 0.0 && scale.is_finite()) {
         return refused(format!(
             "{counts} counts at the highest point, and {highest} calculated there: it takes some, \
              up to {MOST_COUNTS:e} counts"
         ));
     }
-    let scale = match asked.counts {
-        Some(counts) => counts / highest,
-        None => 1.0,
-    };
     let mut random = Random::new(asked.seed, index as u64);
     let expected = calculated.iter().map(|y| y * scale);
     Ok(Pattern {
@@ -140,6 +137,9 @@ pub(crate) fn simulated(
 /// By products of uniform deviates (Knuth), or from a mean of 10 by transformed rejection: PTRS
 /// of Hörmann, Insurance: Math. Econ. 12 (1993) 39.
 pub(crate) fn poisson(mean: f64, random: &mut Random) -> f64 {
+    if mean.is_nan() {
+        return mean;
+    }
     if mean < 10.0 {
         let limit = (-mean).exp();
         let mut product = random.unit();

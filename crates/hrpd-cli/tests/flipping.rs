@@ -83,3 +83,63 @@ free = ["g/m/mz", "g/domain2"]
         assert!((value - wanted).abs() < 1.0e-3, "{own}");
     }
 }
+
+/// The angles of the scattering vectors with the field say where that is.
+#[test]
+fn a_list_with_angles_needs_a_cell_with_a_volume() {
+    let folder = scratch::folder().join("flat-cell");
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    write(
+        "ratios.int",
+        "made up\n(3i4,2f8.4,i4,f8.4)\n 0.8 2 0 0.95 0.93 0 0 0\n   \
+         1   0   0  1.2500  0.0100   1  1.0000\n   0   0   2  0.9000  0.0200   1  0.0000\n",
+    );
+    write(
+        "ratios.toml",
+        r#"[data]
+file = "ratios.int"
+[data.intensities]
+format = "fullprof"
+[instrument]
+wavelength = 0.8
+radiation = "neutron"
+[model]
+background_terms = 0
+[[phase]]
+name = "g"
+cif = "flat.cif"
+[phase.magnetic]
+waves = [[0, 0, 0]]
+[[phase.magnetic.moments.atoms]]
+name = "m"
+site = "Pb1"
+form_factor = { table = [[0, 1], [0.3, 0.6], [0.6, 0.2], [1.3, 0]] }
+moments = [{ real = [0, 0, 2] }]
+"#,
+    );
+    let cif = |alpha: f64| {
+        format!(
+            "data_flat\n_cell_length_a 4\n_cell_length_b 5\n_cell_length_c 6\n\
+             _cell_angle_alpha {alpha}\n_cell_angle_beta 90\n_cell_angle_gamma 150\n\
+             _space_group_name_H-M_alt 'P 1'\nloop_\n_atom_site_label\n\
+             _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+             _atom_site_fract_z\n_atom_site_occupancy\n_atom_site_B_iso_or_equiv\n\
+             Pb1 Pb 0 0 0 1 0.5\n"
+        )
+    };
+    let run = || {
+        let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .current_dir(&folder)
+            .args(["calc", "ratios.toml", "--out", "calculated.txt"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8(done.stderr).unwrap();
+        done.status.success().then_some(()).ok_or(error)
+    };
+    write("flat.cif", &cif(90.0));
+    run().unwrap();
+    write("flat.cif", &cif(20.0));
+    let refused = run().unwrap_err();
+    assert!(refused.contains("volume"), "{refused}");
+}

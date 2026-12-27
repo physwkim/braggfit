@@ -683,3 +683,20 @@ fn a_law_over_times_needs_enough_peaks() {
     let refused = refused.unwrap_err().to_string();
     assert!(refused.contains("as many peaks"), "{refused}");
 }
+
+#[test]
+fn a_shape_out_of_all_proportion_ends_the_search_for_its_half_height() {
+    for (pulse, parts) in [
+        (
+            PulseShape::IkedaCarpenter,
+            [1.1e-78, 1.9e39, 6.3e54, 4.6e66, 4.8e-74],
+        ),
+        (
+            PulseShape::BackToBack,
+            [2.9e-86, 1.3e-152, 8.3e185, 1.0e-100, 0.0],
+        ),
+    ] {
+        let [_, width] = drawn(pulse).top_and_fwhm(parts, 2.0);
+        assert!(!width.is_nan(), "{pulse:?}");
+    }
+}

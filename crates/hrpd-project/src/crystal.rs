@@ -158,14 +158,21 @@ pub(crate) fn simulated(
         flipping,
     };
     let found = generate(&*experiment, &snapshot.params, pattern, &generation)?;
-    Ok(measured(&found, asked))
+    measured(&found, asked)
 }
 
-fn measured(found: &Generated, asked: &CrystalSimulation) -> Intensities {
+fn measured(found: &Generated, asked: &CrystalSimulation) -> Result<Intensities, ProjectError> {
     let mut random = Random::new(asked.seed, 0);
     let highest = (found.spots.iter()).map(|own| own.intensity);
     let highest = highest.fold(0.0, f64::max);
     let scale = asked.counts.map(|counts| counts / highest);
+    let has_counts =
+        |scale: f64| (found.spots.iter()).all(|own| (scale * own.intensity).is_finite());
+    if !scale.is_none_or(has_counts) {
+        return refused(format!(
+            "no reflection can be given counts: the strongest calculated one has {highest}"
+        ));
+    }
     let observations = found.spots.iter().filter_map(|spot| {
         let [value, sigma] = match (scale, spot.ratio) {
             (None, ratio) => [ratio.unwrap_or(spot.intensity), 0.0],
@@ -184,20 +191,20 @@ fn measured(found: &Generated, asked: &CrystalSimulation) -> Intensities {
             sigma,
         })
     });
-    Intensities {
+    Ok(Intensities {
         wavelength: Some(found.wavelength),
         powder: Some(false),
         waves: found.waves.iter().map(|own| own.1).collect(),
         observations: observations.collect(),
         ..Intensities::default()
-    }
+    })
 }
 
 /// `mean` counts with either state of the flipper on average.
 fn counted(mean: f64, ratio: f64, random: &mut Random) -> Option<[f64; 2]> {
     let off = 2.0 * mean / (1.0 + ratio);
     let on = ratio * off;
-    if on.min(off) < LEAST_COUNTS {
+    if !(on >= LEAST_COUNTS && off >= LEAST_COUNTS) {
         return None;
     }
     let below = poisson(off, random).max(1.0);
@@ -250,5 +257,6 @@ mod tests {
         }
         assert!((off - 1.0).abs() < 0.1, "{off}");
         assert!(counted(12.0, 3.0, &mut random).is_none());
+        assert!(counted(5.0e4, f64::NAN, &mut random).is_none());
     }
 }

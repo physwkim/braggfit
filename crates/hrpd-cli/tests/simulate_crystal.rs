@@ -366,3 +366,14 @@ fn two_phases_in_a_white_beam_have_a_list_each() {
         );
     }
 }
+
+#[test]
+fn an_intensity_too_small_for_counts_is_refused() {
+    let place = Place(scratch::folder().join("dark"));
+    std::fs::create_dir_all(&place.0).unwrap();
+    let occupancies = ["Pb1", "S1", "O1"].map(|site| format!("\"g/{site}/occ\" = 1e-160\n"));
+    let text = input("", 2.0, 1.0) + &occupancies.concat();
+    std::fs::write(place.0.join("model.toml"), text).unwrap();
+    let refused = place.made("made.hkl", &["--counts", "1000"]).unwrap_err();
+    assert!(refused.contains("given counts"), "{refused}");
+}
