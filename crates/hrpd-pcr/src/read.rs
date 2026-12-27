@@ -1909,7 +1909,7 @@ fn rigid_atom(lines: &mut Lines, bodies: &mut Vec<String>) -> Result<Atom> {
     values.resize(names.len(), Number::default());
     let count = if is_first { 8 } else { 5 };
     let mut codes = lines.numbers(&format!("codewords of {what}"), &names[..8], 8 - count)?;
-    codes.item.resize(8, Number::default());
+    codes.item.resize(count, Number::default());
     let first = join(line.at(values[..8].to_vec()), codes.item, lines);
     let site = Site::find(lookup(Site::LABELS, first[..5].to_vec()));
     let species = whole(line.number, "Spc", values[8])?;
