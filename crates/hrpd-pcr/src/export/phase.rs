@@ -291,11 +291,6 @@ fn phase(
     Ok((made, list.map(|(_, text)| text)))
 }
 
-/// Whether a pattern is one of times or energies.
-fn is_over(plan: &Plan) -> bool {
-    plan.flight.is_some() || plan.energies.is_some()
-}
-
 /// Of sin θ/λ in a pattern, a little more than there is.
 fn largest_s(plan: &Plan, codes: &Codes) -> f64 {
     let wavelengths = plan.setup.lines.iter().map(|line| line.wavelength);
@@ -452,17 +447,13 @@ pub fn contribution(
     let mut shifts: Vec<Param> = Vec::new();
     for term in &plan.terms {
         match term {
-            TermSpec::PhaseZero { phase } if *phase == place && is_over(plan) => {
+            TermSpec::PhaseZero { phase } if *phase == place => {
                 let zero = own(codes, "zero");
                 if codes.is_active(&zero) {
                     let reason = "it moves no line over times and energies in the program";
                     codes.leave(&zero, reason, Loss::Curve);
                 }
                 codes.claim(&zero);
-            }
-            TermSpec::PhaseZero { phase } if *phase == place => {
-                shifts.resize(3, Param::default());
-                shifts[0] = codes.scaled(&own(codes, "zero"), 1.0);
             }
             TermSpec::PhaseShift { phase, cos_2theta } if *phase == place => {
                 shifts.resize(3, Param::default());
@@ -471,6 +462,7 @@ pub fn contribution(
                 } else {
                     "shift_cos_theta"
                 };
+                shifts[0] = codes.scaled(&own(codes, "zero"), 1.0);
                 shifts[1] = codes.scaled(&own(codes, across), 1.0);
                 shifts[2] = codes.scaled(&own(codes, "shift_sin_2theta"), 1.0);
             }

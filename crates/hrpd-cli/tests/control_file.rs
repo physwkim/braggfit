@@ -303,6 +303,36 @@ fn a_beam_polarized_in_the_plane_comes_back() {
 }
 
 #[test]
+fn the_shifts_of_a_phase_come_back() {
+    let about_axis = "[specimen.capillary]\nmu_r = 0.5\noffset = true\n";
+    let turned = "\"pattern/offset_across\" = 0.05\n";
+    let cases = [
+        ("", "own_shifts", "shift_cos_theta", "", "plate"),
+        (
+            about_axis,
+            "own_shift_cos_2theta",
+            "shift_cos_2theta",
+            turned,
+            "capillary",
+        ),
+    ];
+    for (specimen, own, across, more, geometry) in cases {
+        let given = [("zero", 0.04), (across, -0.03), ("shift_sin_2theta", 0.02)];
+        let lines = given.map(|(name, value)| format!("\"c/{name}\" = {value}\n"));
+        let phase = format!("{PHASE}{own} = true\n");
+        let model = format!("{HEAD}{specimen}{phase}{VALUES}{more}{}", lines.concat());
+        let folder = made("own-shifts", &model);
+        let (ours, back) = comes_back(&folder, geometry);
+        same_curve(&ours, &back);
+        for (name, value) in given {
+            let name = format!("c/{name}");
+            let found = back.params[&name].value;
+            assert!((found - value).abs() < 1e-6, "{name}");
+        }
+    }
+}
+
+#[test]
 fn a_background_below_zero_is_written_only_by_points() {
     let points = "[background]\npoints = [[20.0, -30.0], [100.0, -30.0]]\n";
     let inverse = "[background]\ninverse = { at = 20.0, terms = 1 }\n";
