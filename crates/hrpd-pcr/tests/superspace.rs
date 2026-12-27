@@ -978,3 +978,12 @@ fn a_generator_without_an_operator_is_refused() {
         "{issue}"
     );
 }
+
+#[test]
+fn a_code_of_a_number_of_orders_refines_nothing() {
+    let lines = "Ocos-Osin-1: 0.1 0.05\n 0.0 0.0\nCrenel: 0.4 0.6 0 0\n 0.0 0.0 0 991.0\n";
+    let first = Pcr::parse(&waves("O C", GENERAL, 1, lines).text())
+        .unwrap()
+        .pcr;
+    assert_eq!(first, Pcr::parse(&first.to_string()).unwrap().pcr);
+}

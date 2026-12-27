@@ -1533,6 +1533,15 @@ fn satellite_sizes(
 
 /// Values after a word, and their codewords.
 fn after_word(lines: &mut Lines, word: &str, names: &[&str]) -> Result<Vec<Param>> {
+    let (values, codes) = apart_after_word(lines, word, names)?;
+    Ok(join(values, codes, lines))
+}
+
+fn apart_after_word(
+    lines: &mut Lines,
+    word: &str,
+    names: &[&str],
+) -> Result<(At<Vec<Number>>, Vec<Number>)> {
     let (line, words) = lines.mixed(word, 1 + names.len())?;
     if !words[0].to_uppercase().starts_with(&word.to_uppercase()) {
         let reason = format!("{:?} where {word} belongs", words[0]);
@@ -1542,7 +1551,7 @@ fn after_word(lines: &mut Lines, word: &str, names: &[&str]) -> Result<Vec<Param
     let values = numbers.iter().zip(names);
     let values = values.map(|(text, name)| parse_number(line, name, text));
     let values = line.at(values.collect::<Result<_>>()?);
-    Ok(join(values, codes(lines, line.number, word, names)?, lines))
+    Ok((values, codes(lines, line.number, word, names)?))
 }
 
 /// The lines of the waves of an atom, those of one kind for all harmonics before the next kind.
@@ -1560,10 +1569,13 @@ fn modulation(lines: &mut Lines, kinds: &str, harmonics: usize) -> Result<Modula
     }
     if kinds.contains('C') {
         let names = ["x40", "delta", "n_Leg", "n_LegU"];
-        let first = after_word(lines, "Crenel", &names)?;
+        let (first, mut codes) = apart_after_word(lines, "Crenel", &names)?;
+        let line = first.line;
+        let orders = [first.item[2], first.item[3]];
+        codes.truncate(2);
+        let first = join(first, codes, lines);
         let order = |i: usize| {
-            let Param { line, item } = first[i];
-            let count = whole(line, names[i], item.value)?;
+            let count = whole(line, names[i], orders[i - 2])?;
             let order = usize::try_from(count).ok().filter(|n| *n <= 6);
             order.ok_or_else(|| {
                 let reason = format!("{count}: not a number of orders up to 6");
