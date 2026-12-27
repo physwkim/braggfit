@@ -277,3 +277,41 @@ fn a_pulse_far_away_is_its_series() {
     println!("{worst:?}");
     assert!(worst.iter().all(|off| *off < 1.0e-11), "{worst:?}");
 }
+
+#[test]
+fn past_a_gaussian_the_exponentials_are_bare() {
+    for (fwhm, rates) in [
+        (0.3, [2.0, 0.5, 0.0]),
+        (6.0, [0.3, 0.02, 0.0]),
+        (40.0, [0.05, 0.9, 0.0]),
+    ] {
+        let own = Width {
+            fwhm,
+            eta: 0.0,
+            by_eta: false,
+        };
+        let [rise, fall, _] = rates;
+        for (side, [rate, other]) in [(-1.0, [rise, fall]), (1.0, [fall, rise])] {
+            let begins = Bare::begins(Pulse::BackToBack, own, rate).unwrap();
+            let step = 36.0 / rate / (BLOCK - 1) as f64;
+            let x: [f64; BLOCK] = std::array::from_fn(|i| side * (begins + i as f64 * step));
+            let mut columns = [[0.0; BLOCK]; 1 + SLOPES];
+            Bare::new(side, fwhm, [rate, other]).at(&x, &mut columns);
+            for (i, x) in x.into_iter().enumerate() {
+                let wanted = super::pulse(Pulse::BackToBack, x, own, rates);
+                for (column, wanted) in columns.iter().zip(wanted) {
+                    // The slope by a rate goes through zero.
+                    let size = wanted.abs().max(1.0e-2 * columns[0][i] / rate);
+                    let off = (column[i] - wanted).abs() / size;
+                    assert!(off < 1.0e-12, "{fwhm} {side} {x}: {} {wanted}", column[i]);
+                }
+            }
+        }
+        let lorentzian = Width {
+            by_eta: true,
+            ..own
+        };
+        assert!(Bare::begins(Pulse::BackToBack, lorentzian, rise).is_none());
+        assert!(Bare::begins(Pulse::IkedaCarpenter, own, rise).is_none());
+    }
+}
