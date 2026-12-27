@@ -966,3 +966,15 @@ fn a_restraint_of_a_modulated_moment_is_left_out() {
         .any(|note| note.contains("not used by the program in a superspace"));
     assert!(said, "{notes:?}");
 }
+
+#[test]
+fn a_generator_without_an_operator_is_refused() {
+    let text = Phase::default().text();
+    let empty = text.replace(THREEFOLD, "GENR -y,x-y,z,t+1/3,+1\nGENR\n");
+    assert_ne!(empty, text);
+    let issue = Pcr::parse(&empty).unwrap_err().to_string();
+    assert!(
+        issue.contains("where a generator or N_qc belongs"),
+        "{issue}"
+    );
+}

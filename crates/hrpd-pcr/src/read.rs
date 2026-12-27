@@ -1432,7 +1432,7 @@ fn superspace(lines: &mut Lines, mut kinds: At<String>, waves: usize) -> Result<
         let text = line.text.trim();
         let rest = text.split_once(char::is_whitespace).map_or("", |(_, r)| r);
         match line.first_word().as_str() {
-            "GENR" => generators.push(line.at(rest.trim().to_owned())),
+            "GENR" if !rest.trim().is_empty() => generators.push(line.at(rest.trim().to_owned())),
             "GENERATORS" => {
                 let each = rest.split(';').map(str::trim).filter(|g| !g.is_empty());
                 generators.extend(each.map(|g| line.at(g.to_owned())));
