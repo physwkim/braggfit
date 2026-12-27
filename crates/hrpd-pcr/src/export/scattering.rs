@@ -452,9 +452,15 @@ fn power(
         } else {
             Loss::Refinement
         };
+        let of = |[real, imaginary]: [f64; 2]| format!("{real:.4} and {imaginary:.4}");
+        let own = plan.setup.lines.iter().zip(&pairs);
+        let own =
+            own.map(|(line, (_, pair))| format!("{} at {} \u{c5}", of(*pair), line.wavelength));
+        let own: Vec<_> = own.collect();
         let reason = format!(
-            "f\u{2032} and f\u{2033} differ between the lines by up to {apart:.3} electrons from \
-             their mean, which the file has for both"
+            "f\u{2032} and f\u{2033} are {}; the file has their mean, {}, for both lines",
+            own.join(", "),
+            of(anomalous),
         );
         codes.leave(format!("{element} of {}", plan.scope.pattern), reason, loss);
     }

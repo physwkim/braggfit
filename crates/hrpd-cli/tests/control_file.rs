@@ -563,6 +563,34 @@ fn two_lines_on_a_plate_are_written() {
 }
 
 #[test]
+fn the_anomalous_factors_of_two_lines_are_told_with_both_values() {
+    let lines = "[[instrument.line]]\nwavelength = 1.2\nweight = 1.0\n\
+                 [[instrument.line]]\nwavelength = 1.3\nweight = 1.0\n";
+    let phase = |second: &str| {
+        format!(
+            "[[phase]]\nname = \"c\"\ncif = \"c.cif\"\nanomalous = \
+             {{ Al1 = [[0.10, 0.20], {second}], O1 = [0.0, 0.0] }}\n"
+        )
+    };
+    let head = HEAD.replace("wavelength = 1.2\n", "");
+    for (second, reason) in [
+        (
+            "[0.14, 0.26]",
+            Some(
+                "0.1000 and 0.2000 at 1.2 Å, 0.1400 and 0.2600 at 1.3 Å; the file has their mean, 0.1200 and 0.2300",
+            ),
+        ),
+        ("[0.10, 0.20]", None),
+    ] {
+        let model = format!("{head}{lines}{}{VALUES}", phase(second));
+        let folder = made("two-factors", &model);
+        let said = done(HRPD, &folder, &["pcr", "p.toml", "--out", "w.pcr"]);
+        assert_eq!(said.contains("; the file has their mean"), reason.is_some());
+        assert!(reason.is_none_or(|reason| said.contains(reason)), "{said}");
+    }
+}
+
+#[test]
 fn of_more_lines_two_are_offered() {
     let lines: String = [(1.5405, 3.0), (1.5411, 1.0), (1.5444, 2.0)]
         .iter()
