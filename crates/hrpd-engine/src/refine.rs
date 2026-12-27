@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::experiment::{Patterns, Reflections, Stack, add};
 use crate::extraction::Tie;
-use crate::fit::{Constraint, End, Hold, Loose, Point, Problem, Unknown, nearest};
+use crate::fit::{Calculated, Constraint, End, Hold, Loose, Point, Problem, Unknown, nearest};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{
@@ -962,6 +962,26 @@ impl Alike {
     }
 }
 
+/// The patterns with their slopes, and without them.
+struct Slopes<P, Y> {
+    point: P,
+    y: Y,
+}
+
+impl<T, P, Y> Calculated<T> for Slopes<P, Y>
+where
+    P: FnMut(&[f64]) -> Result<Point<T>, EngineError>,
+    Y: FnMut(&[f64]) -> Result<Vec<f64>, EngineError>,
+{
+    fn point(&mut self, values: &[f64]) -> Result<Point<T>, EngineError> {
+        (self.point)(values)
+    }
+
+    fn y(&mut self, values: &[f64]) -> Result<Vec<f64>, EngineError> {
+        (self.y)(values)
+    }
+}
+
 fn refine_with(
     stack: &Stack,
     params: &Params,
@@ -1175,9 +1195,10 @@ fn refine_with(
         let alone = found.into_iter().zip(moves).filter(|(_, moves)| !moves);
         Ok(alone.filter_map(|(found, _)| found).collect())
     };
-    let evaluate = |values: &[f64]| {
+    let evaluate = |values: &[f64], with_slopes: bool| {
         let now = at(values)?;
-        let mut all = stack.evaluate(&now, named, &areas_at(values))?;
+        let count = if with_slopes { named } else { 0 };
+        let mut all = stack.evaluate(&now, count, &areas_at(values))?;
         let mut columns = all.columns;
         if !restraints.is_empty() {
             for (restrained, slopes) in stack.known.restrain(&now)? {
@@ -1204,20 +1225,30 @@ fn refine_with(
                     start: 0,
                     values: vec![factor],
                 };
-                add(&mut columns[unknown], all.y.len(), &own, 1.0);
+                if with_slopes {
+                    add(&mut columns[unknown], all.y.len(), &own, 1.0);
+                }
             }
             all.y.push(value);
         }
+        Ok((now, all.y, columns, all.background))
+    };
+    let point = |values: &[f64]| {
+        let (now, y, columns, background) = evaluate(values, true)?;
         Ok(Point {
-            y: all.y,
+            y,
             columns,
             constraints: constraints(&now)?,
             idle: idle(&now)?
                 .into_iter()
                 .map(|(unknown, _)| unknown)
                 .collect(),
-            detail: all.background,
+            detail: background,
         })
+    };
+    let model = Slopes {
+        point,
+        y: |values: &[f64]| Ok(evaluate(values, false)?.1),
     };
     let watched = |values: &[f64]| -> Result<Watched, EngineError> {
         let (params, areas) = (at(values)?.params, areas_at(values));
@@ -1253,7 +1284,7 @@ fn refine_with(
         true => control.measured(&free),
         false => None,
     };
-    let mut fit = problem.minimize(&unknowns, loose.collect(), known, evaluate)?;
+    let mut fit = problem.minimize(&unknowns, loose.collect(), known, model)?;
     let uneven = stack.parts.iter().any(|part| part.weight != 1.0) || pull != 1.0 && !relative;
     if uneven && !fit.covariance.is_empty() {
         let parts = stack.parts.iter();

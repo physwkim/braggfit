@@ -97,6 +97,22 @@ pub(crate) struct Point<T> {
     pub detail: T,
 }
 
+/// What is fitted.
+pub(crate) trait Calculated<T> {
+    fn point(&mut self, values: &[f64]) -> Result<Point<T>, EngineError>;
+
+    /// [`Point::y`] alone.
+    fn y(&mut self, values: &[f64]) -> Result<Vec<f64>, EngineError> {
+        Ok(self.point(values)?.y)
+    }
+}
+
+impl<T, F: FnMut(&[f64]) -> Result<Point<T>, EngineError>> Calculated<T> for F {
+    fn point(&mut self, values: &[f64]) -> Result<Point<T>, EngineError> {
+        self(values)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum End {
     Converged,
@@ -458,24 +474,25 @@ impl Problem<'_> {
         values: &[f64],
         from: &Point<T>,
         [chi2, total, least]: [f64; 3],
-        evaluate: &mut impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
+        model: &mut impl Calculated<T>,
     ) -> Beside<T> {
         const SHORTER: i32 = 30;
         let mut lowest = chi2;
         let mut found = Beside::default();
         for &i in flat {
             let [low, high] = unknowns[i].limits;
-            let mut at = |value: f64| {
+            let moved = |value: f64| {
                 let mut trial = values.to_vec();
                 trial[i] = value;
                 let within = low <= value && value <= high && value != values[i];
-                let point = within.then(|| evaluate(&trial).ok()).flatten()?;
-                Some((value, point))
+                within.then_some(trial)
             };
             for sign in [1.0, -1.0] {
                 let near = sign * BESIDE * values[i].abs().max(1.0);
                 let mut nearer = (0..3).map(|k| near * 0.1f64.powi(k));
-                let Some((h, near)) = nearer.find_map(|h| Some((h, at(values[i] + h)?.1))) else {
+                let Some((h, near)) =
+                    nearer.find_map(|h| Some((h, model.point(&moved(values[i] + h)?).ok()?)))
+                else {
                     continue;
                 };
                 let column = &near.columns[i];
@@ -498,17 +515,18 @@ impl Problem<'_> {
                 let step = sign * (2.0 * h * along / curvature).sqrt();
                 let mut steps = (0..SHORTER).map(|k| step * 0.5f64.powi(k));
                 let lower = steps.find_map(|step| {
-                    let (value, point) = at(values[i] + step)?;
-                    let there = self.chi2(&point.y);
-                    (there < chi2 - least).then_some((there, value, point))
+                    let trial = moved(values[i] + step)?;
+                    let there = self.chi2(&model.y(&trial).ok()?);
+                    (there < chi2 - least).then_some((there, trial))
                 });
-                if let Some((there, value, point)) = lower
+                if let Some((there, trial)) = lower
                     && there < lowest
+                    && let Ok(point) = model.point(&trial)
                 {
                     lowest = there;
                     found.lower = Some(Lower {
                         unknown: i,
-                        value,
+                        value: trial[i],
                         point,
                     });
                 }
@@ -526,7 +544,7 @@ impl Problem<'_> {
         values: &[f64],
         from: &Point<T>,
         [chi2, total, least]: [f64; 3],
-        evaluate: &mut impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
+        model: &mut impl Calculated<T>,
     ) -> Option<Lower<T>> {
         const ROUNDS: usize = 6;
         let slope = |point: &Point<T>, i: usize| -> Vec<f64> {
@@ -543,7 +561,7 @@ impl Problem<'_> {
                 trial[i] = value;
                 let [low, high] = unknowns[i].limits;
                 let within = low <= value && value <= high;
-                within.then(|| evaluate(&trial).ok()).flatten()
+                within.then(|| model.point(&trial).ok()).flatten()
             };
             let here = slope(from, i);
             let h = BESIDE * values[i].abs().max(1.0);
@@ -659,7 +677,7 @@ impl Problem<'_> {
         (unknowns, constraints): (&[Unknown], &[Constraint]),
         (values, normal): (&[f64], &Normal),
         (total, worth): (f64, f64),
-        mut evaluate: impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
+        model: &mut impl Calculated<T>,
     ) -> Option<(Vec<f64>, Point<T>)> {
         let curvature = |i: usize| normal.matrix[i * unknowns.len() + i];
         let held = loose.iter().map(|own| own.unknown);
@@ -679,8 +697,9 @@ impl Problem<'_> {
                     return None;
                 }
                 let there = whole.after(&minimum, &step, (values, unknowns), (&every, &scale));
-                if let Ok(at) = evaluate(&there)
-                    && normal.chi2 - self.chi2(&at.y) > worth
+                if let Ok(y) = model.y(&there)
+                    && normal.chi2 - self.chi2(&y) > worth
+                    && let Ok(at) = model.point(&there)
                 {
                     return Some((there, at));
                 }
@@ -700,10 +719,10 @@ impl Problem<'_> {
         unknowns: &[Unknown],
         mut loose: Vec<Loose>,
         known: Option<&Curvature>,
-        mut evaluate: impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
+        mut model: impl Calculated<T>,
     ) -> Result<Fit<T>, EngineError> {
         let mut values: Vec<f64> = unknowns.iter().map(|u| u.value).collect();
-        let mut point = evaluate(&values)?;
+        let mut point = model.point(&values)?;
         let mut curvature = known.map(Curvature::following).unwrap_or_default();
         let freedom = self.observed.len().saturating_sub(unknowns.len()).max(1) as f64;
         let total = self.chi2(&vec![0.0; self.observed.len()]);
@@ -963,7 +982,7 @@ impl Problem<'_> {
                 }
                 if !alone.is_empty() {
                     values.clone_from(&first.values);
-                    point = evaluate(&values)?;
+                    point = model.point(&values)?;
                     loose.extend(alone.into_iter().map(|(_, own)| own));
                     curvature = Curvature::default();
                     shorter = false;
@@ -1015,8 +1034,8 @@ impl Problem<'_> {
                     trial[unknown] = value;
                     let allowed = (low..=high).contains(&value)
                         && constraints.iter().all(|k| k.slack(&trial) >= 0.0);
-                    let there = allowed.then(|| evaluate(&trial).ok()).flatten()?;
-                    (self.chi2(&there.y) - normal.chi2 < worth).then_some((trial, there))
+                    let there = allowed.then(|| model.y(&trial).ok()).flatten()?;
+                    (self.chi2(&there) - normal.chi2 < worth).then_some(trial)
                 };
                 let mut undetermined = None;
                 for unknown in order.iter().copied().filter(|&i| !unknowns[i].degenerate) {
@@ -1047,7 +1066,8 @@ impl Problem<'_> {
                     let Some(start) = start else {
                         continue;
                     };
-                    (values, point) = start;
+                    point = model.point(&start)?;
+                    values = start;
                     curvature = Curvature::default();
                     shorter = false;
                     passed.clear();
@@ -1066,7 +1086,7 @@ impl Problem<'_> {
                     (unknowns, &constraints),
                     (&values, &normal),
                     (total, worth),
-                    &mut evaluate,
+                    &mut model,
                 )
             {
                 (values, point) = (there, at);
@@ -1090,7 +1110,7 @@ impl Problem<'_> {
                     tried = normal.chi2;
                     let least = (DISTANCE * DISTANCE * unit).max(rounding);
                     let known = [normal.chi2, total, least];
-                    Some(self.beside(&flat, unknowns, &values, &point, known, &mut evaluate))
+                    Some(self.beside(&flat, unknowns, &values, &point, known, &mut model))
                 }
             };
             let mut beside = stationary.unwrap_or_default();
@@ -1107,7 +1127,7 @@ impl Problem<'_> {
                     let near: Vec<usize> = near.into_iter().map(|(_, i)| i).collect();
                     let least = (DISTANCE * DISTANCE * unit).max(rounding);
                     let known = [normal.chi2, total, least];
-                    self.onto(&near, unknowns, &values, &point, known, &mut evaluate)
+                    self.onto(&near, unknowns, &values, &point, known, &mut model)
                 }
                 _ => beside.lower.take(),
             };
@@ -1170,7 +1190,7 @@ impl Problem<'_> {
             };
             let trial = quadratic.after(&minimum, &step, (&values, unknowns), (&order, &scale));
             // Parameters PhaseSmith cannot evaluate are a rejected step, not an error.
-            let next = evaluate(&trial).ok();
+            let next = model.point(&trial).ok();
             let next = next.map(|next| (normal.chi2 - self.chi2(&next.y), next));
             let Some((decrease, next)) = next.filter(|(decrease, _)| decrease.is_finite()) else {
                 curvature.damping.raise();
@@ -2093,7 +2113,7 @@ mod tests {
                 model: &|_| None,
             };
             let fit = problem
-                .minimize(&unknowns, Vec::new(), None, |x| {
+                .minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
                     let columns = design
                         .iter()
                         .map(|values| Column {
@@ -2166,7 +2186,7 @@ mod tests {
         };
         let unknowns = [unknown(start, f64::INFINITY), unknown(0.5, limit)];
         problem
-            .minimize(&unknowns[..n], Vec::new(), None, |x| {
+            .minimize(&unknowns[..n], Vec::new(), None, |x: &[f64]| {
                 let mut y = vec![x[0], x[0] * x[0]];
                 let mut columns = vec![vec![1.0, 2.0 * x[0]]];
                 if let Some([by_p, by_q]) = third {
@@ -2247,19 +2267,24 @@ mod tests {
                 degenerate: false,
             };
             let fit = problem
-                .minimize(&[unknown(start), unknown(0.0)], Vec::new(), None, |x| {
-                    let column = |values: [f64; 3]| Column {
-                        start: 0,
-                        values: values.to_vec(),
-                    };
-                    Ok(Point {
-                        y: vec![x[0] * x[0], x[1], x[1]],
-                        columns: vec![column([2.0 * x[0], 0.0, 0.0]), column([0.0, 1.0, 1.0])],
-                        constraints: Vec::new(),
-                        idle: Vec::new(),
-                        detail: (),
-                    })
-                })
+                .minimize(
+                    &[unknown(start), unknown(0.0)],
+                    Vec::new(),
+                    None,
+                    |x: &[f64]| {
+                        let column = |values: [f64; 3]| Column {
+                            start: 0,
+                            values: values.to_vec(),
+                        };
+                        Ok(Point {
+                            y: vec![x[0] * x[0], x[1], x[1]],
+                            columns: vec![column([2.0 * x[0], 0.0, 0.0]), column([0.0, 1.0, 1.0])],
+                            constraints: Vec::new(),
+                            idle: Vec::new(),
+                            detail: (),
+                        })
+                    },
+                )
                 .unwrap();
             assert_eq!(fit.end, End::Converged, "{start}: {:?}", fit.values);
             assert!(fit.values[0].abs() < 1.0e-11 && (fit.values[1] - 2.1).abs() < 1.0e-3);
@@ -2286,7 +2311,7 @@ mod tests {
             limits: [f64::NEG_INFINITY, f64::INFINITY],
             degenerate: false,
         });
-        let fit = problem.minimize(&unknowns, Vec::new(), None, |x| {
+        let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
             let [p, q, r] = [x[0], x[1], x[2]];
             let column = |values: Vec<f64>| Column { start: 0, values };
             Ok(Point {
@@ -2322,7 +2347,7 @@ mod tests {
             limits: [f64::NEG_INFINITY, f64::INFINITY],
             degenerate: false,
         });
-        let fit = problem.minimize(&unknowns, Vec::new(), None, |x| {
+        let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
             let inside = (WALL_AT - x[0]).max(0.0);
             let column = |values: Vec<f64>| Column { start: 0, values };
             Ok(Point {
@@ -2358,7 +2383,7 @@ mod tests {
             degenerate: false,
         });
         let mut nearest = 1.0 - 6.5 * sum;
-        let fit = problem.minimize(&unknowns, Vec::new(), None, |x| {
+        let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
             let y = vec![10.0 * (x[0] - x[1]), sum * (x[0] + x[1])];
             let misfit = (1.0 - y[1]).abs();
             if nearest - misfit > sum * reach {
@@ -2429,7 +2454,7 @@ mod tests {
             limits: [f64::NEG_INFINITY, f64::INFINITY],
             degenerate: false,
         });
-        let fit = problem.minimize(&unknowns, Vec::new(), known, |x| {
+        let fit = problem.minimize(&unknowns, Vec::new(), known, |x: &[f64]| {
             told();
             let [q, r] = [x[0], x[1]];
             let column = |values: [f64; 3]| Column {
@@ -2512,7 +2537,7 @@ mod tests {
                 limits: [f64::NEG_INFINITY, f64::INFINITY],
                 degenerate: false,
             });
-            let fit = problem.minimize(&unknowns, Vec::new(), None, |x| {
+            let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
                 let line = height * (2.0 - x[0]).exp();
                 Ok(Point {
                     y: vec![line, x[1]],
@@ -2563,7 +2588,7 @@ mod tests {
                 limits: [low, f64::INFINITY],
                 degenerate: false,
             });
-            let fit = problem.minimize(&unknowns, Vec::new(), None, |x| {
+            let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
                 // Half of the gain close to the lower end, the other half on the way.
                 let drop = (-1.0e3 * x[0]).exp();
                 let first = 1.0 + gain / 4.0 * (x[0] - drop);
@@ -2626,7 +2651,7 @@ mod tests {
             };
             let mut last = f64::INFINITY;
             let mut fit = |start: [f64; 2], loose| {
-                let fit = problem.minimize(&start.map(free), loose, None, |x| {
+                let fit = problem.minimize(&start.map(free), loose, None, |x: &[f64]| {
                     let line = height * (2.0 - x[0]).exp();
                     if line < least {
                         last = last.min(x[0]);
@@ -2654,6 +2679,74 @@ mod tests {
         }
     }
 
+    /// The model of the test above, that counts what it is asked for.
+    struct Line {
+        points: usize,
+        alone: usize,
+    }
+
+    struct Counted<'a>(&'a mut Line);
+
+    impl Calculated<()> for Counted<'_> {
+        fn point(&mut self, x: &[f64]) -> Result<Point<()>, EngineError> {
+            self.0.points += 1;
+            let line = 9.0 * (2.0 - x[0]).exp();
+            let column = |values| Column { start: 0, values };
+            Ok(Point {
+                y: vec![line, x[1]],
+                columns: vec![column(vec![-line, 0.0]), column(vec![0.0, 1.0])],
+                detail: (),
+                constraints: Vec::new(),
+                idle: Vec::new(),
+            })
+        }
+
+        fn y(&mut self, x: &[f64]) -> Result<Vec<f64>, EngineError> {
+            self.0.alone += 1;
+            Ok(vec![9.0 * (2.0 - x[0]).exp(), x[1]])
+        }
+    }
+
+    #[test]
+    fn what_a_value_costs_is_asked_for_without_slopes() {
+        let problem = Problem {
+            observed: &[0.0, 1.0],
+            sigma: &[1.0; 2],
+            relative: false,
+            max_iterations: 200,
+            control: &Control::default(),
+            model: &|_| None,
+        };
+        let unknowns = [2.0, 0.0].map(|value| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate: false,
+        });
+        let mut all = 0;
+        let whole = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
+            all += 1;
+            Counted(&mut Line {
+                points: 0,
+                alone: 0,
+            })
+            .point(x)
+        });
+        let mut line = Line {
+            points: 0,
+            alone: 0,
+        };
+        let light = problem.minimize(&unknowns, Vec::new(), None, Counted(&mut line));
+        let light = light.unwrap();
+        assert_eq!(whole.unwrap().values, light.values);
+        assert_eq!((light.end, light.loose.len()), (End::Converged, 1));
+        assert!(
+            line.alone > 0 && line.points < all,
+            "{} {}",
+            line.points,
+            line.alone
+        );
+    }
+
     /// The first unknown runs off past a line that is not there yet, and is put back when the
     /// second has brought it.
     #[test]
@@ -2672,7 +2765,7 @@ mod tests {
             limits: [0.0, f64::INFINITY],
             degenerate: false,
         });
-        let fit = problem.minimize(&unknowns, Vec::new(), None, |x| {
+        let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
             let fading = 0.5 / (1.0 + x[0]);
             let rise = (60.0 * (x[1] - 0.5)).exp();
             let there = 1.0 / (1.0 + rise);
@@ -2888,7 +2981,7 @@ mod tests {
                 degenerate: false,
             };
             let mut asked = Vec::new();
-            let _ = problem.minimize(&[start], Vec::new(), None, |x| {
+            let _ = problem.minimize(&[start], Vec::new(), None, |x: &[f64]| {
                 asked.push(x[0]);
                 let step = 1.0 - x[0];
                 let predicted = step * (2.0 - step);

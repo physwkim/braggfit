@@ -619,7 +619,7 @@ impl<'a> Stack<'a> {
     }
 
     /// All patterns with their derivatives by `count` free parameters and then by the
-    /// intensities that are `extracted`.
+    /// intensities that are `extracted`. Without a count nothing is differentiated by parameters.
     pub fn evaluate(
         &self,
         now: &Resolved,
@@ -646,7 +646,9 @@ impl<'a> Stack<'a> {
             let (wanted, names): (Vec<String>, Vec<&String>) = (part.names.iter())
                 .filter(|(_, name)| {
                     // The atoms of a rigid body stay fixed and move with it.
-                    now.params[name].state != State::Fixed || now.slopes.contains_key(name)
+                    let moves =
+                        now.params[name].state != State::Fixed || now.slopes.contains_key(name);
+                    count > 0 && moves
                 })
                 .map(|(local, name)| (local.clone(), name))
                 .unzip();
