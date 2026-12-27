@@ -302,7 +302,10 @@ impl Lines {
                 let own = vectors.first().copied();
                 let all = own.into_iter().flat_map(|(n, k)| {
                     let orders = (-order..=order).filter(|m| *m != 0);
-                    orders.map(move |m| (m * n, k.map(|v| f64::from(m) * v)))
+                    orders.filter_map(move |m| {
+                        let number = m.checked_mul(n)?;
+                        Some((number, k.map(|v| f64::from(m) * v)))
+                    })
                 });
                 vectors = all.collect();
             }

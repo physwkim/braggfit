@@ -545,6 +545,23 @@ fn a_list_gives_the_order_of_a_satellite() {
     );
     let left_out = |note: &&hrpd_pcr::Issue| note.to_string().contains("1 lines of the file");
     assert_eq!(made.notes.iter().filter(left_out).count(), 1);
+
+    let vector = " 1 0.0 0.0 0.31\n";
+    assert!(list.contains(vector));
+    let far = list.replace(vector, &format!(" {} 0.0 0.0 0.31\n", i32::MAX));
+    let twice = Phase {
+        harmonics: &["1", "2"],
+        ..extracted
+    };
+    let text = twice.text().replace(" 2 -1 2 0 0 ", " 2 2 2 0 0 ");
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    let input = Input {
+        intensities: [(2, far)].into_iter().collect(),
+        ..Input::default()
+    };
+    let made = convert_with(&pcr, &[input], &Options::default()).unwrap();
+    let left_out = |note: &&hrpd_pcr::Issue| note.to_string().contains("4 lines of the file");
+    assert_eq!(made.notes.iter().filter(left_out).count(), 1);
 }
 
 #[test]
