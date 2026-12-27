@@ -381,6 +381,8 @@ pub fn pattern<'a>(
         codes.leave(here("specimen"), reason, Loss::Curve);
     }
 
+    // Cthm multiplies cos² 2θ alone, so a beam without the constant part needs one that is finite.
+    let constant = polarization.max(1.0e-6);
     if is_of_times {
         control.job = -1;
         control.uni = 1;
@@ -392,7 +394,7 @@ pub fn pattern<'a>(
         optics.mu_r = number(thickness);
         optics.second_mu_r = number(second_thickness.unwrap_or(0.0));
         optics.rpolarz = number(1.0);
-        optics.cthm = number((1.0 - polarization) / polarization);
+        optics.cthm = number((1.0 - constant) / constant);
         factor *= if is_neutron { NEUTRON } else { 0.5 };
     } else {
         // Only the common arrangements and one other have a law for a specimen about the axis.
@@ -404,8 +406,8 @@ pub fn pattern<'a>(
         } else {
             control.ilo = ilo.unwrap_or(0);
             if control.ilo != -1 && !is_neutron {
-                optics.cthm = number((1.0 - polarization) / polarization);
-                factor *= 0.5 / polarization;
+                optics.cthm = number((1.0 - constant) / constant);
+                factor *= 0.5 / constant;
             }
             if is_neutron {
                 factor *= NEUTRON;

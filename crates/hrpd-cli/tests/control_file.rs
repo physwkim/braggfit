@@ -287,6 +287,22 @@ fn of_the_lines(folder: &Path, name: &str) -> f64 {
 }
 
 #[test]
+fn a_beam_polarized_in_the_plane_comes_back() {
+    let head = HEAD.replace("polarization = 0.9", "polarization = 0");
+    let specimens = [
+        "transmission]\nmu_t = 0.5",
+        "transmission]\nmu_t = 0.5\nincidence = 30.0",
+        "fixed_incidence]\nincidence = 5.0",
+    ];
+    for specimen in specimens {
+        let specimen = format!("[specimen.{specimen}\n");
+        let folder = made("in-plane", &format!("{head}{specimen}{PHASE}{VALUES}"));
+        let (ours, back) = comes_back(&folder, "plate");
+        same_curve(&ours, &back);
+    }
+}
+
+#[test]
 fn a_line_without_absorption_comes_back() {
     let across = "transmission]\nincidence = 30.0";
     let cases = [
