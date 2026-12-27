@@ -29,6 +29,8 @@ const SCREW: [&str; 9] = [
 const FAR: f64 = 1000.0;
 /// Å; coordinates have five decimals.
 const ROUNDING: f64 = 1.0e-5;
+/// The least sine of the angle off an axis with which an atom counts a torsion about it.
+const ON_A_LINE: f64 = 0.05;
 
 /// Where the bodies put an atom.
 #[derive(Clone, Copy)]
@@ -587,7 +589,14 @@ impl Builder<'_, '_> {
                 (dot(normal, normal).sqrt() / (size * length), k)
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))?;
-        debug_assert!(side > 0.1);
+        if side <= ON_A_LINE {
+            let reason = format!(
+                "the atoms of {body} lie so near the axis of its satellite that none counts the \
+                 torsion"
+            );
+            self.log.fatal(line, "P16", reason);
+            return None;
+        }
         let arm = between(shape.arms[second], shape.arms[third]);
         let local: Vector = {
             let axes = frame(0.0);

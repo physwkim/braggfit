@@ -499,3 +499,14 @@ fn x_and_y_with_one_number_are_one_distance() {
     let value = moved.entry("Ma/Hc1/distance")["value"].as_float().unwrap();
     has_the_shape(&drawn(&p, &[("Hc1/distance", value)]), &moved);
 }
+
+/// From an atom so far away all others are seen along one line.
+#[test]
+fn a_satellite_needs_atoms_off_its_axis() {
+    let text = with(BODIES, "1.35000  2.10000", "99999.0  2.10000");
+    let reason = refusal(&with(&text, "15.00000  3.02000", "15.00000  2.03000"));
+    assert!(
+        reason.contains("so near the axis of its satellite"),
+        "{reason}"
+    );
+}
