@@ -1757,8 +1757,8 @@ impl Shape for Pulsed {
         GridView::new(x).map_err(upstream)?;
         let rows = peaks.broadening.len();
         let accumulation = accumulate::<6>(x.len(), peaks, rows, |peak, samples| {
-            let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
-            let tails = &peaks.tails[peak];
+            let (position, widths) = (peaks.position[peak], peaks.widths[peak]);
+            let tails = peaks.tails[peak];
             let [fwhm, eta] =
                 thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
             let rates = [&tails.rise, &tails.fall, &tails.share].map(|part| part.value);

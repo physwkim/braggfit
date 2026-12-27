@@ -1448,7 +1448,7 @@ impl Symmetric {
 /// Local derivatives of a peak: by intensity, by position and by Bragg angle.
 pub(crate) const LOCAL: usize = 3;
 
-/// Slopes of a pattern by the [`LOCAL`] numbers of one peak at the points from `start` on, zero
+/// Slopes of one peak of unit area by its [`LOCAL`] numbers at the points from `start` on, zero
 /// elsewhere.
 pub(crate) struct Local {
     pub start: usize,
@@ -1467,7 +1467,7 @@ pub(crate) struct Accumulation {
 pub(crate) struct Drawn<const N: usize> {
     pub start: usize,
     /// Slopes of the N numbers by the position, by the Bragg angle, and by the global parameters they
-    /// depend on.
+    /// depend on, the last times the intensity.
     pub by_position: [f64; N],
     pub by_angle: [f64; N],
     pub chains: Vec<(usize, [f64; N])>,
@@ -1526,10 +1526,10 @@ impl<const N: usize> Samples<N> {
         }
     }
 
-    /// `intensity` times the slope by what moves the N numbers so, term after term.
-    fn add(&self, target: &mut [f64], intensity: f64, chain: &[f64; N]) {
+    /// The slope by what moves the N numbers so, term after term.
+    fn add(&self, target: &mut [f64], chain: &[f64; N]) {
         let terms = chain.iter().zip(&self.slopes).filter(|(c, _)| **c != 0.0);
-        let mut terms = terms.map(|(c, slopes)| (intensity * c, slopes));
+        let mut terms = terms.map(|(c, slopes)| (*c, slopes));
         while let Some((a, first)) = terms.next() {
             let Some((b, second)) = terms.next() else {
                 (target.iter_mut().zip(first)).for_each(|(t, slope)| *t += a * slope);
@@ -1567,12 +1567,12 @@ pub(crate) fn accumulate<const N: usize>(
             }
             for (row, chain) in &drawn.chains {
                 let target = &mut part.global[row * points..][support.clone()];
-                samples.add(target, intensity, chain);
+                samples.add(target, chain);
             }
             let [value, position, angle] = peaks.kept;
             let slope = |kept: bool, chain: &[f64; N]| {
                 let mut slope = vec![0.0; if kept { support.len() } else { 0 }];
-                samples.add(&mut slope, intensity, chain);
+                samples.add(&mut slope, chain);
                 slope
             };
             part.local.push(Local {
@@ -1775,7 +1775,8 @@ impl Analytic {
         let rows = peaks.broadening.len() + values.len();
         let accumulation = accumulate::<N>(x.len(), peaks, rows, |peak, samples| {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
-            let widths = &peaks.widths[peak];
+            let intensity = peaks.intensity[peak];
+            let widths = peaks.widths[peak];
             let q = self.quantities(angle, widths, values)?;
             // On another axis the widths change through what broadens the lines alone.
             let mut by_angle = match self.along {
@@ -1796,7 +1797,7 @@ impl Analytic {
                 by_position: with(Numbers::default(), -1.0),
                 by_angle: with(by_angle, 0.0),
                 chains: broadening
-                    .chain(q.by_own.iter().copied())
+                    .chain(q.by_own.iter().map(|own| own.map(|by| intensity * by)))
                     .map(|chain| with(chain, 0.0))
                     .enumerate()
                     .collect(),

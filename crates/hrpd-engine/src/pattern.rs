@@ -1,5 +1,6 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
+mod alike;
 mod columns;
 mod contrast;
 pub(crate) mod density;
@@ -15,6 +16,7 @@ mod shelled;
 mod trial;
 mod vectors;
 
+use alike::Alike;
 pub use contrast::{Contrast, Difference, contrast};
 pub use density::{
     Amplitude, Coefficients, Density, MapKind, MapOf, Mark, Neighbour, Peak, Plane, Section,
@@ -4796,6 +4798,8 @@ impl<'a> Model<'a> {
             true => 1.0 / wavelengths[line],
             false => 0.0,
         };
+        let angles: Vec<f64> = peaks.ray.iter().map(|ray| self.along(ray)).collect();
+        let alike = Alike::new(&peaks, &angles);
         let turning = entries.iter().map(|&slot| match slot {
             Slot::Wave(p, i) => self.turning(p, i, &peaks, params, given[p].is_some()),
             _ => Ok(Vec::new()),
@@ -4824,28 +4828,26 @@ impl<'a> Model<'a> {
                 }
                 _ => 0.0,
             };
-            let slopes: Vec<Broadening> = (0..peaks.owner.len())
-                .map(|peak| {
-                    let widths = &peaks.widths[peak];
-                    let [variance, lorentzian] =
-                        [&widths.variance, &widths.lorentzian].map(|part| slope(part, peak));
-                    let [rise, fall, share] = peaks.tails.get(peak).map_or([0.0; 3], |tails| {
-                        [&tails.rise, &tails.fall, &tails.share].map(|part| slope(part, peak))
-                    });
-                    let mut all = Broadening::default();
-                    all[..FORM].copy_from_slice(&[variance, lorentzian, rise, fall, share]);
-                    let form = widths.form.iter().flat_map(|own| &**own);
-                    for (own, part) in all[FORM..].iter_mut().zip(form) {
-                        *own = slope(part, peak);
-                    }
-                    if let Some(turn) = turning.get(peak) {
-                        all.iter_mut()
-                            .zip(turn.broadening)
-                            .for_each(|(a, b)| *a += b);
-                    }
-                    all
-                })
-                .collect();
+            let slopes = alike.sums((0..peaks.owner.len()).map(|peak| {
+                let widths = &peaks.widths[peak];
+                let [variance, lorentzian] =
+                    [&widths.variance, &widths.lorentzian].map(|part| slope(part, peak));
+                let [rise, fall, share] = peaks.tails.get(peak).map_or([0.0; 3], |tails| {
+                    [&tails.rise, &tails.fall, &tails.share].map(|part| slope(part, peak))
+                });
+                let mut all = Broadening::default();
+                all[..FORM].copy_from_slice(&[variance, lorentzian, rise, fall, share]);
+                let form = widths.form.iter().flat_map(|own| &**own);
+                for (own, part) in all[FORM..].iter_mut().zip(form) {
+                    *own = slope(part, peak);
+                }
+                if let Some(turn) = turning.get(peak) {
+                    all.iter_mut()
+                        .zip(turn.broadening)
+                        .for_each(|(a, b)| *a += b);
+                }
+                (peak, all.map(|slope: f64| peaks.intensity[peak] * slope))
+            }));
             let any = slopes.iter().any(|s| *s != Broadening::default());
             any.then_some(slopes)
         });
@@ -4914,8 +4916,15 @@ impl<'a> Model<'a> {
         let gather = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
             let owners = peaks.owner.iter().enumerate();
             let owners = owners.filter(|(_, (p, _))| of == usize::MAX || of == *p);
-            let slopes = owners.map(|(peak, &(p, r))| (peak, chain(peak, p, r)));
-            slopes
+            let slopes = alike.sums(owners.map(|(peak, &(p, r))| {
+                let [by_intensity, by_position, by_angle] = chain(peak, p, r);
+                let moved = |by: f64| match by == 0.0 {
+                    true => 0.0,
+                    false => peaks.intensity[peak] * by,
+                };
+                (peak, [by_intensity, moved(by_position), moved(by_angle)])
+            }));
+            (slopes.into_iter().enumerate())
                 .filter(|(_, by)| *by != [0.0; LOCAL])
                 .collect::<Vec<_>>()
         };
@@ -5035,10 +5044,16 @@ impl<'a> Model<'a> {
             any(2),
         ];
         let values = self.values(params)?;
-        let angles: Vec<f64> = peaks.ray.iter().map(|ray| self.along(ray)).collect();
+        let whole = alike.sums(peaks.intensity.iter().map(|own| [*own]).enumerate());
+        let whole: Vec<f64> = whole.into_iter().map(|[own]| own).collect();
+        let first = alike.first.iter();
+        let position: Vec<f64> = first.clone().map(|&line| peaks.position[line]).collect();
+        let angles: Vec<f64> = first.clone().map(|&line| angles[line]).collect();
+        let widths: Vec<&Widths> = first.clone().map(|&line| &peaks.widths[line]).collect();
+        let tails: Vec<&Tails> = first.filter_map(|&line| peaks.tails.get(line)).collect();
         let mut profiles = Vec::new();
         let mut start = 0;
-        for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&peaks.ends) {
+        for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&alike.ends) {
             let broadening: Vec<_> = (broadening.iter())
                 .map(|slopes| slopes[start..end].to_vec())
                 .collect();
@@ -5049,11 +5064,11 @@ impl<'a> Model<'a> {
             } = shape.profile(
                 &self.nodes.x,
                 &ShapePeaks {
-                    position: &peaks.position[start..end],
+                    position: &position[start..end],
                     angle: &angles[start..end],
-                    intensity: &peaks.intensity[start..end],
-                    widths: &peaks.widths[start..end],
-                    tails: match peaks.tails.as_slice() {
+                    intensity: &whole[start..end],
+                    widths: &widths[start..end],
+                    tails: match tails.as_slice() {
                         [] => &[],
                         tails => &tails[start..end],
                     },
@@ -5067,14 +5082,14 @@ impl<'a> Model<'a> {
             start = end;
         }
         let global = |k: usize, row: usize| &profiles[k].0.global[row * points..(row + 1) * points];
-        let samples = |peak: usize| -> (usize, [&[f64]; LOCAL]) {
-            if let Some(&point) = peaks.point.get(peak) {
+        let samples = |number: usize| -> (usize, [&[f64]; LOCAL]) {
+            if let Some(&point) = peaks.point.get(number) {
                 return (point, [&[1.0], &[0.0], &[0.0]]);
             }
             let mut profiles = profiles.iter();
-            let found = profiles.find(|(.., run)| run.contains(&peak));
+            let found = profiles.find(|(.., run)| run.contains(&number));
             let (profile, .., run) = found.expect("every peak has a shape");
-            let local = &profile.local[peak - run.start];
+            let local = &profile.local[number - run.start];
             (local.start, local.slopes.each_ref().map(Vec::as_slice))
         };
 
@@ -5174,14 +5189,14 @@ impl<'a> Model<'a> {
             }
             reflections = execution().map_ordered(count, 2, |k| {
                 let spans = owned[k].iter().map(|&peak| {
-                    let (start, [heights, ..]) = samples(peak);
+                    let (start, [heights, ..]) = samples(alike.of[peak]);
                     (start, start + heights.len())
                 });
                 let start = spans.clone().map(|s| s.0).min().unwrap_or(0);
                 let end = spans.map(|s| s.1).max().unwrap_or(0).max(start);
                 let mut values = vec![0.0; end - start];
                 for &peak in &owned[k] {
-                    let (first, [heights, ..]) = samples(peak);
+                    let (first, [heights, ..]) = samples(alike.of[peak]);
                     for (v, height) in values[first - start..].iter_mut().zip(heights) {
                         *v += peaks.factor[peak].value * height;
                     }
@@ -7204,6 +7219,33 @@ mod tests {
             assert_eq!(told.unwrap().len(), usize::from(is_mixed), "{model:?}");
             check_setup(&setup, &Intensities::Structure, true);
         }
+    }
+
+    #[test]
+    fn phases_with_the_same_lines_are_worth_one_of_both_scales() {
+        let mut one = setup(BINS);
+        one.terms.clear();
+        let mut two = one.clone();
+        let mut again = one.phases[0].clone();
+        again.name = "h".into();
+        two.phases.push(again);
+        let with = |setup: &Setup, scales: &[(&str, f64)]| {
+            let mut params = initial_parameters(setup).unwrap();
+            for (name, scale) in scales {
+                params.get_mut(*name).unwrap().value = *scale;
+            }
+            params.get_mut("pattern/W").unwrap().value = 0.01;
+            params
+        };
+        let whole = with(&one, &[("g/scale", 3.0)]);
+        let halves = with(&two, &[("g/scale", 1.0), ("h/scale", 2.0)]);
+        let y = |setup, params| calculate(setup, params).unwrap().calculated;
+        let (whole, sum) = (y(&one, &whole), y(&two, &halves));
+        let top = whole.iter().fold(0.0f64, |m, v| m.max(*v));
+        for (a, b) in whole.iter().zip(&sum) {
+            assert!((a - b).abs() < 1.0e-12 * top, "{a} {b}");
+        }
+        check_params(&two, halves, &Intensities::Structure, true, 1.0e-3);
     }
 
     #[test]

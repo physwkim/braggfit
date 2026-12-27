@@ -101,8 +101,8 @@ fn the_length_of_the_cell_does_not_matter() {
         calculate(&setup, &params).unwrap().calculated
     };
     let longest = of(60);
-    let off = [apart(&longest, &of(15)), apart(&longest, &of(30))];
-    assert!(off[1] < 1.0e-3 && off[1] < off[0], "{off:?}");
+    let off = [apart(&longest, &of(5)), apart(&longest, &of(10))];
+    assert!(off[1] < 1.0e-6 && off[1] < off[0], "{off:?}");
     assert!(apart(&longest, &of(1)) > 0.1);
 }
 
