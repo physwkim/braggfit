@@ -1162,7 +1162,10 @@ pub(super) mod tests {
     /// Moments along one line, half of them the other way round, have no interference left.
     #[test]
     fn opposite_domains_of_equal_shares_do_not_turn_with_the_flipper() {
-        let all: Vec<_> = some(&[0]).into_iter().map(|c| vec![c]).collect();
+        // Moments along c alone leave nothing of 0 0 l with l odd, as the nuclei do.
+        let is_there = |c: &Component| c.hkl[..2] != [0, 0] || c.hkl[2] % 2 == 0;
+        let all = some(&[0]).into_iter().filter(is_there);
+        let all: Vec<_> = all.map(|c| vec![c]).collect();
         let mut own = list(directional(&[[0.0; 3]], true), ListKind::Crystal, all);
         let magnetic = own.phases[0].magnetic.as_mut().unwrap();
         let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {

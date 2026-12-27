@@ -3,6 +3,7 @@ use crate::operation::{
     self, Member, Rotation, inverse, is_self_opposite, rotate, turn, turn_moment,
 };
 use crate::reflection::vector;
+use crate::rounding::Summands;
 use crate::structure::{amplitude, fits};
 use crate::{
     Atom, Displacement, Error, FormFactor, Operation, Parameter, Part, Reflection, Strength,
@@ -72,6 +73,8 @@ pub struct Standing {
     /// |F|² (fm²)
     pub square: f64,
     pub square_by: Vec<f64>,
+    /// Of an amplitude (fm), where its terms cancel.
+    pub rounding: f64,
 }
 
 /// How the magnetic structure of a domain comes from the given one; nuclei, indices and
@@ -199,7 +202,7 @@ impl Structure {
             coefficient,
             conjugate: domain.conjugate,
         };
-        let (total, _) = self.sum(&seen, square, &still, &[], density);
+        let (total, _, _) = self.sum(&seen, square, &still, &[], density);
         turn_moment(&moved, total, self.cell.lengths).map(|own| half(self.model.waves[wave]) * own)
     }
 
@@ -235,7 +238,7 @@ impl Structure {
             coefficient,
             conjugate: domain.conjugate,
         };
-        let (total, total_by) = self.sum(&seen, square, &square_by, own, density);
+        let (total, total_by, terms) = self.sum(&seen, square, &square_by, own, density);
         let cause = |i: usize| match self.parameters().get(i) {
             Some(&Parameter::Cell(p)) => Cause::Cell(p),
             Some(&Parameter::WaveVector { wave: w, axis }) if w == wave => {
@@ -253,7 +256,10 @@ impl Structure {
                 square: square_by.get(i).copied().unwrap_or(0.0),
                 total,
             });
-            let standing = standing(&self.cell, field, &total, changes.clone(), scale);
+            let standing = Standing {
+                rounding: scale * terms.rounding() * oblique(&self.cell, q, square),
+                ..standing(&self.cell, field, &total, changes.clone(), scale)
+            };
             let mut own = polarized(&self.cell, q, field, &total, changes, scale);
             // The moments turn as arrows, so that a mirror takes the product of two of them to the
             // opposite of its image.
@@ -276,6 +282,7 @@ impl Structure {
         );
 
         let scale = f64::from(reflection.multiplicity) * scale.powi(2);
+        let rounding = terms.rounding() * oblique(&self.cell, q, square);
         let spacing = square.sqrt().recip();
         let strength = Strength {
             spacing,
@@ -285,11 +292,12 @@ impl Structure {
                 .collect(),
             intensity: scale * perpendicular,
             intensity_by: perpendicular_by.iter().map(|by| scale * by).collect(),
+            rounding: scale * rounding * rounding,
         };
         (strength, polarized)
     }
 
-    /// The sum of the moments of the cell with their phases, and its derivatives.
+    /// The sum of the moments of the cell with their phases, its derivatives and its terms.
     fn sum(
         &self,
         seen: &Seen,
@@ -297,8 +305,9 @@ impl Structure {
         square_by: &[f64],
         counts: &[usize],
         density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
-    ) -> (Moments, Vec<Moments>) {
+    ) -> (Moments, Vec<Moments>, Summands) {
         let mut total = [Complex64::ZERO; 3];
+        let mut terms = Summands::default();
         let mut first = square_by.len();
         let mut total_by = vec![[Complex64::ZERO; 3]; first + counts.iter().sum::<usize>()];
         let lengths = self.cell.lengths;
@@ -328,20 +337,20 @@ impl Structure {
                         seen,
                     },
                     square_by,
-                    &mut total,
+                    (&mut total, &mut terms),
                     &mut total_by,
                 );
             }
             first += counts.get(number).copied().unwrap_or(0);
         }
-        (total, total_by)
+        (total, total_by, terms)
     }
 
     fn add_image(
         &self,
         image: &Image,
         square_by: &[f64],
-        total: &mut Moments,
+        (total, terms): (&mut Moments, &mut Summands),
         total_by: &mut [Moments],
     ) {
         let &Image {
@@ -378,6 +387,11 @@ impl Structure {
         let moment = place.of(given);
         let full = atom.occupancy * scattered;
         add(total, full, &moment);
+        let long = |moment: &Moments| moment.iter().map(|c| c.norm()).sum::<f64>();
+        let size = self.shares[number] * damping.value * atom.occupancy;
+        let size = size.abs() * (factor.abs() + added.norm());
+        let sum = (0..3).map(|a| turned[a].abs() * atom.position[a].abs().max(1.0));
+        terms.add(size * long(&given).max(long(&moment)), sum.sum(), 0);
 
         for (p, by) in self.cell.reciprocal_derivatives.iter().enumerate() {
             let added = density.as_ref().map_or(Complex64::ZERO, |d| d.by_cell[p]);
@@ -478,7 +492,8 @@ pub(crate) enum Cause {
     Structure,
 }
 
-/// |F⊥|² for F in components along unit vectors: F·F* − |q·F|²/q².
+/// |F⊥|² for F in components along unit vectors, and its derivatives as those of F·F* − |q·F|²/q²,
+/// a difference that for F along q would leave the rounding of F·F*.
 pub(crate) fn perpendicular<'a>(
     cell: &Cell,
     q: [f64; 3],
@@ -493,8 +508,12 @@ pub(crate) fn perpendicular<'a>(
     let project =
         |moments: &Moments| -> Complex64 { (0..3).map(|a| weights[a] * moments[a]).sum() };
     let along = project(total);
-    let whole: f64 = (0..3).map(|a| (total[a].conj() * across[a]).re).sum();
-    let value = whole - along.norm_sqr() / square;
+    let normal = apply(&cell.reciprocal, q);
+    let apart: Moments =
+        std::array::from_fn(|a| total[a] - lengths[a] * normal[a] * along / square);
+    let value: f64 = (0..3)
+        .map(|i| (apart[i].conj() * (0..3).map(|j| cosines[i][j] * apart[j]).sum::<Complex64>()).re)
+        .sum();
     let by = changes.map(|change| {
         let turned: f64 = (0..3)
             .map(|a| (across[a].conj() * change.total[a]).re)
@@ -519,6 +538,18 @@ pub(crate) fn perpendicular<'a>(
             + along.norm_sqr() * change.square / (square * square)
     });
     (value, by.collect())
+}
+
+/// How many times the rounding of a component of F that of F⊥ can be, by the sizes of what
+/// [`perpendicular`] adds up.
+pub(crate) fn oblique(cell: &Cell, q: [f64; 3], square: f64) -> f64 {
+    let edges: [f64; 3] = std::array::from_fn(|a| cell.reciprocal[a][a].sqrt());
+    let long: f64 = (0..3).map(|a| edges[a] * q[a].abs()).sum();
+    let along: f64 = (0..3).map(|a| q[a].abs() / cell.lengths[a]).sum();
+    let share = long * along / square * (1.0 + long * long / square);
+    (0..3)
+        .map(|a| 1.0 + cell.lengths[a] * edges[a] * share)
+        .sum()
 }
 
 /// Everything through the metric G, with c the components of F in units of the edges, u the
@@ -641,6 +672,7 @@ fn standing<'a>(
         along_by,
         square: scale * scale * product(&cell.metric, &c, &c),
         square_by,
+        rounding: 0.0,
     }
 }
 

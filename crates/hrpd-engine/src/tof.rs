@@ -15,7 +15,7 @@ use crate::energy::SpectrumCurve;
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
 use crate::shapes::{Along, Drawn, Samples, Voigt, accumulate, thompson_cox_hastings};
-use crate::tails::{BLOCK, Far, Pulse, Width, erfc, pulse};
+use crate::tails::{BLOCK, Bare, Columns, Far, Pulse, Width, erfc, pulse};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, RayKind, Shape,
     Tails, Term, TermSpec, Widths,
@@ -1757,8 +1757,8 @@ impl Shape for Pulsed {
         GridView::new(x).map_err(upstream)?;
         let rows = peaks.broadening.len();
         let accumulation = accumulate::<6>(x.len(), peaks, rows, |peak, samples| {
-            let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
-            let tails = &peaks.tails[peak];
+            let (position, widths) = (peaks.position[peak], peaks.widths[peak]);
+            let tails = peaks.tails[peak];
             let [fwhm, eta] =
                 thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
             let rates = [&tails.rise, &tails.fall, &tails.share].map(|part| part.value);
@@ -1799,6 +1799,18 @@ impl Shape for Pulsed {
                     .collect();
                 samples.extend(&points);
             };
+            let in_columns =
+                |samples: &mut Samples<6>,
+                 x: &[f64],
+                 draw: &dyn Fn(&[f64; BLOCK], &mut Columns)| {
+                    let mut columns = [[0.0; BLOCK]; 7];
+                    let mut away = [1.0; BLOCK];
+                    for x in x.chunks(BLOCK) {
+                        (away.iter_mut().zip(x)).for_each(|(away, x)| *away = x - position);
+                        draw(&away, &mut columns);
+                        samples.extend_columns(x.len(), &columns);
+                    }
+                };
             let far = |samples: &mut Samples<6>, x: &[f64]| {
                 let ([Some(first), Some(last)], true) = ([x.first(), x.last()], Far::pays(x.len()))
                 else {
@@ -1806,20 +1818,33 @@ impl Shape for Pulsed {
                 };
                 let ends = [first - position, last - position];
                 let series = Far::new(self.pulse, ends, own, rates);
-                let mut columns = [[0.0; BLOCK]; 7];
-                let mut away = [1.0; BLOCK];
-                for x in x.chunks(BLOCK) {
-                    (away.iter_mut().zip(x)).for_each(|(away, x)| *away = x - position);
-                    series.at(&away, samples.wanted(), &mut columns);
-                    samples.extend_columns(x.len(), &columns);
-                }
+                let wanted = samples.wanted();
+                in_columns(samples, x, &|away, columns| {
+                    series.at(away, wanted, columns);
+                });
+            };
+            let near = |samples: &mut Samples<6>, x: &[f64]| {
+                let [rise, fall, _] = rates;
+                let begins = |rate| Bare::begins(self.pulse, own, rate);
+                let (Some(low), Some(high)) = (begins(rise), begins(fall)) else {
+                    return one_by_one(samples, x);
+                };
+                let first = x.partition_point(|&x| x - position <= -low);
+                let last = x.partition_point(|&x| x - position < high).max(first);
+                let bare = |samples: &mut Samples<6>, x: &[f64], side, rates| {
+                    let bare = Bare::new(side, own.fwhm, rates);
+                    in_columns(samples, x, &|away, columns| bare.at(away, columns));
+                };
+                bare(samples, &x[..first], -1.0, [rise, fall]);
+                one_by_one(samples, &x[first..last]);
+                bare(samples, &x[last..], 1.0, [fall, rise]);
             };
             let x = &x[support];
             let clear = Far::begins(self.pulse, fwhm[0], rates);
             let before = x.partition_point(|&x| x < position - clear);
             let after = x.partition_point(|&x| x <= position + clear).max(before);
             far(samples, &x[..before]);
-            one_by_one(samples, &x[before..after]);
+            near(samples, &x[before..after]);
             far(samples, &x[after..]);
             Ok(drawn)
         })?;

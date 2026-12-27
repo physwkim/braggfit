@@ -597,7 +597,7 @@ impl Shape for Plain {
         GridView::new(x).map_err(upstream)?;
         let rows = peaks.broadening.len();
         let accumulation = accumulate::<3>(x.len(), peaks, rows, |peak, samples| {
-            let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
+            let (position, widths) = (peaks.position[peak], peaks.widths[peak]);
             let [fwhm, eta] =
                 thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
             let points = Axial::new(position, [position; 2], [0.0; 2], fwhm[0], eta[0]).at(x);

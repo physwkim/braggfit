@@ -205,20 +205,20 @@ fn moved(
         [0, 1, 2].map(|i| peaks.iter().map(|p| p[i]).collect::<Vec<_>>());
     let widths: Vec<Widths> = angle.iter().map(|p| widths(*p, broadening)).collect();
     let slopes = [0, 1].map(|i| {
-        let of = |w: &Widths| {
+        let of = |(w, intensity): (&Widths, &f64)| {
             let [variance, lorentzian] =
                 [&w.variance, &w.lorentzian].map(|part| part.by_parameters[i]);
             let mut all = Broadening::default();
-            all[..2].copy_from_slice(&[variance, lorentzian]);
+            all[..2].copy_from_slice(&[variance, lorentzian].map(|by| intensity * by));
             all
         };
-        widths.iter().map(of).collect::<Vec<_>>()
+        widths.iter().zip(&intensity).map(of).collect::<Vec<_>>()
     });
     let peaks = Peaks {
         position: &position,
         angle: &angle,
         intensity: &intensity,
-        widths: &widths,
+        widths: &widths.iter().collect::<Vec<_>>(),
         tails: &[],
         broadening: &slopes,
         kept: [true; LOCAL],
@@ -583,6 +583,9 @@ fn derivatives_are_those_of_the_pattern() {
                 let mut column = vec![0.0; points];
                 let slopes = &local[0].slopes[i];
                 column[local[0].start..][..slopes.len()].copy_from_slice(slopes);
+                if i > 0 {
+                    column.iter_mut().for_each(|value| *value *= intensity);
+                }
                 if i == 2 && shape.along != Along::Angle {
                     // The slope of the widths by the place comes from what broadens the line.
                     let [a, b] = BROADENING;
@@ -773,7 +776,7 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
             intensity: &[1.0],
             position: &[position],
             angle: &[position],
-            widths: &[broadening],
+            widths: &[&broadening],
             tails: &[],
             broadening: &[],
             kept: [true; LOCAL],

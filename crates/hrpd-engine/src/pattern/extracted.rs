@@ -463,7 +463,9 @@ impl Model<'_> {
                 let area = scale * factor * strengths[r];
                 let column = &shapes[r];
                 let measured = on_points(column);
-                let observed = Self::share(column, &net, &calculated).map(|share| area * share);
+                // A negative share of nothing is 0, not −0.
+                let observed =
+                    Self::share(column, &net, &calculated).map(|share| area * share + 0.0);
                 total += observed.map_or(0.0, |observed| measured * observed);
                 let counts = measured >= least;
                 if let Some(observed) = observed.filter(|_| counts) {
@@ -562,7 +564,10 @@ impl Model<'_> {
         // The real parts of the scattering factors alone make the mean of F(hkl) and the conjugate
         // of F(-h-k-l), which is the Fourier coefficient of the density.
         let sums = self.sums(p, (&phase.hkl, &s), params, &atoms, &scattering)?;
-        let factor = |sum: &Sums| [sum.value[0].re, sum.value[0].im];
+        let factor = |sum: &Sums| match sum.value[0].norm() <= sum.terms.rounding() {
+            true => [0.0; 2],
+            false => [sum.value[0].re, sum.value[0].im],
+        };
         Ok(sums.iter().map(factor).collect())
     }
 

@@ -3919,7 +3919,7 @@ fn a_fit_result_has_the_net_moment_of_a_ferromagnet() {
     let atom = json!({
         "name": "Mn", "site": "Pb1",
         "form_factor": { "table": "ions.txt", "ion": "MX2" },
-        "moments": [{ "real": [0.0, 0.0, 2.0] }],
+        "moments": [{ "real": [0.7, 0.0, 2.0] }],
     });
     let magnetic = json!({
         "waves": [[0.0, 0.0, 0.0]],
@@ -3948,7 +3948,7 @@ fn a_fit_result_has_the_net_moment_of_a_ferromagnet() {
         );
         let own = net["per_asymmetric_unit"].as_f64().unwrap();
         assert!((own - 2.0).abs() < 1.0e-6, "{net}");
-        // The magnetic group has 0 k 0 of odd k, which the space group extinguishes.
+        // The part along a gives 0 k 0 of odd k, which the space group extinguishes.
         let own = &found["patterns"][0]["bragg_r"][0];
         for name in [
             "nuclear_percent",

@@ -29,6 +29,8 @@ pub struct Strength {
     /// multiplicity·|F|² with scattering lengths in fm.
     pub intensity: f64,
     pub intensity_by: Vec<f64>,
+    /// An intensity up to this is only what rounding leaves of terms that cancel.
+    pub rounding: f64,
 }
 
 /// How the group moves hkl + k to `sign`·(hkl·rotation + shift) + k.

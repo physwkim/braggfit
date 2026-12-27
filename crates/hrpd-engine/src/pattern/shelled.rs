@@ -13,6 +13,7 @@ type Pair = [Complex64; 2];
 pub(super) struct Sums {
     pub(super) value: Pair,
     pub(super) slopes: Vec<Pair>,
+    pub(super) terms: Summands,
 }
 
 impl PhaseModel {
@@ -122,6 +123,9 @@ impl Model<'_> {
             let [a, b] = phase.partial.get(r).copied().unwrap_or_default();
             let mut value: Pair = [Complex64::new(a, b), Complex64::default()];
             let mut slopes = vec![[Complex64::default(); 2]; columns];
+            let mut terms = Summands::default();
+            terms.add(a.hypot(b), 0.0, 0);
+            let sum = hkl.iter().map(|h| h.abs()).sum();
             let places = images.source_site.iter().zip(&images.fractional_xyz);
             for ((&site, xyz), rotation) in places.zip(&images.representative_rotation) {
                 let turned: [f64; 3] = std::array::from_fn(|i| {
@@ -163,6 +167,8 @@ impl Model<'_> {
                 let occupancy = atoms.occupancy[site];
                 let one = wave * spread.value;
                 let all = one * occupancy;
+                let size = (-exponent).exp() * spread.value.norm().max(1.0) * occupancy.abs();
+                terms.add(size * (factors[0].abs() + factors[1].abs()), sum, 0);
                 for axis in 0..3 {
                     let by = all * Complex64::new(0.0, TAU * turned[axis]);
                     add(&mut slopes[layout.coordinate(site, axis)], by, factors);
@@ -197,7 +203,11 @@ impl Model<'_> {
                     *sum += all * f;
                 }
             }
-            Sums { value, slopes }
+            Sums {
+                value,
+                slopes,
+                terms,
+            }
         }))
     }
 
@@ -217,7 +227,11 @@ impl Model<'_> {
         let columns = own + shells.iter().map(Vec::len).sum::<usize>();
         let sums = self.sums(p, (&phase.hkl, s), params, atoms, scattering)?;
         let rows = execution().map_ordered(sums.len(), 16, |r| {
-            let Sums { value, slopes } = &sums[r];
+            let Sums {
+                value,
+                slopes,
+                terms,
+            } = &sums[r];
             // As in `by_tensor`: the mates are P ± iQ but for a conjugation.
             let product = |a: Pair, b: Pair| match mates_apart {
                 true => {
@@ -230,7 +244,10 @@ impl Model<'_> {
             let slopes = slopes.iter();
             let slopes = slopes.map(|slope| 2.0 * multiplicity * product(*value, *slope));
             (
-                multiplicity * product(*value, *value),
+                [
+                    multiplicity * product(*value, *value),
+                    multiplicity * terms.rounding().powi(2),
+                ],
                 slopes.collect::<Vec<_>>(),
             )
         });
@@ -240,7 +257,8 @@ impl Model<'_> {
         };
         let anisotropic = phase.sites.iter().any(|site| site.tensors.is_some());
         Ok(Structure {
-            intensity: rows.iter().map(|(intensity, _)| *intensity).collect(),
+            intensity: rows.iter().map(|([intensity, _], _)| *intensity).collect(),
+            rounding: rows.iter().map(|([_, rounding], _)| *rounding).collect(),
             derivatives: taken(0..tensors),
             by_tensor: taken(tensors..if anisotropic { own } else { tensors }),
             by_own: Vec::new(),

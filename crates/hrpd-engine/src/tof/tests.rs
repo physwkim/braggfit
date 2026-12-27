@@ -325,12 +325,12 @@ fn a_line_ends_below_the_rounding_error() {
     let constant = |value| Effect::constant(value, 0);
     for shape in PULSES {
         let position = [20000.0];
-        let widths = [Widths {
+        let widths = [&Widths {
             variance: constant(100.0),
             lorentzian: constant(0.0),
             form: None,
         }];
-        let tails = [Tails {
+        let tails = [&Tails {
             rise: constant(0.05),
             fall: constant(0.02),
             share: constant(0.4),

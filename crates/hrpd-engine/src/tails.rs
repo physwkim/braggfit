@@ -1,7 +1,7 @@
 //! Moments of exponential tails under a pseudo-Voigt, of which the pulse shapes of time-of-flight
 //! neutrons are made: T_n(x) = ∫₀^∞ tⁿ e^(-kt) P(x - t) dt.
 
-use std::f64::consts::{FRAC_1_PI, LN_2, PI};
+use std::f64::consts::{FRAC_1_PI, LN_2, LOG2_E, PI};
 use std::ops::{Add, Mul, Sub};
 use std::sync::LazyLock;
 
@@ -464,6 +464,8 @@ pub(crate) fn pulse(
 
 /// Points of [`Far`] at once.
 pub(crate) const BLOCK: usize = 128;
+/// The value and its slopes at them.
+pub(crate) type Columns = [[f64; BLOCK]; 1 + SLOPES];
 /// Of the Chebyshev series, enough where it begins.
 const TERMS: usize = 20;
 
@@ -523,12 +525,12 @@ impl Far {
     }
 
     /// The value and its slopes in columns, at no more than [`BLOCK`] points.
-    pub fn at(&self, x: &[f64], wanted: [bool; SLOPES], columns: &mut [[f64; BLOCK]; 1 + SLOPES]) {
+    pub fn at(&self, x: &[f64], wanted: [bool; SLOPES], columns: &mut Columns) {
         dispatch!(Level::new(), _simd => self.at_with(x, wanted, columns));
     }
 
     #[inline(always)]
-    fn at_with(&self, x: &[f64], wanted: [bool; SLOPES], columns: &mut [[f64; BLOCK]; 1 + SLOPES]) {
+    fn at_with(&self, x: &[f64], wanted: [bool; SLOPES], columns: &mut Columns) {
         let (mut square, mut twice) = ([0.0; BLOCK], [0.0; BLOCK]);
         for ((square, twice), x) in square.iter_mut().zip(&mut twice).zip(x) {
             let inverse = 1.0 / x;
@@ -551,6 +553,105 @@ impl Far {
             }
         }
     }
+}
+
+/// One of back-to-back exponentials so far from the time 0 that a Gaussian only makes it higher.
+pub(crate) struct Bare {
+    /// -1 on the rising side.
+    side: f64,
+    rate: f64,
+    /// At the time 0, with the slopes of its logarithm by FWHM.
+    height: f64,
+    by_fwhm: f64,
+    /// kv.
+    late: f64,
+    norm: f64,
+    /// Of the norm by the rate and by that of the other side.
+    by_rates: [f64; 2],
+}
+
+impl Bare {
+    /// The distance from the time 0 at which the other parts are below the rounding error. `None`
+    /// where the tails of a Lorentzian are asked for.
+    pub fn begins(kind: Pulse, width: Width, rate: f64) -> Option<f64> {
+        // erfc(6.5) = 4·10⁻²⁰
+        const PAST: f64 = 6.5;
+        let v = width.fwhm * width.fwhm / (8.0 * LN_2);
+        let alone = kind == Pulse::BackToBack && width.eta == 0.0 && !width.by_eta;
+        alone.then(|| rate * v + PAST * (2.0 * v).sqrt())
+    }
+
+    /// The side of the first rate.
+    pub fn new(side: f64, fwhm: f64, [rate, other]: [f64; 2]) -> Self {
+        let v = fwhm * fwhm / (8.0 * LN_2);
+        let sum = rate + other;
+        Self {
+            side,
+            rate,
+            height: 0.5 * rate * rate * v,
+            by_fwhm: rate * rate * v / fwhm,
+            late: rate * v,
+            norm: rate * other / sum,
+            by_rates: [other, rate].map(|by| (by / sum).powi(2)),
+        }
+    }
+
+    /// As [`Far::at`], with every slope.
+    pub fn at(&self, x: &[f64], columns: &mut Columns) {
+        dispatch!(Level::new(), _simd => self.at_with(x, columns));
+    }
+
+    #[inline(always)]
+    fn at_with(&self, x: &[f64], columns: &mut Columns) {
+        let [value, position, fwhm, _, rise, fall, _] = columns;
+        let (own, other) = match self.side < 0.0 {
+            true => (rise, fall),
+            false => (fall, rise),
+        };
+        let mut distance = [0.0; BLOCK];
+        (distance.iter_mut().zip(x)).for_each(|(distance, x)| *distance = self.side * x);
+        for i in 0..BLOCK {
+            let bare = exp(self.height - self.rate * distance[i]);
+            value[i] = self.norm * bare;
+            position[i] = self.side * self.rate * value[i];
+            fwhm[i] = self.by_fwhm * value[i];
+            own[i] = self.by_rates[0] * bare - (distance[i] - self.late) * value[i];
+            other[i] = self.by_rates[1] * bare;
+        }
+    }
+}
+
+/// e^x of an x from -700 to 700 without a branch or a call, so that it is calculated in columns.
+#[inline(always)]
+fn exp(x: f64) -> f64 {
+    // Added to a number, it leaves its nearest integer in the last bits.
+    const ROUND: f64 = 6_755_399_441_055_744.0;
+    // ln 2 in two parts, the first with zeros at the end.
+    const HIGH: f64 = 6.931_471_803_691_238e-1;
+    const LOW: f64 = 1.908_214_929_270_587_7e-10;
+    let x = x.max(-700.0);
+    let shifted = x * LOG2_E + ROUND;
+    let n = shifted - ROUND;
+    let r = (x - n * HIGH) - n * LOW;
+    let mut sum = 1.0 / 6_227_020_800.0;
+    for factor in [
+        1.0 / 479_001_600.0,
+        1.0 / 39_916_800.0,
+        1.0 / 3_628_800.0,
+        1.0 / 362_880.0,
+        1.0 / 40_320.0,
+        1.0 / 5_040.0,
+        1.0 / 720.0,
+        1.0 / 120.0,
+        1.0 / 24.0,
+        1.0 / 6.0,
+        0.5,
+        1.0,
+        1.0,
+    ] {
+        sum = sum * r + factor;
+    }
+    sum * f64::from_bits(shifted.to_bits().wrapping_add(1023) << 52)
 }
 
 /// Back-to-back exponentials of area 1 under a pseudo-Voigt, at `x` from the time 0 of the pulse;

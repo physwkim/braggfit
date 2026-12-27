@@ -122,11 +122,17 @@ impl Model<'_> {
                     along_by,
                     apart,
                     turned,
+                    rounding,
+                    square,
                 } = of_moments;
-                let ([re, im], nuclear_by) = match of_atoms {
+                let ([re, im], nuclear_by, terms) = match of_atoms {
                     _ if r >= main => Default::default(),
-                    Some(sums) => (sums[r].value, &sums[r].slopes[..]),
-                    None => (phase.partial[r].map(Complex64::from), &[][..]),
+                    Some(sums) => (sums[r].value, &sums[r].slopes[..], sums[r].terms),
+                    None => (
+                        phase.partial[r].map(Complex64::from),
+                        &[][..],
+                        Summands::default(),
+                    ),
                 };
                 let nuclear = re + i * im;
                 let kept = [nuclear + along, nuclear - along];
@@ -158,10 +164,17 @@ impl Model<'_> {
                     turned.0[1].max(0.0),
                 ];
                 let count = phase.multiplicity[r] as f64;
-                for value in values.iter_mut().chain(by.iter_mut().flatten()) {
+                // The part along the field is taken from the square of the whole.
+                let of_turned = rounding * (rounding + 2.0 * square.max(0.0).sqrt());
+                let of_kept = (terms.rounding() + rounding).powi(2)
+                    + if powder.is_some() { of_turned } else { 0.0 };
+                let mut roundings = [of_kept, of_turned, of_kept, of_turned];
+                for value in
+                    (values.iter_mut().chain(&mut roundings)).chain(by.iter_mut().flatten())
+                {
                     *value *= count;
                 }
-                Some((values, by))
+                Some((values, roundings, by))
             });
             let rows = rows
                 .into_iter()
@@ -174,11 +187,12 @@ impl Model<'_> {
                 })?;
             let channel = |n: usize| {
                 let taken = |range: std::ops::Range<usize>| -> Vec<f64> {
-                    let of = |c: usize| rows.iter().map(move |(_, by)| by[c][n]);
+                    let of = |c: usize| rows.iter().map(move |(_, _, by)| by[c][n]);
                     range.flat_map(of).collect()
                 };
                 Structure {
-                    intensity: rows.iter().map(|(values, _)| values[n]).collect(),
+                    intensity: rows.iter().map(|(values, _, _)| values[n]).collect(),
+                    rounding: rows.iter().map(|(_, own, _)| own[n]).collect(),
                     derivatives: taken(0..tensors),
                     by_tensor: taken(tensors..if anisotropic { shells } else { tensors }),
                     by_own: taken(first..columns),
@@ -202,6 +216,10 @@ struct OfMoments {
     apart: (f64, Vec<f64>),
     /// With the spin turned, from along the field and from against it.
     turned: ([f64; 2], Vec<[f64; 2]>),
+    /// Of an amplitude.
+    rounding: f64,
+    /// Of the whole amplitude.
+    square: f64,
 }
 
 impl From<(Strength, Polarized)> for OfMoments {
@@ -219,6 +237,8 @@ impl From<(Strength, Polarized)> for OfMoments {
             ),
             along: own.along,
             along_by: own.along_by,
+            rounding: strength.rounding.sqrt(),
+            square: strength.intensity,
         }
     }
 }
@@ -246,6 +266,8 @@ impl OfMoments {
             along_by: own.along_by.iter().map(|by| sine * by).collect(),
             apart: (apart, apart_by),
             turned: (turned, turned_by),
+            rounding: own.rounding,
+            square: own.square,
         }
     }
 }

@@ -2473,11 +2473,11 @@ pub(crate) struct Peaks<'a> {
     /// What fixes the shape: their Bragg angles, or what [`Along`] says of another axis.
     pub angle: &'a [f64],
     pub intensity: &'a [f64],
-    pub widths: &'a [Widths],
+    pub widths: &'a [&'a Widths],
     /// On an axis of times.
-    pub tails: &'a [Tails],
+    pub tails: &'a [&'a Tails],
     /// For each parameter that changes a width or a tail, the slopes of every peak's variance,
-    /// Lorentzian width, rise, fall and share.
+    /// Lorentzian width, rise, fall and share, times its intensity.
     pub broadening: &'a [Vec<Broadening>],
     /// Which slopes of each peak will be read; the others may be left empty.
     pub kept: [bool; LOCAL],
@@ -2701,7 +2701,8 @@ impl PseudoVoigt {
         let rows = own + values.len();
         let accumulation = accumulate::<N>(x.len(), peaks, rows, |peak, samples| {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
-            let widths = &peaks.widths[peak];
+            let widths = peaks.widths[peak];
+            let intensity = peaks.intensity[peak];
             let end = (self.end(angle, values))
                 .filter(|_| heights.iter().all(|h| *h >= 0.0))
                 .ok_or_else(|| {
@@ -2730,9 +2731,9 @@ impl PseudoVoigt {
                 .iter()
                 .enumerate()
                 .map(|(row, slopes)| (row, chain(q.by_widths(&slopes[peak]))));
-            let heights_by = (0..arcs).map(|i| (own + i, unit(2 + i)));
+            let heights_by = (0..arcs).map(|i| (own + i, unit(2 + i).map(|by| intensity * by)));
             let form = q.by_own.iter().enumerate();
-            let form = form.map(|(i, by)| (own + arcs + i, chain(*by)));
+            let form = form.map(|(i, by)| (own + arcs + i, chain(by.map(|by| intensity * by))));
             let drawn = Drawn {
                 start: 0,
                 by_position: unit(0),
