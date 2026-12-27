@@ -426,13 +426,17 @@ fn a_plate_that_shades_a_line_near_the_data_is_refused() {
 #[test]
 fn a_line_without_absorption_comes_back() {
     let across = "transmission]\nincidence = 30.0";
+    let grazing = "transmission]\nincidence = 1.0";
+    let lower = "transmission]\nincidence = 0.5";
     let cases = [
         ("capillary", "capillary]", "mu_r", [0.0, 1.6], [-1e-4, 1.6]),
         ("capillary", "capillary]", "mu_r", [0.8, 0.0], [-0.8, 1e-4]),
         ("plate", "transmission]", "mu_t", [0.0, 0.8], [1e-4, 0.8]),
         ("plate", "transmission]", "mu_t", [0.8, 0.0], [0.8, 1e-4]),
-        ("plate", across, "mu_t", [0.0, 0.8], [1e-4, 0.8]),
-        ("plate", across, "mu_t", [0.8, 0.0], [0.8, 1e-4]),
+        ("plate", across, "mu_t", [0.0, 0.8], [0.5e-4, 0.8]),
+        ("plate", across, "mu_t", [0.8, 0.0], [0.8, 0.5e-4]),
+        ("plate", grazing, "mu_t", [0.0, 0.8], [1.745_240_64e-6, 0.8]),
+        ("plate", lower, "mu_t", [0.0, 0.8], [1e-6, 0.8]),
     ];
     for (geometry, specimen, name, [first, second], written) in cases {
         let head = HEAD.replace(

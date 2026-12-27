@@ -155,6 +155,12 @@ pub fn pattern<'a>(
     let mut ilo: Option<i32> = None;
     let mut factor = 1.0;
     let mut about_axis = is_neutron;
+    // The path through an inclined plate is its thickness over this.
+    let inclined = setup.terms.iter().find_map(|term| match term.spec()? {
+        TermSpec::Transmission { incidence, .. } => Some(incidence?.to_radians().sin()),
+        _ => None,
+    });
+    let inclined = inclined.unwrap_or(1.0);
     let mut thickness = 0.0;
     let mut second_thickness = None;
     let mut second_mu_r = None;
@@ -179,7 +185,10 @@ pub fn pattern<'a>(
             }
             TermSpec::Transmission { incidence, .. } => {
                 specimens += 1;
-                thickness = told(codes.constant(&own(codes, "mu_t"), "the absorption"));
+                thickness = told(
+                    codes.constant(&own(codes, "mu_t"), "the absorption"),
+                    inclined,
+                );
                 match incidence {
                     None => ilo = Some(2),
                     Some(angle) => {
@@ -217,7 +226,7 @@ pub fn pattern<'a>(
             }
             TermSpec::LineThickness { line: 1, .. } => {
                 let name = own(codes, "mu_t2");
-                second_thickness = Some(told(codes.constant(&name, "the absorption")));
+                second_thickness = Some(told(codes.constant(&name, "the absorption"), inclined));
             }
             TermSpec::Pitschke { .. } => {
                 let [c, tau] = ["roughness_c", "roughness_tau"].map(|name| own(codes, name));
@@ -377,8 +386,8 @@ pub fn pattern<'a>(
     }
     if let Some(second) = second_mu_r.filter(|second| *second != 0.0 || optics.mu_r.get() != 0.0) {
         // The sign of the first selects the law of both.
-        optics.mu_r = codes.number(here("muR"), -told(-optics.mu_r.get()));
-        optics.second_mu_r = codes.number(here("muR2"), told(second));
+        optics.mu_r = codes.number(here("muR"), -told(-optics.mu_r.get(), 1.0));
+        optics.second_mu_r = codes.number(here("muR2"), told(second, 1.0));
     }
     if specimens > 1 {
         let reason = "two arrangements of the specimen at once";
@@ -575,7 +584,8 @@ pub fn pattern<'a>(
     let background = background(setup, codes, scope, [low, high]);
     cut_background(setup, codes, scope, [low, high]);
     if ilo == Some(4) {
-        let thick = [thickness, second_thickness.unwrap_or(thickness)].map(|own| own > told(0.0));
+        let thick =
+            [thickness, second_thickness.unwrap_or(thickness)].map(|own| own > told(0.0, inclined));
         lines_behind_the_plate(source, member, 180.0 - range.psd.get(), high, thick, codes)?;
     }
 
@@ -620,10 +630,11 @@ pub fn pattern<'a>(
     Ok((pattern, plan))
 }
 
-/// The program takes an absorption of 0 for one that is not given; the least that counts for it.
-fn told(absorption: f64) -> f64 {
+/// The program takes an absorption of 0, or below 1e-6, for one that is not given; the least that
+/// counts for it, small along the path too.
+fn told(absorption: f64, inclined: f64) -> f64 {
     match absorption {
-        0.0 => 1.0e-4,
+        0.0 => (1.0e-4 * inclined).max(1.0e-6),
         own => own,
     }
 }
