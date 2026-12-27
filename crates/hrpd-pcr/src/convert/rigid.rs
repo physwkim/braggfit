@@ -779,7 +779,7 @@ pub fn bodies(
         taken.push(body.clone());
         let placement = main.head.placement;
         let centre = [placement.x, placement.y, placement.z];
-        let origin = centre.map(|p| super::exact(p.item.value.get()));
+        let origin = super::settled(group, centre.map(|p| p.item.value.get()));
         let angles = [placement.theta, placement.phi, placement.chi];
         let degree = main.degree();
         let turned = turn(angles.map(|p| main.angle(p.item.value.get())));

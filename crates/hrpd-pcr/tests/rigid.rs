@@ -123,6 +123,18 @@ fn atoms_stand_where_the_internal_coordinates_put_them() {
 }
 
 #[test]
+fn a_free_centre_near_a_fraction_stays() {
+    let text = with(
+        BODIES,
+        "0.21000  0.34000  0.12000",
+        "0.50002  0.34000  0.12000",
+    );
+    let project = attempt(&text).unwrap().toml;
+    let centre = project["body"][0]["centre"].as_array().unwrap();
+    near(centre[0].as_float().unwrap(), 0.50002);
+}
+
+#[test]
 fn a_satellite_turns_about_the_line_to_its_centre() {
     let p = attempt(BODIES).unwrap();
     for label in ["Hs1", "Hs2"] {

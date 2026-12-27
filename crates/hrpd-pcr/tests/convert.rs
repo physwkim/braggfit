@@ -580,6 +580,15 @@ fn place(p: &Project, label: &str) -> [f64; 3] {
 }
 
 #[test]
+fn only_what_symmetry_holds_is_moved_onto_a_fraction() {
+    let text = with(SINGLE, "0.66667  0.38200", "0.66667  0.50002");
+    let p = project(&text);
+    for (label, z) in [("Zn", 0.0), ("O", 0.50002)] {
+        assert_eq!(place(&p, label), [1.0 / 3.0, 2.0 / 3.0, z]);
+    }
+}
+
+#[test]
 fn positions_by_amplitudes_of_modes() {
     let text = of_modes("A1 0.6 0.0\nA2 -0.2 0.0\n");
     let pcr = Pcr::parse(&text).unwrap().pcr;
