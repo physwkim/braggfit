@@ -1149,3 +1149,15 @@ fn a_reflection_of_its_own_is_read_behind_a_strain_of_zero() {
         assert_eq!(project["phase"][1]["single"].to_string(), "[[1, 0, 1]]");
     }
 }
+
+#[test]
+fn indices_beyond_any_reflection_are_refused() {
+    let (_, _, dropped) = converted(&Terms {
+        size: ("40", 1),
+        lines: "2147483647 2147483647 1\n",
+        ..NONE
+    });
+    assert!(dropped.contains("integers below 1000"), "{dropped}");
+    let (_, _, dropped) = single(7, &["2147483647 2147483647 1 0 0.02 0 0.03 0 0 0 0 0 0 0"]);
+    assert!(dropped.contains("integers below 1000"), "{dropped}");
+}

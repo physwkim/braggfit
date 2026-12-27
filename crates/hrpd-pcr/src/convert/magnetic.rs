@@ -9,6 +9,7 @@ use hrpd_magnetic::{Operation, Spherical, SphericalAxes};
 use num_complex::Complex64;
 use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 
+use super::anisotropy::whole_indices;
 use super::cone::cones;
 use super::density;
 use super::domains::{self, Domain, domains, functions};
@@ -272,8 +273,15 @@ fn after_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
 
 pub fn position(text: &str) -> Option<(Rotation, [f64; 3])> {
     if let Some(n) = numbers(text).filter(|n| n.len() == 12) {
-        let rotation =
-            std::array::from_fn(|i| std::array::from_fn(|j| n[4 * i + j].round() as i32));
+        let row = |i: usize| {
+            whole_indices(
+                &n[4 * i..4 * i + 3]
+                    .iter()
+                    .map(|v| v.round())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let rotation = [row(0)?, row(1)?, row(2)?];
         return Some((rotation, std::array::from_fn(|i| n[4 * i + 3])));
     }
     let text = shub(text).map_or(text, |[position, _]| position);

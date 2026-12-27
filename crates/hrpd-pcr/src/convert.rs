@@ -60,7 +60,7 @@ use crate::model::{
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, anisotropy};
-pub(crate) use anisotropy::{Crystal, listed_image, quartic_terms};
+pub(crate) use anisotropy::{Crystal, listed_image, quartic_terms, whole_indices};
 use links::{Links, Move, Unit};
 pub(crate) use magnetic::{cis, triplet};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};

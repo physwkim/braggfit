@@ -487,3 +487,13 @@ fn a_list_names_the_vectors_of_the_phase_by_their_number() {
     assert!(is_noted);
     assert_eq!(vectors(&turned), vectors(&own));
 }
+
+#[test]
+fn a_rotation_beyond_any_lattice_is_refused() {
+    let commands = [
+        "MAGDOMT x,y,z : 0.60 0.00",
+        "MAGDOMT 99999 0 0 0  0 99999 0 0  0 0 1 0 : 0.40 0.00",
+    ];
+    let reason = refusal_of(&matrices(&commands).text());
+    assert!(reason.contains("99999"), "{reason}");
+}

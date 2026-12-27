@@ -6,6 +6,7 @@
 
 use num_complex::Complex64;
 
+use super::anisotropy::whole_indices;
 use super::links::{Links, Unit};
 use super::magnetic::{Move, Rotation, Vector, is_nuclear, matrix, position};
 use super::{Log, Member, Setting, list};
@@ -127,8 +128,9 @@ fn read(command: &At<String>) -> Option<(Vec<Domain>, bool)> {
         let phase = operator.rsplit(',').next()?.trim().parse::<f64>().ok()?;
         let (operator, _) = operator.rsplit_once(',')?;
         let columns = matrix(operator)?;
-        let whole = |i: usize, j: usize| columns[j][i].re.round() as i32;
-        let rotation = std::array::from_fn(|i| std::array::from_fn(|j| whole(i, j)));
+        let row =
+            |i: usize| whole_indices(&columns.iter().map(|c| c[i].re.round()).collect::<Vec<_>>());
+        let rotation = [row(0)?, row(1)?, row(2)?];
         (rotation, phase)
     };
     let mut words: Vec<&str> = shares.split_whitespace().collect();

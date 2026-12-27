@@ -425,10 +425,12 @@ impl Rule {
     }
 
     fn holds(&self, hkl: [i32; 3]) -> bool {
-        let sum: i32 = self.coefficients.iter().zip(hkl).map(|(n, h)| n * h).sum();
+        let terms = self.coefficients.iter().zip(hkl);
+        let sum: i64 = terms.map(|(n, h)| i64::from(*n) * i64::from(h)).sum();
+        let rest = sum - i64::from(self.remainder);
         match self.modulus {
-            0 => sum == self.remainder,
-            modulus => (sum - self.remainder).rem_euclid(modulus) == 0,
+            0 => rest == 0,
+            modulus => rest.rem_euclid(i64::from(modulus)) == 0,
         }
     }
 
@@ -485,6 +487,13 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
     std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
+}
+
+/// Three integers of a size that indices have, so that no product with a rotation overflows.
+pub fn whole_indices(given: &[f64]) -> Option<[i32; 3]> {
+    let given = *given.first_chunk::<3>()?;
+    let is_index = |v: &f64| v.fract() == 0.0 && v.abs() < 1000.0;
+    given.iter().all(is_index).then(|| given.map(|v| v as i32))
 }
 
 /// Whether the program lists the reflection by these indices rather than by equivalent ones; it
@@ -549,10 +558,9 @@ fn normal(
     rotations: &[Rotation],
 ) -> Result<[i32; 3], &'static str> {
     let planes: Vec<f64> = line.item.iter().map(|v| v.get()).collect();
-    if planes.iter().any(|v| v.fract() != 0.0) || planes.iter().all(|&v| v == 0.0) {
-        return Err("a direction that is not three integers");
-    }
-    let indices: [i32; 3] = std::array::from_fn(|i| planes[i] as i32);
+    let indices = whole_indices(&planes)
+        .filter(|indices| *indices != [0; 3])
+        .ok_or("a direction that is not three integers below 1000")?;
     let opposite = indices.map(|v| -v);
     let same = |r: &Rotation| [indices, opposite].contains(&image(indices, r));
     if !rotations.iter().all(same) {
@@ -1936,9 +1944,9 @@ fn single(
             continue;
         }
         let given: Vec<f64> = indices.item.iter().map(|v| v.get()).collect();
-        let hkl: [i32; 3] = std::array::from_fn(|i| given[i] as i32);
-        let refused = if given.iter().any(|v| v.fract() != 0.0) || hkl == [0; 3] {
-            Some("its indices are not three integers")
+        let hkl = whole_indices(&given).unwrap_or([0; 3]);
+        let refused = if hkl == [0; 3] {
+            Some("its indices are not three integers below 1000")
         } else if axis.is_none() {
             Some("counts with Npr = 7 only")
         } else if matches!(axis, Some(Axis::Energy(_))) {

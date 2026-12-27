@@ -14,7 +14,7 @@ use crate::convert::bns::{self, Element, Kind};
 use crate::convert::{
     BackgroundPeak, Crystal, Folded, MagneticOperations, OwnStrain, PeakForm, RefinedWidth,
     SampleWidth, SampleWidths, SizeShare, asked_for, average, constants, in_space, listed_image,
-    members, quartic_terms, space_group, standard, wave_directions,
+    members, quartic_terms, space_group, standard, wave_directions, whole_indices,
 };
 use crate::model::{Coded, Param, Pcr, Superspace};
 use crate::text::{At, Issue, Number};
@@ -1009,9 +1009,8 @@ impl<'a> Maker<'a> {
         let mut found = Vec::new();
         for (i, line) in all.into_iter().enumerate() {
             let hkl: [f64; 3] = line.numbers(0, "h k l")?;
-            if hkl.iter().any(|v| v.fract() != 0.0) {
-                return Err(line.refuse("indices that are not whole"));
-            }
+            let hkl = whole_indices(&hkl)
+                .ok_or_else(|| line.refuse("indices that are not whole numbers below 1000"))?;
             let at = from.unwrap_or(line.line);
             let own = every(line, 3)?;
             let names = kind.of_special();
@@ -1028,7 +1027,7 @@ impl<'a> Maker<'a> {
             }
             found.push(Special {
                 line: at,
-                hkl: listed_image(hkl.map(|v| v as i32), &phase.group, phase.cell),
+                hkl: listed_image(hkl, &phase.group, phase.cell),
             });
         }
         phase.special.insert(p, found);
