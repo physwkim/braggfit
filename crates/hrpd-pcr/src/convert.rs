@@ -2581,7 +2581,38 @@ fn nonnegative(param: Param, item: &str, links: &Links, log: &mut Log) -> Param 
     }
 }
 
-/// A coordinate cut off after a few digits, where symmetry needs the fraction itself.
+/// The place with its cut-off digits mended where symmetry needs the fraction itself; what is free
+/// on the site stays as given.
+fn settled(group: &SpaceGroup, given: [f64; 3]) -> [f64; 3] {
+    let near = given.map(exact);
+    let mut sum = [0.0; 3];
+    let mut count = 0.0;
+    for operation in group.operations() {
+        let shift = magnetic::translation(operation);
+        let rotation = operation.rotation().map(|row| row.map(f64::from));
+        let image = |xyz: [f64; 3]| -> [f64; 3] {
+            let turned = apply(&rotation, xyz);
+            std::array::from_fn(|i| turned[i] + shift[i])
+        };
+        let moved = image(near);
+        let cells: [f64; 3] = std::array::from_fn(|i| (moved[i] - near[i]).round());
+        if (0..3).all(|i| (moved[i] - near[i] - cells[i]).abs() <= TOLERANCE) {
+            let own = image(given);
+            sum = std::array::from_fn(|i| sum[i] + own[i] - cells[i]);
+            count += 1.0;
+        }
+    }
+    std::array::from_fn(|i| {
+        let mean = sum[i] / count;
+        let is_same = |value: &f64| (mean - value).abs() < 1.0e-12;
+        [given[i], near[i]]
+            .into_iter()
+            .find(is_same)
+            .unwrap_or(mean)
+    })
+}
+
+/// The twelfth that a coordinate cut off after a few digits stands for.
 fn exact(value: f64) -> f64 {
     let twelfth = (12.0 * value).round() / 12.0;
     if (value - twelfth).abs() < 5.0e-5 {
@@ -3356,7 +3387,8 @@ fn atoms(
         let xyz = place.map_or_else(
             || {
                 let given = [atom.site.x, atom.site.y, atom.site.z];
-                std::array::from_fn(|i| exact(units[i].of(given[i].item.value.get())))
+                let given = std::array::from_fn(|i| units[i].of(given[i].item.value.get()));
+                settled(group, given)
             },
             |place| place.xyz,
         );

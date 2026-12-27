@@ -14,7 +14,9 @@ use super::links::{CELL, Links};
 use super::magnetic::{Rotation, is_magnetic, translation};
 use super::order::{numbered, numbered_about_a_centre_elsewhere, product};
 use super::symmetry::{Own, closure, read, written};
-use super::{COMPONENTS, INDICES, Log, Member, TOLERANCE, directions, exact, plain_name, tensors};
+use super::{
+    COMPONENTS, INDICES, Log, Member, TOLERANCE, directions, exact, plain_name, settled, tensors,
+};
 use crate::model::{Atom, Beta, Coded, Param, Phase, Symmetry};
 use crate::text::Number;
 
@@ -224,7 +226,7 @@ fn split(member: &Member, group: &SpaceGroup) -> Result<(Partial, Notes), String
                 left.retain(|at| *at != reached);
             }
             let operation = list[next];
-            let xyz = image_of(&phase.atoms[i], &operation);
+            let xyz = image_of(place_of(&phase.atoms[i]).map(exact), &operation);
             let is_there = |sites: &Vec<[f64; 3]>| sites.iter().any(|at| is_same(*at, xyz));
             if let Some((_, at)) = places.iter().find(|(sites, _)| is_still && is_there(sites)) {
                 counts[*at] += 1.0;
@@ -300,8 +302,7 @@ fn is_moved(atom: &Atom) -> bool {
         .any(|param| param.item.is_refined())
 }
 
-fn image_of(atom: &Atom, operation: &SymmetryOperation) -> [f64; 3] {
-    let xyz = values([atom.site.x, atom.site.y, atom.site.z]);
+fn image_of(xyz: [f64; 3], operation: &SymmetryOperation) -> [f64; 3] {
     let (rotation, shift) = (operation.rotation(), translation(operation));
     std::array::from_fn(|i| {
         let moved: f64 = (0..3).map(|j| f64::from(rotation[i][j]) * xyz[j]).sum();
@@ -314,12 +315,12 @@ fn is_same(one: [f64; 3], other: [f64; 3]) -> bool {
     one.into_iter().zip(other).all(is_near)
 }
 
-fn values(params: [Param; 3]) -> [f64; 3] {
-    params.map(|p| exact(p.item.value.get()))
+fn place_of(atom: &Atom) -> [f64; 3] {
+    [atom.site.x, atom.site.y, atom.site.z].map(|p| p.item.value.get())
 }
 
 fn move_atom(atom: &mut Atom, operation: &SymmetryOperation) -> Option<()> {
-    let xyz = image_of(atom, operation);
+    let xyz = image_of(place_of(atom), operation);
     let site = &mut atom.site;
     let rotation = operation.rotation();
     let place = |param: &mut Param, value: f64| {
@@ -414,7 +415,7 @@ impl Partial {
         for image in &self.images {
             let [first, own] = [image.of, image.at].map(|i| &self.phase.atoms[i]);
             let [from, to] = [image.of, image.at].map(|i| format!("{name}/{}", labels[i]));
-            let [start, end] = [first, own].map(|a| values([a.site.x, a.site.y, a.site.z]));
+            let [start, end] = [first, own].map(|a| settled(group, place_of(a)));
             let free = |xyz: [f64; 3]| {
                 let model = SiteCoordinateModel::new(group, xyz, TOLERANCE).ok()?;
                 Some(directions::<3>(model.basis()))

@@ -273,6 +273,16 @@ fn a_capillary_comes_back() {
     assert_eq!(ours.params["pattern/muR"].value, 0.6);
     assert!(back.params.contains_key("pattern/muR"));
     same(&ours, &back);
+    let written = std::fs::read_to_string(folder.join("w.pcr")).unwrap();
+    let mut lines = written.lines();
+    let names = lines.find(|line| line.contains("Cthm")).unwrap();
+    let column = names[1..].split_whitespace().position(|name| name == "muR");
+    let value = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(column.unwrap());
+    assert_eq!(value.unwrap().parse(), Ok(-0.6));
 }
 
 #[test]
