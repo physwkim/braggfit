@@ -62,7 +62,6 @@ use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Along, Analytic, LOCAL, PeakShape, Symmetric, Voigt, takes_axial};
 use crate::shell::ShellModel;
 use crate::stacked::Stacked;
-use crate::tails::Pulse;
 use crate::terms::{
     AXIAL, Broadening, Condition, Divergence, Effect, FORM, FixedAngle, Parameter,
     Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing,
@@ -580,6 +579,7 @@ struct Placed {
     position: f64,
     /// Over which the profile shape spreads it.
     span: [f64; 2],
+    tails: Option<Tails>,
 }
 
 /// Variance of a Gaussian a tenth of the mean step wide, or of the least one of times, whose steps
@@ -2861,11 +2861,14 @@ impl<'a> Model<'a> {
     fn place(&self, ray: Ray, values: &Values) -> Option<Placed> {
         let shift = self.terms.shift(&ray, &values.terms);
         let position = self.base(&ray) + shift.value;
-        self.span(&ray, position, values).map(|span| Placed {
+        let tails = self.terms.tails(&ray, &values.terms);
+        let span = self.span(&ray, position, tails.as_ref(), values)?;
+        Some(Placed {
             ray,
             shift,
             position,
             span,
+            tails,
         })
     }
 
@@ -2898,16 +2901,17 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// First and last time of the pulse around a line's position.
-    fn pulse_span(&self, pulse: Pulse, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
-        pulse.span(&self.terms.tails(ray, &values.terms)?)
-    }
-
     /// Over which the profile shape spreads a line at `position`; `None` where it is not defined.
-    fn span(&self, ray: &Ray, position: f64, values: &Values) -> Option<[f64; 2]> {
+    fn span(
+        &self,
+        ray: &Ray,
+        position: f64,
+        tails: Option<&Tails>,
+        values: &Values,
+    ) -> Option<[f64; 2]> {
         if let Some(bank) = self.terms.bank() {
             let around = match bank.pulse() {
-                Some(pulse) => self.pulse_span(pulse, ray, values)?,
+                Some(pulse) => pulse.span(tails?)?,
                 None => [0.0; 2],
             };
             return (position > 0.0).then(|| around.map(|part| position + part));
@@ -2959,8 +2963,7 @@ impl<'a> Model<'a> {
         format!("{phase}: the {what} of {h} {k} {l} and its equivalents is not positive in total")
     }
 
-    /// Without this a reflection in the data would only be left out, as it has no
-    /// [`Self::span`].
+    /// Of a line without a place. Without this one in the data would only be left out.
     fn check_rates(&self, ray: &Ray, values: &Values) -> Result<(), EngineError> {
         let Some(tails) = self.terms.tails(ray, &values.terms) else {
             return Ok(());
@@ -3761,11 +3764,13 @@ impl<'a> Model<'a> {
                         else {
                             continue;
                         };
-                        self.check_rates(&ray, &at)?;
-                        let Some(placed) = self.place(ray, &at) else {
+                        let Some(placed) = self.place(ray.clone(), &at) else {
+                            self.check_rates(&ray, &at)?;
                             continue;
                         };
-                        let Placed { ray, shift, .. } = placed;
+                        let Placed {
+                            ray, shift, tails, ..
+                        } = placed;
                         let Some(widths) = self.widths(&ray, &at)? else {
                             continue;
                         };
@@ -3828,7 +3833,7 @@ impl<'a> Model<'a> {
                         };
                         for (factor, shift) in layers {
                             let position = self.base(&ray) + shift.value;
-                            if self.span(&ray, position, &at).is_none() {
+                            if self.span(&ray, position, tails.as_ref(), &at).is_none() {
                                 continue;
                             }
                             let (d_bragg, d_wave) = match self.terms.bank() {
@@ -3838,7 +3843,7 @@ impl<'a> Model<'a> {
                             peaks.d_bragg_d_spacing.push(d_bragg);
                             peaks.d_wave_d_spacing.push(d_wave);
                             peaks.widths.push(widths.clone());
-                            peaks.tails.extend(self.terms.tails(&ray, &at.terms));
+                            peaks.tails.extend(tails.clone());
                             peaks.position.push(position);
                             peaks.shift.push(shift);
                             peaks.intensity.push(scale * factor.value * strength);
@@ -4391,9 +4396,10 @@ impl<'a> Model<'a> {
 
     fn has_place(&self, ray: &Ray, at: &Values) -> bool {
         let shift = self.terms.shift(ray, &at.terms);
+        let tails = self.terms.tails(ray, &at.terms);
         let inside = |shift: &Effect| {
             let position = self.base(ray) + shift.value;
-            self.span(ray, position, at).is_some()
+            self.span(ray, position, tails.as_ref(), at).is_some()
         };
         let layered = self.terms.depth(ray, &at.terms).is_none_or(|(depth, own)| {
             let factor = self.terms.unit();
