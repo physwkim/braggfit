@@ -207,6 +207,8 @@ struct Picked {
     /// What the person saw when they asked.
     base: u64,
     paths: Vec<PathBuf>,
+    /// Counts as open until the window has taken the answer.
+    _open: Arc<()>,
 }
 
 /// What the right side shows.
@@ -562,6 +564,8 @@ pub struct App {
     chooser: Chooser,
     picked: Receiver<Picked>,
     picks: Sender<Picked>,
+    /// Shared with every question for files that is not answered yet.
+    dialogs: Arc<()>,
     pub plot: PatternPlot,
     middle: Middle,
     series: series::Series,
@@ -688,6 +692,7 @@ impl App {
             chooser,
             picked,
             picks,
+            dialogs: Arc::default(),
             plot: PatternPlot::new(render),
             middle: Middle::Pattern,
             series: series::Series::default(),
@@ -765,6 +770,11 @@ impl App {
         self.session.send(action, base, Subject::Window);
     }
 
+    /// Whether a question for files is still open.
+    pub fn asks_for_files(&self) -> bool {
+        Arc::strong_count(&self.dialogs) > 1
+    }
+
     fn ask(&self, ctx: &egui::Context, purpose: Purpose) {
         let place = self.session.place();
         let folder = match &purpose {
@@ -775,6 +785,7 @@ impl App {
         let base = self.session.view().snapshot.revision;
         let wait = (self.chooser)(question);
         let (picks, ctx) = (self.picks.clone(), ctx.clone());
+        let open = Arc::clone(&self.dialogs);
         let thread = std::thread::Builder::new().name("files".into());
         // Nobody waits for a dialog that is still open when the window closes.
         let _ = thread.spawn(move || {
@@ -782,6 +793,7 @@ impl App {
                 purpose,
                 base,
                 paths: wait(),
+                _open: open,
             };
             let _ = picks.send(picked);
             ctx.request_repaint();
@@ -800,6 +812,7 @@ impl App {
             purpose,
             base,
             paths,
+            _open,
         } = picked;
         let Some(path) = paths.first().cloned() else {
             self.after_save = None;

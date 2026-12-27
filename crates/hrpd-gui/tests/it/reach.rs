@@ -711,6 +711,7 @@ fn every_command_has_a_widget() {
     screen.pick(&ions);
     screen.reach("Table of bond valences…");
     screen.click("Table of bond valences…");
+    screen.settle();
     screen.reach("screening of the map");
     screen.typed("screening of the map", "0.7");
     screen.reach("energy, with what is lacking from the ions of the table");

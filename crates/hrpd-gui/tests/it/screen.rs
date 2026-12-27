@@ -190,7 +190,8 @@ impl Screen {
         }
     }
 
-    /// Nothing runs, everything is answered and the curves are those of the present model.
+    /// Nothing runs, no file is asked for, everything is answered and the curves are those of
+    /// the present model.
     pub fn settle(&mut self) {
         loop {
             self.until("rest", Self::rests);
@@ -211,7 +212,8 @@ impl Screen {
         let mut waits = self
             .harness
             .query_all_by_role(egui::accesskit::Role::ProgressIndicator);
-        !session.pending()
+        !self.harness.state().asks_for_files()
+            && !session.pending()
             && session.view().running().is_none()
             && wanted.revision == session.view().snapshot.revision
             && session.shown().is_some_and(|shown| shown.wanted == wanted)
