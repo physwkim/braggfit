@@ -207,7 +207,8 @@ pub fn pattern<'a>(
             }
             TermSpec::Capillary { .. } => {
                 let name = own(codes, "muR");
-                optics.mu_r = number(codes.constant(&name, "the absorption"));
+                // A positive value is a polynomial there, which fails above 1.
+                optics.mu_r = number(-codes.constant(&name, "the absorption"));
             }
             TermSpec::LineAbsorption { line: 1, .. } => {
                 let name = own(codes, "muR2");
