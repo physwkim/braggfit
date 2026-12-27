@@ -798,7 +798,7 @@ fn lines_behind_the_plate(
         let sine = (0.5 * two_theta).to_radians().sin() * factor;
         (sine < 1.0).then(|| 2.0 * sine.asin().to_degrees())
     };
-    let Some(from) = on(limit, first / longest).filter(|from| *from < LAST) else {
+    let Some(from) = on(limit, first / longest).filter(|from| LAST - from > 0.01) else {
         return Ok(());
     };
     let mut behind = source.experiment.clone();

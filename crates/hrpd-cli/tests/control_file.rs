@@ -399,6 +399,7 @@ fn a_plate_that_shades_a_line_near_the_data_is_refused() {
     for (incidence, mu_t, values, is_refused) in [
         // The last line is at 176.4°, and with these widths the tails reach far.
         (2.0, 0.5, VALUES, false),
+        (0.1, 0.5, VALUES, false),
         (10.0, 0.5, VALUES, true),
         (10.0, 0.0, VALUES, false),
         // The tails end some 3° below the first line beyond 150°.
