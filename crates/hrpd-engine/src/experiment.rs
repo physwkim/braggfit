@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
-use crate::pattern::{Column, Evaluation, Floor, Intensities, Memory, Model};
+use crate::pattern::{Column, Evaluation, Floor, Intensities, Memory, Model, execution};
 use crate::restraints::{Quantity, Restraint};
 use crate::rigid::Body;
 use crate::terms::Condition;
@@ -639,10 +639,16 @@ impl<'a> Stack<'a> {
             reflections: Vec::new(),
         };
         let mut rest = extracted;
-        for part in &self.parts {
-            let (own, others) = rest.split_at(part.model.extracted_count());
-            rest = others;
-            let intensities = Intensities::Extracted(own);
+        let own: Vec<&[f64]> = (self.parts.iter())
+            .map(|part| {
+                let (own, others) = rest.split_at(part.model.extracted_count());
+                rest = others;
+                own
+            })
+            .collect();
+        let evaluated = execution().map_ordered(self.parts.len(), 2, |i| {
+            let part = &self.parts[i];
+            let intensities = Intensities::Extracted(own[i]);
             let (wanted, names): (Vec<String>, Vec<&String>) = (part.names.iter())
                 .filter(|(_, name)| {
                     // The atoms of a rigid body stay fixed and move with it.
@@ -656,7 +662,10 @@ impl<'a> Stack<'a> {
             let own = (part.model)
                 .evaluate_with(&part.memory, &local, &intensities, &wanted)
                 .map_err(|error| part.explain(error))?;
-            let own = part.model.filtered(own, &local, &wanted)?;
+            Ok((names, part.model.filtered(own, &local, &wanted)?))
+        });
+        for (part, evaluated) in self.parts.iter().zip(evaluated) {
+            let (names, own) = evaluated?;
             for (name, column) in names.into_iter().zip(&own.columns) {
                 for (target, slope) in all.columns.iter_mut().zip(now.slopes(name)) {
                     if slope != 0.0 {
