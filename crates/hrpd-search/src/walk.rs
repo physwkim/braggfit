@@ -7,7 +7,7 @@ use crate::anneal::{Move, Options, Run, Searched, Start, Walk};
 use crate::geometry::{Vector, about, compose};
 use crate::problem::{Exchange, Moving, Point, Problem, Variable};
 use crate::random::Random;
-use crate::scattering::Complex;
+use crate::scattering::{Complex, Tables};
 
 /// Where a run is, with what it takes to calculate the next move from there.
 pub(crate) struct Now<'a> {
@@ -35,7 +35,7 @@ struct Next {
     total: Vec<[Complex; 2]>,
     penalties: Vec<f64>,
     calculated: Vec<f64>,
-    tables: Vec<Complex>,
+    tables: Tables,
     cost: f64,
 }
 
@@ -62,7 +62,7 @@ impl<'a> Now<'a> {
                 total: Vec::new(),
                 penalties: Vec::new(),
                 calculated: vec![0.0; problem.target.count()],
-                tables: Vec::new(),
+                tables: Tables::default(),
                 cost: 0.0,
             },
             point,
@@ -110,7 +110,7 @@ impl<'a> Now<'a> {
                 total: Vec::new(),
                 penalties: Vec::new(),
                 calculated: Vec::new(),
-                tables: Vec::new(),
+                tables: Tables::default(),
                 cost: 0.0,
             },
         );

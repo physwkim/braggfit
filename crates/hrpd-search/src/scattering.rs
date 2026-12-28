@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::ops::Range;
 
+use fearless_simd::{Level, dispatch, f64x8, prelude::*};
 use hrpd_engine::{DEFAULT_U_ISO, Phase, Setup};
 
 use crate::data::cell;
@@ -10,11 +11,30 @@ use crate::{Observed, SearchError, Sum};
 
 pub type Complex = [f64; 2];
 
+const LANES: usize = 8;
+
 /// The images with the same hR: together they give `cosine` cos 2πhRx + `sine` sin 2πhRx.
 struct Term {
     index: [i32; 3],
     cosine: Complex,
     sine: Complex,
+}
+
+/// One term of each of [`LANES`] rows, or nothing where a row has no more.
+struct Column {
+    /// The places in [`Tables`].
+    across: [u32; LANES],
+    along: [u32; LANES],
+    cosine: [[f64; LANES]; 2],
+    sine: [[f64; LANES]; 2],
+}
+
+/// The waves of an atom, from the most negative index on.
+#[derive(Default)]
+pub struct Tables {
+    single: [Vec<Complex>; 3],
+    /// Of h from 0 on and k together, k the faster.
+    across: Vec<Complex>,
 }
 
 /// What the reflection of a row adds to an observation.
@@ -27,13 +47,16 @@ struct Part {
 
 /// Everything of the structure factors that does not change with the positions.
 pub struct Scattering {
-    /// By reflection, its part of `terms`.
-    rows: Vec<Range<usize>>,
+    /// By reflection as it came, its row: those with as many terms stand together.
+    places: Vec<usize>,
     parts: Vec<Part>,
-    terms: Vec<Term>,
+    /// By [`LANES`] rows, their part of `columns`.
+    blocks: Vec<Range<usize>>,
+    columns: Vec<Column>,
     /// By atom and row, with occupancy and displacement: f₀ + f′ or b′, and f″ or b″.
     amplitudes: Vec<Vec<Complex>>,
-    reach: usize,
+    /// By axis, one more than the highest index.
+    reach: [usize; 3],
     pub warnings: Vec<String>,
 }
 
@@ -70,6 +93,58 @@ fn terms(hkl: [i32; 3], cell: &Cell) -> Vec<Term> {
     list
 }
 
+/// By [`LANES`] rows, with their parts of the columns.
+fn columns(rows: &[&[Term]], reach: [usize; 3]) -> (Vec<Range<usize>>, Vec<Column>) {
+    let signed = |n: i32, axis: usize| (n + reach[axis] as i32 - 1) as usize;
+    let (mut blocks, mut columns) = (Vec::new(), Vec::new());
+    for own in rows.chunks(LANES) {
+        let from = columns.len();
+        for at in 0..own.iter().map(|row| row.len()).max().unwrap_or(0) {
+            let mut column = Column {
+                across: [0; LANES],
+                along: [0; LANES],
+                cosine: [[0.0; LANES]; 2],
+                sine: [[0.0; LANES]; 2],
+            };
+            for (lane, term) in (own.iter().enumerate())
+                .filter_map(|(lane, row)| row.get(at).map(|term| (lane, term)))
+            {
+                // No index has a negative h.
+                let [h, k, l] = term.index;
+                column.across[lane] = (h as usize * (2 * reach[1] - 1) + signed(k, 1)) as u32;
+                column.along[lane] = signed(l, 2) as u32;
+                for part in 0..2 {
+                    column.cosine[part][lane] = term.cosine[part];
+                    column.sine[part][lane] = term.sine[part];
+                }
+            }
+            columns.push(column);
+        }
+        blocks.push(from..columns.len());
+    }
+    (blocks, columns)
+}
+
+#[inline(always)]
+fn times(a: Complex, b: Complex) -> Complex {
+    [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+}
+
+// `map` of an array is not inlined into the instruction set of its caller.
+#[inline(always)]
+fn gather<S: Simd>(simd: S, table: &[Complex], places: &[u32; LANES]) -> [f64x8<S>; 2] {
+    let mut own = [[0.0; LANES]; 2];
+    for lane in 0..LANES {
+        let [cosine, sine] = table[places[lane] as usize];
+        own[0][lane] = cosine;
+        own[1][lane] = sine;
+    }
+    [
+        f64x8::from_slice(simd, &own[0]),
+        f64x8::from_slice(simd, &own[1]),
+    ]
+}
+
 impl Scattering {
     /// `phase` is one of `setup`, and `shares` is the part of an atom that each operation gives.
     pub fn new(
@@ -80,14 +155,12 @@ impl Scattering {
         shares: &[f64],
     ) -> Result<Self, SearchError> {
         let geometry = cell(phase)?;
-        let (mut rows, mut list, mut s) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut rows, mut s) = (Vec::new(), Vec::new());
         let (mut parts, mut row_of) = (Vec::new(), BTreeMap::new());
         for (observation, own) in observed.iter().enumerate() {
             for reflection in &own.reflections {
                 let row = *row_of.entry(reflection.hkl).or_insert_with(|| {
-                    let from = list.len();
-                    list.extend(terms(reflection.hkl, symmetry));
-                    rows.push(from..list.len());
+                    rows.push(terms(reflection.hkl, symmetry));
                     s.push(0.5 * geometry.q_squared(reflection.hkl).sqrt());
                     rows.len() - 1
                 });
@@ -107,59 +180,98 @@ impl Scattering {
                 (found.values, found.warnings)
             }
         };
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by_key(|&row: &usize| rows[row].len());
+        let mut places = vec![0; rows.len()];
+        for (place, &row) in order.iter().enumerate() {
+            places[row] = place;
+        }
+        for part in &mut parts {
+            part.row = places[part.row];
+        }
         let amplitudes = (phase.sites().iter().zip(shares).enumerate())
             .map(|(atom, (site, share))| {
                 let u = site.u_iso.unwrap_or(DEFAULT_U_ISO);
                 let part = site.occupancy * share;
-                (bare.iter().zip(&s))
+                (order.iter().map(|&row| (&bare[row], s[row])))
                     .map(|(row, s)| {
                         row[atom].map(|f| f * part * (-2.0 * TAU * TAU * u * s * s).exp())
                     })
                     .collect()
             })
             .collect();
-        let most = list
-            .iter()
-            .flat_map(|term| term.index)
-            .map(i32::unsigned_abs);
+        let reach = std::array::from_fn(|axis| {
+            let terms = rows.iter().flatten();
+            let most = terms.map(|term| term.index[axis].unsigned_abs()).max();
+            most.unwrap_or(0) as usize + 1
+        });
+        let ordered: Vec<&[Term]> = order.iter().map(|&row| &rows[row][..]).collect();
+        let (blocks, columns) = columns(&ordered, reach);
         Ok(Self {
-            reach: most.max().unwrap_or(0) as usize + 1,
-            rows,
+            reach,
+            places,
             parts,
-            terms: list,
+            blocks,
+            columns,
             amplitudes,
             warnings,
         })
     }
 
     pub fn rows(&self) -> usize {
-        self.rows.len()
+        self.places.len()
+    }
+
+    /// The row of the reflection that came as number `reflection`, each being counted once.
+    pub fn row(&self, reflection: usize) -> usize {
+        self.places[reflection]
     }
 
     /// The sums over the images of an atom at `xyz`, by row, without its amplitude.
-    pub fn atom(&self, xyz: Vector, tables: &mut Vec<Complex>, out: &mut Vec<Complex>) {
-        tables.resize(3 * self.reach, [0.0; 2]);
-        for (x, table) in xyz.into_iter().zip(tables.chunks_exact_mut(self.reach)) {
-            waves(x, table);
-        }
-        let (x, rest) = tables.split_at(self.reach);
-        let (y, z) = rest.split_at(self.reach);
-        let wave = |table: &[Complex], n: i32| {
-            let [cosine, sine] = table[n.unsigned_abs() as usize];
-            [cosine, if n < 0 { -sine } else { sine }]
-        };
-        let times = |a: Complex, b: Complex| [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
-        out.clear();
-        out.extend(self.rows.iter().map(|row| {
-            let mut sum = [0.0; 2];
-            for term in &self.terms[row.clone()] {
-                let [h, k, l] = term.index;
-                let [cosine, sine] = times(times(wave(x, h), wave(y, k)), wave(z, l));
-                sum[0] += term.cosine[0] * cosine + term.sine[0] * sine;
-                sum[1] += term.cosine[1] * cosine + term.sine[1] * sine;
+    pub fn atom(&self, xyz: Vector, tables: &mut Tables, out: &mut Vec<Complex>) {
+        for ((x, table), reach) in xyz.into_iter().zip(&mut tables.single).zip(self.reach) {
+            table.resize(2 * reach - 1, [0.0; 2]);
+            waves(x, &mut table[reach - 1..]);
+            for n in 1..reach {
+                let [cosine, sine] = table[reach - 1 + n];
+                table[reach - 1 - n] = [cosine, -sine];
             }
-            sum
-        }));
+        }
+        out.resize(self.rows(), [0.0; 2]);
+        dispatch!(Level::new(), simd => self.atom_with(simd, tables, out));
+    }
+
+    /// Without fused operations, so that every instruction set gives the same bits.
+    #[inline(always)]
+    fn atom_with<S: Simd>(&self, simd: S, tables: &mut Tables, out: &mut [Complex]) {
+        let [x, y, along] = &tables.single;
+        tables.across.clear();
+        for &x in &x[self.reach[0] - 1..] {
+            tables.across.extend(y.iter().map(|&y| times(x, y)));
+        }
+        let across = &tables.across[..];
+        for (block, out) in self.blocks.iter().zip(out.chunks_mut(LANES)) {
+            let mut sums = [f64x8::splat(simd, 0.0); 2];
+            for column in &self.columns[block.clone()] {
+                let a = gather(simd, across, &column.across);
+                let b = gather(simd, along, &column.along);
+                let cosine = a[0] * b[0] - a[1] * b[1];
+                let sine = a[0] * b[1] + a[1] * b[0];
+                let [real, imaginary] = &column.cosine;
+                let by_cosine = [
+                    f64x8::from_slice(simd, real) * cosine,
+                    f64x8::from_slice(simd, imaginary) * cosine,
+                ];
+                let [real, imaginary] = &column.sine;
+                sums[0] += by_cosine[0] + f64x8::from_slice(simd, real) * sine;
+                sums[1] += by_cosine[1] + f64x8::from_slice(simd, imaginary) * sine;
+            }
+            let real: [f64; LANES] = sums[0].into();
+            let imaginary: [f64; LANES] = sums[1].into();
+            for (out, sum) in out.iter_mut().zip(real.into_iter().zip(imaginary)) {
+                *out = [sum.0, sum.1];
+            }
+        }
     }
 
     /// Adds `factor` times an atom to the structure factors of the real and of the imaginary

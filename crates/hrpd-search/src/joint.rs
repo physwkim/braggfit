@@ -22,7 +22,7 @@ use crate::moments::{
 };
 use crate::problem::{Point, Problem};
 use crate::random::Random;
-use crate::scattering::Complex;
+use crate::scattering::{Complex, Tables};
 use crate::several::{Shown, relative, shown};
 use crate::shares::{Shares, is_share};
 use crate::target::{Cost, Target};
@@ -603,6 +603,10 @@ impl JointProblem {
             Target::of_sums(&single),
             contacts,
         )?;
+        let row = |own: Option<usize>| own.map(|own| positions.scattering.row(own));
+        let rows: Vec<Vec<Option<usize>>> = (rows.into_iter())
+            .map(|own| own.into_iter().map(row).collect())
+            .collect();
 
         let mut random = Random::new(1, 0);
         let sites = own.sites().len();
@@ -848,7 +852,7 @@ impl JointProblem {
     ) -> (Vec<[Complex; 2]>, Vec<Three>) {
         let scattering = &self.positions.scattering;
         let mut nuclear = vec![[[0.0; 2]; 2]; scattering.rows()];
-        let (mut tables, mut sums) = (Vec::new(), Vec::new());
+        let (mut tables, mut sums) = (Tables::default(), Vec::new());
         for (atom, &xyz) in places.iter().enumerate() {
             scattering.atom(xyz, &mut tables, &mut sums);
             scattering.add(atom, 1.0, &sums, &mut nuclear);

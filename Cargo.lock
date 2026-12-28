@@ -1996,6 +1996,7 @@ dependencies = [
 name = "hrpd-search"
 version = "0.1.0"
 dependencies = [
+ "fearless_simd",
  "hrpd-engine",
  "hrpd-io",
  "phasesmith-crystallography",
