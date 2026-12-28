@@ -353,9 +353,10 @@ impl<'a> Pattern<'a> {
             let t = (j as f64 / s).powi(2);
             (1.0 - t) * (-0.5 * t).exp()
         };
-        let total: f64 = weight(0) + 2.0 * (1..=reach).map(weight).sum::<f64>();
+        let half: Vec<f64> = (0..=reach).map(weight).collect();
+        let total: f64 = half[0] + 2.0 * half[1..].iter().sum::<f64>();
         let mean = total / (2 * reach + 1) as f64;
-        let around = (0..=2 * reach).map(|k| weight(k.abs_diff(reach)) - mean);
+        let around = (0..=2 * reach).map(|k| half[k.abs_diff(reach)] - mean);
         Some(around.collect())
     }
 
