@@ -3,8 +3,8 @@
 //! and their speed do not change what is found.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::index::{Control, hold};
 use crate::merit::Cell;
@@ -159,4 +159,32 @@ pub(crate) fn share<P: Send>(
         }
     }
     all
+}
+
+/// The values of `one` from 0 to `n`, in order, which threads calculate `block` at a time.
+pub(crate) fn each<T: Send + Sync>(
+    n: usize,
+    block: usize,
+    one: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    let blocks: Vec<OnceLock<Vec<T>>> = (0..n.div_ceil(block)).map(|_| OnceLock::new()).collect();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some((at, own)) = {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            blocks.get(at).map(|own| (at, own))
+        } {
+            own.get_or_init(|| (at * block..n.min((at + 1) * block)).map(&one).collect());
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads.min(blocks.len()) {
+            scope.spawn(work);
+        }
+        work();
+    });
+    (blocks.into_iter())
+        .flat_map(|own| own.into_inner().expect("every block was taken"))
+        .collect()
 }

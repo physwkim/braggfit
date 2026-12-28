@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
+use crate::jobs::each;
 use crate::smooth::{Kernel, Smoothing, runs};
 use crate::solve::{invert, times};
 use crate::{IndexError, refuse};
@@ -474,7 +475,7 @@ impl Pattern<'_> {
         &self,
         wavelengths: &Wavelengths,
         search: &Search,
-        width: &dyn Fn(f64) -> f64,
+        width: &(dyn Fn(f64) -> f64 + Sync),
         scales: &[f64],
     ) -> Vec<Peak> {
         let mut tops = self.tops(&self.y, width, search.significance);
@@ -650,7 +651,10 @@ pub fn fit(
     Ok(fitted(&pattern, wavelengths, &places, &width, None))
 }
 
-fn widths(pattern: &Pattern<'_>, search: &Search) -> Result<Box<dyn Fn(f64) -> f64>, IndexError> {
+fn widths(
+    pattern: &Pattern<'_>,
+    search: &Search,
+) -> Result<Box<dyn Fn(f64) -> f64 + Sync>, IndexError> {
     match search.width {
         Some(width) if width > 0.0 && width.is_finite() => Ok(Box::new(move |_| width)),
         Some(_) => refuse("the width of a peak is above zero"),
@@ -663,7 +667,7 @@ fn fitted(
     pattern: &Pattern<'_>,
     wavelengths: &Wavelengths,
     places: &[f64],
-    width: &dyn Fn(f64) -> f64,
+    width: &(dyn Fn(f64) -> f64 + Sync),
     significance: Option<f64>,
 ) -> Vec<Peak> {
     let usual: Vec<[f64; 2]> = places.iter().map(|x| [*x, width(*x)]).collect();
@@ -685,7 +689,7 @@ fn grouped(
     pattern: &Pattern<'_>,
     wavelengths: &Wavelengths,
     places: &[[f64; 2]],
-    width: &dyn Fn(f64) -> f64,
+    width: &(dyn Fn(f64) -> f64 + Sync),
     significance: Option<f64>,
 ) -> Vec<Peak> {
     let last = |at: f64| wavelengths.lines(at).map(|l| l[0]).fold(at, f64::max);
@@ -703,8 +707,8 @@ fn grouped(
             _ => groups.push(vec![[place, wide]]),
         }
     }
-    let mut peaks = Vec::new();
-    for (n, group) in groups.iter().enumerate() {
+    let one = |n: usize| {
+        let group = &groups[n];
         let (first, end) = (group[0], group[group.len() - 1]);
         let (from, to) = (first[0], last(end[0]));
         let mut range = [from - TAIL * first[1], to + TAIL * end[1]];
@@ -732,15 +736,12 @@ fn grouped(
             });
             match weak {
                 Some(weak) if group.len() > 1 => drop(group.remove(weak)),
-                Some(_) => break,
-                None => {
-                    peaks.extend(found);
-                    break;
-                }
+                Some(_) => return Vec::new(),
+                None => return found,
             }
         }
-    }
-    peaks
+    };
+    each(groups.len(), 1, one).into_iter().flatten().collect()
 }
 
 /// Parameters: level, slope, η, skew, then the widths, then place and height of every peak.
