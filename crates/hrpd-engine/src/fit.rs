@@ -960,17 +960,10 @@ impl Problem<'_> {
                     .collect();
                 // One that slides along a valley with others stays within its esd, however small
                 // its uncertainty by itself is.
-                if !lost.is_empty()
-                    && let Ok(factor) = cholesky(quadratic.matrix.clone(), order.len())
-                {
-                    let factor = lines(&factor, order.len());
-                    lost.retain(|&(moved, a)| {
-                        let mut unit = vec![0.0; order.len()];
-                        unit[a] = 1.0;
-                        let spread = solve(&factor, &unit)[a].sqrt();
-                        spread > ALL_BUT_ONE || moved > LOST * spread
-                    });
-                }
+                lost.retain(|&(moved, a)| {
+                    let spread = 1.0 / quadratic.left(a).sqrt();
+                    spread > ALL_BUT_ONE || moved > LOST * spread
+                });
                 lost.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let mut alone: Vec<(usize, Loose)> = Vec::new();
                 for (_, a) in lost {
@@ -2413,35 +2406,46 @@ mod tests {
     }
 
     /// The data give q - r, and next to nothing about q + r. `reach` is how far a step may go.
-    fn sum_and_difference(sum: f64, reach: f64, max_iterations: usize) -> Fit<()> {
+    /// Beside them are `intensities` that nothing tells apart.
+    fn sum_and_difference(
+        sum: f64,
+        reach: f64,
+        max_iterations: usize,
+        intensities: usize,
+    ) -> Fit<()> {
         let problem = Problem {
-            observed: &[0.0, 1.0],
-            sigma: &[1.0; 2],
+            observed: &[0.0, 1.0, 0.0],
+            sigma: &[1.0; 3],
             relative: false,
             max_iterations,
             control: &Control::default(),
             model: &|_| None,
         };
-        let unknowns = [3.0, 3.5].map(|value| Unknown {
+        let unknown = |value, degenerate| Unknown {
             value,
             limits: [f64::NEG_INFINITY, f64::INFINITY],
-            degenerate: false,
-        });
+            degenerate,
+        };
+        let mut unknowns = vec![unknown(3.0, false), unknown(3.5, false)];
+        unknowns.resize(2 + intensities, unknown(0.0, true));
         let mut nearest = 1.0 - 6.5 * sum;
         let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
-            let y = vec![10.0 * (x[0] - x[1]), sum * (x[0] + x[1])];
+            let y = vec![
+                10.0 * (x[0] - x[1]),
+                sum * (x[0] + x[1]),
+                x[2..].iter().sum(),
+            ];
             let misfit = (1.0 - y[1]).abs();
             if nearest - misfit > sum * reach {
                 return Err(EngineError::Unsupported("too far".into()));
             }
             nearest = nearest.min(misfit);
-            let columns = [10.0, -10.0].map(|slope| Column {
-                start: 0,
-                values: vec![slope, sum],
-            });
+            let column = |values: Vec<f64>| Column { start: 0, values };
+            let mut columns = vec![column(vec![10.0, sum, 0.0]), column(vec![-10.0, sum, 0.0])];
+            columns.resize(x.len(), column(vec![0.0, 0.0, 1.0]));
             Ok(Point {
                 y,
-                columns: columns.to_vec(),
+                columns,
                 detail: (),
                 constraints: Vec::new(),
                 idle: Vec::new(),
@@ -2645,7 +2649,7 @@ mod tests {
 
     #[test]
     fn one_of_two_that_cannot_be_told_apart_is_held() {
-        let fit = sum_and_difference(0.0, 1.0, 100);
+        let fit = sum_and_difference(0.0, 1.0, 100, 0);
         assert_eq!(fit.end, End::Converged);
         let [own] = &fit.loose[..] else {
             panic!("{:?}", fit.loose)
@@ -2654,13 +2658,13 @@ mod tests {
         assert_eq!(fit.active, [1 - own.unknown]);
         assert!((fit.values[0] - fit.values[1]).abs() < 1.0e-9);
         // Without an iteration left there is nothing to go on with.
-        let fit = sum_and_difference(0.0, 1.0, 0);
+        let fit = sum_and_difference(0.0, 1.0, 0, 0);
         assert_eq!(fit.end, End::Undetermined(vec![0, 1]));
     }
 
     #[test]
     fn unknowns_that_run_away_for_nothing_go_back_and_one_is_held() {
-        let fit = sum_and_difference(1.0e-4, 1.0, 100);
+        let fit = sum_and_difference(1.0e-4, 1.0, 100, 0);
         assert_eq!(fit.end, End::Converged);
         let [own] = &fit.loose[..] else {
             panic!("{:?}", fit.loose)
@@ -2669,7 +2673,7 @@ mod tests {
         assert!((3.0..=3.5).contains(&fit.values[own.unknown]));
         assert!(fit.iterations < 30, "{}", fit.iterations);
         // Where a step may go as far as it wants, the data have the last word.
-        let fit = sum_and_difference(1.0e-4, f64::INFINITY, 100);
+        let fit = sum_and_difference(1.0e-4, f64::INFINITY, 100, 0);
         assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
         assert!((fit.values[0] - 5000.0).abs() < 1.0);
     }
@@ -2733,7 +2737,7 @@ mod tests {
         // Of the sum of both, in esds.
         let end = |start: f64| {
             let sum = (1.0 - start) / 6.5;
-            let fit = sum_and_difference(sum, 1.0e-3 / sum, 100);
+            let fit = sum_and_difference(sum, 1.0e-3 / sum, 100, 0);
             let left = 1.0 - sum * (fit.values[0] + fit.values[1]);
             (fit.end, fit.iterations, left)
         };
@@ -2752,9 +2756,11 @@ mod tests {
     #[test]
     fn unknowns_that_slide_along_a_valley_within_their_esd_are_not_held() {
         // An esd of 50, and of 0.1 for each by itself.
-        let fit = sum_and_difference(1.0e-2, 1.0, 200);
-        assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
-        assert!((fit.values[0] - 50.0).abs() < 1.0);
+        for intensities in [0, 2] {
+            let fit = sum_and_difference(1.0e-2, 1.0, 200, intensities);
+            assert_eq!((fit.end, fit.loose), (End::Converged, Vec::new()));
+            assert!((fit.values[0] - 50.0).abs() < 1.0);
+        }
     }
 
     /// A line that fades as its width grows without end: with `height` below one uncertainty the
