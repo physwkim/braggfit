@@ -133,8 +133,9 @@ pub(crate) fn share<P: Send>(
         }),
         changed: Condvar::new(),
     };
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
     std::thread::scope(|scope| {
-        for _ in 0..control.threads.max(1) {
+        for _ in 0..control.threads.clamp(1, processors) {
             scope.spawn(|| {
                 let _leave = Leave(&queue);
                 while let Some((place, piece, late)) = queue.take(control) {
@@ -192,8 +193,32 @@ pub(crate) fn each<T: Send + Sync>(
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
 
-    use super::each;
+    use super::{each, run};
+    use crate::index::Control;
+
+    #[test]
+    fn no_more_threads_than_processors_share_the_jobs() {
+        let processors = std::thread::available_parallelism().map_or(1, usize::from);
+        let control = Control {
+            threads: 1000,
+            stop: &|| false,
+            tried: AtomicU64::new(0),
+        };
+        let (begun, more) = (Mutex::new(HashSet::new()), Condvar::new());
+        run(&control, processors + 1, |_, _| {
+            let mut own = begun.lock().unwrap();
+            own.insert(std::thread::current().id());
+            more.notify_all();
+            // No job ends while a further thread could still take one.
+            let few = |own: &mut HashSet<_>| own.len() <= processors;
+            drop(more.wait_timeout_while(own, Duration::from_millis(500), few));
+        });
+        assert!(begun.into_inner().unwrap().len() <= processors);
+    }
 
     #[test]
     fn no_more_threads_than_allowed_work_and_the_order_stays() {
