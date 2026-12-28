@@ -36,6 +36,11 @@ const ALONE: f64 = 0.5;
 const STIFFER: f64 = 4.0;
 /// Largest factor by which a step taken lowers it where a longer one was refused.
 const LOOSENED: f64 = 3.0;
+/// Share of the room before a condition that one step may take. On the condition a width is 0, where
+/// the slope of χ² tells nothing of what lies beside it.
+const APPROACH: f64 = 0.75;
+/// In esd. A step may take all of a room no longer than this.
+const ARRIVED: f64 = 0.01;
 /// Curvature along a step, over that of JᵀJ, beyond which the step is not remembered. It belongs to
 /// some of the unknowns that the step moves, and would hide how far the others have to go.
 const WALL: f64 = 100.0;
@@ -885,6 +890,7 @@ impl Problem<'_> {
             // The model that foretold the last step better makes the next: Dennis, Gay & Welsch, ACM
             // Trans. Math. Softw. 7 (1981) 348, section 5.
             let mut bent = if outdated { &here } else { &whole }.clone();
+            bent.stay_before_conditions(ARRIVED * unit.sqrt());
             let held = order.iter().enumerate();
             for (a, &i) in held.filter(|(_, i)| stiff.beyond[**i] > 0.0) {
                 // The steps remembered may tell of the same curvature.
@@ -1403,6 +1409,16 @@ impl Quadratic {
             }
         }
         after
+    }
+
+    fn stay_before_conditions(&mut self, arrived: f64) {
+        for row in &mut self.rows {
+            let squares = row.coefficients.iter().map(|(_, c)| c * c);
+            let length = squares.sum::<f64>().sqrt();
+            if matches!(row.source, Source::Constraint(_)) && row.slack > arrived * length {
+                row.slack *= APPROACH;
+            }
+        }
     }
 
     /// A step within `room`, which one that is not settled may leave.
@@ -2466,6 +2482,50 @@ mod tests {
         let fit = fit.unwrap();
         assert_eq!(fit.end, End::Converged);
         assert!(calculated.get() <= 12, "{}", calculated.get());
+    }
+
+    #[test]
+    fn a_step_does_not_end_on_a_condition_where_the_slope_is_infinite() {
+        let observed = [1.0];
+        let problem = Problem {
+            observed: &observed,
+            sigma: &[1.0],
+            relative: false,
+            max_iterations: 200,
+            control: &Control::default(),
+            model: &|_| None,
+        };
+        let variance = Unknown {
+            value: 1.0,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate: false,
+        };
+        let calculated = std::cell::Cell::new(0);
+        let fit = problem.minimize(&[variance], Vec::new(), None, |x: &[f64]| {
+            calculated.set(calculated.get() + 1);
+            let width = x[0].max(1.0e-12).sqrt();
+            Ok(Point {
+                y: vec![10.0 * width],
+                columns: vec![Column {
+                    start: 0,
+                    values: vec![5.0 / width],
+                }],
+                detail: (),
+                constraints: vec![Constraint {
+                    offset: 0.0,
+                    terms: vec![(0, 1.0)],
+                    held: vec![0],
+                    broken: String::new(),
+                }],
+                idle: Vec::new(),
+            })
+        });
+        let fit = fit.unwrap();
+        assert_eq!(fit.end, End::Converged);
+        // Its esd is 0.02.
+        let far = (fit.values[0] - 0.01).abs();
+        assert!(far < 0.02 * DISTANCE, "{:?}", fit.values);
+        assert!(calculated.get() <= 6, "{}", calculated.get());
     }
 
     #[test]
