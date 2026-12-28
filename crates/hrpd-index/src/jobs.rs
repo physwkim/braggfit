@@ -161,14 +161,14 @@ pub(crate) fn share<P: Send>(
     all
 }
 
-/// The values of `one` from 0 to `n`, in order, which threads calculate `block` at a time.
+/// The values of `one` from 0 to `n`, in order, which so many threads calculate `block` at a time.
 pub(crate) fn each<T: Send + Sync>(
+    threads: usize,
     n: usize,
     block: usize,
     one: impl Fn(usize) -> T + Sync,
 ) -> Vec<T> {
     let blocks: Vec<OnceLock<Vec<T>>> = (0..n.div_ceil(block)).map(|_| OnceLock::new()).collect();
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let next = AtomicUsize::new(0);
     let work = || {
         while let Some((at, own)) = {
@@ -187,4 +187,24 @@ pub(crate) fn each<T: Send + Sync>(
     (blocks.into_iter())
         .flat_map(|own| own.into_inner().expect("every block was taken"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::each;
+
+    #[test]
+    fn no_more_threads_than_allowed_work_and_the_order_stays() {
+        let own = std::thread::current().id();
+        for threads in [1, 3] {
+            let made = each(threads, 1000, 7, |i| (i, std::thread::current().id()));
+            assert!(made.iter().map(|(i, _)| *i).eq(0..1000));
+            let used: HashSet<_> = made.iter().map(|(_, id)| *id).collect();
+            assert!(used.len() <= threads);
+            assert!(threads > 1 || used.contains(&own));
+        }
+        assert!(each(2, 0, 7, |i| i).is_empty());
+    }
 }

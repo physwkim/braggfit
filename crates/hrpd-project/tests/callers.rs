@@ -20,6 +20,7 @@ fn ai(base: u64) -> Caller {
     Caller {
         author: Author::Ai,
         base: Some(base),
+        threads: 0,
     }
 }
 

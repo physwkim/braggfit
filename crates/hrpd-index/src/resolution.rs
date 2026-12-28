@@ -450,7 +450,7 @@ mod tests {
             counts: &counts,
             errors: Some(&errors),
         };
-        let mut peaks = crate::find(&data, wavelengths, &crate::Search::default()).unwrap();
+        let mut peaks = crate::find(&data, wavelengths, &crate::Search::default(), 0).unwrap();
         // So lopsided a peak as the first may be in the list as two; a person drops the weak one.
         peaks.retain(|peak| (0..20).any(|n| (peak.at - true_place(n)).abs() < 0.015));
         assert_eq!(peaks.len(), 20);

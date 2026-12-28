@@ -658,6 +658,7 @@ fn a_bank_of_an_instrument_file_of_gsas_goes_onto_a_pattern_of_times() {
     let ai = Caller {
         author: Author::Ai,
         base: None,
+        threads: 0,
     };
     for (kind, of_pulse) in [
         (

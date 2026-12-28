@@ -221,10 +221,11 @@ struct Pattern<'a> {
     /// Runs of points without a gap.
     runs: Vec<std::ops::Range<usize>>,
     smoothing: Option<Smoothing>,
+    threads: usize,
 }
 
 impl<'a> Pattern<'a> {
-    fn new(data: &Data<'a>, search: &Search) -> Result<Self, IndexError> {
+    fn new(data: &Data<'a>, search: &Search, threads: usize) -> Result<Self, IndexError> {
         if let Some(smoothing) = search.smoothing {
             smoothing.check()?;
         }
@@ -283,6 +284,10 @@ impl<'a> Pattern<'a> {
             sigma,
             runs,
             smoothing: search.smoothing,
+            threads: match threads {
+                0 => std::thread::available_parallelism().map_or(1, usize::from),
+                threads => threads,
+            },
         })
     }
 
@@ -367,7 +372,7 @@ impl<'a> Pattern<'a> {
         let mut s = 0.8;
         let mut layers: Vec<(f64, Vec<[f64; 2]>)> = Vec::new();
         while s < most {
-            let layer = each(self.x.len(), BLOCK, |i| {
+            let layer = each(self.threads, self.x.len(), BLOCK, |i| {
                 let [bend, error] = self.bend(&self.y, i, s).unwrap_or([0.0, 1.0]);
                 [bend / s.powf(1.5), bend / error]
             });
@@ -423,7 +428,7 @@ impl<'a> Pattern<'a> {
 
     /// What the peaks leave over, known the less the more of it they took.
     fn without(&self, peaks: &[Peak], wavelengths: &Wavelengths) -> Self {
-        let taken = each(self.x.len(), BLOCK, |i| {
+        let taken = each(self.threads, self.x.len(), BLOCK, |i| {
             let x = self.x[i];
             let near = peaks.partition_point(|p| p.at < x - 30.0 * p.fwhm);
             let close = peaks[near..]
@@ -441,6 +446,7 @@ impl<'a> Pattern<'a> {
             sigma,
             runs: self.runs.clone(),
             smoothing: self.smoothing,
+            threads: self.threads,
         }
     }
 
@@ -452,7 +458,7 @@ impl<'a> Pattern<'a> {
         significance: f64,
     ) -> Vec<[f64; 2]> {
         let kernel = self.smoothing.map(Kernel::new);
-        let bends = each(self.x.len(), BLOCK, |i| {
+        let bends = each(self.threads, self.x.len(), BLOCK, |i| {
             let s = 0.8 * width(self.x[i]) / FWHM / self.step(i);
             let bend = match &kernel {
                 Some(by) => self.smooth_bend(by, y, i, s.max(0.8)),
@@ -610,16 +616,18 @@ impl Pattern<'_> {
     }
 }
 
-/// The peaks of a pattern, by rising place.
+/// The peaks of a pattern, by rising place. They do not depend on the threads, 0 for one on each
+/// processor.
 pub fn find(
     data: &Data<'_>,
     wavelengths: &Wavelengths,
     search: &Search,
+    threads: usize,
 ) -> Result<Vec<Peak>, IndexError> {
     if !(search.significance > 0.0 && search.significance.is_finite()) {
         return refuse("the significance of a peak is a number above zero");
     }
-    let pattern = Pattern::new(data, search)?;
+    let pattern = Pattern::new(data, search, threads)?;
     let mut width = widths(&pattern, search)?;
     if search.width.is_none() {
         // Fitted, a peak has its own width, without that of its neighbours and other lines.
@@ -643,8 +651,9 @@ pub fn fit(
     wavelengths: &Wavelengths,
     places: &[f64],
     search: &Search,
+    threads: usize,
 ) -> Result<Vec<Peak>, IndexError> {
-    let pattern = Pattern::new(data, search)?;
+    let pattern = Pattern::new(data, search, threads)?;
     let mut places = places.to_vec();
     places.sort_by(f64::total_cmp);
     let [first, last] = pattern.ends();
@@ -748,7 +757,10 @@ fn grouped(
             }
         }
     };
-    each(groups.len(), 1, one).into_iter().flatten().collect()
+    each(pattern.threads, groups.len(), 1, one)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// Parameters: level, slope, η, skew, then the widths, then place and height of every peak.

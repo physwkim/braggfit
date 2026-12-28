@@ -10,7 +10,7 @@ use hrpd_engine::{Experiment, State, TermSpec};
 use hrpd_index::Search;
 use hrpd_project::axis::Places;
 use hrpd_project::peaks::{Filter, Listed, PeakEdit, Smoothing, spacings};
-use hrpd_project::{Command, Method, Origin, Project};
+use hrpd_project::{Caller, Command, Method, Origin, Project};
 
 use common::{refine, setup, sqrt};
 
@@ -112,6 +112,32 @@ fn a_list_is_found_changed_and_taken_back() {
     assert!(listed(&project).is_empty());
     project.execute(Command::Undo).unwrap();
     assert_eq!(listed(&project).len(), first.len() - 1);
+}
+
+#[test]
+fn the_list_does_not_depend_on_the_threads_of_the_caller() {
+    let made = [1, 32].map(|threads| {
+        let project = Project::new(setup(5)).unwrap();
+        let caller = Caller {
+            threads,
+            ..Caller::default()
+        };
+        let pattern = || "pattern".to_owned();
+        let commands = vec![
+            Command::FindPeaks {
+                pattern: pattern(),
+                search: Search::default(),
+            },
+            Command::EditPeaks {
+                pattern: pattern(),
+                edit: PeakEdit::Fit,
+            },
+        ];
+        project.change(caller, commands).unwrap();
+        listed(&project)
+    });
+    assert!(made[0].len() > 5);
+    assert_eq!(made[0], made[1]);
 }
 
 #[test]

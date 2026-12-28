@@ -57,6 +57,9 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
         assert!((at - place).abs() < 0.002 && *used, "{said}");
     }
 
+    let on = |threads| ok(&["peaks", "a.toml", "--add", "25", "--threads", threads]);
+    assert_eq!(on("1"), on("8"));
+
     let to = ["--keep", "--unused", "2", "--table", "found.dic"];
     ok(&[&["peaks", "found.h5"][..], &to].concat());
     let input = std::fs::read_to_string(folder.join("found.dic")).unwrap();

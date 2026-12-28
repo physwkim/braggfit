@@ -79,8 +79,29 @@ fn every_peak_is_found_and_no_other() {
             counts: &y,
             errors: None,
         };
-        agree(&find(&data, &waves, &Search::default()).unwrap(), &made());
+        agree(
+            &find(&data, &waves, &Search::default(), 0).unwrap(),
+            &made(),
+        );
     }
+}
+
+#[test]
+fn the_peaks_do_not_depend_on_the_threads() {
+    let x = places();
+    let waves = Wavelengths::default();
+    let y = counts(&made(), &waves, 1);
+    let data = Data {
+        places: &x,
+        counts: &y,
+        errors: None,
+    };
+    let search = Search::default();
+    let found = [1, 3, 32].map(|n| find(&data, &waves, &search, n).unwrap());
+    assert!(found[0].len() > 1 && found[1] == found[0] && found[2] == found[0]);
+    let at: Vec<f64> = found[0].iter().map(|own| own.at).collect();
+    let fitted = [1, 3, 32].map(|n| fit(&data, &waves, &at, &search, n).unwrap());
+    assert!(fitted[1] == fitted[0] && fitted[2] == fitted[0]);
 }
 
 #[test]
@@ -94,8 +115,11 @@ fn a_second_emission_line_is_no_peak_of_its_own() {
             counts: &y,
             errors: None,
         };
-        agree(&find(&data, &waves, &Search::default()).unwrap(), &made());
-        let one = find(&data, &Wavelengths::default(), &Search::default()).unwrap();
+        agree(
+            &find(&data, &waves, &Search::default(), 0).unwrap(),
+            &made(),
+        );
+        let one = find(&data, &Wavelengths::default(), &Search::default(), 0).unwrap();
         assert!(one.len() > made().len());
     }
 }
@@ -112,7 +136,7 @@ fn the_unit_of_the_counts_does_not_matter() {
             counts: &y,
             errors: None,
         };
-        let mut found = find(&data, &waves, &Search::default()).unwrap();
+        let mut found = find(&data, &waves, &Search::default(), 0).unwrap();
         for peak in &mut found {
             peak.height /= unit;
             peak.height_esd /= unit;
@@ -130,7 +154,7 @@ fn a_place_that_is_given_is_fitted_however_weak() {
         counts: &y,
         errors: None,
     };
-    let fitted = |places: &[f64]| fit(&data, &waves, places, &Search::default());
+    let fitted = |places: &[f64]| fit(&data, &waves, places, &Search::default(), 0);
     let found = fitted(&[50.0, 44.05, 21.75]).unwrap();
     assert_eq!(found.len(), 3);
     agree(&found[..1], &made()[1..2]);
@@ -150,7 +174,7 @@ fn a_pattern_of_nothing_has_no_peaks() {
             counts: y,
             errors: None,
         };
-        find(&data, &waves, &Search::default()).unwrap_err().0
+        find(&data, &waves, &Search::default(), 0).unwrap_err().0
     };
     assert!(refused(&y).contains("no peak"), "{}", refused(&y));
     assert!(refused(&vec![0.0; x.len()]).contains("nothing above zero"));
@@ -184,7 +208,7 @@ fn a_weak_pair_that_shows_one_broad_top_is_found_as_two() {
             counts: &y,
             errors: None,
         };
-        let found = find(&data, &waves, &Search::default()).unwrap();
+        let found = find(&data, &waves, &Search::default(), 0).unwrap();
         let at: Vec<f64> = found.iter().map(|p| p.at).collect();
         assert_eq!(found.len(), made.len(), "{seed}: {at:.2?}");
         for (found, made) in found.iter().zip(&made) {
@@ -208,7 +232,7 @@ fn a_line_lower_than_the_tail_it_stands_on_is_found() {
             counts: &y,
             errors: None,
         };
-        agree(&find(&data, &waves, &Search::default()).unwrap(), &made);
+        agree(&find(&data, &waves, &Search::default(), 0).unwrap(), &made);
     }
 }
 
@@ -224,7 +248,7 @@ fn a_line_broader_than_the_others_stays_one() {
             counts: &y,
             errors: None,
         };
-        agree(&find(&data, &waves, &Search::default()).unwrap(), &made);
+        agree(&find(&data, &waves, &Search::default(), 0).unwrap(), &made);
     }
 }
 
@@ -248,7 +272,7 @@ fn the_lines_of_a_merged_peak_are_as_far_from_its_top_as_its_width_says() {
             .filter(|(i, _)| *i != 5)
             .map(|(_, p)| p.at)
             .collect();
-        let found = fit(&data, &waves, &at, &Search::default()).unwrap();
+        let found = fit(&data, &waves, &at, &Search::default(), 0).unwrap();
         let apart = merged(&found);
         for (i, (found, apart)) in found.iter().zip(&apart).enumerate() {
             let lines: &[f64] = if i == 4 { &pair } else { &[at[i]] };
@@ -282,13 +306,13 @@ fn smoothing_only_tells_where_to_look() {
             counts: &counts,
             errors: None,
         };
-        let plain = find(&data, &waves, &Search::default()).unwrap();
+        let plain = find(&data, &waves, &Search::default(), 0).unwrap();
         for smoothing in smoothing() {
             let search = Search {
                 smoothing: Some(smoothing),
                 ..Search::default()
             };
-            let found = find(&data, &waves, &search).unwrap();
+            let found = find(&data, &waves, &search, 0).unwrap();
             agree(&found, &made);
             for (found, plain) in found.iter().zip(&plain) {
                 assert!((found.at - plain.at).abs() < 0.2 * plain.at_esd);
