@@ -2,16 +2,16 @@
 //! good enough: those before it are finished and those after it do not count, so that the threads
 //! and their speed do not change what is found.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::index::{Control, hold};
 use crate::merit::Cell;
 
 pub(crate) struct Job<'a> {
-    number: usize,
-    /// The first job so far that ended the search.
-    last: &'a AtomicUsize,
+    /// Whether a job before this one ended the search.
+    late: Arc<AtomicBool>,
     control: &'a Control<'a>,
     ended: bool,
     pub found: Vec<Cell>,
@@ -20,16 +20,88 @@ pub(crate) struct Job<'a> {
 
 impl Job<'_> {
     pub fn over(&self) -> bool {
-        self.ended || self.last.load(Ordering::Relaxed) < self.number || self.control.stopped()
+        self.ended || self.late.load(Ordering::Relaxed) || self.control.stopped()
     }
 
     /// Keeps a cell, which ends the search if it is `enough`.
     pub fn keep(&mut self, cell: Cell, enough: bool) {
-        if enough {
-            self.ended = true;
-            self.last.fetch_min(self.number, Ordering::Relaxed);
-        }
+        self.ended |= enough;
         hold(&mut self.found, cell);
+    }
+}
+
+/// The place of a job in the order: what a job gives back has its place and one more number, and
+/// so comes after it and before the next one.
+type Place = Vec<u32>;
+
+struct State<P> {
+    open: BTreeMap<Place, P>,
+    running: BTreeMap<Place, Arc<AtomicBool>>,
+    done: BTreeMap<Place, (u64, Vec<Cell>)>,
+}
+
+struct Queue<P> {
+    state: Mutex<State<P>>,
+    changed: Condvar,
+}
+
+impl<P> Queue<P> {
+    /// The first job that is open, once there is one; none when there will be no more.
+    fn take(&self, control: &Control<'_>) -> Option<(Place, P, Arc<AtomicBool>)> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if control.stopped() {
+                state.open.clear();
+            }
+            if let Some((place, piece)) = state.open.pop_first() {
+                let late = Arc::new(AtomicBool::new(false));
+                state.running.insert(place.clone(), late.clone());
+                return Some((place, piece, late));
+            }
+            if state.running.is_empty() {
+                return None;
+            }
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    fn give(&self, place: Place, job: Job<'_>, rest: Vec<P>) {
+        let mut state = self.state.lock().unwrap();
+        state.running.remove(&place);
+        if !job.late.load(Ordering::Relaxed) {
+            if job.ended {
+                state.open.split_off(&place);
+                state.done.split_off(&place);
+                for late in state.running.range(place.clone()..).map(|(_, late)| late) {
+                    late.store(true, Ordering::Relaxed);
+                }
+            } else {
+                for (piece, i) in rest.into_iter().zip(0..) {
+                    let mut own = place.clone();
+                    own.push(i);
+                    state.open.insert(own, piece);
+                }
+            }
+            state.done.insert(place, (job.tried, job.found));
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+}
+
+/// Lets the other threads go when a job panics, for they would wait for it.
+struct Leave<'a, P>(&'a Queue<P>);
+
+impl<P> Drop for Leave<'_, P> {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Ok(mut state) = self.0.state.lock()
+        {
+            state.open.clear();
+            state.running.clear();
+            drop(state);
+            self.0.changed.notify_all();
+        }
     }
 }
 
@@ -39,36 +111,48 @@ pub(crate) fn run(
     count: usize,
     one: impl Fn(usize, &mut Job<'_>) + Sync,
 ) -> Vec<Cell> {
-    let next = AtomicUsize::new(0);
-    let last = AtomicUsize::new(usize::MAX);
-    let done = Mutex::new(Vec::new());
+    share(control, (0..count).collect(), |number, job| {
+        one(number, job);
+        Vec::new()
+    })
+}
+
+/// The same for jobs that may give back parts of their work, which come next in the order. What a
+/// job gives back must not depend on the time.
+pub(crate) fn share<P: Send>(
+    control: &Control<'_>,
+    pieces: Vec<P>,
+    one: impl Fn(P, &mut Job<'_>) -> Vec<P> + Sync,
+) -> Vec<Cell> {
+    let open = (pieces.into_iter().zip(0..)).map(|(piece, i)| (vec![i], piece));
+    let queue = Queue {
+        state: Mutex::new(State {
+            open: open.collect(),
+            running: BTreeMap::new(),
+            done: BTreeMap::new(),
+        }),
+        changed: Condvar::new(),
+    };
     std::thread::scope(|scope| {
-        for _ in 0..control.threads.clamp(1, count.max(1)) {
+        for _ in 0..control.threads.max(1) {
             scope.spawn(|| {
-                loop {
-                    let number = next.fetch_add(1, Ordering::Relaxed);
+                let _leave = Leave(&queue);
+                while let Some((place, piece, late)) = queue.take(control) {
                     let mut job = Job {
-                        number,
-                        last: &last,
+                        late,
                         control,
                         ended: false,
                         found: Vec::new(),
                         tried: 0,
                     };
-                    if number >= count || job.over() {
-                        break;
-                    }
-                    one(number, &mut job);
-                    done.lock().unwrap().push((number, job.tried, job.found));
+                    let rest = one(piece, &mut job);
+                    queue.give(place, job, rest);
                 }
             });
         }
     });
-    let mut done = done.into_inner().unwrap();
-    done.sort_by_key(|(number, ..)| *number);
-    let last = last.into_inner();
     let mut all = Vec::new();
-    for (_, tried, found) in done.into_iter().take_while(|(number, ..)| *number <= last) {
+    for (tried, found) in queue.state.into_inner().unwrap().done.into_values() {
         control.note(tried);
         for cell in found {
             hold(&mut all, cell);
