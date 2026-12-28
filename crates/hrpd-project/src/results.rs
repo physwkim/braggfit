@@ -144,14 +144,11 @@ fn calculated(experiment: &Experiment, snapshot: &Snapshot) -> Result<Vec<Curves
         .flat_map(|member| &member.setup.phases[..but_last(member)])
         .map(|phase| &*phase.name)
         .collect();
-    let (whole, twice) = std::thread::scope(|scope| {
-        let calculate = &calculate;
-        let twice = (names.iter()).map(|name| scope.spawn(move || calculate(Some(name))));
-        let twice: Vec<_> = twice.collect();
-        let whole = calculate(None);
-        let twice: Vec<_> = twice.into_iter().map(joined).collect();
-        (whole, twice)
-    });
+    let asked: Vec<Option<&str>> = std::iter::once(None)
+        .chain(names.iter().copied().map(Some))
+        .collect();
+    let mut made = hrpd_threads::each(0, asked.len(), 1, |i| calculate(asked[i])).into_iter();
+    let whole = made.next().expect("one for each asked");
     let mut curves: Vec<Curves> = whole?
         .into_iter()
         .map(|own| Curves {
@@ -160,7 +157,7 @@ fn calculated(experiment: &Experiment, snapshot: &Snapshot) -> Result<Vec<Curves
             phases: Vec::new(),
         })
         .collect();
-    for (name, twice) in names.into_iter().zip(twice) {
+    for (name, twice) in names.into_iter().zip(made) {
         let members = experiment.patterns.iter().zip(&mut curves);
         for ((member, curves), twice) in members.zip(twice?) {
             let mut others = member.setup.phases[..but_last(member)].iter();

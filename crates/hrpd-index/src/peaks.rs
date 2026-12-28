@@ -3,9 +3,9 @@
 
 use std::borrow::Cow;
 
+use hrpd_threads::each;
 use serde::{Deserialize, Serialize};
 
-use crate::jobs::each;
 use crate::smooth::{Kernel, Smoothing, runs};
 use crate::solve::{invert, times};
 use crate::{IndexError, refuse};
@@ -284,10 +284,7 @@ impl<'a> Pattern<'a> {
             sigma,
             runs,
             smoothing: search.smoothing,
-            threads: match threads {
-                0 => std::thread::available_parallelism().map_or(1, usize::from),
-                threads => threads,
-            },
+            threads,
         })
     }
 

@@ -1,7 +1,8 @@
 //! Propagation vectors from lines that were calculated with one.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use hrpd_index::Line;
@@ -349,4 +350,33 @@ fn the_vectors_do_not_depend_on_the_threads() {
     };
     let late = search(&basic, &lines, &options, 8, &|_| {}, &stop).unwrap();
     assert_eq!(format!("{late:?}"), format!("{alone:?}"));
+}
+
+#[test]
+fn no_more_threads_than_processors_look_for_a_vector() {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    let basic = Basic {
+        cell: [8.1, 9.7, 12.3, 90.0, 90.0, 90.0],
+        primitive: ONE,
+        rotations: Vec::new(),
+    };
+    let lines = lines(&basic, [0.137, 0.291, 0.223], 16, 0.006);
+    let (seen, more) = (Mutex::new(HashSet::new()), Condvar::new());
+    let (caller, waited) = (std::thread::current().id(), AtomicBool::new(false));
+    // The other threads wait until one more than allowed had time to come.
+    let stop = || {
+        let own = std::thread::current().id();
+        let mut all = seen.lock().unwrap();
+        all.insert(own);
+        more.notify_all();
+        if own != caller && !waited.load(Ordering::Relaxed) {
+            let few = |all: &mut HashSet<_>| all.len() <= processors;
+            drop(more.wait_timeout_while(all, Duration::from_millis(500), few));
+            waited.store(true, Ordering::Relaxed);
+        }
+        waited.load(Ordering::Relaxed)
+    };
+    let asked = 4 * processors;
+    search(&basic, &lines, &Options::default(), asked, &|_| {}, &stop).unwrap();
+    assert!(seen.into_inner().unwrap().len() <= processors);
 }

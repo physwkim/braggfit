@@ -396,10 +396,7 @@ impl Waves {
     ) -> Result<(bool, Arc<Found>), String> {
         let sought = self.sought(snapshot)?;
         let basic = basic(&sought.phase);
-        let threads = match self.threads {
-            0 => std::thread::available_parallelism().map_or(1, usize::from),
-            threads => threads,
-        };
+        let threads = self.threads;
         let minutes = self.minutes.unwrap_or(Self::MINUTES);
         let start = Instant::now();
         let ended = AtomicBool::new(false);

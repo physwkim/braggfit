@@ -15,6 +15,7 @@ hrpd-magnetic = { path = "crates/hrpd-magnetic" }
 hrpd-search = { path = "crates/hrpd-search" }
 hrpd-index = { path = "crates/hrpd-index" }
 hrpd-crystal = { path = "crates/hrpd-crystal" }
+hrpd-threads = { path = "crates/hrpd-threads" }
 hrpd-project = { path = "crates/hrpd-project" }
 phasesmith-workflows = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
 phasesmith-model = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }

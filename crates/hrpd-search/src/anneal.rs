@@ -614,10 +614,6 @@ fn all_runs(
     control: &Control,
     finished: &(dyn Fn(&Run) + Sync),
 ) -> Result<Report, SearchError> {
-    let threads = match options.threads {
-        0 => std::thread::available_parallelism().map_or(1, usize::from),
-        threads => threads,
-    };
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
     let work = || {
@@ -645,13 +641,7 @@ fn all_runs(
             next.store(options.runs, Ordering::Relaxed);
         })
     };
-    let ended = std::thread::scope(|scope| {
-        let workers = 0..threads.min(options.runs);
-        let workers: Vec<_> = workers.map(|_| scope.spawn(worker)).collect();
-        let ended = workers.into_iter().map(|worker| worker.join().flatten());
-        ended.collect::<Vec<_>>()
-    });
-    // The scope itself would replace what the panic says.
+    let ended = hrpd_threads::on(options.threads, options.runs, worker);
     if let Some(panic) = ended.into_iter().find_map(Result::err) {
         resume_unwind(panic);
     }

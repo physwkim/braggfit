@@ -178,14 +178,14 @@ pub fn search(
     let strata = strata(&space.operations);
     let letters = Letters::of(&space);
     if let Some(share) = options.points {
-        let hunt = Hunt::new(&space, lines, options, threads.max(1), told, stop)?;
+        let hunt = Hunt::new(&space, lines, options, threads, told, stop)?;
         let sets = hunt.sets(&strata, &letters, share);
         if !sets.is_empty() {
             return Ok(sets);
         }
     }
     let hunt = |lines: &[Line]| -> Result<Vec<Solution>, IndexError> {
-        let mut hunt = Hunt::new(&space, lines, options, threads.max(1), told, stop)?;
+        let mut hunt = Hunt::new(&space, lines, options, threads, told, stop)?;
         for own in strata.iter().filter(|own| own.kind() <= options.upto) {
             hunt.stratum(own);
         }

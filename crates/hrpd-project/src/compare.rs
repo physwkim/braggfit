@@ -416,25 +416,17 @@ impl Compare {
             let decomposed = whole.decompose(kind, trial.cell, trial.zero, &stop);
             sorted(decomposed.map_err(words)?, trial)
         };
-        let threads = match self.threads {
-            0 => std::thread::available_parallelism().map_or(1, usize::from),
-            threads => threads,
-        };
         let next = AtomicUsize::new(0);
         let done = Mutex::new((Vec::new(), told));
-        std::thread::scope(|scope| {
-            for _ in 0..threads.min(self.cells.len()) {
-                scope.spawn(|| {
-                    while let Some(i) = Some(next.fetch_add(1, Ordering::Relaxed))
-                        && let Some(trial) = self.cells.get(i)
-                    {
-                        let own = one(trial);
-                        let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
-                        done.0.push((i, own));
-                        let count = done.0.len();
-                        (done.1)(count);
-                    }
-                });
+        hrpd_threads::on(self.threads, self.cells.len(), || {
+            while let Some(i) = Some(next.fetch_add(1, Ordering::Relaxed))
+                && let Some(trial) = self.cells.get(i)
+            {
+                let own = one(trial);
+                let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+                done.0.push((i, own));
+                let count = done.0.len();
+                (done.1)(count);
             }
         });
         let (mut done, _) = done.into_inner().unwrap_or_else(PoisonError::into_inner);

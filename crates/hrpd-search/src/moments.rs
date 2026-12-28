@@ -203,23 +203,6 @@ pub(crate) fn unextinguished(all: &mut Params, phase: &str) -> bool {
     was
 }
 
-/// The values at each of the points, found on every processor.
-fn each(
-    points: &[Vec<f64>],
-    of: impl Fn(&[f64]) -> Result<Vec<f64>, SearchError> + Sync,
-) -> Result<Vec<Vec<f64>>, SearchError> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let own = |list: &[Vec<f64>]| list.iter().map(|point| of(point)).collect();
-    let parts: Vec<Result<Vec<_>, _>> = std::thread::scope(|scope| {
-        let parts = points.chunks(points.len().div_ceil(threads));
-        let running: Vec<_> = parts.map(|part| scope.spawn(|| own(part))).collect();
-        let ended = running.into_iter().map(|part| part.join());
-        ended.map(|part| part.expect("no panic")).collect()
-    });
-    let parts: Vec<Vec<_>> = parts.into_iter().collect::<Result<_, _>>()?;
-    Ok(parts.into_iter().flatten().collect())
-}
-
 /// The two intensities of each flipping ratio, which are of the second degree in the moments as the
 /// ratio is not. With U the one of a beam that is not polarized and I the interference, a beam of
 /// the polarization P has U + P I. The engine gives U, and I from a ratio, for which the beam is one
@@ -323,7 +306,8 @@ impl Form {
         let mut points = vec![with(&[]), last.clone()];
         points.extend((0..count).flat_map(|i| [with(&[(i, 1.0)]), with(&[(i, -1.0)])]));
         points.extend(pairs.clone().map(|(i, j)| with(&[(i, 1.0), (j, 1.0)])));
-        let mut all = each(&points, of)?.into_iter();
+        let all = hrpd_threads::each(0, points.len(), 1, |i| of(&points[i]));
+        let mut all = all.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter();
         let mut next = || all.next().expect("one for each point");
         let (constant, wanted) = (next(), next());
         let rows = constant.len();

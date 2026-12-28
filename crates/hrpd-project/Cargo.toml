@@ -12,6 +12,7 @@ hrpd-magnetic.workspace = true
 hrpd-pcr = { path = "../hrpd-pcr" }
 hrpd-search.workspace = true
 hrpd-index.workspace = true
+hrpd-threads.workspace = true
 phasesmith-crystallography.workspace = true
 phasesmith-io.workspace = true
 libm = "0.2"

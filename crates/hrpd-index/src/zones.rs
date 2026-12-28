@@ -3,8 +3,6 @@
 //! (Runge 1917; Ito 1949; de Wolff 1957; Visser 1969). It does not matter how high the indices
 //! are, which is why it finds cells with one short axis.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use serde::{Deserialize, Serialize};
 
 use crate::form::{self, System};
@@ -422,10 +420,9 @@ pub(crate) fn all(
     spare: usize,
     threads: usize,
 ) -> Vec<Vec<Zone>> {
-    let found = parallel(threads, zeros.len(), |i| {
+    hrpd_threads::each(threads, zeros.len(), 1, |i| {
         Places::new(lines, zeros[i]).zones(known, lines, spare)
-    });
-    found.into_iter().map(|(_, zones)| zones).collect()
+    })
 }
 
 /// Adds of the further lines what it takes to have some beside a zone that holds nearly all of
@@ -493,27 +490,6 @@ pub fn zones(lines: &[Line], options: &Options, threads: usize) -> Result<Vec<Zo
         }
     }
     Ok(told)
-}
-
-/// What `one` gives for each of `count` numbers, in their order.
-fn parallel<T: Send>(
-    threads: usize,
-    count: usize,
-    one: impl Fn(usize) -> T + Sync,
-) -> Vec<(usize, T)> {
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let numbers = std::iter::repeat_with(|| next.fetch_add(1, Ordering::Relaxed));
-        let numbers = numbers.take_while(|i| *i < count);
-        numbers.map(|i| (i, one(i))).collect::<Vec<_>>()
-    };
-    let mut all: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..threads.max(1)).map(|_| scope.spawn(work)).collect();
-        let done = threads.into_iter().map(|own| own.join().unwrap());
-        done.flatten().collect()
-    });
-    all.sort_by_key(|(i, _)| *i);
-    all
 }
 
 /// The cells of a system in the range of volumes that zones make and that explain the lines.

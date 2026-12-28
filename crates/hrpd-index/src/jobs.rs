@@ -3,8 +3,8 @@
 //! and their speed do not change what is found.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::index::{Control, hold};
 use crate::merit::Cell;
@@ -133,23 +133,19 @@ pub(crate) fn share<P: Send>(
         }),
         changed: Condvar::new(),
     };
-    let processors = std::thread::available_parallelism().map_or(1, usize::from);
-    std::thread::scope(|scope| {
-        for _ in 0..control.threads.clamp(1, processors) {
-            scope.spawn(|| {
-                let _leave = Leave(&queue);
-                while let Some((place, piece, late)) = queue.take(control) {
-                    let mut job = Job {
-                        late,
-                        control,
-                        ended: false,
-                        found: Vec::new(),
-                        tried: 0,
-                    };
-                    let rest = one(piece, &mut job);
-                    queue.give(place, job, rest);
-                }
-            });
+    // The number of jobs is no bound, as each may give back more.
+    hrpd_threads::on(control.threads, usize::MAX, || {
+        let _leave = Leave(&queue);
+        while let Some((place, piece, late)) = queue.take(control) {
+            let mut job = Job {
+                late,
+                control,
+                ended: false,
+                found: Vec::new(),
+                tried: 0,
+            };
+            let rest = one(piece, &mut job);
+            queue.give(place, job, rest);
         }
     });
     let mut all = Vec::new();
@@ -162,34 +158,6 @@ pub(crate) fn share<P: Send>(
     all
 }
 
-/// The values of `one` from 0 to `n`, in order, which so many threads calculate `block` at a time.
-pub(crate) fn each<T: Send + Sync>(
-    threads: usize,
-    n: usize,
-    block: usize,
-    one: impl Fn(usize) -> T + Sync,
-) -> Vec<T> {
-    let blocks: Vec<OnceLock<Vec<T>>> = (0..n.div_ceil(block)).map(|_| OnceLock::new()).collect();
-    let next = AtomicUsize::new(0);
-    let work = || {
-        while let Some((at, own)) = {
-            let at = next.fetch_add(1, Ordering::Relaxed);
-            blocks.get(at).map(|own| (at, own))
-        } {
-            own.get_or_init(|| (at * block..n.min((at + 1) * block)).map(&one).collect());
-        }
-    };
-    std::thread::scope(|scope| {
-        for _ in 1..threads.min(blocks.len()) {
-            scope.spawn(work);
-        }
-        work();
-    });
-    (blocks.into_iter())
-        .flat_map(|own| own.into_inner().expect("every block was taken"))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -197,7 +165,7 @@ mod tests {
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
-    use super::{each, run};
+    use super::run;
     use crate::index::Control;
 
     #[test]
@@ -218,18 +186,5 @@ mod tests {
             drop(more.wait_timeout_while(own, Duration::from_millis(500), few));
         });
         assert!(begun.into_inner().unwrap().len() <= processors);
-    }
-
-    #[test]
-    fn no_more_threads_than_allowed_work_and_the_order_stays() {
-        let own = std::thread::current().id();
-        for threads in [1, 3] {
-            let made = each(threads, 1000, 7, |i| (i, std::thread::current().id()));
-            assert!(made.iter().map(|(i, _)| *i).eq(0..1000));
-            let used: HashSet<_> = made.iter().map(|(_, id)| *id).collect();
-            assert!(used.len() <= threads);
-            assert!(threads > 1 || used.contains(&own));
-        }
-        assert!(each(2, 0, 7, |i| i).is_empty());
     }
 }

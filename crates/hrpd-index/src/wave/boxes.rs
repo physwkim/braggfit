@@ -626,23 +626,19 @@ impl<'a, 'b> Boxes<'a, 'b> {
     fn run(&self, places: &[Place]) -> Vec<Vec<f64>> {
         let next = AtomicUsize::new(0);
         let all = Mutex::new(Best(Vec::new()));
-        std::thread::scope(|scope| {
-            for _ in 0..self.hunt.threads {
-                scope.spawn(|| {
-                    let mut best = Best(Vec::new());
-                    let mut tried = 0;
-                    while let Some(index) = self.first.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let half = 0.5 / f64::from(FIRST);
-                        let middle = index.iter().map(|i| (2 * i + 1) as f64 * half).collect();
-                        let half = vec![half; index.len()];
-                        self.halve(middle, half, places, &mut best, &mut tried);
-                        (self.hunt.told)(std::mem::take(&mut tried));
-                    }
-                    let mut all = all.lock().unwrap_or_else(|error| error.into_inner());
-                    for (said, u) in best.0 {
-                        all.add(said, u);
-                    }
-                });
+        hrpd_threads::on(self.hunt.threads, self.first.len(), || {
+            let mut best = Best(Vec::new());
+            let mut tried = 0;
+            while let Some(index) = self.first.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let half = 0.5 / f64::from(FIRST);
+                let middle = index.iter().map(|i| (2 * i + 1) as f64 * half).collect();
+                let half = vec![half; index.len()];
+                self.halve(middle, half, places, &mut best, &mut tried);
+                (self.hunt.told)(std::mem::take(&mut tried));
+            }
+            let mut all = all.lock().unwrap_or_else(|error| error.into_inner());
+            for (said, u) in best.0 {
+                all.add(said, u);
             }
         });
         let mut all = all.into_inner().unwrap_or_else(|error| error.into_inner());

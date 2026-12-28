@@ -1,11 +1,9 @@
 //! Multiples of cells near the given one, each with the cell that meets the peaks best.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
-
 use hrpd_engine::{Lattice, Phase};
 use hrpd_index::form::{System, at};
 use hrpd_index::{Line, Supercell, inverse, supercells};
+use hrpd_threads::each;
 use phasesmith_crystallography::UnitCell;
 
 use crate::forms::solved;
@@ -189,35 +187,6 @@ impl Refinement<'_> {
     }
 }
 
-/// `one` for each number below `count`, in this order; what `stop` came before is left out.
-fn shared<T: Send>(
-    threads: usize,
-    count: usize,
-    stop: &(dyn Fn() -> bool + Sync),
-    one: &(dyn Fn(usize) -> T + Sync),
-) -> Vec<T> {
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut made = Vec::new();
-        while !stop() {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            if index >= count {
-                break;
-            }
-            made.push((index, one(index)));
-        }
-        made
-    };
-    let mut all: Vec<(usize, T)> = thread::scope(|scope| {
-        let threads: Vec<_> = (0..threads.max(1)).map(|_| scope.spawn(work)).collect();
-        let made = threads.into_iter();
-        made.flat_map(|own| own.join().expect("no thread panics"))
-            .collect()
-    });
-    all.sort_by_key(|own| own.0);
-    all.into_iter().map(|own| own.1).collect()
-}
-
 /// Every multiple up to `most` of a cell whose constants may be off by up to `within` (Å and
 /// degrees), as far as the symmetry leaves them free; the best first.
 pub(super) fn supercells_around(
@@ -258,8 +227,10 @@ pub(super) fn supercells_around(
             .map(|own| (place.clone(), own))
             .collect::<Vec<Placed>>()
     };
-    let starts = shared(threads, 1 + STARTS * room.free.len(), stop, &begin);
-    let mut trials: Vec<Placed> = starts.into_iter().flatten().collect();
+    let starts = each(threads, 1 + STARTS * room.free.len(), 1, |index| {
+        (!stop()).then(|| begin(index))
+    });
+    let mut trials: Vec<Placed> = starts.into_iter().flatten().flatten().collect();
     trials.sort_by(|(_, a), (_, b)| {
         let by_times = a.times.cmp(&b.times);
         by_times.then(a.misfit.total_cmp(&b.misfit))
@@ -274,7 +245,7 @@ pub(super) fn supercells_around(
         made.min_by(|(_, a), (_, b)| a.misfit.total_cmp(&b.misfit))
     };
     let mut found: Vec<Placed> = Vec::new();
-    for (place, one) in (shared(threads, trials.len(), &|| false, &best).into_iter()).flatten() {
+    for (place, one) in (each(threads, trials.len(), 1, best).into_iter()).flatten() {
         let same = found.iter_mut().find(|(_, other)| {
             other.possible == one.possible
                 && (other.misfit - one.misfit).abs() < 1.0e-4 * one.misfit + 1.0e-9

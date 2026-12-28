@@ -9,6 +9,7 @@ license.workspace = true
 fearless_simd.workspace = true
 hrpd-engine.workspace = true
 hrpd-io.workspace = true
+hrpd-threads.workspace = true
 phasesmith-crystallography.workspace = true
 phasesmith-workflows.workspace = true
 serde.workspace = true
