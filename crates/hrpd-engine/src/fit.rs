@@ -1,7 +1,10 @@
 //! Weighted least squares with analytic derivatives and box limits.
 
+mod form;
+
 use std::collections::VecDeque;
 
+use self::form::Form;
 use crate::EngineError;
 use crate::model::{Control, Step, Watched};
 use crate::pattern::Column;
@@ -204,7 +207,7 @@ impl<T> Default for Beside<T> {
 /// ½ sᵀAs - gᵀs over normalized unknowns: A has a unit diagonal, before `ridge`.
 #[derive(Clone)]
 struct Quadratic {
-    matrix: Vec<f64>,
+    matrix: Form,
     gradient: Vec<f64>,
     ridge: Vec<f64>,
     /// Lowest and highest step the limits leave.
@@ -661,7 +664,7 @@ impl Problem<'_> {
             }
         }
         Quadratic {
-            matrix,
+            matrix: matrix.into(),
             gradient: each(&|i, s| normal.gradient[i] / s),
             ridge: each(&|i, _| if unknowns[i].degenerate { RIDGE } else { 0.0 }),
             room: (0..m)
@@ -894,8 +897,10 @@ impl Problem<'_> {
             let held = order.iter().enumerate();
             for (a, &i) in held.filter(|(_, i)| stiff.beyond[**i] > 0.0) {
                 // The steps remembered may tell of the same curvature.
-                let missing = quadratic.left(a) + stiff.beyond[i] - bent.left(a);
-                bent.matrix[a * order.len() + a] += missing.max(0.0);
+                let missing = quadratic.matrix.left(a) + stiff.beyond[i] - bent.matrix.left(a);
+                if missing > 0.0 {
+                    bent.matrix[a * order.len() + a] += missing;
+                }
             }
             let rounding = ROUNDING * (normal.chi2 * total).sqrt();
             let next = 'next: {
@@ -961,7 +966,7 @@ impl Problem<'_> {
                 // One that slides along a valley with others stays within its esd, however small
                 // its uncertainty by itself is.
                 lost.retain(|&(moved, a)| {
-                    let spread = 1.0 / quadratic.left(a).sqrt();
+                    let spread = 1.0 / quadratic.matrix.left(a).sqrt();
                     spread > ALL_BUT_ONE || moved > LOST * spread
                 });
                 lost.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1238,7 +1243,7 @@ impl Problem<'_> {
 }
 
 /// Curvature of single unknowns beyond JᵀJ, over it. It is raised and lowered together with what
-/// JᵀJ has left of the unknown when the others follow, [`Quadratic::left`]: against the curvature of
+/// JᵀJ has left of the unknown when the others follow, [`Form::left`]: against the curvature of
 /// the unknown by itself, one that goes along with others would be held a thousand times too hard.
 ///
 /// A width near 0 or one of a peak lost in the
@@ -1299,7 +1304,7 @@ impl Stiff {
             Blamed::Several => return false,
         }
         let held = &mut self.beyond[i];
-        let left = quadratic.left(a);
+        let left = quadratic.matrix.left(a);
         let known = left + *held;
         *held = (step.change[a] / step.step[a])
             .abs()
@@ -1316,7 +1321,7 @@ impl Stiff {
                     Blamed::One { unknown, .. } if unknown == i => LOOSENED,
                     _ => EASING,
                 };
-                let left = quadratic.left(a);
+                let left = quadratic.matrix.left(a);
                 let known = left + self.beyond[i];
                 let least = (known / easing - left).max(0.0);
                 self.beyond[i] =
@@ -1359,18 +1364,6 @@ impl Damping {
 }
 
 impl Quadratic {
-    /// Curvature along unknown `a` with the others at their minimum for each of its values. Others
-    /// that nothing tells apart, as the intensities of two reflections in one place, have a minimum
-    /// all the same: hence the ridge for every one.
-    fn left(&self, a: usize) -> f64 {
-        let n = self.gradient.len();
-        let mut unit = vec![0.0; n];
-        unit[a] = 1.0;
-        let mut matrix = self.matrix.clone();
-        (0..n).for_each(|i| matrix[i * n + i] += RIDGE);
-        cholesky(matrix, n).map_or(RIDGE, |factor| 1.0 / solve(&lines(&factor, n), &unit)[a])
-    }
-
     /// Unknowns at a limit that χ² pushes against stay there.
     fn start(&self) -> Vec<Place> {
         (self.gradient.iter().zip(&self.room))
@@ -1824,6 +1817,8 @@ fn overlap(a: &Column, b: &Column) -> f64 {
 /// Fails with the rows that have a share in a direction without curvature, the largest first.
 fn cholesky(mut matrix: Vec<f64>, n: usize) -> Result<Vec<f64>, Vec<usize>> {
     const SHARE: f64 = 0.01;
+    #[cfg(test)]
+    tests::FACTORED.set(tests::FACTORED.get() + 1);
     for i in 0..n {
         let first = i - i % BLOCK;
         if i == first {
@@ -2089,6 +2084,16 @@ fn inverse(factor: &[f64], n: usize) -> Vec<f64> {
 mod tests {
     use super::*;
 
+    thread_local! {
+        pub static FACTORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn factored(work: impl FnOnce()) -> usize {
+        let before = FACTORED.get();
+        work();
+        FACTORED.get() - before
+    }
+
     fn uniforms(seed: u64) -> impl FnMut() -> f64 {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         move || {
@@ -2272,7 +2277,10 @@ mod tests {
             .map(|peak| dot(peak, &observed) / length(peak))
             .collect();
         let quadratic = Quadratic {
-            matrix: (0..N * N).map(|k| entry(k / N, k % N)).collect(),
+            matrix: (0..N * N)
+                .map(|k| entry(k / N, k % N))
+                .collect::<Vec<_>>()
+                .into(),
             ridge: vec![RIDGE; N],
             room: vec![[0.0, f64::INFINITY]; N],
             rows: Vec::new(),
@@ -2587,7 +2595,7 @@ mod tests {
     #[test]
     fn a_step_that_was_taken_raises_a_hold_to_the_curvature_it_met() {
         let quadratic = Quadratic {
-            matrix: vec![1.0],
+            matrix: vec![1.0].into(),
             gradient: vec![1.0],
             ridge: vec![0.0],
             room: vec![[f64::NEG_INFINITY, f64::INFINITY]],
@@ -2605,6 +2613,48 @@ mod tests {
             "{:?}",
             stiff.beyond
         );
+    }
+
+    /// Unknowns in a chain, each with 0.4 of the next.
+    fn chain(n: usize) -> Quadratic {
+        let entry = |k: usize| match (k / n).abs_diff(k % n) {
+            0 => 1.0,
+            1 => 0.4,
+            _ => 0.0,
+        };
+        Quadratic {
+            matrix: (0..n * n).map(entry).collect::<Vec<_>>().into(),
+            gradient: vec![0.0; n],
+            ridge: vec![0.0; n],
+            room: vec![[f64::NEG_INFINITY, f64::INFINITY]; n],
+            rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_form_is_factored_once_however_many_unknowns_ask() {
+        let work = |n: usize| {
+            let quadratic = chain(n);
+            let order: Vec<usize> = (0..n).collect();
+            let mut stiff = Stiff::none(n);
+            stiff.beyond = vec![1.0; n];
+            let step = Bend {
+                step: vec![0.1; n],
+                change: vec![0.5; n],
+            };
+            factored(|| stiff.follow(&order, &step, &quadratic))
+        };
+        assert_eq!([2, 40].map(work), [1, 1]);
+    }
+
+    #[test]
+    fn a_changed_form_has_another_factor() {
+        let mut form = chain(3).matrix;
+        let before = form.left(0);
+        form[4] += 1.0;
+        let fresh = Form::from(form.to_vec());
+        assert!(form.left(0) > before);
+        assert_eq!(form.left(0), fresh.left(0));
     }
 
     #[test]
@@ -2751,6 +2801,55 @@ mod tests {
         let (found, _, left) = end(0.3);
         assert_eq!(found, End::Iterations);
         assert!(left > BLURRED, "{left}");
+    }
+
+    /// Pairs that slide along valleys like that of `sum_and_difference`.
+    #[test]
+    fn a_fit_factors_no_more_often_for_more_unknowns_that_creep() {
+        let work = |pairs: usize| {
+            let observed = [0.0, 1.0].repeat(pairs);
+            let problem = Problem {
+                observed: &observed,
+                sigma: &vec![1.0; 2 * pairs],
+                relative: false,
+                max_iterations: 200,
+                control: &Control::default(),
+                model: &|_| None,
+            };
+            let unknown = |value| Unknown {
+                value,
+                limits: [f64::NEG_INFINITY, f64::INFINITY],
+                degenerate: false,
+            };
+            let unknowns = [3.0, 3.5].map(unknown).repeat(pairs);
+            let mut nearest = 1.0 - 6.5e-2;
+            let mut iterations = 0;
+            let count = factored(|| {
+                let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
+                    let row = |p: &[f64]| [10.0 * (p[0] - p[1]), 1.0e-2 * (p[0] + p[1])];
+                    let y: Vec<f64> = x.chunks(2).flat_map(row).collect();
+                    let misfit = (1.0 - y[1]).abs();
+                    if nearest - misfit > 1.0e-2 {
+                        return Err(EngineError::Unsupported("too far".into()));
+                    }
+                    nearest = nearest.min(misfit);
+                    let column = |i: usize| Column {
+                        start: i - i % 2,
+                        values: vec![[10.0, -10.0][i % 2], 1.0e-2],
+                    };
+                    Ok(Point {
+                        y,
+                        columns: (0..x.len()).map(column).collect(),
+                        detail: (),
+                        constraints: Vec::new(),
+                        idle: Vec::new(),
+                    })
+                });
+                iterations = fit.unwrap().iterations;
+            });
+            (iterations, count)
+        };
+        assert_eq!(work(1), work(20));
     }
 
     #[test]
@@ -3147,7 +3246,7 @@ mod tests {
     #[test]
     fn the_steps_taken_tell_the_curvature_within_their_space() {
         let quadratic = Quadratic {
-            matrix: vec![1.0, 0.9, 0.0, 0.9, 1.0, 0.2, 0.0, 0.2, 1.0],
+            matrix: vec![1.0, 0.9, 0.0, 0.9, 1.0, 0.2, 0.0, 0.2, 1.0].into(),
             gradient: vec![0.0; 3],
             ridge: vec![0.0; 3],
             room: vec![[f64::NEG_INFINITY, f64::INFINITY]; 3],
