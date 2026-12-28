@@ -164,8 +164,8 @@ fn met<S: Simd, const N: usize>(
         // Past the last bin there is one without a line.
         let place = place.max(0.0).min(BINS as f64).floor() + WHOLE;
         let place: [f64; LANES] = place.into();
-        for lane in 0..LANES {
-            met |= windows.bins[place[lane].to_bits() as usize % PLACES];
+        for place in place {
+            met |= windows.bins[place.to_bits() as usize % PLACES];
         }
     }
     met
