@@ -365,7 +365,7 @@ struct Dense {
     layers: usize,
 }
 
-/// [`Model::outside`]
+/// The reflections beside the data and what they put there, by step of their distance.
 #[derive(Default)]
 struct Outside {
     /// How far from the data each reflection of each phase stays.
@@ -375,6 +375,47 @@ struct Outside {
     counts: Vec<usize>,
     /// Highest calculated point.
     top: f64,
+}
+
+impl Outside {
+    fn of<'a>(
+        phases: impl Iterator<Item = &'a [Beside]>,
+        groups: &Groups,
+        step: impl Fn(f64) -> usize,
+    ) -> Self {
+        let mut found = Self::default();
+        for phase in phases {
+            for own in phase {
+                found.top = found.top.max(own.top);
+                if own.distance == 0.0 || !own.distance.is_finite() {
+                    continue;
+                }
+                let step = step(own.distance);
+                if found.tails.len() <= step {
+                    found.tails.resize(step + 1, vec![0.0; groups.ends.len()]);
+                    found.counts.resize(step + 1, 0);
+                }
+                found.counts[step] += 1;
+                for &(square, [low, high]) in &own.tails {
+                    for (sum, [from, to]) in found.tails[step].iter_mut().zip(&groups.ends) {
+                        *sum += square / (low - to).max(from - high).powi(2);
+                    }
+                }
+            }
+            (found.distances).push(phase.iter().map(|own| own.distance).collect());
+        }
+        found
+    }
+}
+
+/// Where a reflection stands to the data.
+struct Beside {
+    /// How far from the data it stays.
+    distance: f64,
+    /// Its height, if it is inside.
+    top: f64,
+    /// By line outside, the tail times the square of the distance from its two ends.
+    tails: Vec<(f64, [f64; 2])>,
 }
 
 /// Neighbouring points, over which a tail from outside is even.
@@ -2368,6 +2409,11 @@ impl<'a> Model<'a> {
         for p in 0..self.phases.len() {
             self.phases[p].growth = self.growth(p, params)?;
         }
+        let mut beside: Vec<_> = self
+            .phases
+            .iter()
+            .map(|_| (Vec::new(), Vec::new()))
+            .collect();
         let mut keep: Vec<Vec<bool>> = loop {
             let (lines, high) = self.edge(params, margin)?;
             self.generate(params, (&lines, high))?;
@@ -2380,7 +2426,10 @@ impl<'a> Model<'a> {
             if !structural {
                 break vec![Vec::new(); self.phases.len()];
             }
-            let outside = self.outside(params, &groups, step)?;
+            for (p, own) in beside.iter_mut().enumerate() {
+                self.add_beside(p, params, own)?;
+            }
+            let outside = Outside::of(beside.iter().map(|(_, own)| &own[..]), &groups, step);
             let last = step(margin);
             let beyond = |from: usize| groups.size(outside.tails.iter().skip(from), outside.top);
             // What lies beyond the margin brings, over the data, about twice what its outer half
@@ -2660,13 +2709,39 @@ impl<'a> Model<'a> {
         Ok(ranges)
     }
 
-    /// The reflections beside the data and what they put there, by `step` of their distance.
-    fn outside(
-        &self,
+    /// Brings what is known of the phase's reflections, and of which, up to those it has now.
+    fn add_beside(
+        &mut self,
+        p: usize,
         params: &Params,
-        groups: &Groups,
-        step: impl Fn(f64) -> usize,
-    ) -> Result<Outside, EngineError> {
+        (of, known): &mut (Vec<[i32; 3]>, Vec<Beside>),
+    ) -> Result<(), EngineError> {
+        let phase = &mut self.phases[p];
+        if phase.extracted {
+            return Ok(());
+        }
+        // What satellites and layers give can change with the others there are.
+        let is_alone = phase.waves.is_none() && phase.stack.is_none();
+        if !is_alone || !phase.hkl.starts_with(of) {
+            known.clear();
+        }
+        let first = known.len();
+        let whole = (
+            phase.hkl.clone(),
+            phase.multiplicity.clone(),
+            phase.listed.clone(),
+        );
+        phase.hkl.drain(..first);
+        phase.multiplicity.drain(..first);
+        phase.listed.drain(..first.min(whole.2.len()));
+        known.extend(self.beside(p, params)?);
+        let phase = &mut self.phases[p];
+        (phase.hkl, phase.multiplicity, phase.listed) = whole;
+        of.clone_from(&phase.hkl);
+        Ok(())
+    }
+
+    fn beside(&self, p: usize, params: &Params) -> Result<Vec<Beside>, EngineError> {
         let x = &self.setup.data.two_theta;
         let (start, last) = (x[0], x[x.len() - 1]);
         let at = self.values(params)?;
@@ -2680,96 +2755,74 @@ impl<'a> Model<'a> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let blank = scales.iter().all(|&scale| scale == 0.0);
-        let mut found = Outside::default();
-        for (p, scale) in scales.into_iter().enumerate() {
-            if self.phases[p].extracted {
-                found.distances.push(Vec::new());
-                continue;
-            }
-            let scale = if blank { 1.0 } else { scale.abs() };
-            let cell = self.cell(p, params)?;
-            let indices = self.indices(p, params)?;
-            let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
-            let structures = self.structures(p, &d, params, &[])?;
-            let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
-            let areas = self.phases[p].has_areas();
-            let ranges = self.spacing_ranges(p, params)?;
-            let one = |r: usize| -> Result<_, EngineError> {
-                let [short, long] = ranges[r];
-                let (mut far, mut top) = (f64::INFINITY, 0.0f64);
-                let mut beside = Vec::new();
-                for (l, &line) in lines.iter().enumerate() {
-                    let ray_at = |d| self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d);
-                    let place = |d| ray_at(d).map(|ray| self.unshifted(&ray, &at));
-                    // Where the bounds of the cell let the line go. Beyond 180° it does not exist.
-                    let (first, second) = match self.terms.bank() {
-                        Some(bank) if bank.grows_with_spacing() => (short, long),
-                        _ => (long, short),
-                    };
-                    let Some(lowest) = place(first) else {
-                        continue;
-                    };
-                    if lowest <= last && place(second).is_none_or(|top| top >= start) {
-                        far = 0.0;
-                    }
-                    let Some(ray) = ray_at(d[r]) else {
-                        continue;
-                    };
-                    let factor = match areas {
-                        true => self.terms.unit().scaled(shares[l]),
-                        false => {
-                            let factor = self.held(self.terms.intensity(&ray, &at.terms), &ray);
-                            let factor = factor.scaled(line.weight / given);
-                            let arms = self.phases[p].arms.get(r).map_or(&[][..], Vec::as_slice);
-                            (self.extinguish(factor, &ray, (r, arms), strength(l), &at)).factor
-                        }
-                    };
-                    let area = scale * strength(l)[r].abs() * self.faded(factor, &ray).value;
-                    let Some(placed) = self.place(ray.clone(), &at) else {
-                        continue;
-                    };
-                    let Some(arc) = self.arc(placed, &at)? else {
-                        continue;
-                    };
-                    if start <= arc.low() && arc.high() <= last {
-                        // No mixture of a Gaussian and a Lorentzian is lower.
-                        let width = arc.mean() + arc.lowered;
-                        let height = 2.0 * area / (std::f64::consts::PI * width);
-                        top = top.max(height * self.excess(&ray, 0.0, &at)?);
-                    }
-                    let distance = (arc.low() - last).max(start - arc.high()).max(0.0);
-                    far = far.min(distance);
-                    if distance > 0.0 {
-                        // A Lorentzian this far from its centre.
-                        let square = area * arc.mean() / (2.0 * std::f64::consts::PI)
-                            * self.excess(&ray, distance, &at)?;
-                        beside.push((square, [arc.low(), arc.high()]));
-                    }
+        let scale = if blank { 1.0 } else { scales[p].abs() };
+        let cell = self.cell(p, params)?;
+        let indices = self.indices(p, params)?;
+        let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
+        let structures = self.structures(p, &d, params, &[])?;
+        let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
+        let areas = self.phases[p].has_areas();
+        let ranges = self.spacing_ranges(p, params)?;
+        let one = |r: usize| -> Result<_, EngineError> {
+            let [short, long] = ranges[r];
+            let (mut distance, mut top) = (f64::INFINITY, 0.0f64);
+            let mut tails = Vec::new();
+            for (l, &line) in lines.iter().enumerate() {
+                let ray_at = |d| self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d);
+                let place = |d| ray_at(d).map(|ray| self.unshifted(&ray, &at));
+                // Where the bounds of the cell let the line go. Beyond 180° it does not exist.
+                let (first, second) = match self.terms.bank() {
+                    Some(bank) if bank.grows_with_spacing() => (short, long),
+                    _ => (long, short),
+                };
+                let Some(lowest) = place(first) else {
+                    continue;
+                };
+                if lowest <= last && place(second).is_none_or(|top| top >= start) {
+                    distance = 0.0;
                 }
-                Ok((far, top, beside))
-            };
-            let mut far = Vec::with_capacity(d.len());
-            for one in execution().map_ordered(d.len(), 2 * RUN, one) {
-                let (distance, top, beside) = one?;
-                found.top = found.top.max(top);
-                far.push(distance);
-                if distance > 0.0 && distance.is_finite() {
-                    let step = step(distance);
-                    if found.tails.len() <= step {
-                        found.tails.resize(step + 1, vec![0.0; groups.ends.len()]);
-                        found.counts.resize(step + 1, 0);
+                let Some(ray) = ray_at(d[r]) else {
+                    continue;
+                };
+                let factor = match areas {
+                    true => self.terms.unit().scaled(shares[l]),
+                    false => {
+                        let factor = self.held(self.terms.intensity(&ray, &at.terms), &ray);
+                        let factor = factor.scaled(line.weight / given);
+                        let arms = self.phases[p].arms.get(r).map_or(&[][..], Vec::as_slice);
+                        (self.extinguish(factor, &ray, (r, arms), strength(l), &at)).factor
                     }
-                    found.counts[step] += 1;
-                    for (square, [low, high]) in beside {
-                        for (sum, [from, to]) in found.tails[step].iter_mut().zip(&groups.ends) {
-                            *sum += square / (low - to).max(from - high).powi(2);
-                        }
-                    }
+                };
+                let area = scale * strength(l)[r].abs() * self.faded(factor, &ray).value;
+                let Some(placed) = self.place(ray.clone(), &at) else {
+                    continue;
+                };
+                let Some(arc) = self.arc(placed, &at)? else {
+                    continue;
+                };
+                if start <= arc.low() && arc.high() <= last {
+                    // No mixture of a Gaussian and a Lorentzian is lower.
+                    let width = arc.mean() + arc.lowered;
+                    let height = 2.0 * area / (std::f64::consts::PI * width);
+                    top = top.max(height * self.excess(&ray, 0.0, &at)?);
+                }
+                let away = (arc.low() - last).max(start - arc.high()).max(0.0);
+                distance = distance.min(away);
+                if away > 0.0 {
+                    // A Lorentzian this far from its centre.
+                    let square = area * arc.mean() / (2.0 * std::f64::consts::PI)
+                        * self.excess(&ray, away, &at)?;
+                    tails.push((square, [arc.low(), arc.high()]));
                 }
             }
-            found.distances.push(far);
-        }
-        Ok(found)
+            Ok(Beside {
+                distance,
+                top,
+                tails,
+            })
+        };
+        let all = execution().map_ordered(d.len(), 2 * RUN, one);
+        all.into_iter().collect()
     }
 
     pub fn same_reflections(&self, other: &Self) -> bool {
