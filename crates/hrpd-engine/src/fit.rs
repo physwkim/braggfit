@@ -1274,12 +1274,13 @@ impl Stiff {
     }
 
     /// After a refused `step`, in normalized unknowns: whether one unknown alone made it too long,
-    /// which is then held by itself.
+    /// which is then held by itself. Its slope may also have changed the other way: past the top of a
+    /// barrier χ² falls again.
     fn hold(&mut self, order: &[usize], step: &Bend, quadratic: &Quadratic) -> bool {
         let share = |a: usize| step.step[a] * step.change[a];
         let all: f64 = (0..order.len()).map(|a| share(a).abs()).sum();
-        let one = (0..order.len()).find(|&a| share(a) > ALONE * all);
-        let Some(a) = one.filter(|&a| share(a) > step.step[a] * step.step[a]) else {
+        let one = (0..order.len()).find(|&a| share(a).abs() > ALONE * all);
+        let Some(a) = one.filter(|&a| share(a).abs() > step.step[a] * step.step[a]) else {
             return false;
         };
         let i = order[a];
@@ -1301,8 +1302,9 @@ impl Stiff {
         let held = &mut self.beyond[i];
         let left = quadratic.left(a);
         let known = left + *held;
-        *held =
-            (step.change[a] / step.step[a]).clamp(STIFFER * known - left, EASING * known - left);
+        *held = (step.change[a] / step.step[a])
+            .abs()
+            .clamp(STIFFER * known - left, EASING * known - left);
         true
     }
 
@@ -2464,6 +2466,46 @@ mod tests {
         let fit = fit.unwrap();
         assert_eq!(fit.end, End::Converged);
         assert!(calculated.get() <= 12, "{}", calculated.get());
+    }
+
+    #[test]
+    fn an_unknown_that_would_pass_a_barrier_does_not_hold_up_the_others() {
+        let observed = [0.0, 0.0, 0.0, 1.0];
+        let problem = Problem {
+            observed: &observed,
+            sigma: &[1.0; 4],
+            relative: false,
+            max_iterations: 200,
+            control: &Control::default(),
+            model: &|_| None,
+        };
+        let unknowns = [5.0, -1.2, 1.0].map(|value| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate: false,
+        });
+        let calculated = std::cell::Cell::new(0);
+        let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
+            calculated.set(calculated.get() + 1);
+            let [p, q, r] = [x[0], x[1], x[2]];
+            let from = (p - 0.5) / 0.4;
+            let barrier = 60.0 * (-from * from).exp();
+            let column = |values: Vec<f64>| Column { start: 0, values };
+            Ok(Point {
+                y: vec![p + 0.1 * q, barrier, 10.0 * (r - q * q), q],
+                columns: vec![
+                    column(vec![1.0, -2.0 * from / 0.4 * barrier, 0.0, 0.0]),
+                    column(vec![0.1, 0.0, -20.0 * q, 1.0]),
+                    column(vec![0.0, 0.0, 10.0, 0.0]),
+                ],
+                detail: (),
+                constraints: Vec::new(),
+                idle: Vec::new(),
+            })
+        });
+        let fit = fit.unwrap();
+        assert_eq!(fit.end, End::Converged);
+        assert!(calculated.get() <= 45, "{}", calculated.get());
     }
 
     #[test]
