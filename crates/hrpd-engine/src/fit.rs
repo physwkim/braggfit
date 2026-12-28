@@ -894,8 +894,8 @@ impl Problem<'_> {
             let held = order.iter().enumerate();
             for (a, &i) in held.filter(|(_, i)| stiff.beyond[**i] > 0.0) {
                 // The steps remembered may tell of the same curvature.
-                let own = &mut bent.matrix[a * order.len() + a];
-                *own = own.max(1.0 + stiff.beyond[i]);
+                let missing = quadratic.left(a) + stiff.beyond[i] - bent.left(a);
+                bent.matrix[a * order.len() + a] += missing.max(0.0);
             }
             let rounding = ROUNDING * (normal.chi2 * total).sqrt();
             let next = 'next: {
@@ -1366,13 +1366,16 @@ impl Damping {
 }
 
 impl Quadratic {
-    /// Curvature along unknown `a` with the others at their minimum for each of its values.
+    /// Curvature along unknown `a` with the others at their minimum for each of its values. Others
+    /// that nothing tells apart, as the intensities of two reflections in one place, have a minimum
+    /// all the same: hence the ridge for every one.
     fn left(&self, a: usize) -> f64 {
         let n = self.gradient.len();
         let mut unit = vec![0.0; n];
         unit[a] = 1.0;
-        cholesky(self.matrix.clone(), n)
-            .map_or(1.0, |factor| 1.0 / solve(&lines(&factor, n), &unit)[a])
+        let mut matrix = self.matrix.clone();
+        (0..n).for_each(|i| matrix[i * n + i] += RIDGE);
+        cholesky(matrix, n).map_or(RIDGE, |factor| 1.0 / solve(&lines(&factor, n), &unit)[a])
     }
 
     /// Unknowns at a limit that χ² pushes against stay there.
@@ -2475,6 +2478,53 @@ mod tests {
                 columns: vec![
                     column(vec![100.0, 1.0, -wall]),
                     column(vec![100.0, -1.0, 0.0]),
+                ],
+                detail: (),
+                constraints: Vec::new(),
+                idle: Vec::new(),
+            })
+        });
+        let fit = fit.unwrap();
+        assert_eq!(fit.end, End::Converged);
+        assert!(calculated.get() <= 12, "{}", calculated.get());
+    }
+
+    /// The same beside two intensities that nothing tells apart.
+    #[test]
+    fn inseparable_unknowns_do_not_tighten_the_hold_on_another() {
+        let observed = [0.0, 1.0, 0.0, 5.0];
+        let problem = Problem {
+            observed: &observed,
+            sigma: &[1.0; 4],
+            relative: false,
+            max_iterations: 200,
+            control: &Control::default(),
+            model: &|_| None,
+        };
+        let unknown = |value, degenerate| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate,
+        };
+        let unknowns = [
+            unknown(30.0, false),
+            unknown(-30.0, false),
+            unknown(1.0, true),
+            unknown(1.0, true),
+        ];
+        let calculated = std::cell::Cell::new(0);
+        let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
+            calculated.set(calculated.get() + 1);
+            let [p, q] = [x[0], x[1]];
+            let wall = 2000.0 * (-p).exp();
+            let column = |values: Vec<f64>| Column { start: 0, values };
+            Ok(Point {
+                y: vec![100.0 * (p + q), p - q, wall, x[2] + x[3]],
+                columns: vec![
+                    column(vec![100.0, 1.0, -wall]),
+                    column(vec![100.0, -1.0, 0.0]),
+                    column(vec![0.0, 0.0, 0.0, 1.0]),
+                    column(vec![0.0, 0.0, 0.0, 1.0]),
                 ],
                 detail: (),
                 constraints: Vec::new(),
