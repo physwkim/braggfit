@@ -1,8 +1,9 @@
 //! Absorption in the specimen and what it does to the peaks.
 
 use std::array;
+use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::sampling::gauss_legendre;
 use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
@@ -15,9 +16,14 @@ pub struct Capillary {
     mu_r: f64,
     /// The lines that have one of their own.
     except: Vec<usize>,
-    /// For the last μR asked for.
-    table: Mutex<Option<Arc<Cylinder>>>,
+    /// For the last [`TABLES`] μR asked for: fits that run beside each other ask for their own.
+    tables: Mutex<VecDeque<Table>>,
 }
+
+const TABLES: usize = 64;
+
+/// A μR as its bits, and its table once one thread has made it.
+type Table = (u64, Arc<OnceLock<Cylinder>>);
 
 impl Capillary {
     #[must_use]
@@ -25,7 +31,7 @@ impl Capillary {
         Self {
             mu_r,
             except: Vec::new(),
-            table: Mutex::new(None),
+            tables: Mutex::default(),
         }
     }
 
@@ -36,13 +42,19 @@ impl Capillary {
         }
     }
 
-    fn table(&self, mu_r: f64) -> Arc<Cylinder> {
-        // Replaced as a whole, so a panic of another thread leaves it valid.
-        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*table {
-            Some(known) if known.mu_r.to_bits() == mu_r.to_bits() => known.clone(),
-            _ => table.insert(Arc::new(Cylinder::new(mu_r))).clone(),
-        }
+    fn at(&self, mu_r: f64, two_theta: f64) -> Effect {
+        let table = {
+            // Whole after every statement, so a panic of another thread leaves it valid.
+            let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+            let known = tables.iter().find(|(own, _)| *own == mu_r.to_bits());
+            known.map(|(_, table)| table.clone()).unwrap_or_else(|| {
+                tables.truncate(TABLES - 1);
+                let table = Arc::<OnceLock<Cylinder>>::default();
+                tables.push_front((mu_r.to_bits(), table.clone()));
+                table
+            })
+        };
+        table.get_or_init(|| Cylinder::new(mu_r)).at(two_theta)
     }
 }
 
@@ -57,7 +69,7 @@ impl Term for Capillary {
 
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
         let own = !self.except.contains(&ray.source);
-        own.then(|| self.table(values[0]).at(ray.two_theta))
+        own.then(|| self.at(values[0], ray.two_theta))
     }
 }
 
@@ -116,14 +128,13 @@ impl Term for LineAbsorption {
     }
 
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
-        (ray.source == self.line).then(|| self.own.table(values[0]).at(ray.two_theta))
+        (ray.source == self.line).then(|| self.own.at(values[0], ray.two_theta))
     }
 }
 
 /// ln A and ∂ln A/∂μR as cosine series in 2θ, about which A is even at 0 and 180°.
 #[derive(Debug)]
 struct Cylinder {
-    mu_r: f64,
     series: Vec<[f64; 2]>,
 }
 
@@ -149,7 +160,6 @@ impl Cylinder {
             total
         };
         Self {
-            mu_r,
             series: (0..=n).map(coefficient).collect(),
         }
     }
