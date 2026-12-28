@@ -85,7 +85,7 @@ fn check(
                 found.push(format!("moment is zero within its esd: {what}"));
                 continue;
             }
-            let Some(ion) = ion(phase, entry.site, entry.form_factor)? else {
+            let Some(ion) = ion(phase, entry.site, entry.form_factor) else {
                 continue;
             };
             if sizes[index] <= ion.moment {
@@ -472,13 +472,12 @@ pub fn read_cif(phase: &Phase) -> Result<CifStructure, String> {
 }
 
 /// The ion at a site, if its charge is known: that of its form factor, or else that in the CIF.
-fn ion(phase: &Phase, site: &str, form_factor: &MagneticFormFactor) -> Result<Option<Ion>, String> {
+fn ion(phase: &Phase, site: &str, form_factor: &MagneticFormFactor) -> Option<Ion> {
     if let Some((element, charge)) = form_factor.ion.as_deref().and_then(named) {
-        return Ok(free_ion(&element, charge));
+        return free_ion(&element, charge);
     }
-    let read = read_cif(phase)?;
-    let site = read.sites.iter().find(|own| own.site_id == site);
-    Ok(site.and_then(|own| free_ion(&own.element_symbol, own.charge?)))
+    let own = phase.species().find(|own| own.label == site)?;
+    free_ion(own.element, own.charge?)
 }
 
 /// Element and charge of `Mn3+`, `Mn3` or `MN3`.
@@ -730,7 +729,7 @@ mod tests {
                 ion: name.map(Into::into),
                 ..given()
             };
-            let found = ion(&phase, "Mn1", &factor).unwrap().map(|ion| ion.moment);
+            let found = ion(&phase, "Mn1", &factor).map(|ion| ion.moment);
             assert_eq!(found, moment, "{name:?}");
         }
     }

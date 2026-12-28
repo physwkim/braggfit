@@ -1,9 +1,8 @@
 //! Which warnings of the engine speak against a result, and which only tell what it rests on.
 
-use hrpd_engine::{EngineError, Experiment, Radiation, TabulatedLength, tabulated_length};
+use hrpd_engine::{EngineError, Experiment, Phase, Radiation, TabulatedLength, tabulated_length};
 
 use crate::beside_lines::LEFT_OUT;
-use crate::moments::read_cif;
 
 const NOT_REFINED: &str = "not refined, as the intensities are taken from the data: ";
 
@@ -39,14 +38,11 @@ pub fn sorted(warnings: &[String], experiment: &Experiment) -> (Vec<String>, Vec
     }
     let members = experiment.patterns.iter();
     let phases = members.flat_map(|member| &member.setup.phases);
-    let sites = phases.flat_map(|phase| read_cif(phase).map_or_else(|_| Vec::new(), |s| s.sites));
-    let disputed: Vec<String> = sites
-        .filter_map(
-            |site| match tabulated_length(&site.element_symbol, site.isotope) {
-                TabulatedLength::Disputed(_, note) => Some(note),
-                TabulatedLength::Agreed(_) | TabulatedLength::Refused(_) => None,
-            },
-        )
+    let disputed: Vec<String> = (phases.flat_map(Phase::species))
+        .filter_map(|own| match tabulated_length(own.element, own.isotope) {
+            TabulatedLength::Disputed(_, note) => Some(note),
+            TabulatedLength::Agreed(_) | TabulatedLength::Refused(_) => None,
+        })
         .collect();
     let all = warnings.iter().cloned();
     all.partition(|warning| {
@@ -63,10 +59,9 @@ pub fn lacks_length(experiment: &Experiment) -> bool {
     let members = experiment.patterns.iter().map(|member| &member.setup);
     let neutrons = members.filter(|setup| setup.radiation == Radiation::Neutron);
     neutrons.flat_map(|setup| &setup.phases).any(|phase| {
-        let sites = read_cif(phase).map_or_else(|_| Vec::new(), |structure| structure.sites);
-        sites.iter().any(|site| {
-            let tabulated = || tabulated_length(&site.element_symbol, site.isotope);
-            !phase.lengths.contains_key(&site.site_id)
+        phase.species().any(|own| {
+            let tabulated = || tabulated_length(own.element, own.isotope);
+            !phase.lengths.contains_key(own.label)
                 && matches!(tabulated(), TabulatedLength::Refused(_))
         })
     })

@@ -301,6 +301,16 @@ impl Phase {
             })
             .collect()
     }
+
+    /// What the atoms are, which no refinement changes.
+    pub fn species(&self) -> impl Iterator<Item = SiteSpecies<'_>> {
+        self.structure.sites.iter().map(|site| SiteSpecies {
+            label: &site.site_id,
+            element: &site.element_symbol,
+            isotope: site.isotope,
+            charge: site.charge,
+        })
+    }
 }
 
 fn tensor(u: [f64; 6]) -> CifAnisotropicDisplacement {
@@ -344,6 +354,15 @@ pub struct Site {
     pub u_iso: Option<f64>,
     /// U_ij of a CIF in the order 11, 22, 33, 23, 13, 12 (Å²).
     pub u_aniso: Option<[f64; 6]>,
+}
+
+/// Of the atoms at a site, from the CIF.
+#[derive(Clone, Copy, Debug)]
+pub struct SiteSpecies<'a> {
+    pub label: &'a str,
+    pub element: &'a str,
+    pub isotope: Option<u32>,
+    pub charge: Option<i32>,
 }
 
 /// Weighting of a pattern that carries no standard uncertainty.
