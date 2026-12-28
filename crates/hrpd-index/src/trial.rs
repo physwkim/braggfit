@@ -3,6 +3,8 @@
 //! & Westdahl 1985). A triclinic form is solved in its reduced setting instead, where the base
 //! lines are 100, 010, 001 and one of each pair 110, 101 and 011.
 
+use fearless_simd::{Level, dispatch, f64x8, prelude::*};
+
 use crate::form::{Hkl, Lattice, System, volume};
 use crate::index::Task;
 use crate::jobs::{self, Job};
@@ -15,21 +17,34 @@ const WIDE: f64 = 3.0;
 const TESTED: usize = 14;
 const MORE: usize = 10;
 const BINS: usize = 4096;
+/// The bins are filled up to a power of 2, so that a mask keeps a place within them.
+const PLACES: usize = 2 * BINS;
+const LANES: usize = 8;
 
 /// Which lines the windows around a value of Q belong to.
 pub(crate) struct Windows {
     end: f64,
-    bins: Vec<u64>,
+    bins: Box<[u64; PLACES]>,
     lines: usize,
 }
 
 pub(crate) struct Trial<'a> {
     task: &'a Task<'a>,
-    rows: Vec<[f64; 6]>,
-    /// How many of the rows, those of the smallest indices, meet the first lines already.
-    small: usize,
+    /// The rows of the smallest indices, which meet the first lines already.
+    small: Vec<Block>,
+    others: Vec<Block>,
     /// No constant of a square is smaller.
     least: f64,
+}
+
+/// By column, [`LANES`] rows; the last ones may be repeated.
+type Block = [[f64; LANES]; 6];
+
+fn blocks(rows: &[[f64; 6]]) -> Vec<Block> {
+    let block = |rows: &[[f64; 6]]| {
+        std::array::from_fn(|i| std::array::from_fn(|lane| rows[lane.min(rows.len() - 1)][i]))
+    };
+    rows.chunks(LANES).map(block).collect()
 }
 
 /// The first lines, which small indices explain.
@@ -46,7 +61,7 @@ impl Windows {
             [q - wide, q + wide]
         };
         let end = window(lines.len() - 1)[1];
-        let mut bins = vec![0; BINS + 1];
+        let mut bins = Box::new([0; PLACES]);
         for i in 0..lines.len() {
             let [from, to] = window(i).map(|q| (q / end * BINS as f64).max(0.0) as usize);
             for bin in &mut bins[from.min(BINS)..to.saturating_add(1).min(BINS)] {
@@ -76,49 +91,37 @@ impl<'a> Trial<'a> {
         let largest = |hkl: &Hkl| hkl.iter().map(|h| h.abs()).max();
         allowed.sort_by_key(largest);
         let near = Some(near.unwrap_or(most));
+        let rows: Vec<[f64; 6]> = allowed.iter().map(|hkl| system.row(*hkl)).collect();
+        let small = allowed.iter().filter(|hkl| largest(hkl) <= near).count();
         let trial = Self {
             task,
-            rows: allowed.iter().map(|hkl| system.row(*hkl)).collect(),
-            small: allowed.iter().filter(|hkl| largest(hkl) <= near).count(),
+            small: blocks(&rows[..small]),
+            others: blocks(&rows[small..]),
             least: 0.98 * task.limits.least_q(),
         };
         (trial, allowed)
     }
 
     fn hopeful(&self, own: &[f64; 6], windows: &Windows) -> bool {
-        match self.task.system.size() {
-            1 => self.meets::<1>(own, windows),
-            2 => self.meets::<2>(own, windows),
-            3 => self.meets::<3>(own, windows),
-            4 => self.meets::<4>(own, windows),
-            _ => self.meets::<6>(own, windows),
-        }
+        dispatch!(Level::new(), simd => match self.task.system.size() {
+            1 => self.meets::<_, 1>(simd, own, windows),
+            2 => self.meets::<_, 2>(simd, own, windows),
+            3 => self.meets::<_, 3>(simd, own, windows),
+            4 => self.meets::<_, 4>(simd, own, windows),
+            _ => self.meets::<_, 6>(simd, own, windows),
+        })
     }
 
     /// Whether enough lines have a reflection of the form, whose first `N` constants count.
-    fn meets<const N: usize>(&self, own: &[f64; 6], windows: &Windows) -> bool {
-        let scale = BINS as f64 / windows.end;
-        let own: [f64; N] = std::array::from_fn(|i| own[i] * scale);
-        let met = |rows: &[[f64; 6]]| {
-            let mut met = 0u64;
-            for row in rows {
-                let mut place = 0.0;
-                for i in 0..N {
-                    place += row[i] * own[i];
-                }
-                // Past the last bin there is one without a line.
-                met |= windows.bins[(place as usize).min(BINS)];
-            }
-            met
-        };
-        let (small, others) = self.rows.split_at(self.small);
+    #[inline(always)]
+    fn meets<S: Simd, const N: usize>(&self, simd: S, own: &[f64; 6], windows: &Windows) -> bool {
         let spare = self.task.rules.spare;
-        let mut found = met(small);
+        let mut found = met::<S, N>(simd, &self.small, own, windows);
         let early = (found & ((1 << FIRST) - 1)).count_ones() as usize;
         if N > 2 && early + spare < FIRST as usize {
             return false;
         }
-        found |= met(others);
+        found |= met::<S, N>(simd, &self.others, own, windows);
         found.count_ones() as usize + spare >= windows.lines
     }
 
@@ -138,6 +141,34 @@ impl<'a> Trial<'a> {
             job.keep(cell, enough);
         }
     }
+}
+
+/// The lines that reflections meet. Without fused operations, so that every instruction set finds
+/// the same.
+#[inline(always)]
+fn met<S: Simd, const N: usize>(
+    simd: S,
+    blocks: &[Block],
+    own: &[f64; 6],
+    windows: &Windows,
+) -> u64 {
+    // Added to a whole number, it leaves that in the lowest bits.
+    const WHOLE: f64 = (1_u64 << 52) as f64;
+    let scale = BINS as f64 / windows.end;
+    let mut met = 0;
+    for block in blocks {
+        let mut place = f64x8::splat(simd, 0.0);
+        for i in 0..N {
+            place += f64x8::from_slice(simd, &block[i]) * (own[i] * scale);
+        }
+        // Past the last bin there is one without a line.
+        let place = place.max(0.0).min(BINS as f64).floor() + WHOLE;
+        let place: [f64; LANES] = place.into();
+        for lane in 0..LANES {
+            met |= windows.bins[place[lane].to_bits() as usize % PLACES];
+        }
+    }
+    met
 }
 
 /// The inverse of a small matrix.
