@@ -443,6 +443,8 @@ pub(crate) struct Model<'a> {
     shape_of: Vec<usize>,
     entries: BTreeMap<String, Entry>,
     nodes: Nodes,
+    /// [`Self::chebyshev`] at these nodes.
+    polynomials: OnceLock<Vec<Vec<f64>>>,
     dense: Dense,
     /// Quadrature points on (0, 1) and weights for [`crate::terms::Depth::layer`].
     layers: Vec<(f64, f64)>,
@@ -1613,6 +1615,7 @@ impl<'a> Model<'a> {
             shape_of,
             entries,
             nodes: Nodes::default(),
+            polynomials: OnceLock::new(),
             dense: Dense::default(),
             layers: Vec::new(),
             observed: Vec::new(),
@@ -2619,6 +2622,7 @@ impl<'a> Model<'a> {
             self.dense.count,
             &self.dense.points,
         )?;
+        self.polynomials = OnceLock::new();
         let (x, w) = sampling::gauss_legendre(self.dense.layers);
         let layers = x.iter().zip(w).map(|(x, &w)| (0.5 * (1.0 + x), w));
         self.layers = layers.collect();
@@ -4529,14 +4533,20 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Chebyshev polynomials of the first kind over the measured range.
-    fn chebyshev(&self, order: usize) -> Vec<f64> {
-        let [low, high] = self.nodes.range;
-        let values = self.nodes.x.iter().map(|x| {
-            let t: f64 = (2.0 * x - low - high) / (high - low);
-            (order as f64 * t.clamp(-1.0, 1.0).acos()).cos()
-        });
-        self.nodes.mean(values.collect())
+    /// The Chebyshev polynomials of the first kind of the background over the measured range.
+    fn chebyshev(&self) -> &[Vec<f64>] {
+        self.polynomials.get_or_init(|| {
+            let [low, high] = self.nodes.range;
+            let angles = self.nodes.x.iter().map(|x| {
+                let t: f64 = (2.0 * x - low - high) / (high - low);
+                t.clamp(-1.0, 1.0).acos()
+            });
+            let angles: Vec<f64> = angles.collect();
+            execution().map_ordered(self.setup.background_terms, 2, |order| {
+                let values = angles.iter().map(|angle| (order as f64 * angle).cos());
+                self.nodes.mean(values.collect())
+            })
+        })
     }
 
     fn background_parts(&self, params: &Params) -> Result<BackgroundParts, EngineError> {
@@ -4617,8 +4627,9 @@ impl<'a> Model<'a> {
 
     /// The background at each point of the data, and its slopes by its parameters.
     fn background(&self, params: &Params) -> Result<(Vec<f64>, ByName), EngineError> {
-        let mut slopes: Vec<(String, Vec<f64>)> = (0..self.setup.background_terms)
-            .map(|i| (format!("pattern/background/{i}"), self.chebyshev(i)))
+        let polynomials = self.chebyshev().iter().enumerate();
+        let mut slopes: Vec<(String, Vec<f64>)> = polynomials
+            .map(|(i, column)| (format!("pattern/background/{i}"), column.clone()))
             .collect();
         let mut whole = vec![0.0; self.setup.data.two_theta.len()];
         for (name, column) in &slopes {
@@ -5173,9 +5184,9 @@ impl<'a> Model<'a> {
         };
 
         let mut background = vec![0.0; points];
-        for i in 0..self.setup.background_terms {
+        for (i, column) in self.chebyshev().iter().enumerate() {
             let coefficient = value(params, &format!("pattern/background/{i}"))?;
-            for (b, t) in background.iter_mut().zip(self.chebyshev(i)) {
+            for (b, t) in background.iter_mut().zip(column) {
                 *b += coefficient * t;
             }
         }
@@ -5239,7 +5250,7 @@ impl<'a> Model<'a> {
                             .for_each(|(sum, own)| *sum += own);
                     }
                 }
-                Slot::Background(i) => values = self.chebyshev(i),
+                Slot::Background(i) => values.clone_from(&self.chebyshev()[i]),
                 Slot::BackgroundPart(k, i) => {
                     values.clone_from(&parts.curves[k].by_parameters[i]);
                 }
