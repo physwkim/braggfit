@@ -34,6 +34,8 @@ const NEAR: f64 = 0.1;
 const ALONE: f64 = 0.5;
 /// Least factor by which the curvature of such an unknown is raised.
 const STIFFER: f64 = 4.0;
+/// Largest factor by which a step taken lowers it where a longer one was refused.
+const LOOSENED: f64 = 3.0;
 /// Curvature along a step, over that of JᵀJ, beyond which the step is not remembered. It belongs to
 /// some of the unknowns that the step moves, and would hide how far the others have to go.
 const WALL: f64 = 100.0;
@@ -1216,14 +1218,14 @@ impl Problem<'_> {
             if shorter {
                 if length <= NEAR * NEAR * unit && !is_wall {
                     curvature.refuse(bend);
-                } else if stiff.hold(&order, &normalized) {
+                } else if stiff.hold(&order, &normalized, &quadratic) {
                     continue;
                 }
                 curvature.damping.raise();
                 continue;
             }
             curvature.refused.clear();
-            stiff.follow(&order, &normalized);
+            stiff.follow(&order, &normalized, &quadratic);
             if !is_wall {
                 curvature.took(bend);
             }
@@ -1236,7 +1238,11 @@ impl Problem<'_> {
     }
 }
 
-/// Curvature of single unknowns beyond JᵀJ, over it. A width near 0 or one of a peak lost in the
+/// Curvature of single unknowns beyond JᵀJ, over it. It is raised and lowered together with what
+/// JᵀJ has left of the unknown when the others follow, [`Quadratic::left`]: against the curvature of
+/// the unknown by itself, one that goes along with others would be held a thousand times too hard.
+///
+/// A width near 0 or one of a peak lost in the
 /// background has far more than JᵀJ says; if the common damping had to hold it, every other unknown
 /// would creep.
 ///
@@ -1269,7 +1275,7 @@ impl Stiff {
 
     /// After a refused `step`, in normalized unknowns: whether one unknown alone made it too long,
     /// which is then held by itself.
-    fn hold(&mut self, order: &[usize], step: &Bend) -> bool {
+    fn hold(&mut self, order: &[usize], step: &Bend, quadratic: &Quadratic) -> bool {
         let share = |a: usize| step.step[a] * step.change[a];
         let all: f64 = (0..order.len()).map(|a| share(a).abs()).sum();
         let one = (0..order.len()).find(|&a| share(a) > ALONE * all);
@@ -1293,17 +1299,24 @@ impl Stiff {
             Blamed::Several => return false,
         }
         let held = &mut self.beyond[i];
-        let known = 1.0 + *held;
-        *held = (step.change[a] / step.step[a]).clamp(STIFFER * known, EASING * known);
+        let left = quadratic.left(a);
+        let known = left + *held;
+        *held =
+            (step.change[a] / step.step[a]).clamp(STIFFER * known - left, EASING * known - left);
         true
     }
 
     /// After a step that was taken.
-    fn follow(&mut self, order: &[usize], step: &Bend) {
-        self.blamed = Blamed::Nothing;
+    fn follow(&mut self, order: &[usize], step: &Bend, quadratic: &Quadratic) {
+        let blamed = std::mem::replace(&mut self.blamed, Blamed::Nothing);
         for (a, &i) in order.iter().enumerate() {
             if self.beyond[i] > 0.0 && step.step[a] != 0.0 {
-                let least = ((1.0 + self.beyond[i]) / EASING - 1.0).max(0.0);
+                let easing = match blamed {
+                    Blamed::One { unknown, .. } if unknown == i => LOOSENED,
+                    _ => EASING,
+                };
+                let left = quadratic.left(a);
+                let least = ((left + self.beyond[i]) / easing - left).max(0.0);
                 self.beyond[i] = (step.change[a] / step.step[a]).clamp(least, self.beyond[i]);
             }
         }
@@ -1343,6 +1356,15 @@ impl Damping {
 }
 
 impl Quadratic {
+    /// Curvature along unknown `a` with the others at their minimum for each of its values.
+    fn left(&self, a: usize) -> f64 {
+        let n = self.gradient.len();
+        let mut unit = vec![0.0; n];
+        unit[a] = 1.0;
+        cholesky(self.matrix.clone(), n)
+            .map_or(1.0, |factor| 1.0 / solve(&lines(&factor, n), &unit)[a])
+    }
+
     /// Unknowns at a limit that χ² pushes against stay there.
     fn start(&self) -> Vec<Place> {
         (self.gradient.iter().zip(&self.room))
@@ -2403,6 +2425,45 @@ mod tests {
             })
         });
         fit.unwrap()
+    }
+
+    /// `p` is told from `q` only by a small part of its column, and χ² has a wall towards low `p`.
+    #[test]
+    fn an_unknown_held_before_a_wall_goes_on_with_the_one_it_moves_with() {
+        let observed = [0.0, 1.0, 0.0];
+        let problem = Problem {
+            observed: &observed,
+            sigma: &[1.0; 3],
+            relative: false,
+            max_iterations: 200,
+            control: &Control::default(),
+            model: &|_| None,
+        };
+        let unknowns = [30.0, -30.0].map(|value| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, f64::INFINITY],
+            degenerate: false,
+        });
+        let calculated = std::cell::Cell::new(0);
+        let fit = problem.minimize(&unknowns, Vec::new(), None, |x: &[f64]| {
+            calculated.set(calculated.get() + 1);
+            let [p, q] = [x[0], x[1]];
+            let wall = 2000.0 * (-p).exp();
+            let column = |values: Vec<f64>| Column { start: 0, values };
+            Ok(Point {
+                y: vec![100.0 * (p + q), p - q, wall],
+                columns: vec![
+                    column(vec![100.0, 1.0, -wall]),
+                    column(vec![100.0, -1.0, 0.0]),
+                ],
+                detail: (),
+                constraints: Vec::new(),
+                idle: Vec::new(),
+            })
+        });
+        let fit = fit.unwrap();
+        assert_eq!(fit.end, End::Converged);
+        assert!(calculated.get() <= 12, "{}", calculated.get());
     }
 
     #[test]
