@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::listed::NOTHING;
 use super::shelled::Sums;
 use super::{
-    Atoms, Column, Evaluation, Intensities, Model, PhaseModel, Values, listed, spacing, value,
+    Atoms, Column, Evaluation, Intensities, Model, PhaseModel, Values, execution, listed, spacing,
+    value,
 };
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
@@ -336,7 +337,7 @@ impl Model<'_> {
     fn on_points(
         &self,
         params: &Params,
-    ) -> Result<(Evaluation, impl Fn(&Column) -> f64 + use<>), EngineError> {
+    ) -> Result<(Evaluation, impl Fn(&Column) -> f64 + Sync + use<>), EngineError> {
         let unit = vec![1.0; self.reflection_count()];
         let shapes = self.evaluate(params, &Intensities::All(&unit), &[])?;
         let steps: Vec<f64> = steps(&self.setup.data.two_theta).collect();
@@ -360,17 +361,19 @@ impl Model<'_> {
             return Ok(Vec::new());
         }
         let (shapes, on_points) = self.on_points(params)?;
+        let columns = &shapes.reflections;
+        let shares = execution().map_ordered(columns.len(), 2, |r| on_points(&columns[r]));
         let mut measured = HashMap::new();
         let mut first = 0;
         for (p, phase) in self.phases.iter().enumerate() {
-            let own = &shapes.reflections[first..];
+            let own = &shares[first..];
             first += phase.count();
             if !phase.extracted {
                 continue;
             }
             let name = self.setup.phases[p].name.as_str();
-            for (hkl, column) in self.indices(p, params)?.into_iter().zip(own) {
-                measured.insert((name, key(hkl)), on_points(column));
+            for (hkl, share) in self.indices(p, params)?.into_iter().zip(own) {
+                measured.insert((name, key(hkl)), *share);
             }
         }
         let of = |own: &Extracted| measured.get(&(own.phase.as_str(), key(own.hkl))).copied();
@@ -397,6 +400,16 @@ impl Model<'_> {
         let (net, calculated) = (above(&data.intensity), above(&whole.y));
         let sigma = self.known_sigma();
         let (shapes, on_points) = self.on_points(params)?;
+        // How much lies on the points, the share of the data and its σ.
+        let sums = execution().map_ordered(shapes.reflections.len(), 2, |r| {
+            let column = &shapes.reflections[r];
+            let esd = |sigma: &Vec<f64>| Self::share_esd(column, sigma, &calculated);
+            (
+                on_points(column),
+                Self::share(column, &net, &calculated),
+                sigma.as_ref().and_then(esd),
+            )
+        });
         let at = self.values(params)?;
         let lines = self.lines(params)?;
         let mut found = Observed {
@@ -407,22 +420,20 @@ impl Model<'_> {
         let least = LeastMeasured::of(self.setup);
         let (mut first, mut taken, mut everything) = (0, 0, 0.0);
         for (p, phase) in self.phases.iter().enumerate() {
-            let shapes = &shapes.reflections[first..];
+            let sums = &sums[first..];
             first += phase.count();
             if phase.extracted {
                 let areas = &areas[taken..][..phase.count()];
                 taken += phase.count();
-                let shares = areas.iter().zip(shapes).filter_map(|(area, column)| {
-                    let share = Self::share(column, &net, &calculated)?;
-                    Some(area * share * on_points(column))
-                });
+                let shares = (areas.iter().zip(sums))
+                    .filter_map(|(area, (measured, share, _))| Some(area * (*share)? * measured));
                 everything += shares.sum::<f64>();
                 continue;
             }
             let name = &self.setup.phases[p].name;
             let scale = value(params, &format!("{name}/scale"))?;
             if phase.stack.is_some() {
-                let total = self.on_grid(p, params, |r| on_points(&shapes[r]))?;
+                let total = self.on_grid(p, params, |r| sums[r].0)?;
                 everything += total;
                 found.phases.push(PhaseFit {
                     phase: name.clone(),
@@ -461,11 +472,9 @@ impl Model<'_> {
                     }
                 };
                 let area = scale * factor * strengths[r];
-                let column = &shapes[r];
-                let measured = on_points(column);
+                let (measured, share, esd) = sums[r];
                 // A negative share of nothing is 0, not −0.
-                let observed =
-                    Self::share(column, &net, &calculated).map(|share| area * share + 0.0);
+                let observed = share.map(|share| area * share + 0.0);
                 total += observed.map_or(0.0, |observed| measured * observed);
                 let counts = measured >= least;
                 if let Some(observed) = observed.filter(|_| counts) {
@@ -495,9 +504,7 @@ impl Model<'_> {
                     size: size.map(|breadth| wavelength / (breadth * theta.cos())),
                     strain: strain.map(|breadth| breadth / (4.0 * theta.tan())),
                     observed,
-                    esd: (sigma.as_ref())
-                        .and_then(|sigma| Self::share_esd(column, sigma, &calculated))
-                        .map(|esd| area * esd),
+                    esd: esd.map(|esd| area * esd),
                     measured,
                 };
                 if let (true, Some(o), Some(c)) = (counts, one.squared_observed(), one.squared) {
