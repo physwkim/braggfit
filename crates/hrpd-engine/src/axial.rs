@@ -26,6 +26,8 @@ const TERMS: usize = 16;
 /// What the series leaves out, relative to its first term.
 const LEFT_OUT: f64 = 1.0e-14;
 const LANES: usize = 4;
+/// Abscissae whose sums fit in the registers.
+const AT_ONCE: usize = 32;
 
 /// Value, and slopes by position, by Bragg angle, S/L, H/L, FWHM and η. That by the angle is at
 /// constant position.
@@ -62,11 +64,17 @@ impl Tail {
     /// The numbers of a [`Row`] that are `wanted`, each at all points, which lie on one side of
     /// [`Axial::near`].
     pub fn at<const M: usize>(&self, x: &[f64], wanted: [bool; 7], columns: &mut [[f64; M]]) {
-        dispatch!(Level::new(), _simd => self.at_with(x, wanted, columns));
+        dispatch!(Level::new(), simd => self.at_with(simd, x, wanted, columns));
     }
 
     #[inline(always)]
-    fn at_with<const M: usize>(&self, x: &[f64], wanted: [bool; 7], columns: &mut [[f64; M]]) {
+    fn at_with<S: Simd, const M: usize>(
+        &self,
+        simd: S,
+        x: &[f64],
+        wanted: [bool; 7],
+        columns: &mut [[f64; M]],
+    ) {
         let [Some(first), Some(last)] = [x.first(), x.last()] else {
             return;
         };
@@ -74,22 +82,31 @@ impl Tail {
         // The slope by the position begins one term later.
         let terms = 1.0 + (LEFT_OUT.ln() / (self.radius / nearest).ln()).ceil();
         let terms = (terms as usize).clamp(2, TERMS);
-        let mut inverse = [0.0; M];
-        let inverse = &mut inverse[..x.len()];
-        for (inverse, x) in inverse.iter_mut().zip(x) {
-            *inverse = 1.0 / (x - self.middle);
-        }
         let all = self.terms.iter().zip(columns).zip(wanted);
-        for ((factors, column), _) in all.filter(|(_, wanted)| *wanted) {
-            let column = &mut column[..x.len()];
-            column.fill(factors[terms - 1]);
-            for factor in factors[..terms - 1].iter().rev() {
-                for (sum, inverse) in column.iter_mut().zip(&*inverse) {
-                    *sum = *sum * inverse + factor;
+        let mut all: Vec<_> = all
+            .filter(|(_, wanted)| *wanted)
+            .map(|(pair, _)| pair)
+            .collect();
+        for (at, x) in x.chunks(AT_ONCE).enumerate() {
+            let mut lanes = [self.middle + self.radius; AT_ONCE];
+            lanes[..x.len()].copy_from_slice(x);
+            let inverse: [f64x4<S>; AT_ONCE / LANES] = std::array::from_fn(|i| {
+                let x = f64x4::from_slice(simd, &lanes[LANES * i..][..LANES]);
+                f64x4::splat(simd, 1.0) / (x - self.middle)
+            });
+            for (factors, column) in &mut all {
+                let mut sums = [f64x4::splat(simd, factors[terms - 1]); AT_ONCE / LANES];
+                for factor in factors[..terms - 1].iter().rev() {
+                    let factor = f64x4::splat(simd, *factor);
+                    for i in 0..sums.len() {
+                        sums[i] = sums[i] * inverse[i] + factor;
+                    }
                 }
-            }
-            for (sum, inverse) in column.iter_mut().zip(&*inverse) {
-                *sum *= inverse * inverse;
+                for i in 0..sums.len() {
+                    let sum: [f64; LANES] = (sums[i] * (inverse[i] * inverse[i])).into();
+                    lanes[LANES * i..][..LANES].copy_from_slice(&sum);
+                }
+                column[AT_ONCE * at..][..x.len()].copy_from_slice(&lanes[..x.len()]);
             }
         }
     }
@@ -436,7 +453,7 @@ mod tests {
         assert!(axial.near(x).is_empty());
         let bits = |level: Level| {
             let mut columns = [[0.0; 200]; 7];
-            dispatch!(level, _simd => tail.at_with(x, [true; 7], &mut columns));
+            dispatch!(level, simd => tail.at_with(simd, x, [true; 7], &mut columns));
             columns.map(|column| column.map(f64::to_bits))
         };
         let known = bits(levels[0].unwrap());
