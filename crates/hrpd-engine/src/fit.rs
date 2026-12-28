@@ -1324,8 +1324,10 @@ impl Stiff {
                     _ => EASING,
                 };
                 let left = quadratic.left(a);
-                let least = ((left + self.beyond[i]) / easing - left).max(0.0);
-                self.beyond[i] = (step.change[a] / step.step[a]).clamp(least, self.beyond[i]);
+                let known = left + self.beyond[i];
+                let least = (known / easing - left).max(0.0);
+                self.beyond[i] =
+                    (step.change[a] / step.step[a]).clamp(least, EASING * known - left);
             }
         }
     }
@@ -2526,6 +2528,29 @@ mod tests {
         let far = (fit.values[0] - 0.01).abs();
         assert!(far < 0.02 * DISTANCE, "{:?}", fit.values);
         assert!(calculated.get() <= 6, "{}", calculated.get());
+    }
+
+    #[test]
+    fn a_step_that_was_taken_raises_a_hold_to_the_curvature_it_met() {
+        let quadratic = Quadratic {
+            matrix: vec![1.0],
+            gradient: vec![1.0],
+            ridge: vec![0.0],
+            room: vec![[f64::NEG_INFINITY, f64::INFINITY]],
+            rows: Vec::new(),
+        };
+        let along = |curvature: f64| Bend {
+            step: vec![0.1],
+            change: vec![0.1 * curvature],
+        };
+        let mut stiff = Stiff::none(1);
+        assert!(stiff.hold(&[0], &along(8.0), &quadratic));
+        stiff.follow(&[0], &along(60.0), &quadratic);
+        assert!(
+            (stiff.beyond[0] - 60.0).abs() < 1.0e-9,
+            "{:?}",
+            stiff.beyond
+        );
     }
 
     #[test]
