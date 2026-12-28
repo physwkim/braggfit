@@ -22,6 +22,7 @@ const LAW: [f64; 3] = [6.0e-4, -3.0e-4, 9.0e-4];
 const USER: Caller = Caller {
     author: Author::Human,
     base: None,
+    threads: 0,
 };
 
 fn variance(two_theta: f64) -> f64 {

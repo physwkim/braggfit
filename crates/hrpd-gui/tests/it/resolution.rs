@@ -44,6 +44,7 @@ fn measured() -> Project {
     let caller = Caller {
         author: Author::Human,
         base: None,
+        threads: 0,
     };
     project.change(caller, vec![find]).unwrap();
     project
@@ -162,6 +163,7 @@ fn of_times(pulse: PulseShape) -> Project {
     let caller = Caller {
         author: Author::Human,
         base: None,
+        threads: 0,
     };
     project.change(caller, vec![find]).unwrap();
     project

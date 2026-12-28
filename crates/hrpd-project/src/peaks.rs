@@ -150,9 +150,10 @@ pub(crate) fn find(
     snapshot: &mut Snapshot,
     pattern: &str,
     search: &Search,
+    threads: usize,
 ) -> Result<(), EngineError> {
     let mut found = fitted(snapshot, pattern, |data, lines| {
-        hrpd_index::find(data, lines, search)
+        hrpd_index::find(data, lines, search, threads)
     })?;
     let from = search.from.unwrap_or(f64::NEG_INFINITY);
     let to = search.to.unwrap_or(f64::INFINITY);
@@ -169,6 +170,7 @@ pub(crate) fn edit(
     snapshot: &mut Snapshot,
     pattern: &str,
     edit: &PeakEdit,
+    threads: usize,
 ) -> Result<(), EngineError> {
     crate::cut::known(
         (snapshot.experiment.patterns.iter()).find(|own| own.name == pattern),
@@ -194,7 +196,7 @@ pub(crate) fn edit(
             }
             let start = peaks.iter().map(|own| own.peak.at);
             let start: Vec<f64> = start.chain(places.iter().copied()).collect();
-            let fresh = again(snapshot, pattern, &start)?;
+            let fresh = again(snapshot, pattern, &start, threads)?;
             let mut both: Vec<Listed> = Vec::new();
             for (mut own, before) in fresh
                 .into_iter()
@@ -271,7 +273,7 @@ pub(crate) fn edit(
                 return refuse(pattern, "there are no peaks to fit: find or add some");
             }
             let start: Vec<f64> = peaks.iter().map(|own| own.peak.at).collect();
-            let fresh = again(snapshot, pattern, &start)?;
+            let fresh = again(snapshot, pattern, &start, threads)?;
             for (own, fresh) in peaks.iter_mut().zip(fresh) {
                 *own = Listed {
                     used: own.used,
@@ -287,9 +289,14 @@ pub(crate) fn edit(
 }
 
 /// The fits that start at `places`, in the order of these.
-fn again(snapshot: &Snapshot, pattern: &str, places: &[f64]) -> Result<Vec<Listed>, EngineError> {
+fn again(
+    snapshot: &Snapshot,
+    pattern: &str,
+    places: &[f64],
+    threads: usize,
+) -> Result<Vec<Listed>, EngineError> {
     let fresh = fitted(snapshot, pattern, |data, lines| {
-        hrpd_index::fit(data, lines, places, &Search::default())
+        hrpd_index::fit(data, lines, places, &Search::default(), threads)
     })?;
     let mut order: Vec<usize> = (0..places.len()).collect();
     order.sort_by(|a, b| places[*a].total_cmp(&places[*b]));

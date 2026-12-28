@@ -461,6 +461,7 @@ fn everything() -> Project {
     let ai = Caller {
         author: Author::Ai,
         base: None,
+        threads: 0,
     };
     let general = PathBuf::from("../hrpd-engine/tests/data/general.cif");
     let commands = vec![

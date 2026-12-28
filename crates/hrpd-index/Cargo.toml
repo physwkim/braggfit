@@ -6,5 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+fearless_simd.workspace = true
 serde.workspace = true
 thiserror.workspace = true

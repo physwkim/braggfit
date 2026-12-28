@@ -31,6 +31,8 @@ pub struct FindPeaks {
     pub to: Option<f64>,
     /// Looks for the peaks in smoothed counts; they are fitted to the measured ones.
     pub smoothing: Option<Smooth>,
+    /// Processors to use, all if left out.
+    pub threads: Option<usize>,
 }
 
 /// Counts smoothed to look at or to find peaks in. A refinement always takes the measured ones.
@@ -96,6 +98,8 @@ pub struct EditPeaks {
     /// Not needed when there is only one.
     pub pattern: Option<String>,
     pub change: PeakChange,
+    /// Processors to fit with, all if left out.
+    pub threads: Option<usize>,
 }
 
 /// The peaks are numbered from 1 by rising place, anew after each change.

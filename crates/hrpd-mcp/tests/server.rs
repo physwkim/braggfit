@@ -7786,7 +7786,7 @@ fn a_cell_is_found_from_the_peaks() {
     assert!((edge - 4.157).abs() < 0.001, "{status}");
 
     let by = json!({ "by": "fourier", "points": 4 });
-    let asked = json!({ "base_revision": base, "smoothing": by });
+    let asked = json!({ "base_revision": base, "smoothing": by, "threads": 1 });
     let found = client.call("find_peaks", asked);
     let base = found.unwrap()["revision"].as_u64().unwrap();
     let limited = json!({

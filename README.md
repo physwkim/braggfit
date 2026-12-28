@@ -1690,7 +1690,8 @@ pattern is open, and `find_peaks` and `plot` take `smoothing`. It is for looking
 fitted to the measured counts, and the search allows for neighbours that smoothing has made alike. "Other lines" in the same tool
 shows where the planes under the pointer, or of the chosen peak, reflect Kα2, Kβ and Lα of tungsten as well, for tubes of Cr, Fe, Co,
 Ni, Cu, Ga, Mo, Rh and Ag, and any wavelength typed there; `other_lines` gives the same places over MCP. A weak peak there is not of the
-sample. A new search replaces the list, and none of this changes the model or its refinement.
+sample. A new search replaces the list, and none of this changes the model or its refinement. `--threads` (`threads` over MCP)
+limits the processors that find and fit the peaks, also where `index` and `propagation` look for them first; the peaks do not depend on it.
 
 To let another program look for the cell, `hrpd peaks data.toml --table found.dic` writes the peaks that are used as an input file of DICVOL. The
 ending says for which program: `.dic` DICVOL, `.tre` TREOR, `.ito` ITO, `.mcm` McMaille (which wants the file renamed to `.dat`) and

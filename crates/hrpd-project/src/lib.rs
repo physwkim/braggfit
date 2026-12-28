@@ -310,6 +310,8 @@ pub struct Caller {
     /// The revision that a change or a job is meant for. If another one is current by the time it
     /// would take effect it is refused.
     pub base: Option<u64>,
+    /// How many threads find and fit peaks, 0 for one on each processor. A job has its own number.
+    pub threads: usize,
 }
 
 /// What made a snapshot out of the one before it.
@@ -1759,7 +1761,7 @@ impl Project {
                         cleared = solved.instead(&past.collect::<Vec<_>>(), current);
                         current = &cleared;
                     }
-                    changed(current, &change)
+                    changed_by(current, &change, caller.threads)
                         .map_err(|error| hrpd_engine::explain(&*current.experiment, error))?
                 }
             };
@@ -1791,15 +1793,23 @@ impl Project {
 }
 
 fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError> {
+    changed_by(current, change, 0)
+}
+
+fn changed_by(
+    current: &Snapshot,
+    change: &Change,
+    threads: usize,
+) -> Result<Snapshot, EngineError> {
     let mut next = current.clone();
     // A list of peaks is no part of the model, so the fit stays with it.
     match &change.command {
         Command::FindPeaks { pattern, search } => {
-            peaks::find(&mut next, pattern, search)?;
+            peaks::find(&mut next, pattern, search, threads)?;
             return Ok(next);
         }
         Command::EditPeaks { pattern, edit } => {
-            peaks::edit(&mut next, pattern, edit)?;
+            peaks::edit(&mut next, pattern, edit, threads)?;
             return Ok(next);
         }
         _ => (next.fit, next.report) = (None, None),

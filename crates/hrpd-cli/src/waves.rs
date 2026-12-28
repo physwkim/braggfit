@@ -8,7 +8,7 @@ use hrpd_cli::{open, println};
 use hrpd_mcp::waves::{place, satellite, special, vectors};
 use hrpd_project::peaks::Search;
 use hrpd_project::waves::{Found, Kind, Options, Supercell, multiples};
-use hrpd_project::{Command as Request, End, Reply, Waves};
+use hrpd_project::{Caller, Command as Request, End, Reply, Waves};
 
 use crate::index::named;
 
@@ -74,10 +74,15 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     let project = open(&args.input)?.1;
     let pattern = hrpd_mcp::view::pattern_name(&project.snapshot(), args.pattern.as_deref())?;
     if project.snapshot().peaks(&pattern).is_empty() {
-        project.execute(Request::FindPeaks {
+        let find = Request::FindPeaks {
             pattern: pattern.clone(),
             search: Search::default(),
-        })?;
+        };
+        let caller = Caller {
+            threads: args.threads,
+            ..Caller::default()
+        };
+        project.execute_as(caller, find)?;
         let count = project.snapshot().peaks(&pattern).len();
         println!("{pattern}: {count} peaks found");
     }

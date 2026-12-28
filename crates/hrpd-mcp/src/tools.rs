@@ -2032,6 +2032,7 @@ fn caller(base: u64) -> Caller {
     Caller {
         author: Author::Ai,
         base: Some(base),
+        threads: 0,
     }
 }
 
@@ -2039,6 +2040,7 @@ fn caller(base: u64) -> Caller {
 const ANY: Caller = Caller {
     author: Author::Ai,
     base: None,
+    threads: 0,
 };
 
 /// What a call is about, in a few words from its arguments.
@@ -2413,9 +2415,9 @@ impl Server {
         answer(&Changed::of(&snapshot))
     }
 
-    fn change_peaks(&self, base: u64, pattern: &str, command: Command) -> Answer {
+    fn change_peaks(&self, caller: Caller, pattern: &str, command: Command) -> Answer {
         let project = self.project()?;
-        let snapshot = project.change(caller(base), vec![command]).map_err(words)?;
+        let snapshot = project.change(caller, vec![command]).map_err(words)?;
         answer(&peaks::list(&snapshot, Some(pattern))?)
     }
 
@@ -4126,7 +4128,11 @@ impl Server {
                 pattern: pattern.clone(),
                 search: asked.search(),
             };
-            server.change_peaks(asked.base_revision, &pattern, command)
+            let caller = Caller {
+                threads: asked.threads.unwrap_or(0),
+                ..caller(asked.base_revision)
+            };
+            server.change_peaks(caller, &pattern, command)
         })
         .await
     }
@@ -4144,7 +4150,11 @@ impl Server {
                 pattern: pattern.clone(),
                 edit: asked.change.of(&server.project()?)?,
             };
-            server.change_peaks(asked.base_revision, &pattern, command)
+            let caller = Caller {
+                threads: asked.threads.unwrap_or(0),
+                ..caller(asked.base_revision)
+            };
+            server.change_peaks(caller, &pattern, command)
         })
         .await
     }

@@ -14,7 +14,7 @@ use crate::geometry::{
 };
 use crate::random::Random;
 use crate::same::Same;
-use crate::scattering::{Complex, Scattering};
+use crate::scattering::{Scattering, Total};
 use crate::target::{Cost, Target};
 use crate::walk::folded;
 use crate::{Contact, Observed, SearchError, input, upstream};
@@ -685,7 +685,7 @@ impl Problem {
     }
 
     /// Uses the place of the calculated values.
-    pub(crate) fn misfit(&self, total: &[[Complex; 2]], calculated: &mut [f64]) -> f64 {
+    pub(crate) fn misfit(&self, total: &[Total], calculated: &mut [f64]) -> f64 {
         self.scattering.intensities(total, calculated);
         self.target.misfit(calculated)
     }

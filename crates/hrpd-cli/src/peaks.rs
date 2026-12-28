@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
 use hrpd_mcp::resolution::FitResolution;
-use hrpd_project::Command as Request;
 use hrpd_project::numbers::with_esd;
 use hrpd_project::peaks::{Filter, PeakEdit, Search, Smoothing, spacings};
 use hrpd_project::resolution::Resolution;
 use hrpd_project::williamson_hall::{Kind, WilliamsonHall};
+use hrpd_project::{Caller, Command as Request};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -51,6 +51,9 @@ pub struct Args {
     /// Places to fit another peak at: "20.1,35.45".
     #[arg(long, value_delimiter = ',')]
     add: Vec<f64>,
+    /// Processors to use; 0 for all.
+    #[arg(long, default_value_t = 0)]
+    threads: usize,
     /// Write the list here, with a line for each peak. The ending .dic, .tre, .ito, .mcm or .cdt makes
     /// it the input of DICVOL, TREOR, ITO, McMaille or CRYSFIRE, with the peaks that are used.
     #[arg(long)]
@@ -170,8 +173,12 @@ fn print_widths(found: &Resolution) {
 pub fn run(args: &Args) -> Result<(), Error> {
     let project = open(&args.input)?.1;
     let pattern = hrpd_mcp::view::pattern_name(&project.snapshot(), args.pattern.as_deref())?;
+    let caller = Caller {
+        threads: args.threads,
+        ..Caller::default()
+    };
     if !args.keep {
-        project.execute(Request::FindPeaks {
+        let find = Request::FindPeaks {
             pattern: pattern.clone(),
             search: Search {
                 significance: args.significance,
@@ -180,7 +187,8 @@ pub fn run(args: &Args) -> Result<(), Error> {
                 to: args.to,
                 smoothing: args.smooth,
             },
-        })?;
+        };
+        project.execute_as(caller, find)?;
     }
     let edits = [
         (!args.unused.is_empty()).then(|| PeakEdit::Use {
@@ -200,7 +208,7 @@ pub fn run(args: &Args) -> Result<(), Error> {
     });
     for edit in within.chain(edits.into_iter().flatten()) {
         let pattern = pattern.clone();
-        project.execute(Request::EditPeaks { pattern, edit })?;
+        project.execute_as(caller, Request::EditPeaks { pattern, edit })?;
     }
     let snapshot = project.snapshot();
     let peaks = snapshot.peaks(&pattern);

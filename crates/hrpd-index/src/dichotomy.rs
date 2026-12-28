@@ -35,6 +35,9 @@ struct Windows([[f64; 2]; MOST]);
 /// Lines that a search has at most.
 const MOST: usize = 64;
 
+/// Boxes that a thread goes through before it shares what is left of its part.
+const BOXES: u64 = 1 << 12;
+
 struct Walk<'a> {
     task: &'a Task<'a>,
     size: usize,
@@ -262,7 +265,8 @@ impl Walk<'_> {
         [(below, (side, 0.0, half)), (above, (side, half, 0.0))]
     }
 
-    /// Goes through the box, whose reflections `list` has past `start`.
+    /// Goes through the box, whose reflections `list` has past `start`. After so many boxes the
+    /// others go to `rest`.
     fn walk(
         &self,
         region: &Region,
@@ -270,7 +274,12 @@ impl Walk<'_> {
         list: &mut Vec<Reach>,
         start: usize,
         job: &mut Job<'_>,
+        rest: &mut Vec<(Region, Vec<Reach>)>,
     ) {
+        if job.tried >= BOXES {
+            rest.push((*region, list[start..].to_vec()));
+            return;
+        }
         job.tried += 1;
         if job.tried & 0xfff == 0 && job.over() {
             return;
@@ -288,7 +297,7 @@ impl Walk<'_> {
             let moved = (side == self.size).then(|| self.windows(half.side(side)));
             let windows = moved.as_ref().unwrap_or(windows);
             if self.sound(&half) && self.holds(windows, list, start..end, cut) {
-                self.walk(&half, windows, list, end, job);
+                self.walk(&half, windows, list, end, job, rest);
             }
             list.truncate(end);
             if job.over() {
@@ -390,9 +399,10 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
             break;
         }
     }
-    jobs::run(task.control, parts.len(), |i, job| {
-        let (region, list) = &parts[i];
+    jobs::share(task.control, parts, |(region, mut list), job| {
         let windows = walk.windows(region.side(size));
-        walk.walk(region, &windows, &mut list.clone(), 0, job);
+        let mut rest = Vec::new();
+        walk.walk(&region, &windows, &mut list, 0, job, &mut rest);
+        rest
     })
 }
