@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::background::{curvature, increasing, spline};
 use crate::pattern::execution;
+use crate::sampling::Nodes;
 use crate::terms::{
     Broadening, Condition, Effect, FORM, Parameter, Peaks, Profile, Shape, Widths, voigt_variance,
 };
@@ -1455,11 +1456,11 @@ pub(crate) struct Local {
     pub slopes: [Vec<f64>; LOCAL],
 }
 
-/// The sum of a run of peaks and its derivatives.
+/// The sum of the peaks and its derivatives at the points of the data.
 pub(crate) struct Accumulation {
     pub y: Vec<f64>,
-    /// All points for the first global parameter, then for the next.
-    pub global: Vec<f64>,
+    /// By each global parameter.
+    pub global: Vec<Vec<f64>>,
     pub local: Vec<Local>,
 }
 
@@ -1544,73 +1545,72 @@ impl<const N: usize> Samples<N> {
 
 /// The sum of the peaks, with `rows` global derivatives.
 pub(crate) fn accumulate<const N: usize>(
-    points: usize,
+    nodes: &Nodes,
     peaks: &Peaks,
     rows: usize,
     draw: impl Fn(usize, &mut Samples<N>) -> Result<Drawn<N>, EngineError> + Sync,
 ) -> Result<Accumulation, EngineError> {
+    let points = nodes.x.len();
     let count = peaks.intensity.len();
     let chunks = count.div_ceil(CHUNK);
+    // At the nodes the sum itself, then its global derivatives.
     let one = |chunk: usize| {
-        let mut part = Accumulation {
-            y: vec![0.0; points],
-            global: vec![0.0; rows * points],
-            local: Vec::new(),
-        };
+        let mut sums = vec![0.0; (1 + rows) * points];
+        let mut locals = Vec::with_capacity(CHUNK);
+        let mut fine = Vec::new();
         let mut samples = Samples::new(peaks.kept);
         for peak in chunk * CHUNK..((chunk + 1) * CHUNK).min(count) {
             let intensity = peaks.intensity[peak];
             let drawn = draw(peak, &mut samples)?;
             let support = drawn.start..drawn.start + samples.value.len();
-            for (y, value) in part.y[support.clone()].iter_mut().zip(&samples.value) {
+            for (y, value) in sums[support.clone()].iter_mut().zip(&samples.value) {
                 *y += intensity * value;
             }
             for (row, chain) in &drawn.chains {
-                let target = &mut part.global[row * points..][support.clone()];
+                let target = &mut sums[(1 + row) * points..][support.clone()];
                 samples.add(target, chain);
             }
             let [value, position, angle] = peaks.kept;
-            let slope = |kept: bool, chain: &[f64; N]| {
-                let mut slope = vec![0.0; if kept { support.len() } else { 0 }];
-                samples.add(&mut slope, chain);
-                slope
+            let mut slope = |kept: bool, chain: &[f64; N]| {
+                fine.clear();
+                fine.resize(if kept { support.len() } else { 0 }, 0.0);
+                samples.add(&mut fine, chain);
+                nodes.mean_from(support.start, &fine)
             };
-            part.local.push(Local {
-                start: support.start,
+            locals.push(Local {
+                start: nodes.point(support.start),
                 slopes: [
-                    if value {
-                        samples.value.clone()
-                    } else {
-                        Vec::new()
+                    match value {
+                        true => nodes.mean_from(support.start, &samples.value),
+                        false => Vec::new(),
                     },
                     slope(position, &drawn.by_position),
                     slope(angle, &drawn.by_angle),
                 ],
             });
         }
-        Ok(part)
+        Ok((sums, locals))
     };
-    let mut sum = Accumulation {
-        y: vec![0.0; points],
-        global: vec![0.0; rows * points],
-        local: Vec::with_capacity(count),
-    };
+    let mut whole = vec![vec![0.0; points]; 1 + rows];
+    let mut local = Vec::with_capacity(count);
     for first in (0..chunks).step_by(AT_ONCE) {
         let parts = AT_ONCE.min(chunks - first);
         let parts = execution().map_ordered(parts, 1, |chunk| one(first + chunk));
         let parts = parts.into_iter().collect::<Result<Vec<_>, EngineError>>()?;
-        let add = |sum: &mut [f64], part: &[f64]| {
-            sum.iter_mut().zip(part).for_each(|(a, b)| *a += b);
-        };
-        parts.iter().for_each(|part| add(&mut sum.y, &part.y));
-        for (row, sum) in sum.global.chunks_exact_mut(points).enumerate() {
-            let parts = parts.iter();
-            parts.for_each(|part| add(sum, &part.global[row * points..][..points]));
-        }
-        sum.local
-            .extend(parts.into_iter().flat_map(|part| part.local));
+        whole = execution().map_ordered(1 + rows, 2, |row| {
+            let mut sum = whole[row].clone();
+            for (part, _) in &parts {
+                let part = &part[row * points..][..points];
+                sum.iter_mut().zip(part).for_each(|(a, b)| *a += b);
+            }
+            sum
+        });
+        local.extend(parts.into_iter().flat_map(|(_, locals)| locals));
     }
-    Ok(sum)
+    let mut means = execution().map_ordered(1 + rows, 2, |row| nodes.mean_from(0, &whole[row]));
+    let global = means.split_off(1);
+    let y = means.swap_remove(0);
+    Ok(Accumulation { y, global, local })
 }
 
 impl Shape for Analytic {
@@ -1755,10 +1755,15 @@ impl Shape for Analytic {
         None
     }
 
-    fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
+    fn profile(
+        &self,
+        nodes: &Nodes,
+        peaks: &Peaks,
+        values: &[f64],
+    ) -> Result<Profile, EngineError> {
         match self.asymmetry() {
-            Some(_) => self.profile_by::<{ PLAIN + 3 }>(x, peaks, values),
-            None => self.profile_by::<{ PLAIN + 1 }>(x, peaks, values),
+            Some(_) => self.profile_by::<{ PLAIN + 3 }>(nodes, peaks, values),
+            None => self.profile_by::<{ PLAIN + 1 }>(nodes, peaks, values),
         }
     }
 }
@@ -1768,12 +1773,13 @@ impl Analytic {
     /// distance from the peak before them.
     fn profile_by<const N: usize>(
         &self,
-        x: &[f64],
+        nodes: &Nodes,
         peaks: &Peaks,
         values: &[f64],
     ) -> Result<Profile, EngineError> {
+        let x = nodes.x.as_slice();
         let rows = peaks.broadening.len() + values.len();
-        let accumulation = accumulate::<N>(x.len(), peaks, rows, |peak, samples| {
+        let accumulation = accumulate::<N>(nodes, peaks, rows, |peak, samples| {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let intensity = peaks.intensity[peak];
             let widths = peaks.widths[peak];

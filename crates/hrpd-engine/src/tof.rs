@@ -14,6 +14,7 @@ use crate::background::{Momenta, curvature, spline};
 use crate::energy::SpectrumCurve;
 use crate::instrument::ResolutionFile;
 use crate::model::{Line, Params, Phase, Radiation, Sampling, Setup, State};
+use crate::sampling::Nodes;
 use crate::shapes::{Along, Drawn, Samples, Voigt, accumulate, thompson_cox_hastings};
 use crate::tails::{BLOCK, Bare, Columns, Far, Pulse, Width, erfc, pulse};
 use crate::terms::{
@@ -1753,10 +1754,11 @@ impl Shape for Pulsed {
         None
     }
 
-    fn profile(&self, x: &[f64], peaks: &Peaks, _: &[f64]) -> Result<Profile, EngineError> {
+    fn profile(&self, nodes: &Nodes, peaks: &Peaks, _: &[f64]) -> Result<Profile, EngineError> {
+        let x = nodes.x.as_slice();
         GridView::new(x).map_err(upstream)?;
         let rows = peaks.broadening.len();
-        let accumulation = accumulate::<6>(x.len(), peaks, rows, |peak, samples| {
+        let accumulation = accumulate::<6>(nodes, peaks, rows, |peak, samples| {
             let (position, widths) = (peaks.position[peak], peaks.widths[peak]);
             let tails = peaks.tails[peak];
             let [fwhm, eta] =

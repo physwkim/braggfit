@@ -16,6 +16,7 @@ use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::paired::Paired;
 use crate::plate::RoughnessAtIncidence;
+use crate::sampling::Nodes;
 use crate::shapes::{
     Accumulation, Along, Analytic, Drawn, LOCAL, Numbers, PeakShape, Symmetric, Voigt, accumulate,
     asymmetry_factor,
@@ -2542,7 +2543,8 @@ pub(crate) trait Shape: Send + Sync {
     /// What to say about a peak spread over `span` FWHM.
     fn warning(&self, span: f64, position: f64) -> Option<String>;
 
-    fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError>;
+    fn profile(&self, nodes: &Nodes, peaks: &Peaks, values: &[f64])
+    -> Result<Profile, EngineError>;
 }
 
 /// S/L and H/L.
@@ -2667,12 +2669,17 @@ impl Shape for PseudoVoigt {
         })
     }
 
-    fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
+    fn profile(
+        &self,
+        nodes: &Nodes,
+        peaks: &Peaks,
+        values: &[f64],
+    ) -> Result<Profile, EngineError> {
         match self.form.shape {
             PeakShape::Symmetric(_, None) | PeakShape::Diverging(_, None, _) => {
-                self.profile_by::<6>(x, peaks, values)
+                self.profile_by::<6>(nodes, peaks, values)
             }
-            _ => self.profile_by::<8>(x, peaks, values),
+            _ => self.profile_by::<8>(nodes, peaks, values),
         }
     }
 }
@@ -2690,16 +2697,17 @@ impl PseudoVoigt {
     /// factors of Fa and Fb.
     fn profile_by<const N: usize>(
         &self,
-        x: &[f64],
+        nodes: &Nodes,
         peaks: &Peaks,
         values: &[f64],
     ) -> Result<Profile, EngineError> {
+        let x = nodes.x.as_slice();
         GridView::new(x).map_err(upstream)?;
         let (heights, own_values) = self.split(values);
         let arcs = 2 * usize::from(self.axial.is_some());
         let own = peaks.broadening.len();
         let rows = own + values.len();
-        let accumulation = accumulate::<N>(x.len(), peaks, rows, |peak, samples| {
+        let accumulation = accumulate::<N>(nodes, peaks, rows, |peak, samples| {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let widths = peaks.widths[peak];
             let intensity = peaks.intensity[peak];

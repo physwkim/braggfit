@@ -1,4 +1,5 @@
 use super::*;
+use crate::sampling::Bins;
 use crate::terms::tests::{RAY, check_at};
 
 const PULSES: [PulseShape; 3] = [
@@ -345,9 +346,10 @@ fn a_line_ends_below_the_rounding_error() {
             kept: [true; 3],
         };
         let x: Vec<f64> = (0..10000).map(|i| 15000.0 + f64::from(i)).collect();
+        let nodes = Nodes::new(&x, Bins::Point, 1, &[]).unwrap();
         let pulse = shape.exponentials().unwrap();
         let pulsed = Pulsed { floor: 0.0, pulse };
-        let y = pulsed.profile(&x, &peaks, &[]).unwrap().accumulation.y;
+        let y = pulsed.profile(&nodes, &peaks, &[]).unwrap().accumulation.y;
         let height = y.iter().copied().fold(0.0, f64::max);
         let mut drawn = y.iter().copied().filter(|&y| y != 0.0);
         let ends = [drawn.next().unwrap(), drawn.next_back().unwrap()];

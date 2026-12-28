@@ -6,7 +6,6 @@ use std::sync::{Mutex, PoisonError};
 use crate::EngineError;
 use crate::TimeOfFlight;
 use crate::model::{Sampling, Setup};
-use crate::shapes::Accumulation;
 
 /// Largest quadrature error of a bin mean, as a fraction of the peak height.
 const ACCURACY: f64 = 2.0e-5;
@@ -173,37 +172,28 @@ impl Nodes {
         if self.one_each() {
             return values;
         }
-        self.mean_from(0, &values).1
+        self.mean_from(0, &values)
     }
 
-    /// The same for the nodes from `first` on; also returns the first point. Nodes outside
-    /// `values` count as zero.
-    fn mean_from(&self, first: usize, values: &[f64]) -> (usize, Vec<f64>) {
+    /// The point that the node belongs to; with the number of nodes, that of points.
+    pub fn point(&self, node: usize) -> usize {
+        self.owner.get(node).map_or(self.points, |own| own.0)
+    }
+
+    /// The same for the nodes from `first` on, from the point of that one. Nodes outside `values`
+    /// count as zero.
+    pub fn mean_from(&self, first: usize, values: &[f64]) -> Vec<f64> {
+        if self.one_each() {
+            return values.to_vec();
+        }
         let owner = &self.owner[first..first + values.len()];
         let (Some(&(start, _)), Some(&(last, _))) = (owner.first(), owner.last()) else {
-            return (0, Vec::new());
+            return Vec::new();
         };
         let mut means = vec![0.0; last + 1 - start];
         for (&(point, weight), value) in owner.iter().zip(values) {
             means[point - start] += weight * value;
         }
-        (start, means)
-    }
-
-    /// The peak profiles and all their derivatives.
-    pub fn mean_profile(&self, mut fine: Accumulation) -> Accumulation {
-        if self.one_each() {
-            return fine;
-        }
-        fine.y = self.mean(fine.y);
-        let rows = fine.global.chunks_exact(self.x.len());
-        fine.global = rows.flat_map(|row| self.mean_from(0, row).1).collect();
-        for local in &mut fine.local {
-            let first = local.start;
-            for slopes in local.slopes.iter_mut().filter(|slopes| !slopes.is_empty()) {
-                (local.start, *slopes) = self.mean_from(first, slopes);
-            }
-        }
-        fine
+        means
     }
 }

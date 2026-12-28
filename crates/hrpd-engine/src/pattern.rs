@@ -5152,7 +5152,7 @@ impl<'a> Model<'a> {
                 broadening: first_broadening,
                 own,
             } = shape.profile(
-                &self.nodes.x,
+                &self.nodes,
                 &ShapePeaks {
                     position: &position[start..end],
                     angle: &angles[start..end],
@@ -5167,11 +5167,10 @@ impl<'a> Model<'a> {
                 },
                 values,
             )?;
-            let profile = self.nodes.mean_profile(accumulation);
-            profiles.push((profile, first_broadening, own, start..end));
+            profiles.push((accumulation, first_broadening, own, start..end));
             start = end;
         }
-        let global = |k: usize, row: usize| &profiles[k].0.global[row * points..(row + 1) * points];
+        let global = |k: usize, row: usize| &profiles[k].0.global[row];
         let samples = |number: usize| -> (usize, [&[f64]; LOCAL]) {
             if let Some(&point) = peaks.point.get(number) {
                 return (point, [&[1.0], &[0.0], &[0.0]]);

@@ -10,6 +10,7 @@ use crate::anomalous::HC;
 use crate::axial::Axial;
 use crate::background::Momenta;
 use crate::model::{Phase, Setup};
+use crate::sampling::Nodes;
 use crate::shapes::{Drawn, Voigt, accumulate, thompson_cox_hastings};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Term,
@@ -593,10 +594,11 @@ impl Shape for Plain {
         None
     }
 
-    fn profile(&self, x: &[f64], peaks: &Peaks, _: &[f64]) -> Result<Profile, EngineError> {
+    fn profile(&self, nodes: &Nodes, peaks: &Peaks, _: &[f64]) -> Result<Profile, EngineError> {
+        let x = nodes.x.as_slice();
         GridView::new(x).map_err(upstream)?;
         let rows = peaks.broadening.len();
-        let accumulation = accumulate::<3>(x.len(), peaks, rows, |peak, samples| {
+        let accumulation = accumulate::<3>(nodes, peaks, rows, |peak, samples| {
             let (position, widths) = (peaks.position[peak], peaks.widths[peak]);
             let [fwhm, eta] =
                 thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;

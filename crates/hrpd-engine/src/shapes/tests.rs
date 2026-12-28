@@ -1,4 +1,5 @@
 use super::*;
+use crate::sampling::Bins;
 use crate::terms::{Effect, PseudoVoigt};
 
 const FLOOR: f64 = 1.0e-7;
@@ -181,6 +182,10 @@ fn widths(position: f64, [a, b]: [f64; 2]) -> Widths {
 
 const BROADENING: [f64; 2] = [1.0e-6, 4.0e-4];
 
+fn points(x: &[f64]) -> Nodes {
+    Nodes::new(x, Bins::Point, 1, &[]).unwrap()
+}
+
 /// Of peaks that lie at their Bragg angles.
 fn profile(
     shape: &dyn Shape,
@@ -223,7 +228,7 @@ fn moved(
         broadening: &slopes,
         kept: [true; LOCAL],
     };
-    shape.profile(x, &peaks, values).unwrap()
+    shape.profile(&points(x), &peaks, values).unwrap()
 }
 
 fn grid(position: f64, step: f64, count: i32) -> Vec<f64> {
@@ -565,7 +570,7 @@ fn derivatives_are_those_of_the_pattern() {
         let Accumulation { global, local, .. } = &found.accumulation;
         assert_eq!((found.broadening, found.own), (0, 2));
         let points = x.len();
-        assert_eq!(global.len(), (2 + own.len()) * points);
+        assert_eq!(global.len(), 2 + own.len());
         let mut steps = vec![1.0, 1.0e-4, 1.0e-3, 1.0e-8, 1.0e-6];
         steps.extend(shape.parameters().iter().map(|p| match p.name.as_str() {
             "pattern/m" => 1.0e-3,
@@ -590,14 +595,14 @@ fn derivatives_are_those_of_the_pattern() {
                     // The slope of the widths by the place comes from what broadens the line.
                     let [a, b] = BROADENING;
                     for (k, value) in column.iter_mut().enumerate() {
-                        let by_lorentzian = global[points + k] / angle;
-                        let by_variance = (global[k] - by_lorentzian) / (angle * angle);
+                        let by_lorentzian = global[1][k] / angle;
+                        let by_variance = (global[0][k] - by_lorentzian) / (angle * angle);
                         *value += 2.0 * a * angle * by_variance + b * by_lorentzian;
                     }
                 }
                 column
             } else {
-                global[(i - LOCAL) * points..(i - LOCAL + 1) * points].to_vec()
+                global[i - LOCAL].clone()
             };
             let [a, b, c, d] = [-2.0, -1.0, 1.0, 2.0].map(|n: f64| y(&|all| all[i] += n * step));
             let largest = column.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
@@ -782,7 +787,11 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
             kept: [true; LOCAL],
         };
         let values = [&heights[..], own].concat();
-        shape.profile(&x, &peaks, &values).unwrap().accumulation.y
+        shape
+            .profile(&points(&x), &peaks, &values)
+            .unwrap()
+            .accumulation
+            .y
     };
     let [[fwhm, ..], [eta, ..]] = thompson_cox_hastings(0.002, 0.03).unwrap();
     let both = |variance, lorentzian| Widths {
