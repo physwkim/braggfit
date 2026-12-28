@@ -114,7 +114,7 @@ fn wavelength_name(line: usize) -> String {
 pub(crate) fn execution() -> &'static ExecutionContext {
     static CONTEXT: OnceLock<ExecutionContext> = OnceLock::new();
     CONTEXT.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(16));
         ExecutionContext::new(threads).expect("a small thread pool")
     })
 }
