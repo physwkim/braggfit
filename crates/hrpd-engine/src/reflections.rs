@@ -1,5 +1,7 @@
 //! Which reflections of a phase can come into the range of the data.
 
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use phasesmith_crystallography::{PreparedReflectionGenerator, ReflectionRange, SpaceGroup};
 
 use crate::model::unit_cell;
@@ -9,6 +11,15 @@ use crate::{EngineError, upstream};
 const LOWEST: f64 = 0.01;
 /// Beyond this a cell or a wavelength is taken for a mistake.
 const MOST: f64 = 2.0e6;
+/// So much further than asked [`Families`] go, about twice the reflections.
+const AHEAD: f64 = 0.8;
+/// Longer lists are neither made ahead nor kept.
+const LONGEST: f64 = 2.0e5;
+/// Rounding of a spacing at the end of a range.
+const EDGE: f64 = 1.0e-13;
+/// No spacing (Å) is longer.
+const FARTHEST: f64 = 1.0e12;
+const KEPT: usize = 16;
 
 /// Miller indices and multiplicities of the allowed reflections, Friedel mates merged, that a line
 /// of this wavelength can bring below 2θ = `high` for some cell in the box between `corners`.
@@ -34,17 +45,24 @@ pub(crate) fn reflections(
             count(shortest)
         )));
     }
-    let generator =
-        PreparedReflectionGenerator::new(group.clone(), true, usize::MAX).map_err(upstream)?;
+    let longest = spacing(LOWEST) * growth;
     let down_to = |shortest: f64| {
-        let range = ReflectionRange::DSpacing {
-            min_angstrom: shortest,
-            max_angstrom: spacing(LOWEST) * growth,
-        };
-        let mut found = generator
-            .generate(unit_cell(cell), range)
-            .map_err(upstream)?;
-        found.retain(|reflection| wavelength < 2.0 * reflection.d_spacing_angstrom);
+        let ahead = AHEAD * shortest;
+        let is_short = count(ahead) < LONGEST;
+        let families = Families::of(
+            group,
+            cell,
+            [shortest, if is_short { ahead } else { shortest }],
+        )?;
+        let mut found: Vec<_> = (families.all.iter())
+            .filter_map(|&(hkl, multiplicity)| {
+                let inverse = geometry.q_squared(hkl).sqrt();
+                let d = inverse.recip();
+                let is_inside = shortest * (1.0 - EDGE) <= d && d <= longest * (1.0 + EDGE);
+                (is_inside && wavelength < 2.0 * d).then_some((inverse, hkl, multiplicity))
+            })
+            .collect();
+        found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         Ok::<_, EngineError>(found)
     };
     let found = down_to(shortest)?;
@@ -57,8 +75,69 @@ pub(crate) fn reflections(
     }
     Ok(found
         .into_iter()
-        .map(|reflection| (reflection.hkl, reflection.multiplicity))
+        .map(|(_, hkl, multiplicity)| (hkl, multiplicity))
         .unzip())
+}
+
+/// The allowed reflections of a space group, one of each family, and their multiplicities. The cell
+/// tells only how far the list has to go.
+struct Families {
+    generator: PreparedReflectionGenerator,
+    cell: [f64; 6],
+    shortest: f64,
+    all: Vec<([i32; 3], usize)>,
+}
+
+impl Families {
+    /// At least those of `cell` down to `shortest`; new ones go down to `ahead`.
+    fn of(
+        group: &SpaceGroup,
+        cell: [f64; 6],
+        [shortest, ahead]: [f64; 2],
+    ) -> Result<Arc<Self>, EngineError> {
+        // The last used is the last.
+        static KNOWN: Mutex<Vec<Arc<Families>>> = Mutex::new(Vec::new());
+        let known = || -> MutexGuard<_> { KNOWN.lock().unwrap_or_else(PoisonError::into_inner) };
+        let range = |least: f64| ReflectionRange::DSpacing {
+            min_angstrom: least,
+            max_angstrom: FARTHEST,
+        };
+        let serves = |own: &Arc<Self>| {
+            own.generator.space_group() == group
+                && own.shortest * growth(own.cell, &[cell]) <= shortest * (1.0 - EDGE)
+        };
+        let found = {
+            let mut known = known();
+            let place = known.iter().rposition(serves);
+            place.map(|place| {
+                let own = known.remove(place);
+                known.push(own.clone());
+                own
+            })
+        };
+        if let Some(own) = found {
+            // Refuses a cell that is not of the group.
+            let none = own.generator.generate(unit_cell(cell), range(FARTHEST));
+            return none.map(|_| own).map_err(upstream);
+        }
+        let generator =
+            PreparedReflectionGenerator::new(group.clone(), true, usize::MAX).map_err(upstream)?;
+        let all = (generator.generate(unit_cell(cell), range(ahead))).map_err(upstream)?;
+        let all = all.into_iter().map(|own| (own.hkl, own.multiplicity));
+        let own = Arc::new(Self {
+            generator,
+            cell,
+            shortest: ahead,
+            all: all.collect(),
+        });
+        if own.all.len() as f64 <= LONGEST {
+            let mut known = known();
+            known.push(own.clone());
+            let more = known.len().saturating_sub(KEPT);
+            known.drain(..more);
+        }
+        Ok(own)
+    }
 }
 
 /// The shortest d-spacing (Å) in `cell` of a reflection below `high` (degrees 2θ) in some cell
@@ -220,6 +299,30 @@ mod tests {
         assert_eq!(2 * hkl.len(), all);
         let wider = reflections(&group, cell, &around(cell), 0.7, 50.0).unwrap();
         assert!(wider.0.len() < 2 * hkl.len(), "{}", wider.0.len());
+    }
+
+    /// Whether the list was made for this cell or for another before it.
+    #[test]
+    fn a_list_known_from_another_cell_gives_the_same_reflections() {
+        let group = triclinic();
+        for (n, cell) in CELLS.into_iter().take(3).enumerate() {
+            for (step, high) in [(0.0, 60.0), (0.3, 60.0), (-0.3, 57.0), (3.0, 63.0)] {
+                let cell = cell.map(|v| v * (1.0 + 1.0e-2 * step));
+                let (hkl, multiplicity) = reflections(&group, cell, &[cell], 0.9, high).unwrap();
+                let range = ReflectionRange::DSpacing {
+                    min_angstrom: smallest_spacing(cell, &[cell], 0.9, high).unwrap(),
+                    max_angstrom: FARTHEST,
+                };
+                let fresh = PreparedReflectionGenerator::new(group.clone(), true, usize::MAX)
+                    .unwrap()
+                    .generate(unit_cell(cell), range)
+                    .unwrap();
+                let fresh: Vec<_> = fresh.iter().map(|r| (r.hkl, r.multiplicity)).collect();
+                let own: Vec<_> = hkl.into_iter().zip(multiplicity).collect();
+                assert_eq!(own, fresh, "{n} {step}");
+                assert!(own.len() > 100);
+            }
+        }
     }
 
     #[test]
