@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+mimalloc = "3.7.3"
 hrpd-io.workspace = true
 hrpd-crystal.workspace = true
 hrpd-engine.workspace = true

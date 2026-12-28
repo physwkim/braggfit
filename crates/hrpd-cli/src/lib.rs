@@ -14,6 +14,11 @@ use hrpd_project::{Command, Origin, Project, Reply, Search, is_project};
 use crate::input::{Error, Input};
 pub use crate::mode::{ModeAlone, own};
 
+/// Of every program: that of the system gives the many large columns of an evaluation back to the
+/// kernel each time.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The macros of std panic when the reader has gone, as `head` does. A run goes on without one, for
 /// the files it still has to write.
 #[macro_export]
