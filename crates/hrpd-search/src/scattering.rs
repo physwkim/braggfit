@@ -12,6 +12,20 @@ use crate::{Observed, SearchError, Sum};
 pub type Complex = [f64; 2];
 
 const LANES: usize = 8;
+type Lanes = [f64; LANES];
+
+/// The sums over the images of an atom for [`LANES`] rows: real and imaginary part.
+pub type Sums = [Lanes; 2];
+/// The structure factors of [`LANES`] rows: both parts of that of the real amplitudes, and of that
+/// of the imaginary ones.
+pub type Total = [Lanes; 4];
+
+/// |F|² of a row, the mean of a Friedel pair: the cross terms of the real and imaginary
+/// amplitudes cancel in it.
+pub fn square(total: &[Total], row: usize) -> f64 {
+    let (own, lane) = (&total[row / LANES], row % LANES);
+    own[0][lane].powi(2) + own[1][lane].powi(2) + own[2][lane].powi(2) + own[3][lane].powi(2)
+}
 
 /// The images with the same hR: together they give `cosine` cos 2πhRx + `sine` sin 2πhRx.
 struct Term {
@@ -25,8 +39,8 @@ struct Column {
     /// The places in [`Tables`].
     across: [u32; LANES],
     along: [u32; LANES],
-    cosine: [[f64; LANES]; 2],
-    sine: [[f64; LANES]; 2],
+    cosine: [Lanes; 2],
+    sine: [Lanes; 2],
 }
 
 /// The waves of an atom, from the most negative index on.
@@ -54,7 +68,7 @@ pub struct Scattering {
     blocks: Vec<Range<usize>>,
     columns: Vec<Column>,
     /// By atom and row, with occupancy and displacement: f₀ + f′ or b′, and f″ or b″.
-    amplitudes: Vec<Vec<Complex>>,
+    amplitudes: Vec<Vec<[Lanes; 2]>>,
     /// By axis, one more than the highest index.
     reach: [usize; 3],
     pub warnings: Vec<String>,
@@ -193,11 +207,15 @@ impl Scattering {
             .map(|(atom, (site, share))| {
                 let u = site.u_iso.unwrap_or(DEFAULT_U_ISO);
                 let part = site.occupancy * share;
-                (order.iter().map(|&row| (&bare[row], s[row])))
-                    .map(|(row, s)| {
-                        row[atom].map(|f| f * part * (-2.0 * TAU * TAU * u * s * s).exp())
-                    })
-                    .collect()
+                let mut blocks = vec![[[0.0; LANES]; 2]; order.len().div_ceil(LANES)];
+                for (place, &row) in order.iter().enumerate() {
+                    let s = s[row];
+                    let own = bare[row][atom];
+                    for (lanes, f) in blocks[place / LANES].iter_mut().zip(own) {
+                        lanes[place % LANES] = f * part * (-2.0 * TAU * TAU * u * s * s).exp();
+                    }
+                }
+                blocks
             })
             .collect();
         let reach = std::array::from_fn(|axis| {
@@ -218,8 +236,8 @@ impl Scattering {
         })
     }
 
-    pub fn rows(&self) -> usize {
-        self.places.len()
+    pub fn nothing(&self) -> Vec<Total> {
+        vec![[[0.0; LANES]; 4]; self.blocks.len()]
     }
 
     /// The row of the reflection that came as number `reflection`, each being counted once.
@@ -228,7 +246,7 @@ impl Scattering {
     }
 
     /// The sums over the images of an atom at `xyz`, by row, without its amplitude.
-    pub fn atom(&self, xyz: Vector, tables: &mut Tables, out: &mut Vec<Complex>) {
+    pub fn atom(&self, xyz: Vector, tables: &mut Tables, out: &mut Vec<Sums>) {
         for ((x, table), reach) in xyz.into_iter().zip(&mut tables.single).zip(self.reach) {
             table.resize(2 * reach - 1, [0.0; 2]);
             waves(x, &mut table[reach - 1..]);
@@ -237,20 +255,20 @@ impl Scattering {
                 table[reach - 1 - n] = [cosine, -sine];
             }
         }
-        out.resize(self.rows(), [0.0; 2]);
+        out.resize(self.blocks.len(), [[0.0; LANES]; 2]);
         dispatch!(Level::new(), simd => self.atom_with(simd, tables, out));
     }
 
     /// Without fused operations, so that every instruction set gives the same bits.
     #[inline(always)]
-    fn atom_with<S: Simd>(&self, simd: S, tables: &mut Tables, out: &mut [Complex]) {
+    fn atom_with<S: Simd>(&self, simd: S, tables: &mut Tables, out: &mut [Sums]) {
         let [x, y, along] = &tables.single;
         tables.across.clear();
         for &x in &x[self.reach[0] - 1..] {
             tables.across.extend(y.iter().map(|&y| times(x, y)));
         }
         let across = &tables.across[..];
-        for (block, out) in self.blocks.iter().zip(out.chunks_mut(LANES)) {
+        for (block, out) in self.blocks.iter().zip(out) {
             let mut sums = [f64x8::splat(simd, 0.0); 2];
             for column in &self.columns[block.clone()] {
                 let a = gather(simd, across, &column.across);
@@ -266,33 +284,49 @@ impl Scattering {
                 sums[0] += by_cosine[0] + f64x8::from_slice(simd, real) * sine;
                 sums[1] += by_cosine[1] + f64x8::from_slice(simd, imaginary) * sine;
             }
-            let real: [f64; LANES] = sums[0].into();
-            let imaginary: [f64; LANES] = sums[1].into();
-            for (out, sum) in out.iter_mut().zip(real.into_iter().zip(imaginary)) {
-                *out = [sum.0, sum.1];
+            *out = [sums[0].into(), sums[1].into()];
+        }
+    }
+
+    pub fn add(&self, atom: usize, sums: &[Sums], total: &mut [Total]) {
+        for ((total, sum), by) in total.iter_mut().zip(sums).zip(&self.amplitudes[atom]) {
+            for (at, total) in total.iter_mut().enumerate() {
+                for (lane, total) in total.iter_mut().enumerate() {
+                    *total += by[at / 2][lane] * sum[at % 2][lane];
+                }
             }
         }
     }
 
-    /// Adds `factor` times an atom to the structure factors of the real and of the imaginary
-    /// amplitudes.
-    pub fn add(&self, atom: usize, factor: f64, sums: &[Complex], total: &mut [[Complex; 2]]) {
-        for ((total, sum), amplitude) in total.iter_mut().zip(sums).zip(&self.amplitudes[atom]) {
-            for (total, amplitude) in total.iter_mut().zip(amplitude) {
-                total[0] += factor * amplitude * sum[0];
-                total[1] += factor * amplitude * sum[1];
+    /// Takes the sums of an atom out of the structure factors and puts others in.
+    pub fn replace(&self, atom: usize, [old, new]: [&[Sums]; 2], total: &mut [Total]) {
+        dispatch!(Level::new(), simd => self.replace_with(simd, atom, [old, new], total));
+    }
+
+    #[inline(always)]
+    fn replace_with<S: Simd>(
+        &self,
+        simd: S,
+        atom: usize,
+        [old, new]: [&[Sums]; 2],
+        total: &mut [Total],
+    ) {
+        let sums = old.iter().zip(new);
+        for ((total, (old, new)), by) in total.iter_mut().zip(sums).zip(&self.amplitudes[atom]) {
+            for (at, total) in total.iter_mut().enumerate() {
+                let by = f64x8::from_slice(simd, &by[at / 2]);
+                let without =
+                    f64x8::from_slice(simd, total) - by * f64x8::from_slice(simd, &old[at % 2]);
+                *total = (without + by * f64x8::from_slice(simd, &new[at % 2])).into();
             }
         }
     }
 
-    /// The calculated value of every observation, with |F|² the mean of a Friedel pair: the cross
-    /// terms of the real and imaginary amplitudes cancel in it.
-    pub fn intensities(&self, total: &[[Complex; 2]], out: &mut [f64]) {
+    /// The calculated value of every observation.
+    pub fn intensities(&self, total: &[Total], out: &mut [f64]) {
         out.fill(0.0);
         for part in &self.parts {
-            let [real, imaginary] = total[part.row];
-            let square =
-                real[0].powi(2) + real[1].powi(2) + imaginary[0].powi(2) + imaginary[1].powi(2);
+            let square = square(total, part.row);
             out[part.observation] += part.factor
                 * match part.sum {
                     Sum::Intensities => square,

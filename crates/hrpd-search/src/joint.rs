@@ -22,7 +22,7 @@ use crate::moments::{
 };
 use crate::problem::{Point, Problem};
 use crate::random::Random;
-use crate::scattering::{Complex, Tables};
+use crate::scattering::{self, Complex, Tables, Total};
 use crate::several::{Shown, relative, shown};
 use crate::shares::{Shares, is_share};
 use crate::target::{Cost, Target};
@@ -200,16 +200,14 @@ impl Ray {
     /// `extinction` are the values of its parameters, `shares` those of the domains.
     fn square(
         &self,
-        nuclear: &[[Complex; 2]],
+        nuclear: &[Total],
         magnetic: &[Three],
         extinction: &[f64],
         shares: &[f64],
     ) -> f64 {
         let x: f64 = self.rates.iter().zip(extinction).map(|(r, x)| r * x).sum();
         let weakened = |all: f64| all / (1.0 + x * all).max(LEAST).sqrt();
-        let nuclear = self.nuclear.map_or(0.0, |row| {
-            nuclear[row].iter().flatten().map(|v| v * v).sum()
-        });
+        let nuclear = (self.nuclear).map_or(0.0, |row| scattering::square(nuclear, row));
         match self.magnetic[..] {
             [] => weakened(nuclear),
             _ => (self.magnetic.iter())
@@ -845,28 +843,18 @@ impl JointProblem {
         names.zip(values.iter().copied()).collect()
     }
 
-    fn structure_factors(
-        &self,
-        places: &[Vector],
-        values: &[f64],
-    ) -> (Vec<[Complex; 2]>, Vec<Three>) {
+    fn structure_factors(&self, places: &[Vector], values: &[f64]) -> (Vec<Total>, Vec<Three>) {
         let scattering = &self.positions.scattering;
-        let mut nuclear = vec![[[0.0; 2]; 2]; scattering.rows()];
+        let mut nuclear = scattering.nothing();
         let (mut tables, mut sums) = (Tables::default(), Vec::new());
         for (atom, &xyz) in places.iter().enumerate() {
             scattering.atom(xyz, &mut tables, &mut sums);
-            scattering.add(atom, 1.0, &sums, &mut nuclear);
+            scattering.add(atom, &sums, &mut nuclear);
         }
         (nuclear, self.magnetism.total(places, values))
     }
 
-    fn calculated(
-        &self,
-        nuclear: &[[Complex; 2]],
-        magnetic: &[Three],
-        values: &[f64],
-        out: &mut [f64],
-    ) {
+    fn calculated(&self, nuclear: &[Total], magnetic: &[Three], values: &[f64], out: &mut [f64]) {
         let x: Vec<f64> = (self.extinction.iter())
             .map(|own| own.map_or_else(|fixed| fixed, |at| values[at]))
             .collect();
