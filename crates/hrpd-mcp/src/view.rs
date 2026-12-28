@@ -19,8 +19,8 @@ pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as exampl
 use crate::cells;
 use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
+use crate::curves::of_outcome;
 pub use crate::curves::{Added, Curves, Mark, MarkRow, Region, Scattering, marks, reflections};
-use crate::curves::{of_outcome, offenders};
 use crate::magnetic;
 use crate::magnetic_cif;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
@@ -548,25 +548,6 @@ pub struct Found {
     pub snapshot: Arc<Snapshot>,
     pub params: Params,
     pub curves: Vec<Curves>,
-}
-
-/// The single points and reflections that make most of the chi2 of a fit.
-pub fn carriers(
-    experiment: &hrpd_engine::Experiment,
-    method: Method,
-    outcome: &hrpd_engine::Outcome,
-) -> Vec<String> {
-    let observed = partition(
-        experiment,
-        &outcome.params,
-        method,
-        &extracted(experiment, outcome),
-    );
-    let found = offenders(
-        &of_outcome(experiment, outcome),
-        &observed.unwrap_or_default(),
-    );
-    found.into_iter().map(|one| one.text).collect()
 }
 
 /// What a fit of `experiment` found.

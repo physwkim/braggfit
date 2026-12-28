@@ -36,7 +36,7 @@ use hrpd_mcp::magnetic::{self, Quantity};
 use hrpd_mcp::paper::{self, Further};
 use hrpd_mcp::reflections::{Pow, file_text, reflections, text};
 use hrpd_mcp::simulate::{simulated, simulated_crystal};
-use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list, pattern_name};
+use hrpd_mcp::view::{REACH, of_fit, parse_list, pattern_name};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::bragg::fitted;
@@ -1001,7 +1001,8 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
             println!("warning: {problem}");
         }
     }
-    for text in carriers(&project.snapshot().experiment, method, outcome) {
+    let (judged, _) = of_fit(&project.snapshot().experiment, method, outcome);
+    for text in &judged.carriers {
         println!("warning: {text}");
     }
     factors(&outcome.factors);
@@ -1034,7 +1035,6 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
             );
         }
     }
-    let (judged, _) = of_fit(&project.snapshot().experiment, method, outcome);
     println!("{}", judged.counts());
     for pattern in &judged.patterns {
         for line in pattern.more() {

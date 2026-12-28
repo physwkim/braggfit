@@ -33,6 +33,9 @@ pub struct Judged {
     pub converged: bool,
     /// Empty when none was found.
     pub problems: Vec<Problem>,
+    /// Those of `problems` that say what makes most of the chi2 of a pattern.
+    #[serde(skip)]
+    pub carriers: Vec<String>,
     /// What the result rests on, where nothing is wrong and nothing is to be done.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -575,6 +578,7 @@ impl Judged {
             verdict: Verdict::new(report, problems.len(), relative_weights),
             converged: report.status == Status::Converged,
             problems,
+            carriers: Vec::new(),
             notes: sorted(&report.warnings, experiment).1,
             last_freed: Vec::new(),
             relative_weights,
@@ -615,6 +619,7 @@ impl Judged {
             }];
         }
         for one in offenders(curves, observed.as_deref().unwrap_or_default()) {
+            self.carriers.push(one.text.clone());
             self.problems.push(Problem {
                 text: one.text,
                 show: vec![Target::Range {
