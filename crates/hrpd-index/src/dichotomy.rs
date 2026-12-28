@@ -373,7 +373,7 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
         })
         .collect();
     let mut parts = vec![(whole, all)];
-    for _ in 0..12 {
+    for _ in 0..24 {
         let mut next = Vec::new();
         for (region, list) in &parts {
             let (side, _) = walk.widest(region, list);
@@ -386,7 +386,7 @@ pub fn search(task: &Task<'_>) -> Vec<Cell> {
             }
         }
         parts = next;
-        if parts.len() > 400 || parts.is_empty() || task.control.stopped() {
+        if parts.len() > 4000 || parts.is_empty() || task.control.stopped() {
             break;
         }
     }
