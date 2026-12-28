@@ -1,6 +1,7 @@
 //! Where the model is evaluated for each point, and the mean over a point's bin.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 use crate::EngineError;
@@ -175,6 +176,22 @@ impl Nodes {
         self.mean_from(0, &values)
     }
 
+    /// All nodes in runs that hold all those of their points, each of no more than `count` unless
+    /// one point has more.
+    pub fn blocks(&self, count: usize) -> Vec<Range<usize>> {
+        let mut blocks: Vec<Range<usize>> = Vec::new();
+        for point in self.owner.chunk_by(|a, b| a.0 == b.0) {
+            match blocks.last_mut() {
+                Some(last) if last.len() + point.len() <= count => last.end += point.len(),
+                last => {
+                    let start = last.map_or(0, |last| last.end);
+                    blocks.push(start..start + point.len());
+                }
+            }
+        }
+        blocks
+    }
+
     /// The point that the node belongs to; with the number of nodes, that of points.
     pub fn point(&self, node: usize) -> usize {
         self.owner.get(node).map_or(self.points, |own| own.0)
@@ -195,5 +212,30 @@ impl Nodes {
             means[point - start] += weight * value;
         }
         means
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The means of the blocks one after another are those of the whole, where a point has fewer
+    /// nodes than a block, as many and more.
+    #[test]
+    fn a_block_holds_all_nodes_of_its_points() {
+        let x: Vec<f64> = (0..40).map(|i| 10.0 + 0.1 * f64::from(i)).collect();
+        let dense: Vec<bool> = (0..40).map(|i| i % 7 < 3).collect();
+        let nodes = Nodes::new(&x, Bins::Width(0.1), 5, &dense).unwrap();
+        let values: Vec<f64> = nodes.x.iter().map(|x| x.sin()).collect();
+        for count in [1, 4, 5, 6, 16, values.len()] {
+            let blocks = nodes.blocks(count);
+            assert!(blocks.iter().all(|own| own.len() <= count.max(5)));
+            let means = blocks.iter();
+            let means = means.map(|own| nodes.mean_from(own.start, &values[own.clone()]));
+            assert_eq!(
+                means.collect::<Vec<_>>().concat(),
+                nodes.mean(values.clone())
+            );
+        }
     }
 }

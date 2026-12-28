@@ -219,6 +219,15 @@ fn moved(
         };
         widths.iter().zip(&intensity).map(of).collect::<Vec<_>>()
     });
+    let one_by_one = |peak: usize| -> Vec<Moves> {
+        let [first, second, third] = [0, 1, 2].map(|i| LOCAL * peak + i);
+        vec![
+            (first, [1.0, 0.0, 0.0]),
+            (second, [0.0, 1.0, 0.0]),
+            (third, [0.0, 0.0, 1.0]),
+        ]
+    };
+    let moves: Vec<_> = (0..intensity.len()).map(one_by_one).collect();
     let peaks = Peaks {
         position: &position,
         angle: &angle,
@@ -226,7 +235,9 @@ fn moved(
         widths: &widths.iter().collect::<Vec<_>>(),
         tails: &[],
         broadening: &slopes,
-        kept: [true; LOCAL],
+        moves: &moves,
+        rows: LOCAL * moves.len(),
+        heights: true,
     };
     shape.profile(&points(x), &peaks, values).unwrap()
 }
@@ -567,7 +578,7 @@ fn derivatives_are_those_of_the_pattern() {
             BROADENING,
             &own,
         );
-        let Accumulation { global, local, .. } = &found.accumulation;
+        let Accumulation { global, moved, .. } = &found.accumulation;
         assert_eq!((found.broadening, found.own), (0, 2));
         let points = x.len();
         assert_eq!(global.len(), 2 + own.len());
@@ -585,9 +596,7 @@ fn derivatives_are_those_of_the_pattern() {
         }));
         for (i, step) in steps.into_iter().enumerate() {
             let column: Vec<f64> = if i < LOCAL {
-                let mut column = vec![0.0; points];
-                let slopes = &local[0].slopes[i];
-                column[local[0].start..][..slopes.len()].copy_from_slice(slopes);
+                let mut column = moved[i].clone();
                 if i > 0 {
                     column.iter_mut().for_each(|value| *value *= intensity);
                 }
@@ -674,10 +683,8 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
         }
     };
     near(&ours.y, &theirs.y);
-    for (ours, theirs) in ours.local.iter().zip(&theirs.local) {
-        for (ours, theirs) in ours.slopes.iter().zip(&theirs.slopes) {
-            near(ours, theirs);
-        }
+    for (ours, theirs) in ours.moved.iter().zip(&theirs.moved) {
+        near(ours, theirs);
     }
     let w = widths(48.0, BROADENING);
     assert!(
@@ -784,7 +791,9 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
             widths: &[&broadening],
             tails: &[],
             broadening: &[],
-            kept: [true; LOCAL],
+            moves: &[vec![]],
+            rows: 0,
+            heights: false,
         };
         let values = [&heights[..], own].concat();
         shape
@@ -812,21 +821,26 @@ fn the_divergence_spreads_any_pseudo_voigt_function() {
     }
 }
 
-/// One more peak than one task sums, and one fewer.
+/// At more points than one block has.
 #[test]
 fn a_pattern_is_the_sum_of_its_peaks() {
     let x = grid(60.0, 0.1, 300);
     for shape in every() {
-        for count in [CHUNK - 1, CHUNK, CHUNK + 1] {
+        for count in [1, 5, 17] {
             let peaks: Vec<[f64; 2]> = (0..count as u32)
                 .map(|i| [35.0 + 3.0 * f64::from(i), 1.0 + f64::from(i)])
                 .collect();
             let own = values(&shape);
             let all = profile(&shape, &x, &peaks, BROADENING, &own).accumulation;
-            assert_eq!(all.local.len(), count);
+            assert_eq!(all.heights.len(), count);
             let mut sum = vec![0.0; x.len()];
-            for peak in &peaks {
+            for (peak, heights) in peaks.iter().zip(&all.heights) {
                 let one = profile(&shape, &x, &[*peak], BROADENING, &own).accumulation;
+                let mut alone = vec![0.0; x.len()];
+                for (y, height) in alone[heights.start..].iter_mut().zip(&heights.values) {
+                    *y = peak[1] * height;
+                }
+                assert_eq!(alone, one.y);
                 sum.iter_mut().zip(one.y).for_each(|(a, b)| *a += b);
             }
             for (a, b) in all.y.iter().zip(sum) {

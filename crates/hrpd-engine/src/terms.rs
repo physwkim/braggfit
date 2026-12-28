@@ -9,7 +9,7 @@ use std::sync::Arc;
 use phasesmith_core::GridView;
 use serde::{Deserialize, Serialize};
 
-use crate::axial::{self, Axial};
+use crate::axial::{self, Axial, Tail};
 use crate::background::Momenta;
 use crate::energy::EnergyDetector;
 use crate::list::ListKind;
@@ -18,8 +18,8 @@ use crate::paired::Paired;
 use crate::plate::RoughnessAtIncidence;
 use crate::sampling::Nodes;
 use crate::shapes::{
-    Accumulation, Along, Analytic, Drawn, LOCAL, Numbers, PeakShape, Symmetric, Voigt, accumulate,
-    asymmetry_factor,
+    Accumulation, Along, Analytic, Drawn, Moves, Numbers, PeakShape, Samples, Symmetric, Voigt,
+    accumulate, asymmetry_factor,
 };
 use crate::tails::{Pulse, scaled_erfc};
 use crate::tof::{Bank, is_of_times};
@@ -2480,12 +2480,15 @@ pub(crate) struct Peaks<'a> {
     /// For each parameter that changes a width or a tail, the slopes of every peak's variance,
     /// Lorentzian width, rise, fall and share, times its intensity.
     pub broadening: &'a [Vec<Broadening>],
-    /// Which slopes of each peak will be read; the others may be left empty.
-    pub kept: [bool; LOCAL],
+    /// For each peak the rows that move with it, of `rows`.
+    pub moves: &'a [Vec<Moves>],
+    pub rows: usize,
+    /// Whether the peaks themselves are asked for.
+    pub heights: bool,
 }
 
 /// Points of a peak that are calculated at a time, so that they stay in the fastest cache.
-const BLOCK: usize = 256;
+pub(crate) const BLOCK: usize = 256;
 
 pub(crate) struct Profile {
     pub accumulation: Accumulation,
@@ -2707,7 +2710,7 @@ impl PseudoVoigt {
         let arcs = 2 * usize::from(self.axial.is_some());
         let own = peaks.broadening.len();
         let rows = own + values.len();
-        let accumulation = accumulate::<N>(nodes, peaks, rows, |peak, samples| {
+        let prepare = |peak: usize| {
             let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let widths = peaks.widths[peak];
             let intensity = peaks.intensity[peak];
@@ -2742,21 +2745,29 @@ impl PseudoVoigt {
             let heights_by = (0..arcs).map(|i| (own + i, unit(2 + i).map(|by| intensity * by)));
             let form = q.by_own.iter().enumerate();
             let form = form.map(|(i, by)| (own + arcs + i, chain(by.map(|by| intensity * by))));
-            let drawn = Drawn {
-                start: 0,
+            let chains = broadening.chain(heights_by).chain(form).collect();
+            let axial = Axial::new(position, [angle, end], heights, fwhm, eta);
+            Ok(Drawn {
+                support: 0..x.len(),
                 by_position: unit(0),
                 by_angle,
-                chains: broadening.chain(heights_by).chain(form).collect(),
-            };
-            samples.begin(&drawn);
-            let axial = Axial::new(position, [angle, end], heights, fwhm, eta);
+                chains,
+                with: (axial.near(x), axial.tail(), axial, [position, fwhm, a, b]),
+            })
+        };
+        type With = (Range<usize>, Tail, Axial, [f64; 4]);
+        let draw = |drawn: &Drawn<N, With>, on: Range<usize>, samples: &mut Samples<N>| {
+            let (near, tail, axial, [position, fwhm, a, b]) = &drawn.with;
             let used = samples.wanted();
             let wanted = std::array::from_fn(|i| i == 0 || used[i - 1]);
             let mut columns = [[0.0; BLOCK]; 9];
-            let near = axial.near(x);
-            let tail = axial.tail();
-            for part in [0..near.start, near.clone(), near.end..x.len()] {
-                let is_near = part == near;
+            let near = near.start.clamp(on.start, on.end)..near.end.clamp(on.start, on.end);
+            let parts = [
+                (on.start..near.start, false),
+                (near.clone(), true),
+                (near.end..on.end, false),
+            ];
+            for (part, is_near) in parts {
                 for x in x[part].chunks(BLOCK) {
                     match is_near {
                         true => {
@@ -2769,7 +2780,7 @@ impl PseudoVoigt {
                     if N == 8 {
                         for (i, x) in x.iter().enumerate() {
                             let z = (x - position) / fwhm;
-                            let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
+                            let [factor, by_z, by_a, by_b] = asymmetry_factor(z, *a, *b);
                             let value = columns[0][i];
                             (columns[..7].iter_mut()).for_each(|all| all[i] *= factor);
                             columns[1][i] -= value * by_z / fwhm;
@@ -2781,8 +2792,8 @@ impl PseudoVoigt {
                     samples.extend_columns(x.len(), &columns);
                 }
             }
-            Ok(drawn)
-        })?;
+        };
+        let accumulation = accumulate(nodes, peaks, rows, prepare, draw)?;
         Ok(Profile {
             accumulation,
             broadening: 0,

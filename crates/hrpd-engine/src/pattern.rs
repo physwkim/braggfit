@@ -1,7 +1,6 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
 mod alike;
-mod columns;
 mod contrast;
 pub(crate) mod density;
 mod extracted;
@@ -5127,12 +5126,27 @@ impl<'a> Model<'a> {
                 Slot::Amplitude(p) => gather(p, &|_, _, _| [0.0; LOCAL]),
             }
         });
-        let any = |i: usize| by_lines.iter().flatten().any(|(_, by)| by[i] != 0.0);
-        let kept = [
-            by_lines.iter().any(|own| !own.is_empty()) || given.iter().any(Option::is_some),
-            any(1),
-            any(2),
-        ];
+        let moments = (0..entries.len()).filter_map(|w| match entries[w] {
+            Slot::Moment(p, _) => Some((w, p)),
+            _ => None,
+        });
+        let moments: Vec<_> = moments.collect();
+        let sizes = execution().map_ordered(moments.len(), 2, |m| {
+            let (w, p) = moments[m];
+            gather(p, &|peak, p, r| {
+                let whole = peaks.scale_of(peak) * peaks.factor[peak].value * peaks.strength[peak];
+                let own = by_structure(peak, (p, r), entries[w]);
+                [own.abs() + whole.abs(), 0.0, 0.0]
+            })
+        });
+        let moving = by_lines.len() + sizes.len();
+        let mut moves = vec![Vec::new(); alike.first.len()];
+        for (row, own) in by_lines.iter().chain(&sizes).enumerate() {
+            for &(line, by) in own {
+                moves[line].push((row, by));
+            }
+        }
+        let heights = given.iter().any(Option::is_some);
         let values = self.values(params)?;
         let whole = alike.sums(peaks.intensity.iter().map(|own| [*own]).enumerate());
         let whole: Vec<f64> = whole.into_iter().map(|[own]| own).collect();
@@ -5163,7 +5177,9 @@ impl<'a> Model<'a> {
                         tails => &tails[start..end],
                     },
                     broadening: &broadening,
-                    kept,
+                    moves: &moves[start..end],
+                    rows: moving,
+                    heights,
                 },
                 values,
             )?;
@@ -5171,15 +5187,15 @@ impl<'a> Model<'a> {
             start = end;
         }
         let global = |k: usize, row: usize| &profiles[k].0.global[row];
-        let samples = |number: usize| -> (usize, [&[f64]; LOCAL]) {
+        let height = |number: usize| -> (usize, &[f64]) {
             if let Some(&point) = peaks.point.get(number) {
-                return (point, [&[1.0], &[0.0], &[0.0]]);
+                return (point, &[1.0]);
             }
             let mut profiles = profiles.iter();
             let found = profiles.find(|(.., run)| run.contains(&number));
             let (profile, .., run) = found.expect("every peak has a shape");
-            let local = &profile.local[number - run.start];
-            (local.start, local.slopes.each_ref().map(Vec::as_slice))
+            let own = &profile.heights[number - run.start];
+            (own.start, &own.values)
         };
 
         let mut background = vec![0.0; points];
@@ -5214,24 +5230,21 @@ impl<'a> Model<'a> {
                 }
             }
         };
-        let moments = (0..entries.len()).filter_map(|w| match entries[w] {
-            Slot::Moment(p, _) => Some((w, p)),
-            _ => None,
-        });
-        let moments: Vec<_> = moments.collect();
-        let sizes = execution().map_ordered(moments.len(), 2, |m| {
-            let (w, p) = moments[m];
-            gather(p, &|peak, p, r| {
-                let whole = peaks.scale_of(peak) * peaks.factor[peak].value * peaks.strength[peak];
-                let own = by_structure(peak, (p, r), entries[w]);
-                [own.abs() + whole.abs(), 0.0, 0.0]
-            })
-        });
-        let mut sums = columns::sums(points, &by_lines, samples);
+        let mut sums = vec![vec![0.0; points]; moving];
+        for (profile, ..) in &profiles {
+            for (sum, moved) in sums.iter_mut().zip(&profile.moved) {
+                (sum.iter_mut().zip(moved)).for_each(|(sum, moved)| *sum += moved);
+            }
+        }
+        for (&point, moves) in peaks.point.iter().zip(&moves) {
+            for (row, [by_intensity, ..]) in moves {
+                sums[*row][point] += by_intensity;
+            }
+        }
+        let sizes = sums.split_off(entries.len());
         // An angle that a powder does not tell leaves the rounding of what cancels, and the
         // refinement would follow it.
         let largest = |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-        let sizes = columns::sums(points, &sizes, samples);
         for ((w, _), size) in moments.iter().zip(&sizes) {
             if largest(&sums[*w]) <= ROUNDED * largest(size) {
                 sums[*w].fill(0.0);
@@ -5278,14 +5291,14 @@ impl<'a> Model<'a> {
             }
             reflections = execution().map_ordered(count, 2, |k| {
                 let spans = owned[k].iter().map(|&peak| {
-                    let (start, [heights, ..]) = samples(alike.of[peak]);
+                    let (start, heights) = height(alike.of[peak]);
                     (start, start + heights.len())
                 });
                 let start = spans.clone().map(|s| s.0).min().unwrap_or(0);
                 let end = spans.map(|s| s.1).max().unwrap_or(0).max(start);
                 let mut values = vec![0.0; end - start];
                 for &peak in &owned[k] {
-                    let (first, [heights, ..]) = samples(alike.of[peak]);
+                    let (first, heights) = height(alike.of[peak]);
                     for (v, height) in values[first - start..].iter_mut().zip(heights) {
                         *v += peaks.factor[peak].value * height;
                     }

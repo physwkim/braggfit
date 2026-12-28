@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::f64::consts::{LN_2, PI};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_io::{Form, Resolution};
@@ -1704,6 +1705,16 @@ impl Pulse {
     }
 }
 
+/// What draws a pulse.
+struct Pulsing {
+    position: f64,
+    own: Width,
+    rates: [f64; 3],
+    /// Between the tails, which are series where that is less work.
+    near: Range<usize>,
+    far: [Option<Far>; 2],
+}
+
 impl Shape for Pulsed {
     fn parameters(&self) -> Vec<Parameter> {
         Vec::new()
@@ -1758,7 +1769,7 @@ impl Shape for Pulsed {
         let x = nodes.x.as_slice();
         GridView::new(x).map_err(upstream)?;
         let rows = peaks.broadening.len();
-        let accumulation = accumulate::<6>(nodes, peaks, rows, |peak, samples| {
+        let prepare = |peak: usize| {
             let (position, widths) = (peaks.position[peak], peaks.widths[peak]);
             let tails = peaks.tails[peak];
             let [fwhm, eta] =
@@ -1783,18 +1794,52 @@ impl Shape for Pulsed {
                     [fwhm, eta].map(|q| q[1] * by_variance + q[2] * by_lorentzian);
                 (row, [0.0, by_fwhm, by_eta, rise, fall, share])
             });
-            let drawn = Drawn {
-                start: support.start,
-                by_position: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                by_angle: [0.0; 6],
-                chains: chains.collect(),
-            };
-            samples.begin(&drawn);
+            let chains: Vec<(usize, [f64; 6])> = chains.collect();
             let own = Width {
                 fwhm: fwhm[0],
                 eta: eta[0],
-                by_eta: samples.wanted()[2],
+                by_eta: chains.iter().any(|(_, by)| by[2] != 0.0),
             };
+            let clear = Far::begins(self.pulse, fwhm[0], rates);
+            let place = |reach: f64| {
+                let place = x.partition_point(|&x| x < position + reach);
+                place.clamp(support.start, support.end)
+            };
+            let first = place(-clear);
+            let last = x.partition_point(|&x| x <= position + clear);
+            let last = last.clamp(first, support.end);
+            let far = [support.start..first, last..support.end].map(|part| {
+                let (true, [Some(first), Some(last)]) = (
+                    Far::pays(part.len()),
+                    [x[part.clone()].first(), x[part].last()],
+                ) else {
+                    return None;
+                };
+                let ends = [first - position, last - position];
+                Some(Far::new(self.pulse, ends, own, rates))
+            });
+            Ok(Drawn {
+                support,
+                by_position: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                by_angle: [0.0; 6],
+                chains,
+                with: Pulsing {
+                    position,
+                    own,
+                    rates,
+                    near: first..last,
+                    far,
+                },
+            })
+        };
+        let draw = |drawn: &Drawn<6, Pulsing>, on: Range<usize>, samples: &mut Samples<6>| {
+            let &Pulsing {
+                position,
+                own,
+                rates,
+                ref near,
+                ref far,
+            } = &drawn.with;
             let one_by_one = |samples: &mut Samples<6>, x: &[f64]| {
                 let points: Vec<[f64; 7]> = (x.iter())
                     .map(|x| pulse(self.pulse, x - position, own, rates))
@@ -1813,19 +1858,16 @@ impl Shape for Pulsed {
                         samples.extend_columns(x.len(), &columns);
                     }
                 };
-            let far = |samples: &mut Samples<6>, x: &[f64]| {
-                let ([Some(first), Some(last)], true) = ([x.first(), x.last()], Far::pays(x.len()))
-                else {
+            let tail = |samples: &mut Samples<6>, x: &[f64], series: &Option<Far>| {
+                let Some(series) = series else {
                     return one_by_one(samples, x);
                 };
-                let ends = [first - position, last - position];
-                let series = Far::new(self.pulse, ends, own, rates);
                 let wanted = samples.wanted();
                 in_columns(samples, x, &|away, columns| {
                     series.at(away, wanted, columns);
                 });
             };
-            let near = |samples: &mut Samples<6>, x: &[f64]| {
+            let middle = |samples: &mut Samples<6>, x: &[f64]| {
                 let [rise, fall, _] = rates;
                 let begins = |rate| Bare::begins(self.pulse, own, rate);
                 let (Some(low), Some(high)) = (begins(rise), begins(fall)) else {
@@ -1841,15 +1883,12 @@ impl Shape for Pulsed {
                 one_by_one(samples, &x[first..last]);
                 bare(samples, &x[last..], 1.0, [fall, rise]);
             };
-            let x = &x[support];
-            let clear = Far::begins(self.pulse, fwhm[0], rates);
-            let before = x.partition_point(|&x| x < position - clear);
-            let after = x.partition_point(|&x| x <= position + clear).max(before);
-            far(samples, &x[..before]);
-            near(samples, &x[before..after]);
-            far(samples, &x[after..]);
-            Ok(drawn)
-        })?;
+            let near = near.start.clamp(on.start, on.end)..near.end.clamp(on.start, on.end);
+            tail(samples, &x[on.start..near.start], &far[0]);
+            middle(samples, &x[near.clone()]);
+            tail(samples, &x[near.end..on.end], &far[1]);
+        };
+        let accumulation = accumulate(nodes, peaks, rows, prepare, draw)?;
         Ok(Profile {
             accumulation,
             broadening: 0,

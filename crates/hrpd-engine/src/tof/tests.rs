@@ -343,7 +343,9 @@ fn a_line_ends_below_the_rounding_error() {
             widths: &widths,
             tails: &tails,
             broadening: &[],
-            kept: [true; 3],
+            moves: &[vec![]],
+            rows: 0,
+            heights: false,
         };
         let x: Vec<f64> = (0..10000).map(|i| 15000.0 + f64::from(i)).collect();
         let nodes = Nodes::new(&x, Bins::Point, 1, &[]).unwrap();

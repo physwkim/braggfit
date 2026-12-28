@@ -2,6 +2,7 @@
 //! has its own wavelength λ = 2 d sin θ.
 
 use std::f64::consts::PI;
+use std::ops::Range;
 
 use phasesmith_core::GridView;
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,7 @@ use crate::axial::Axial;
 use crate::background::Momenta;
 use crate::model::{Phase, Setup};
 use crate::sampling::Nodes;
-use crate::shapes::{Drawn, Voigt, accumulate, thompson_cox_hastings};
+use crate::shapes::{Drawn, Samples, Voigt, accumulate, thompson_cox_hastings};
 use crate::terms::{
     Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Term,
     TermSpec, Widths,
@@ -598,28 +599,30 @@ impl Shape for Plain {
         let x = nodes.x.as_slice();
         GridView::new(x).map_err(upstream)?;
         let rows = peaks.broadening.len();
-        let accumulation = accumulate::<3>(nodes, peaks, rows, |peak, samples| {
+        let prepare = |peak: usize| {
             let (position, widths) = (peaks.position[peak], peaks.widths[peak]);
             let [fwhm, eta] =
                 thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
-            let points = Axial::new(position, [position; 2], [0.0; 2], fwhm[0], eta[0]).at(x);
             let chains = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
                 let [by_variance, by_lorentzian, ..] = slopes[peak];
                 let [by_fwhm, by_eta] =
                     [fwhm, eta].map(|q| q[1] * by_variance + q[2] * by_lorentzian);
                 (row, [0.0, by_fwhm, by_eta])
             });
-            let points: Vec<_> = points.iter().map(|p| [p[0], p[1], p[5], p[6]]).collect();
-            let drawn = Drawn {
-                start: 0,
+            Ok(Drawn {
+                support: 0..x.len(),
                 by_position: [1.0, 0.0, 0.0],
                 by_angle: [0.0; 3],
                 chains: chains.collect(),
-            };
-            samples.begin(&drawn);
+                with: Axial::new(position, [position; 2], [0.0; 2], fwhm[0], eta[0]),
+            })
+        };
+        let draw = |drawn: &Drawn<3, Axial>, on: Range<usize>, samples: &mut Samples<3>| {
+            let points = drawn.with.at(&x[on]);
+            let points: Vec<_> = points.iter().map(|p| [p[0], p[1], p[5], p[6]]).collect();
             samples.extend(&points);
-            Ok(drawn)
-        })?;
+        };
+        let accumulation = accumulate(nodes, peaks, rows, prepare, draw)?;
         Ok(Profile {
             accumulation,
             broadening: 0,
