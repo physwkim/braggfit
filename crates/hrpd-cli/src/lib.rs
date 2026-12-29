@@ -128,9 +128,9 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
         };
         let mut stages = Vec::new();
         let mut search = None;
-        let mut notes = Vec::new();
+        let mut notes = project.snapshot().notes().to_vec();
         if let Some(input) = input {
-            notes = input.notes(folder(path), &project);
+            notes.extend(input.notes(folder(path), &project));
             if Input::is_structure(path) {
                 notes.push(
                     "a CIF has no instrument: neutrons of 1 Å are taken until you set another"
@@ -158,7 +158,6 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
             search = input.search.map(|search| search_of(path, search));
         } else {
             let snapshot = project.snapshot();
-            notes.extend_from_slice(snapshot.notes());
             let members = snapshot.experiment.patterns.iter();
             for phase in members.flat_map(|member| &member.setup.phases) {
                 for note in hrpd_pcr::cif_notes(phase) {

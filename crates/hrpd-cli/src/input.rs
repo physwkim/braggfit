@@ -31,7 +31,7 @@ use hrpd_project::change::{Layout, load};
 use hrpd_project::create::{Polarization, read_structure};
 use hrpd_project::groups::{Group, group};
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles, resolve_axes};
-use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
+use hrpd_project::{Axis, Caller, Command, LeftOut, Project, Reply, Search, calibration};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -2942,7 +2942,8 @@ impl Input {
             .chain(self.patterns.iter().map(|p| &p.data))
     }
 
-    /// What a person has to know about the data `project` was made of.
+    /// What a person has to know about the data and the stages of `project`, beside
+    /// [`hrpd_project::Snapshot::notes`].
     #[must_use]
     pub fn notes(&self, directory: &Path, project: &Project) -> Vec<String> {
         let snapshot = project.snapshot();
@@ -2972,6 +2973,11 @@ impl Input {
                 notes.push(format!("the tie of {name} is left out: this input has other parameters than the structure file"));
             }
         }
+        let is_freed = |name: &str| {
+            let mut free = self.stages.iter().flat_map(|stage| &stage.free);
+            free.any(|pattern| matches(pattern, name))
+        };
+        notes.extend(LeftOut::of(&snapshot).notes_of_stages(&snapshot, is_freed));
         notes
     }
 
@@ -3000,10 +3006,13 @@ impl Input {
         self.take_calibrations(&project)?;
         let snapshot = project.snapshot();
         let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
+        let mut left_out = LeftOut::of(&snapshot);
+        let gone = left_out.names().clone();
         // Entries that give a pattern its own value of a shared parameter.
         let mut separate = Vec::new();
         for pattern in self.parameters.keys() {
-            if !snapshot.params.keys().any(|name| matches(pattern, name)) {
+            let mut names = snapshot.params.keys().chain(&gone);
+            if !names.any(|name| matches(pattern, name)) {
                 if hrpd_engine::shared(&*snapshot.experiment, pattern)?.is_none() {
                     return Err(missing(&snapshot.experiment, pattern));
                 }
@@ -3012,7 +3021,7 @@ impl Input {
         }
         let (ties, _) = kept(ties, &snapshot.params);
         let mut commands = Vec::new();
-        for name in snapshot.params.keys().chain(separate) {
+        for name in snapshot.params.keys().chain(&gone).chain(separate) {
             // A pattern of names is not meant for what the file of the phase ties either.
             if let (Some(tie), false) = (ties.get(name), self.parameters.contains_key(name)) {
                 commands.push(Command::SetState {
@@ -3063,18 +3072,20 @@ impl Input {
                 state,
             });
         }
+        let commands = left_out.commands(&snapshot, commands)?;
         project.change(Caller::default(), commands)?;
         self.estimate_scales(&project)?;
         for own in &self.restraints {
             restraints.push(own.read(&self.phases, &project)?);
         }
+        left_out.restraints(&mut restraints);
         if !restraints.is_empty() {
             project.execute(Command::SetRestraints(restraints))?;
         }
         if self.model.restraints_by_chi2 {
             project.execute(Command::SetRestraintsByChi2(true))?;
         }
-        project.begin();
+        project.begin(left_out.notes());
         Ok(project)
     }
 
@@ -3172,6 +3183,7 @@ impl Input {
     pub fn free_stage(&self, project: &Project, stage: &Stage) -> Result<(), Error> {
         let snapshot = project.snapshot();
         let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
+        let left_out = LeftOut::of(&snapshot);
         let mut commands = Vec::new();
         // Shared parameters that a pattern of the stage gets its own one of.
         let mut separate: Vec<&String> = Vec::new();
@@ -3185,7 +3197,7 @@ impl Input {
                 names.push(pattern);
                 separate.push(pattern);
             }
-            if names.is_empty() {
+            if names.is_empty() && !left_out.names().iter().any(|own| matches(pattern, own)) {
                 return Err(missing(&snapshot.experiment, pattern));
             }
             for name in names {

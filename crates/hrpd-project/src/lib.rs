@@ -23,6 +23,7 @@ pub mod control_file;
 pub mod create;
 mod crystal;
 mod cut;
+mod displacement;
 pub mod emission;
 mod file;
 mod file_list;
@@ -93,6 +94,7 @@ pub use azint::Frames;
 pub use cell::AddCell;
 pub use compare::Compare;
 pub use crystal::{CrystalSimulation, FieldAt, Polarized};
+pub use displacement::LeftOut;
 pub use file::{VERSION, is_project};
 pub use file_list::FileList;
 pub use guard::{Panicked, guarded};
@@ -162,7 +164,7 @@ impl Snapshot {
     }
 
     /// What the change that made this snapshot has to say of the file it read, or of what did not go
-    /// over to other axes; of an opened project, what it had that is no more.
+    /// over to other axes; of an opened project or an input, what it had that is no more.
     #[must_use]
     pub fn notes(&self) -> &[String] {
         &self.notes
@@ -1708,13 +1710,15 @@ impl Project {
     }
 
     /// Makes the current state the start of the history: what led to it cannot be undone.
-    pub fn begin(&self) {
+    /// `notes` are what there is to say of it, see [`Snapshot::notes`].
+    pub fn begin(&self, notes: Vec<String>) {
         let mut owned = self.owned();
         let mut start = owned.current().successor();
         start.opening = Opening::new();
         start.revision = 0;
         start.origin = Origin::Start;
         start.same_step = false;
+        start.notes = notes.into();
         owned.history = vec![Arc::new(start)];
     }
 
