@@ -406,6 +406,9 @@ impl Sequence {
                 let text = format!("⚠ {done}; the table was not written: {reason}");
                 ui.label(colored(text, desk.colors.critical));
             }
+            _ if rows.iter().any(|row| !row.accepted) => {
+                ui.label(colored(format!("⚠ {done}"), desk.colors.critical));
+            }
             _ if !tally.warned.is_empty() => {
                 ui.label(colored(format!("⚠ {done}"), desk.colors.warning));
             }

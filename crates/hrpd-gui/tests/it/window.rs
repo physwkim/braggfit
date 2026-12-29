@@ -986,7 +986,7 @@ fn a_sequence_gives_a_table_and_a_trend() {
             Some(End::Sequence { .. })
         )
     });
-    assert!(screen.sees("4 of 4 files done, 3 accepted, none with a warning"));
+    assert!(screen.sees("⚠ 4 of 4 files done, 3 accepted, none with a warning"));
     screen.click("parameter to plot");
     let shown = screen
         .harness
