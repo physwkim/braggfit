@@ -38,6 +38,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --doc --workspace --locked
 
@@ -62,6 +63,7 @@ jobs:
           RUSTUP_TOOLCHAIN: ${{ steps.declared.outputs.rust }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - run: cargo check --workspace --locked
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.declared.outputs.rust }}
@@ -87,6 +89,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/all.tar.zst"
       # nextest reads windows of up to 128 MB (27), but does not write them.
       - run: |
@@ -138,7 +141,8 @@ jobs:
   other-systems:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Windows took 43 minutes for the workspace alone, without a cache.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -156,10 +160,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --workspace --locked
+          cache-on-failure: true
       - run: cargo nextest run --profile ci --locked -p braggfit-io -p braggfit-crystal -p braggfit-magnetic -p braggfit-mcp
       # Also after a failure of the tests above, so that one run shows all.
       - if: ${{ !cancelled() }}
         run: >
           cargo nextest run --profile ci --locked -p braggfit-cli
           --test cif --test first_fit --test pcr --test peaks --test simulate
+      # Only checked: with the window the libraries get other features, and all would be compiled twice.
+      - if: ${{ !cancelled() }}
+        run: cargo check --workspace --locked
