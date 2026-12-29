@@ -5706,7 +5706,10 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
         result["patterns"][0]["factors"].clone()
     };
     let opened = json!({ "path": "same.toml" });
-    client.call("open_project", opened.clone()).unwrap();
+    refined(
+        &client,
+        &client.call("open_project", opened.clone()).unwrap(),
+    );
 
     let asked = json!({
         "patterns": ["search.xy"],
