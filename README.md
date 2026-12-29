@@ -107,6 +107,7 @@ stages before the files. Tick "keep those of every file" in Series, or give `run
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
+A width above the step of the data is refused, one below it brings a warning.
 
 `file` may also be data of GSAS with constant steps of 2θ (`.fxye`, `.gsa`, `.raw`), whose angles are hundredths of a degree.
 It may be as a diffractometer or a program left it, which is told by what stands in it: `.xrdml`, `.udf` and `.csv` of PANalytical,
@@ -1693,7 +1694,8 @@ files with a warning. The exit code does not change.
 `hrpd peaks` lists the peaks of a pattern with their place, d, width, height and area, each with its uncertainty. A peak is
 listed if it stands out by `--significance` of its standard deviations, 5 unless told otherwise; data without uncertainties
 get them from their scatter. A top
-broader than the others is listed as two lines where these fit it better than one. A peak
+broader than the others is listed as two lines where these fit it better than one. A bump whose like stands beside
+other strong lines too belongs to the shape of the lines: it is listed, but not used. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
 `--remove` and `--unused` change it, `--within 3=0.02` says how far a cell may place the reflection of peak 3 from it (without this it
 comes from the fit: 3 esd, at least a third of the width or 0.03°), and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
