@@ -491,7 +491,8 @@ fn what_a_cif_has_wrong_is_said_when_it_is_added_and_when_a_project_is_opened() 
     screen.until("reason", |s| s.sees("Z1 O 0.1 0.6 0.1 -0.5"));
     add(&mut screen, "Z1 O 0.1 0.6 0.1 1 -0.003");
     let below = "Z1 has a displacement below zero in the file";
-    screen.until("note", |s| s.sees(below));
+    screen.until("note", |s| s.sees(&format!("phase2: {below}")));
+    assert!(!screen.sees("phase2: phase2:"));
     screen.settle();
     screen.picture("cif-note");
     screen.click("Close the notes");
