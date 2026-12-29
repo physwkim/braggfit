@@ -16,6 +16,8 @@ const BACKGROUND: usize = 10;
 const STEPS: usize = 20;
 /// Of the logarithm of the width, of η and of the skew.
 const SHAPE: [usize; 3] = [3, 2, 1];
+/// By how much one line may differ from the others: its place and width in widths, η and skew.
+const OWN_SHAPE: f64 = 0.2;
 
 /// What is fitted.
 #[derive(Clone, Copy)]
@@ -57,12 +59,26 @@ pub struct Decomposed {
     /// not fit. Squares over N points weigh as much as N over this of independent ones.
     pub correlation: f64,
     equations: Equations,
+    /// Those with the shape of each line free within [`OWN_SHAPE`].
+    loose: Loose,
+}
+
+/// After the heights of the lines there is one unknown for each change of the shape of one.
+#[derive(Clone, Debug)]
+struct Loose {
+    equations: Equations,
+    /// The line that each change belongs to.
+    of: Vec<usize>,
+    /// Squares left with all lines.
+    squares: f64,
 }
 
 /// Of the heights, with the background solved for.
 #[derive(Clone, Debug)]
 struct Equations {
     size: usize,
+    /// Squares that are not worth another step.
+    settled: f64,
     matrix: Vec<f64>,
     right: Vec<f64>,
     /// Squares left with the background alone.
@@ -74,7 +90,13 @@ struct Equations {
 impl Equations {
     /// The heights, none negative, of those columns that `present` has, by coordinate descent
     /// from `start`: of columns that hardly differ it settles the sum, and no pivot vanishes.
-    fn solve(&self, start: &[f64], present: &dyn Fn(usize) -> bool) -> (Vec<f64>, f64) {
+    /// Unknowns from `signed` on may be negative.
+    fn solve(
+        &self,
+        start: &[f64],
+        signed: usize,
+        present: &dyn Fn(usize) -> bool,
+    ) -> (Vec<f64>, f64) {
         const SWEEPS: usize = 5_000;
         let n = self.size;
         let columns: Vec<usize> = (0..n)
@@ -96,15 +118,17 @@ impl Equations {
             let mut gained = 0.0;
             for &i in &columns {
                 let own = self.matrix[i * n + i];
-                let new = (now[i] + pull[i] / own).max(0.0);
+                let new = now[i] + pull[i] / own;
+                let new = if i < signed { new.max(0.0) } else { new };
                 let by = new - now[i];
-                if by != 0.0 {
-                    gained += by * by * own;
+                let gain = by * by * own;
+                if gain > self.settled / n as f64 {
+                    gained += gain;
                     now[i] = new;
                     change(i, by, &mut pull);
                 }
             }
-            if gained < 1.0e-5 {
+            if gained < self.settled {
                 break;
             }
         }
@@ -244,10 +268,67 @@ impl Fit<'_> {
         }
         Equations {
             size: n,
+            settled: 1.0e-5,
             matrix,
             right,
             without: total - dot(&solved, &of_counts),
             solved: vec![0.0; n],
+        }
+    }
+
+    /// The changes of the lines that would show, in units of what is allowed.
+    fn loose(&self, bent: &Bent, mut columns: Vec<Column>, heights: &[f64], of_one: f64) -> Loose {
+        let own = (self.hkls.iter()).map(|hkl| self.reflection(bent, hkl[0]));
+        let foreign = self.foreign.iter().map(|at| self.peak(bent, *at));
+        let peaks: Vec<Peak> = own.chain(foreign).collect();
+        let changes: [fn(&mut Peak, f64); 4] = [
+            |own, by| own.at += by * own.fwhm,
+            |own, by| own.fwhm *= 1.0 + by,
+            |own, by| own.eta += by,
+            |own, by| own.skew += by,
+        ];
+        let mut of = Vec::new();
+        for (i, (peak, height)) in peaks.iter().zip(heights).enumerate() {
+            for change in changes {
+                const BY: f64 = 1.0e-3;
+                let [up, down] = [BY, -BY].map(|by| {
+                    let mut moved = peak.clone();
+                    change(&mut moved, by);
+                    self.column(&moved)
+                });
+                let first = up.first.min(down.first);
+                let last = (up.first + up.values.len()).max(down.first + down.values.len());
+                let mut slope = vec![0.0; last - first];
+                for (own, sign) in [(&up, 1.0), (&down, -1.0)] {
+                    let by = sign * height * OWN_SHAPE / (2.0 * BY);
+                    for (slope, own) in slope[own.first - first..].iter_mut().zip(&own.values) {
+                        *slope += by * own;
+                    }
+                }
+                let slope = Column {
+                    first,
+                    values: slope,
+                };
+                if slope.dot(&slope) > of_one {
+                    columns.push(slope);
+                    of.push(i);
+                }
+            }
+        }
+        let mut equations = self.equations(&columns);
+        let n = equations.size;
+        equations.settled = 1.0e-4 * of_one;
+        for i in peaks.len()..n {
+            equations.matrix[i * n + i] += of_one;
+        }
+        let mut start = heights.to_vec();
+        start.resize(n, 0.0);
+        let (solved, squares) = equations.solve(&start, peaks.len(), &|_| true);
+        equations.solved = solved;
+        Loose {
+            equations,
+            of,
+            squares,
         }
     }
 
@@ -514,7 +595,7 @@ impl Whole<'_> {
         let solve = |bent: &Bent, start: &[f64]| {
             let columns = fit.columns(bent);
             let mut equations = fit.equations(&columns);
-            let (heights, squares) = equations.solve(start, &|_| true);
+            let (heights, squares) = equations.solve(start, columns.len(), &|_| true);
             equations.solved = heights;
             (columns, equations, squares)
         };
@@ -561,16 +642,21 @@ impl Whole<'_> {
                     height: *height,
                 }
             });
+        let reflections = reflections.collect();
+        let correlation = correlation(&left);
+        let of_one = squares * correlation / fit.counts.len() as f64;
+        let loose = fit.loose(bent, columns, &equations.solved, of_one);
         Ok(Decomposed {
             cell,
             zero: bent.zero,
-            reflections: reflections.collect(),
+            reflections,
             foreign: fit.foreign[..fit.foreign.len() - self.aside.len()].to_vec(),
             points: fit.counts.len(),
             squares,
             rwp: (squares / total).sqrt(),
-            correlation: correlation(&left),
+            correlation,
             equations,
+            loose,
         })
     }
 }
@@ -586,7 +672,20 @@ impl Decomposed {
     #[must_use]
     pub fn squares_with(&self, present: &[bool]) -> f64 {
         let has = |i: usize| present.get(i).copied().unwrap_or(true);
-        self.equations.solve(&self.equations.solved, &has).1
+        let Equations { size, solved, .. } = &self.equations;
+        self.equations.solve(solved, *size, &has).1
+    }
+
+    /// By how much the squares rise without the others, if each line that is left may have a shape
+    /// of its own: a reflection on the flank of a strong one takes the error of its shape.
+    #[must_use]
+    pub fn missed_with(&self, present: &[bool]) -> f64 {
+        let has = |i: usize| present.get(i).copied().unwrap_or(true);
+        let lines = self.equations.size;
+        let Loose { equations, of, .. } = &self.loose;
+        let of = |i: usize| i.checked_sub(lines).map_or(i, |own| of[own]);
+        let left = equations.solve(&equations.solved, lines, &|i| has(of(i))).1;
+        (left - self.loose.squares).max(0.0)
     }
 
     /// How many of the heights of those reflections the pattern determines, if its squares are

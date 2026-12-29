@@ -16,6 +16,20 @@ fn hrpd(folder: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// 1 0 0, which the group forbids, is on the flank of 0 1 1, the most skewed line of the pattern.
+#[test]
+fn the_error_of_a_shape_is_no_reflection_that_is_seen() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let cell = ["--try", "5.6 7.1 8.9 90 90 90"];
+    let done = hrpd(&examples, &[&["index", "search.toml"], &cell[..]].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    let mut table = said
+        .lines()
+        .skip_while(|own| !own.starts_with("cell  behind"));
+    let first = table.nth(1).unwrap_or_default();
+    assert!(first.ends_with("  P 21 21 21"), "{said}");
+}
+
 /// The tails of all lines end at the same distance, as behind a monochromator.
 #[test]
 fn bumps_in_the_shape_of_the_lines_do_not_hide_the_cell() {
