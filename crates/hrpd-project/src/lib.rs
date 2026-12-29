@@ -148,19 +148,17 @@ impl Snapshot {
     }
 
     /// What the change that made this snapshot has to say of the file it read, or of what did not go
-    /// over to other axes.
+    /// over to other axes; of an opened project, what it had that is no more.
     #[must_use]
     pub fn notes(&self) -> &[String] {
-        match self.origin {
-            Origin::Changed(
-                Command::AddPhase { .. }
-                | Command::ChangeAxes(_)
-                | Command::LowerSymmetry(_)
-                | Command::StackLayers(_)
-                | Command::LoadPairs { .. }
-                | Command::TakeCalibration { .. },
-            ) => &self.notes,
-            _ => &[],
+        &self.notes
+    }
+
+    /// To be changed into the next one.
+    fn successor(&self) -> Self {
+        Self {
+            notes: Arc::default(),
+            ..self.clone()
         }
     }
 
@@ -447,7 +445,8 @@ pub enum Command {
         axial: Option<[f64; 2]>,
     },
     /// Goniometer radius of a pattern in Bragg-Brentano geometry, which brings in
-    /// `pattern/displacement`, or nothing to take that out. Another radius keeps its value. An
+    /// `pattern/displacement`, or nothing to take that out. Another radius keeps its value. A plate
+    /// that the beam passes or meets at a fixed angle has no such parameter. An
     /// absorption term has a radius of its own.
     SetRadius {
         pattern: String,
@@ -1641,7 +1640,7 @@ impl Project {
     /// Makes the current state the start of the history: what led to it cannot be undone.
     pub fn begin(&self) {
         let mut owned = self.owned();
-        let mut start = (**owned.current()).clone();
+        let mut start = owned.current().successor();
         start.origin = Origin::Start;
         start.same_step = false;
         owned.history = vec![Arc::new(start)];
@@ -1752,7 +1751,7 @@ impl Project {
         let mut made: Vec<Snapshot> = Vec::new();
         for change in changes {
             let mut next = match change.command {
-                Command::Restore { revision } => (*owned.at(Some(revision))?).clone(),
+                Command::Restore { revision } => owned.at(Some(revision))?.successor(),
                 _ => {
                     let mut current = made.last().unwrap_or(owned.current());
                     let cleared;
@@ -1782,7 +1781,7 @@ impl Project {
         };
         let revision =
             to.ok_or_else(|| ProjectError::Refused(format!("there is nothing to {name}")))?;
-        let mut next = (*owned.at(Some(revision))?).clone();
+        let mut next = owned.at(Some(revision))?.successor();
         next.author = caller.author;
         next.origin = match forward {
             true => Origin::Redone { revision },
@@ -1801,7 +1800,7 @@ fn changed_by(
     change: &Change,
     threads: usize,
 ) -> Result<Snapshot, EngineError> {
-    let mut next = current.clone();
+    let mut next = current.successor();
     // A list of peaks is no part of the model, so the fit stays with it.
     match &change.command {
         Command::FindPeaks { pattern, search } => {
@@ -2445,7 +2444,7 @@ fn rescale(
 
 /// The snapshot with the values of a fit that started from it.
 fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
-    let mut next = from.clone();
+    let mut next = from.successor();
     let report = Report::from(outcome);
     next.report = Some(Arc::new((method, report.clone())));
     next.origin = Origin::Refined { method, report };

@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, BackgroundSpec, Body, Cloud, Experiment, Extraction, FormFactor, Line, Listing,
-    Magnetic, Member, Modulated, Params, PeakShape, Phase, Radiation, Restraint, Sampling,
-    ScatteringLength, Setup, Site, Stacked, TermSpec, Weighting,
+    Anomalous, BackgroundSpec, Body, Cloud, EngineError, Experiment, Extraction, FormFactor, Line,
+    Listing, Magnetic, Member, Modulated, Param, Params, PeakShape, Phase, Quantity, Radiation,
+    Resolved, Restraint, Sampling, ScatteringLength, Setup, Site, Stacked, State, TermSpec,
+    Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -504,8 +505,28 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
     if let Some(index) = left.next() {
         return Err(format!("experiment {index} is missing"));
     }
+    let mut gone: Vec<(BTreeSet<String>, bool)> = Vec::new();
+    for (index, (experiment, _, needed)) in experiments.iter_mut().enumerate() {
+        let own = displacements(experiment, needed);
+        let own = own.filter(|name| {
+            let mut history = saved.history.iter().filter(|s| s.experiment == index);
+            history.any(|snapshot| snapshot.params.contains_key(name))
+        });
+        let own: BTreeSet<String> = own.collect();
+        let names_one = |restraint: &Restraint| {
+            matches!(&restraint.quantity, Quantity::Sum(terms)
+                if terms.iter().any(|(_, name)| own.contains(name)))
+        };
+        let restrained = experiment.restraints.iter().any(names_one);
+        if restrained {
+            let restraints = &mut Arc::make_mut(experiment).restraints;
+            restraints.retain(|restraint| !names_one(restraint));
+        }
+        gone.push((own, restrained));
+    }
     let peaks: Vec<_> = saved.peaks.into_iter().map(Arc::new).collect();
     let mut history = Vec::new();
+    let mut told = Vec::new();
     for (revision, mut snapshot) in saved.history.into_iter().enumerate() {
         let (experiment, cuts, needed) = at(&experiments, snapshot.experiment, "experiment")?;
         if saved.format_version < 31 {
@@ -519,6 +540,20 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
                 let params = &mut snapshot.params;
                 params.entry(name.clone()).or_insert_with(|| param.clone());
             }
+        }
+        let (own, restrained) = &gone[snapshot.experiment];
+        let lost = without(&mut snapshot.params, own).map_err(|error| error.to_string())?;
+        if *restrained
+            || (lost.iter()).any(|(_, param)| param.value != 0.0 || param.state != State::Fixed)
+        {
+            snapshot.fit = None;
+        }
+        let notes = lost
+            .iter()
+            .map(|(name, param)| no_displacement(name, param.value));
+        let mut notes: Vec<String> = notes.collect();
+        if *restrained {
+            notes.push("the restraints that named it are left out too".into());
         }
         let saved = snapshot;
         if let Some(name) = needed.keys().find(|name| !saved.params.contains_key(*name)) {
@@ -553,13 +588,65 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
             no_data: false,
             notes: Arc::default(),
         };
+        told = notes;
         crate::mirror::settle(&mut snapshot);
         history.push(Arc::new(snapshot));
     }
-    if history.is_empty() {
-        return Err("the history is empty".into());
-    }
+    let last = history.last_mut().ok_or("the history is empty")?;
+    Arc::make_mut(last).notes = told.into();
     Ok(history)
+}
+
+/// Before `is_plate_in_transmission_or_fixed` of the engine every pattern with a radius had one.
+fn displacements(experiment: &Experiment, needed: &Params) -> impl Iterator<Item = String> {
+    let alone = experiment.patterns.len() == 1;
+    let of_radius = (experiment.patterns.iter()).filter(|own| own.setup.radius_mm.is_some());
+    let names = of_radius.map(move |own| match alone {
+        true => "pattern/displacement".to_owned(),
+        false => format!("{}/displacement", own.name),
+    });
+    names.filter(|name| !needed.contains_key(name))
+}
+
+/// Takes the parameters `gone` out. One that is tied to them stays at its value.
+fn without(
+    params: &mut Params,
+    gone: &BTreeSet<String>,
+) -> Result<Vec<(String, Param)>, EngineError> {
+    if !gone.iter().any(|name| params.contains_key(name)) {
+        return Ok(Vec::new());
+    }
+    let values = Resolved::new(params)?.params;
+    for (name, param) in params.iter_mut() {
+        let tied = match &param.state {
+            State::Tied(formula) => formula.names().into_iter().any(|own| gone.contains(own)),
+            _ => false,
+        };
+        if tied {
+            (param.value, param.state) = (values[name].value, State::Fixed);
+        }
+    }
+    Ok((gone.iter())
+        .filter_map(|name| {
+            let own = params.remove(name)?;
+            let value = values[name].value;
+            Some((name.clone(), Param { value, ..own }))
+        })
+        .collect())
+}
+
+fn no_displacement(name: &str, value: f64) -> String {
+    let moved = match value == 0.0 {
+        true => String::new(),
+        false => format!(
+            "; it was {value} mm, so the lines are no more where they were until the zero, the \
+             offset or the cell is refined again"
+        ),
+    };
+    format!(
+        "{name} is left out: it is the law of a plate in symmetric reflection, and this one the \
+         beam passes or meets at a fixed angle. The offset of the specimen has the law for it{moved}"
+    )
 }
 
 pub(crate) fn read(path: &Path) -> Result<Vec<Arc<Snapshot>>, ProjectError> {

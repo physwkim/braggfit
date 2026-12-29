@@ -1744,10 +1744,10 @@ fn a_plate_that_the_beam_passes_stands_off_the_axis() {
         let own = &p.toml["specimen"][table];
         assert_eq!(own["offset"].as_bool(), Some(true), "{table}");
         let radius = number(&p.toml["instrument"]["radius_mm"]);
-        near(p.value("pattern/displacement"), 0.03 * radius * PI / 360.0);
+        near(p.value("Cubic/shift_cos_theta"), -0.03);
         near(p.value("pattern/offset_across"), 0.0);
         near(p.value("pattern/offset_along"), -0.02 * radius * PI / 180.0);
-        assert!(p.is_free("pattern/displacement") && p.is_free("pattern/offset_along"));
+        assert!(p.is_free("Cubic/shift_cos_theta") && p.is_free("pattern/offset_along"));
         assert!(!p.is_free("pattern/offset_across"));
     }
 }

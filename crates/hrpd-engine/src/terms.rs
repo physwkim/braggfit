@@ -489,6 +489,15 @@ pub enum TermSpec {
 }
 
 impl TermSpec {
+    /// Whether it says that the specimen is a plate whose displacement does not move the lines as
+    /// cos θ, so that there is no `pattern/displacement`; [`TermSpec::Offset`] has the law for it.
+    fn is_plate_in_transmission_or_fixed(&self) -> bool {
+        matches!(
+            self,
+            Self::FixedIncidence { .. } | Self::Transmission { .. }
+        )
+    }
+
     pub fn build(&self, phases: &[Phase]) -> Result<Arc<dyn Term>, EngineError> {
         let phase = |index: usize| {
             let phase = phases.get(index);
@@ -1183,12 +1192,14 @@ impl Terms {
                 ends,
             )),
         ];
-        if let Some(radius_mm) = setup.radius_mm {
+        let specs = || setup.terms.iter().filter_map(|term| term.spec());
+        if let Some(radius_mm) = setup.radius_mm
+            && !specs().any(|spec| spec.is_plate_in_transmission_or_fixed())
+        {
             terms.push(Arc::new(Displacement { radius_mm }));
         }
         let except = LineAbsorption::of(&setup.terms);
         let thicknesses = LineThickness::of(&setup.terms);
-        let specs = || setup.terms.iter().filter_map(|term| term.spec());
         let plate = specs().find_map(|spec| match spec {
             TermSpec::Transmission { incidence, .. } => Some(incidence),
             _ => None,

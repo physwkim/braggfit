@@ -1106,7 +1106,11 @@ fn fractions(fractions: &[Fraction]) {
 }
 
 fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
-    let experiment = &project.snapshot().experiment;
+    let snapshot = project.snapshot();
+    for note in snapshot.notes() {
+        println!("note: {note}");
+    }
+    let experiment = &snapshot.experiment;
     let phases = (experiment.patterns.iter()).flat_map(|pattern| &pattern.setup.phases);
     let told: Vec<&String> = phases.flat_map(|phase| phase.cif_notes()).collect();
     let notes = (input.iter()).flat_map(|input| input.notes(folder(path), project));
