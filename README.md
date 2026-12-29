@@ -2,6 +2,7 @@
 
 Powder diffraction Rietveld and Le Bail refinement on merged patterns, on top of
 [PhaseSmith](LICENSE-PhaseSmith). Design: [docs/design.md](docs/design.md).
+New here? Start with the [user guide](docs/guide.md).
 
 ```sh
 cargo build --release
