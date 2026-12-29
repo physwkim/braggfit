@@ -299,27 +299,11 @@ fn a_fit_is_followed_and_its_curves_are_shown() {
 
 #[test]
 fn closing_ends_a_running_fit() {
-    let mut session = opened("closing", 40_000);
+    let path = folder("closing-project").join("project.json");
+    save(&crate::structure::slow_project(), &path);
+    let mut session = session("closing");
+    open(&session, &path);
     let base = session.view().now();
-    let names: Vec<String> = session
-        .view()
-        .rows
-        .iter()
-        .map(|row| row.name.clone())
-        .collect();
-    let free = names
-        .into_iter()
-        .filter(|name| name.starts_with("g/") || name.contains("background"));
-    let states = free.map(|name| Command::SetState {
-        name,
-        state: State::Free {
-            min: None,
-            max: None,
-        },
-    });
-    act(&session, Action::Change(states.collect()), base)
-        .result
-        .unwrap();
     act(&session, Action::Refine(Method::Rietveld), base)
         .result
         .unwrap();

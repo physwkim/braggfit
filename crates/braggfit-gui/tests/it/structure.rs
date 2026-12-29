@@ -747,7 +747,7 @@ fn what_an_ion_meets_has_its_surface_where_it_can_go_on() {
 }
 
 /// A fit that takes seconds and does not start at its end.
-fn slow(name: &str) -> Screen {
+pub fn slow_project() -> Project {
     let mut setup = setup(4_000, 1.0);
     let phase = |i| Phase::from_cif_text(&format!("p{i}"), Arc::from(PEROVSKITE)).unwrap();
     setup.phases = (0..2).map(phase).collect();
@@ -778,8 +778,12 @@ fn slow(name: &str) -> Screen {
             project.execute(Command::SetState { name, state }).unwrap();
         }
     }
+    project
+}
+
+fn slow(name: &str) -> Screen {
     let path = folder(name).join("p.json");
-    save(&project, &path);
+    save(&slow_project(), &path);
     Screen::opened(name, &path, SIZES[0])
 }
 

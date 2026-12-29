@@ -527,13 +527,8 @@ fn the_curve_of_a_le_bail_fit_stays_during_the_next_refinement() {
 #[test]
 fn closing_during_a_fit_asks_and_ends_it() {
     let path = folder("closing-window").join("p.json");
-    save(&project(40_000), &path);
+    save(&crate::structure::slow_project(), &path);
     let mut screen = open(&path);
-    screen.click("All parameters");
-    screen.click("Refine shown");
-    screen.until("change", |s| {
-        s.session().view().snapshot.params["g/a"].state != braggfit_engine::State::Fixed
-    });
     screen.click("Refine");
     screen.until("fit", |s| s.session().view().running().is_some());
     screen.close_button();

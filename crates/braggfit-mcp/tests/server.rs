@@ -2622,7 +2622,12 @@ fn a_form_factor_is_given_as_pairs() {
 
 #[test]
 fn a_running_fit_is_watched_and_cancelled() {
-    let shared = project(60_000, 500);
+    let mut setup = project(4000, 500).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    // For seconds, so that it is not over before it is looked at.
+    setup.background_terms = 1000;
+    let shared = Project::new(setup).unwrap();
     let place = Place::new("cancel", Some(shared.clone()));
     let client = place.client();
     let base = client
