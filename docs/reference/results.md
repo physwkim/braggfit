@@ -176,7 +176,7 @@ any other map; the cell must be that of the phase within 0.1 %, and the group is
 |---|---|
 | `map.ccp4`, `.map`, `.mrc` | one cell of the map as MRC2014, the format of CCP4 |
 | `map.grd` | text for VESTA, which does not read the other |
-| `peaks.txt` | the list |
+| `peaks.txt` | the list, as in `--out peaks.txt` |
 | `lab6.mem`, `lab6.prf` | Dysnomia, see below |
 | `lab6.fou`, `lab6.inp` | GFourier and Fourier, see below |
 

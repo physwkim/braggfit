@@ -67,12 +67,12 @@ left out is said under the pattern.
 ## Files that do not say their layout
 
 A file of several banks, or one that does not say how it is laid out, is given its layout with `--as` in the commands
-`hrpd pattern …`, `as` in `[data]` and in `load_data`, and "read as" beside "Load data…" in the window. This goes for
+`hrpd pattern`, `as` in `[data]` and in `load_data`, and "read as" beside "Load data…" in the window. This goes for
 angles, times, energies and G(r).
 
-| Value | Meaning |
+| Option | Meaning |
 |---|---|
-| `fullprof:3` | FullProf's number of the format (`Ins`) |
+| `--as fullprof:3` | FullProf's number of the format (`Ins`) |
 | `fullprof:14,2` | the second bank of it |
 | `gsas-times:2` | a bank of GSAS by time of flight |
 | `columns:1,3` | the third of many columns; a third number is the column of the uncertainties |
@@ -326,7 +326,7 @@ pairs. **Window:** Reflections under Tools, with the distance as a field. **AI c
 
 ## Change the kind of data in a project
 
-| To | Window | `load_data` with |
+| To | Window | AI client: `load_data` with |
 |---|---|---|
 | times of flight | "Load times of flight…" in the step Data | `time_of_flight` |
 | energies | "Load energies…" | `energy_dispersive`, which needs only the angle of the detector |

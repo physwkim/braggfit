@@ -57,7 +57,7 @@ allows for neighbours that smoothing has made alike.
 
 **Window:** Tools, Peaks of the pattern. It draws the smoothed curve while it is open.
 
-**AI client:** `find_peaks`, `edit_peaks` and `list_peaks`. `find_peaks` and `plot` take `smoothing`, and `threads` is the
+**AI client:** `find_peaks`, `edit_peaks` and `list_peaks`. `find_peaks` and `plot` take `smoothing`, and over MCP `threads` is the
 same limit.
 
 **Lines of other wavelengths.** "Other lines" in the same tool shows where the planes under the pointer, or of the chosen

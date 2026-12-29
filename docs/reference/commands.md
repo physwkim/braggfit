@@ -9,7 +9,7 @@
 - [Server for an AI client](#server-for-an-ai-client)
 - [Programs on top of hrpd](#programs-on-top-of-hrpd)
 
-`hrpd --help` lists all commands, `hrpd rietveld --help` the options of one.
+`hrpd help` lists all commands, `hrpd help rietveld` the options of one.
 
 ## The commands at a glance
 

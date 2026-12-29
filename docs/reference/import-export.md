@@ -62,7 +62,7 @@ for times of flight goes onto a pattern of a bank only: it sets the angle, difC,
 
 **Window:** the menu "Import". **AI client:** `import_model`.
 
-**Moments.** A PCR file with moments needs the [table of magnetic form factors](magnetism.md): "Choose table…" in the window's form for
+**Moments.** A PCR file with moments needs the [table of magnetic form factors](magnetism.md#form-factors): "Choose table…" in the window's form for
 a PCR file, `magnetic_form_factors` in `import_model`.
 
 **What the file leaves open.** The form also asks how the sample was held and for its temperature where the file leaves that open:

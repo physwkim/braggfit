@@ -157,12 +157,12 @@ Layers with stacking faults have a [page of their own](layers.md).
 
 ### extinction
 
-| `model` | Formula | Parameter `<phase>/extinction` |
+| Model | Formula | Parameter `<phase>/extinction` |
 |---|---|---|
-| `"empirical"` | \|F\|² is divided by (1 + 0.001 X \|F\|² λ³ / sin 2θ)^½ | X |
-| `"sabine"` | T. M. Sabine, R. B. Von Dreele and J.-E. Jørgensen, *Acta Cryst.* A44 (1988) 374–379, for a powder whose crystallites all have one size | D² (µm²), D the edge of a cube; for a sphere of diameter D it is (3D/4)², for a cylinder (8D/3π)² |
+| `model = "empirical"` | \|F\|² is divided by (1 + 0.001 X \|F\|² λ³ / sin 2θ)^½ | X |
+| `model = "sabine"` | T. M. Sabine, R. B. Von Dreele and J.-E. Jørgensen, *Acta Cryst.* A44 (1988) 374–379, for a powder whose crystallites all have one size | D² (µm²), D the edge of a cube; for a sphere of diameter D it is (3D/4)², for a cylinder (8D/3π)² |
 
-`sabine` is for neutrons, or X-rays polarised perpendicular to the plane of diffraction; a fit with other X-rays says so.
+Sabine's is for neutrons, or X-rays polarised perpendicular to the plane of diffraction; a fit with other X-rays says so.
 
 ### becker_coppens
 
