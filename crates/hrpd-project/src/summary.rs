@@ -99,6 +99,20 @@ pub(crate) fn unit(experiment: &Experiment, name: &str) -> Option<&'static str> 
     }
 }
 
+/// Whether a difference is no more than the rounding of numbers as large as the points.
+fn is_rounding(difference: f64, points: &[Point]) -> bool {
+    let largest = points.iter().map(|p| p.value.abs()).fold(0.0, f64::max);
+    difference.abs() <= 1e-12 * largest
+}
+
+/// The variance of points without errors.
+fn scattered(variance: f64, points: &[Point]) -> f64 {
+    match is_rounding(variance.sqrt(), points) {
+        true => 0.0,
+        false => variance,
+    }
+}
+
 /// Mean, its esd and reduced χ² of points with their weights.
 fn mean(points: &[Point], weights: &[f64], weighted: bool) -> (f64, Option<f64>, Option<f64>) {
     let total: f64 = weights.iter().sum();
@@ -109,7 +123,10 @@ fn mean(points: &[Point], weights: &[f64], weighted: bool) -> (f64, Option<f64>,
     let scatter = (more > 0).then(|| left / more as f64);
     match weighted {
         true => (mean, Some(total.sqrt().recip()), scatter),
-        false => (mean, scatter.map(|s| (s / total).sqrt()), None),
+        false => {
+            let esd = scatter.map(|s| (scattered(s, points) / total).sqrt());
+            (mean, esd, None)
+        }
     }
 }
 
@@ -132,6 +149,12 @@ fn trend(points: &[Point], weights: &[f64], weighted: bool) -> Option<Trend> {
         .sum();
     let along = |&(x, y, w): &(f64, f64, f64)| w * (x - middle) * (y - height);
     let slope = placed.iter().map(along).sum::<f64>() / spread;
+    let places = || placed.iter().map(|(x, ..)| *x);
+    let length = places().fold(f64::MIN, f64::max) - places().fold(f64::MAX, f64::min);
+    let slope = match is_rounding(slope * length, points) {
+        true => 0.0,
+        false => slope,
+    };
     let left = |&(x, y, w): &(f64, f64, f64)| w * (y - height - slope * (x - middle)).powi(2);
     let left: f64 = placed.iter().map(left).sum();
     let scatter = (placed.len() > 2).then(|| left / (placed.len() - 2) as f64);
@@ -143,7 +166,7 @@ fn trend(points: &[Point], weights: &[f64], weighted: bool) -> Option<Trend> {
         },
         false => Trend {
             slope,
-            esd: scatter.map(|s| (s / spread).sqrt()),
+            esd: scatter.map(|s| (scattered(s, points) / spread).sqrt()),
             chi2: None,
         },
     })
@@ -386,6 +409,30 @@ mod tests {
         near(trend.slope, 0.5);
         near(trend.esd.unwrap(), 0.75f64.sqrt());
         assert_eq!(trend.chi2, None);
+    }
+
+    #[test]
+    fn rounding_is_no_trend() {
+        for values in [[0.1; 6], [0.3, 0.1 + 0.2, 0.3, 0.3, 0.1 + 0.2, 0.1 + 0.2]] {
+            for esd in [None, Some(0.02)] {
+                let places = [1.0, 2.0, 3.0, 4.0, 5.0, 7.0].into_iter();
+                let own: Vec<_> = places.zip(values).map(|(x, y)| (x, y, esd)).collect();
+                let found = Summed::new("a".into(), None, &points(&own));
+                let trend = found.trend.unwrap();
+                assert_eq!(trend.slope, 0.0);
+                let text = found.text(NUMBER);
+                match esd {
+                    None => {
+                        assert_eq!((found.esd, trend.esd), (Some(0.0), Some(0.0)));
+                        assert!(text.ends_with(", slope 0 by file number"), "{text}");
+                    }
+                    Some(_) => assert!(trend.esd.unwrap() > 1e-3),
+                }
+            }
+        }
+        let small = [(1.0, 1.0, None), (2.0, 1.0 + 1e-9, None)];
+        let small = Summed::new("a".into(), None, &points(&small)).trend;
+        assert!((small.unwrap().slope - 1e-9).abs() < 1e-15);
     }
 
     #[test]

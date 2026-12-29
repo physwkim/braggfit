@@ -1395,6 +1395,12 @@ impl Project {
         number
     }
 
+    pub fn call_started(&self, number: u64, job: u64) {
+        let mut owned = self.owned();
+        owned.beside.call_started(number, job);
+        owned.tell();
+    }
+
     /// With the reason if the call was refused.
     pub fn call_ended(&self, number: u64, end: Result<(), String>) {
         let mut owned = self.owned();
@@ -1636,7 +1642,11 @@ impl Project {
                 Ok(Reply::Polyhedra { snapshot, found })
             }
             Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
-            Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)?),
+            Command::Sequence(sequence) => {
+                // A stale caller hears of that before its files, which are read without the lock.
+                drop(self.owned_by(caller)?);
+                self.start(caller, job::Task::sequence(sequence)?)
+            }
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
             Command::Waves(waves) => self.start(caller, job::Task::Waves(waves)),

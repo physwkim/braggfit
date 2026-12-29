@@ -58,6 +58,8 @@ pub struct Call {
     pub about: String,
     /// `None` while it runs, then the reason if it was refused.
     pub ended: Option<Result<(), String>>,
+    /// The number of the job that it started.
+    pub job: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -174,11 +176,18 @@ impl Beside {
             tool,
             about,
             ended: None,
+            job: None,
         });
         if self.calls.len() > CALLS {
             self.calls.pop_front();
         }
         number
+    }
+
+    pub(crate) fn call_started(&mut self, number: u64, job: u64) {
+        if let Some(call) = self.calls.iter_mut().find(|call| call.number == number) {
+            call.job = Some(job);
+        }
     }
 
     pub(crate) fn call_ended(&mut self, number: u64, end: Result<(), String>) {

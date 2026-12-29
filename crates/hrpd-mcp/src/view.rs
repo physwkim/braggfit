@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site, Status};
 use hrpd_project::bragg::{extracted, left_out, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
-    Author, Command, End, FileEnd, Job, JobStatus, Kind, Method, Origin, Project, ProjectError,
-    Reached, Reply, Report, Snapshot, calibration, mirror, moments,
+    Author, Command, End, FileEnd, FileResult, Job, JobStatus, Kind, Method, Origin, Project,
+    ProjectError, Reached, Reply, Report, Snapshot, calibration, mirror, moments,
     steps::{last_freed, lineage},
 };
 use serde::Serialize;
@@ -1031,41 +1031,50 @@ fn written(
     Ok(text)
 }
 
-/// The most files of a sequence in one answer.
-const FILES: usize = 20;
+/// The most files of a sequence in one answer, a line of each.
+const LINES: usize = 20;
+/// The most in full.
+const FILES: usize = 10;
 
-/// Of a sequence at most [`FILES`] files in full, from the one numbered `asked`, else the last ones.
+fn line_of_file(number: usize, file: &FileResult) -> Value {
+    let (end, fit) = match &file.end {
+        FileEnd::Accepted(fit) => ("accepted", Some(fit)),
+        FileEnd::Rejected(fit) => ("rejected", Some(fit)),
+        FileEnd::Failed(_) => ("failed", None),
+    };
+    let mut own = json!({ "number": number, "file": file.item.path, "end": end });
+    if let Some(frame) = file.item.frame {
+        own["frame"] = json!(frame);
+    }
+    if let Some(fit) = fit {
+        own["rwp_percent"] = json!(100.0 * fit.report.factors.rwp);
+    }
+    if let Some(reason) = file.end.refusal() {
+        own["reason"] = json!(reason);
+    }
+    own
+}
+
+/// Of a sequence the last [`LINES`] files in short, or at most [`FILES`] in full from the one
+/// numbered `asked`.
 pub fn progress(status: &JobStatus, asked: Option<usize>) -> Value {
     let done = status.files.len();
-    let first = asked.unwrap_or((done + 1).saturating_sub(FILES)).max(1);
-    let files = status.files.iter().skip(first - 1).take(FILES).map(|file| {
-        let (end, fit) = match &file.end {
-            FileEnd::Accepted(fit) => ("accepted", Ok(fit)),
-            FileEnd::Rejected(fit) => ("rejected", Ok(fit)),
-            FileEnd::Failed(reason) => ("failed", Err(reason)),
-        };
-        let mut own = match fit {
-            Ok(fit) => {
+    let first = asked.unwrap_or((done + 1).saturating_sub(LINES)).max(1);
+    let in_full = |(number, file): (usize, &Arc<FileResult>)| {
+        let mut own = line_of_file(number, file);
+        match &file.end {
+            FileEnd::Accepted(fit) | FileEnd::Rejected(fit) => {
                 let judged = Judged::new(&fit.report, &status.snapshot.experiment, Vec::new());
-                json!({
-                    "file": file.item.path,
-                    "end": end,
-                    "verdict": judged.verdict,
-                    "problems": judged.problems,
-                    "result": judged.factors,
-                    "values": judged.values,
-                })
+                own["verdict"] = json!(judged.verdict);
+                own["problems"] = json!(judged.problems);
+                own["result"] = json!(judged.factors);
+                own["values"] = json!(judged.values);
             }
-            Err(reason) => {
-                json!({ "file": file.item.path, "end": end, "problems": [{ "text": reason }] })
-            }
-        };
+            FileEnd::Failed(reason) => own["problems"] = json!([{ "text": reason }]),
+        }
         if !file.others.is_empty() {
             let others = file.others.iter().map(ToString::to_string);
             own["with"] = others.collect();
-        }
-        if let Some(frame) = file.item.frame {
-            own["frame"] = json!(frame);
         }
         if let Some((quantity, value)) = &file.x {
             own["x_axis"] = json!({ quantity.to_string(): value });
@@ -1083,18 +1092,27 @@ pub fn progress(status: &JobStatus, asked: Option<usize>) -> Value {
             own["notes"] = json!(file.notes);
         }
         own
-    });
-    let files: Vec<Value> = files.collect();
+    };
+    let numbered = (1..).zip(&status.files).skip(first - 1);
+    let files: Vec<Value> = match asked {
+        Some(_) => numbered.take(FILES).map(in_full).collect(),
+        None => numbered
+            .map(|(number, file)| line_of_file(number, file))
+            .collect(),
+    };
     let (state, detail) = match &status.end {
         None => ("running", Value::Null),
         Some(End::Failed(reason)) => ("failed", json!(reason)),
-        Some(End::Refined { committed, .. }) => match committed {
+        Some(End::Refined { outcome, committed }) => match committed {
             Some(snapshot) => (
                 "converged",
                 json!(format!("made snapshot {}", snapshot.revision)),
             ),
             None => (
-                "not_converged",
+                match outcome.status {
+                    Status::Cancelled => "cancelled",
+                    _ => "not_converged",
+                },
                 json!("no snapshot was made: see get_result"),
             ),
         },
