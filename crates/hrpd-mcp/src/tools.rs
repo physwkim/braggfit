@@ -14,7 +14,7 @@ use hrpd_project::background::{self, Find};
 use hrpd_project::beside::Target;
 use hrpd_project::change;
 use hrpd_project::control::{self, Beside, Options, Place};
-use hrpd_project::control_file::{Compared, ControlFile, Loss};
+use hrpd_project::control_file::{Compared, ControlFile};
 use hrpd_project::create::{Beam, Monochromator, New, Polarization, Structure};
 use hrpd_project::emission;
 use hrpd_project::given;
@@ -2600,7 +2600,7 @@ impl Server {
         })?;
         let left = lost.left.iter().map(|item| {
             json!({ "what": item.what, "reason": item.reason,
-                    "curve_differs": item.loss != Loss::Refinement })
+                    "curve_differs": lost.moves_curve(item) })
         });
         let curves = match &lost.compared {
             Compared::Same => json!([]),

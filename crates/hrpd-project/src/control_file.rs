@@ -102,12 +102,25 @@ impl Lost {
     /// Whether the file is to be written only for a user who wants it all the same.
     #[must_use]
     pub fn differs(&self) -> bool {
-        let is_close = match &self.compared {
+        !self.is_close() || self.left.iter().any(|item| item.loss == Loss::Program)
+    }
+
+    fn is_close(&self) -> bool {
+        match &self.compared {
             Compared::Same => true,
             Compared::Curves(all) => all.iter().all(|own| own.largest <= SAME),
             Compared::Failed(_) => false,
-        };
-        !is_close || self.left.iter().any(|item| item.loss == Loss::Program)
+        }
+    }
+
+    /// Whether the curve is another one without `item`, by more than [`Self::differs`] allows.
+    #[must_use]
+    pub fn moves_curve(&self, item: &Left) -> bool {
+        match item.loss {
+            Loss::Refinement => false,
+            Loss::Curve => !self.is_close(),
+            Loss::Program | Loss::File => true,
+        }
     }
 
     /// Everything that was lost, and by how much the curves differ.
