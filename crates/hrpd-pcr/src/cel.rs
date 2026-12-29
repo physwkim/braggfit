@@ -143,7 +143,6 @@ pub(crate) fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
         );
     }
     let phase = Phase::from_cif_text(name, cif.into())?;
-    notes.extend_from_slice(phase.cif_notes());
     Ok(Structure {
         phase,
         ties: Vec::new(),

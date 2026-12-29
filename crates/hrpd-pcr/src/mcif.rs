@@ -261,6 +261,7 @@ fn free_name(label: &str, taken: &[MagneticAtom]) -> String {
 }
 
 /// The structure of a magnetic CIF. Form factors are 1 at every angle until they are given.
+/// The notes leave out [`Phase::cif_notes`].
 pub fn magnetic_cif(phase: &str, text: &str) -> Result<Structure, EngineError> {
     read(phase, text).map_err(|error| match error {
         Refusal::Engine(error) => error,
@@ -294,7 +295,6 @@ pub(crate) fn read(phase: &str, text: &str) -> Result<Structure, Refusal> {
         }
         made
     };
-    notes.extend_from_slice(made.cif_notes());
     Ok(Structure {
         phase: made,
         ties: Vec::new(),

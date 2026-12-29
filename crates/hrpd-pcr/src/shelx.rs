@@ -113,6 +113,7 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
     for note in &mut made.notes {
         *note = format!("{file}: {note}");
     }
+    made.notes.extend(cif_notes(&made.phase));
     Ok(made)
 }
 
@@ -138,6 +139,7 @@ pub(crate) enum Refusal {
     Engine(#[from] EngineError),
 }
 
+/// Like the readers of the other kinds it leaves [`Phase::cif_notes`] to [`structure`].
 fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
     let listed = instructions(text)?;
     let all = &listed.found;
@@ -147,7 +149,6 @@ fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
     links.constraints(all, &phase)?;
     links.restraints(all)?;
     let mut notes = links.notes;
-    notes.extend_from_slice(phase.cif_notes());
     notes.extend(left(&listed));
     let ties = links.ties.into_iter();
     let ties = ties.map(|(name, to)| Ok((name, to.formula()?)));
