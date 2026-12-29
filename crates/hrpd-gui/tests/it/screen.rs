@@ -17,15 +17,17 @@ use crate::common::folder;
 
 pub const SIZES: [[f32; 2]; 2] = [[1280.0, 800.0], [1920.0, 1080.0]];
 
-/// A graphics card; without this egui_kittest draws with the processor where it can.
+/// A graphics card, or the processor where there is none; without this egui_kittest draws with the
+/// processor where it can.
 pub fn card() -> WgpuSetup {
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.native_adapter_selector = Some(Arc::new(|adapters, _| {
-        let mut cards = adapters.iter().filter(|adapter| {
-            let info = adapter.get_info();
-            info.device_type == wgpu::DeviceType::DiscreteGpu
-        });
-        let card = cards.next().ok_or("there is no graphics card")?;
+        let of = |kind| {
+            let mut own = adapters.iter();
+            own.find(|adapter| adapter.get_info().device_type == kind)
+        };
+        let card = of(wgpu::DeviceType::DiscreteGpu).or_else(|| of(wgpu::DeviceType::Cpu));
+        let card = card.ok_or("there is no graphics card")?;
         println!("drawn by {}", card.get_info().name);
         Ok(card.clone())
     }));
