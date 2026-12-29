@@ -145,7 +145,13 @@ pub fn value(file: &FileResult, name: &str) -> Option<(f64, Option<f64>)> {
 pub fn height(series: &Series) -> Option<(f64, f64)> {
     let pairs = series.value.iter().zip(&series.esd);
     let ends: Vec<f64> = pairs.flat_map(|(v, e)| [v - e, v + e]).collect();
-    span(&ends)
+    let (low, high) = span(&ends)?;
+    let size = low.abs().max(high.abs());
+    // A narrower axis would show how they were rounded.
+    Some(match high - low < 1e-6 * size {
+        true => (low - size / 100.0, high + size / 100.0),
+        false => (low, high),
+    })
 }
 
 /// For a narrow column.
@@ -173,6 +179,23 @@ mod tests {
         assert!(low <= 4.5 && high >= 6.25);
         assert!(low > 3.0 && high < 8.0);
         assert_eq!(height(&Series::default()), None);
+    }
+
+    #[test]
+    fn rounding_alone_does_not_make_an_axis() {
+        let of = |value: [f64; 2]| {
+            let series = Series {
+                at: vec![1.0, 2.0],
+                value: value.to_vec(),
+                esd: vec![0.0; 2],
+                ..Series::default()
+            };
+            height(&series).unwrap()
+        };
+        let (low, high) = of([9.94, 9.94 + 2e-14]);
+        assert!(low < 9.9 && high > 9.98);
+        let (low, high) = of([4.1569, 4.1570]);
+        assert!(high - low < 1.2e-4);
     }
 
     #[test]

@@ -108,12 +108,13 @@ pub fn fit_margins(plot: &mut Plot1D, size: egui::Vec2, left: f32, bottom: f32) 
     });
 }
 
-/// The left margin that holds the numbers and the title of the vertical axis. A plot widens a
-/// smaller one on its own, and plots one above the other then no longer line up.
-fn left_margin(ui: &Ui, plot: &Plot1D, size: egui::Vec2, bottom: f32) -> f32 {
+/// The left margin that holds the numbers and the title of the vertical axis and the factor above
+/// it. A plot widens a smaller one on its own, and plots one above the other then no longer line
+/// up.
+pub fn left_margin(ui: &Ui, plot: &Plot1D, size: egui::Vec2, bottom: f32) -> f32 {
     let area = Rect::from_min_max(pos2(LEFT, TOP), (size - vec2(RIGHT, bottom)).to_pos2());
     let text = axis_text(ui.painter(), plot.plot(), area);
-    text.left.room().ceil().max(LEFT)
+    text.left.room().max(text.left.offset).ceil().max(LEFT)
 }
 
 pub fn new_plot(render: &egui_wgpu::RenderState, id: u64) -> Plot1D {
