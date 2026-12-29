@@ -183,7 +183,7 @@ The merged list is read back as `columns`.
 
 | format | file |
 |---|---|
-| `sxd` | as FullProf's programs name it |
+| `sxd` | a title, comments, a line with a Fortran format, then h, k, l, F² and σ up to a line 0 0 0 |
 | `denzo` | a `.x` file, of which spots that go on in the next image are left out |
 | `sca` | The merged list of Scalepack, with or without Friedel mates. One written with `no merge original index` is read as `"(3i4,25x,2f8.0)"` with `--skip` for the lines before its reflections. |
 | `cif` | `_refln_` or `_diffrn_refln_` |
