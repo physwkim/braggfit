@@ -1162,6 +1162,9 @@ fn stages(
     last: impl Fn(&Outcome) -> Result<(), Error>,
 ) -> Result<bool, Error> {
     let staged = input.map_or(&[][..], |input| &input.stages);
+    if let Some(input) = input {
+        input.check_stages(project)?;
+    }
     let stages = staged.len().max(1);
     let mut number = 0;
     for stage in 0..stages {

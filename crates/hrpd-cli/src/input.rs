@@ -3128,6 +3128,17 @@ impl Input {
         Ok(found.first().map(|(_, entry)| *entry))
     }
 
+    /// Tries every stage on a copy of `project`, so that none is refused after others were fitted.
+    pub fn check_stages(&self, project: &Project) -> Result<(), Error> {
+        let scratch = Project::without_data((*project.snapshot().experiment).clone())?;
+        scratch.take_over(Caller::default(), project, true)?;
+        for (stage, number) in self.stages.iter().zip(1..) {
+            let tried = self.free_stage(&scratch, stage);
+            tried.map_err(|error| format!("stage {number}: {error}"))?;
+        }
+        Ok(())
+    }
+
     /// All that the stage frees is one step to undo.
     pub fn free_stage(&self, project: &Project, stage: &Stage) -> Result<(), Error> {
         let snapshot = project.snapshot();
