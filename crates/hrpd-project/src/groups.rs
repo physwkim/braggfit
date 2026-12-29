@@ -207,7 +207,7 @@ pub fn is_usual(experiment: &Experiment, name: &str) -> bool {
         (Group::Widths, Some(Owner::Pattern(member, rest))) => match Axis::of(&member.setup) {
             Axis::Time => rest == "sigma1",
             Axis::Energy => rest == "sigma0",
-            Axis::Angle | Axis::Number => rest == "W",
+            Axis::Angle | Axis::Number => matches!(rest, "U" | "V" | "W" | "X" | "Y"),
             Axis::Distance => false,
         },
         (Group::Atoms, _) => {

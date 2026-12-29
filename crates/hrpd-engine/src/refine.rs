@@ -80,6 +80,35 @@ pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Param
     Ok(params)
 }
 
+/// `params` with the scales estimated again, at the values that they have now: those of
+/// [`initial_parameters`] are of its own peak widths. A pattern with a scale that `keep` names, or
+/// a tied one, stays as it is.
+pub fn estimated_scales<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Params, EngineError> {
+    let stack = Stack::new(&patterns.into(), &Reflections::None)?;
+    let known = stack.known.resolve(params)?.params;
+    let mut params = params.clone();
+    for part in &stack.parts {
+        let mut local = part.local(&known)?;
+        let start = local.clone();
+        estimate_scales(part.setup, &mut local).map_err(|error| part.explain(error))?;
+        let before: Params = part.global(start).collect();
+        let changed = part.global(local);
+        let changed = changed.filter(|(name, param)| before[name].value != param.value);
+        let scales: Vec<(String, Param)> = changed.collect();
+        let is_kept = |name: &str| keep(name) || matches!(params[name].state, State::Tied(_));
+        if !scales.iter().any(|(name, _)| is_kept(name)) {
+            for (name, scale) in scales {
+                params.get_mut(&name).expect("one of them").value = scale.value;
+            }
+        }
+    }
+    Ok(params)
+}
+
 /// Whether a parameter of a phase is its scale or that of one of its domains
 /// ([`crate::IntensityList::domain_scales`]).
 #[must_use]
@@ -1477,16 +1506,20 @@ fn refine_with(
         );
         warnings.extend(model.floor_warning(background).map(|text| part.say(text)));
         let own = part.setup.sigma().ok_or(EngineError::NoWeighting)?;
+        let factors = RFactors::new(
+            &part.setup.data.intensity,
+            calculated,
+            background,
+            &own,
+            relative,
+            fit.active.iter().filter(concerned).count(),
+        );
+        if factors.unexplained > MISFIT {
+            warnings.extend(stopped_widths(&values, params, &part.names));
+        }
         patterns.push(Fitted {
             name: part.name.to_owned(),
-            factors: RFactors::new(
-                &part.setup.data.intensity,
-                calculated,
-                background,
-                &own,
-                relative,
-                fit.active.iter().filter(concerned).count(),
-            ),
+            factors,
             fractions,
             textures,
             phases: model.phases(&local)?,
@@ -1592,6 +1625,30 @@ fn refine_with(
             })
         }),
     })
+}
+
+/// Of a misfit of the peaks above this, a width at its bound is a sign that the fixed ones are
+/// wrong. Fits with all widths free left up to 0.08 on measured data; W alone at its bound, 0.27 or more.
+const MISFIT: f64 = 0.1;
+
+/// Of each set of widths in `names` with one at its bound and others fixed: which to free.
+fn stopped_widths(values: &[Value], params: &Params, names: &[(String, String)]) -> Vec<String> {
+    let sets = names.iter().filter_map(|(_, name)| name.strip_suffix("/W"));
+    let told = sets.filter_map(|set| {
+        let own = ["W", "X", "Y", "U", "V"].map(|width| format!("{set}/{width}"));
+        let stopped = |name: &&String| values.iter().any(|v| v.name == **name && v.at_bound);
+        let stopped = own.iter().find(stopped)?;
+        let fixed = |name: &&String| params.get(*name).is_some_and(|p| p.state == State::Fixed);
+        let fixed: Vec<&str> = own.iter().filter(fixed).map(String::as_str).collect();
+        (!fixed.is_empty()).then(|| {
+            format!(
+                "{stopped} is at its bound and the peaks do not fit: the widths that are fixed \
+                 are wrong for these peaks; free {} next",
+                fixed.join(", ")
+            )
+        })
+    });
+    told.collect()
 }
 
 /// `value` to six figures.

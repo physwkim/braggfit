@@ -1,6 +1,6 @@
 //! The TOML project file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,6 +29,7 @@ use hrpd_pcr::Structure;
 use hrpd_project::background::{self, Find};
 use hrpd_project::change::{Layout, load};
 use hrpd_project::create::{Polarization, read_structure};
+use hrpd_project::groups::{Group, group};
 use hrpd_project::magnetic::{form_factor, ion_table, multipoles, resolve_axes};
 use hrpd_project::{Axis, Caller, Command, Project, Reply, Search, calibration};
 use serde::de::value::MapAccessDeserializer;
@@ -3063,6 +3064,7 @@ impl Input {
             });
         }
         project.change(Caller::default(), commands)?;
+        self.estimate_scales(&project)?;
         for own in &self.restraints {
             restraints.push(own.read(&self.phases, &project)?);
         }
@@ -3074,6 +3076,33 @@ impl Input {
         }
         project.begin();
         Ok(project)
+    }
+
+    /// Those that no entry gives, at the peak widths that the entries give.
+    fn estimate_scales(&self, project: &Project) -> Result<(), Error> {
+        let snapshot = project.snapshot();
+        let mut given = BTreeSet::new();
+        for name in snapshot.params.keys() {
+            if self.entry(name)?.is_some_and(|entry| entry.value.is_some()) {
+                given.insert(name.clone());
+            }
+        }
+        let is_width = |name: &String| group(&snapshot.experiment, name) == Group::Widths;
+        if snapshot.experiment.patterns.is_empty() || !given.iter().any(is_width) {
+            return Ok(());
+        }
+        let scaled = hrpd_engine::estimated_scales(&*snapshot.experiment, &snapshot.params, |n| {
+            given.contains(n)
+        })?;
+        let changed = scaled
+            .into_iter()
+            .filter(|(name, param)| snapshot.params[name] != *param);
+        let commands = changed.map(|(name, param)| Command::Set {
+            name,
+            value: param.value,
+        });
+        project.change(Caller::default(), commands.collect())?;
+        Ok(())
     }
 
     fn take_calibrations(&self, project: &Project) -> Result<(), Error> {
@@ -3126,6 +3155,17 @@ impl Input {
             return Err(format!("{a} and {b} both match {name}: give it its own entry").into());
         }
         Ok(found.first().map(|(_, entry)| *entry))
+    }
+
+    /// Tries every stage on a copy of `project`, so that none is refused after others were fitted.
+    pub fn check_stages(&self, project: &Project) -> Result<(), Error> {
+        let scratch = Project::without_data((*project.snapshot().experiment).clone())?;
+        scratch.take_over(Caller::default(), project, true)?;
+        for (stage, number) in self.stages.iter().zip(1..) {
+            let tried = self.free_stage(&scratch, stage);
+            tried.map_err(|error| format!("stage {number}: {error}"))?;
+        }
+        Ok(())
     }
 
     /// All that the stage frees is one step to undo.

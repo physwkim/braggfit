@@ -1254,6 +1254,73 @@ fn no_version_is_left_out() {
 }
 
 #[test]
+fn an_old_displacement_of_a_plate_under_a_fixed_beam_is_left_out_with_a_note() {
+    let path = directory("old-displacement").join("p.json");
+    let mut setup = setup(50);
+    setup.radius_mm = Some(200.0);
+    setup.terms = vec![
+        TermSpec::FixedIncidence { incidence: 5.0 }
+            .build(&setup.phases)
+            .unwrap(),
+    ];
+    let project = Project::new(setup).unwrap();
+    let restraint = |name: &str| Restraint {
+        quantity: Quantity::Sum(vec![(1.0, name.into())]),
+        target: 0.0,
+        sigma: 0.1,
+    };
+    let both = vec![restraint("g/scale"), restraint("pattern/background/0")];
+    project.execute(Command::SetRestraints(both)).unwrap();
+    save(&project, &path).unwrap();
+    let now = std::fs::read_to_string(&path).unwrap();
+    assert!(!now.contains("displacement"));
+    let zero = r#""pattern/zero":{"value":0.0,"state":"fixed"}"#;
+    assert!(now.contains(zero));
+    for (value, is_moved) in [("0.0", false), ("0.25", true)] {
+        let tied = r#""pattern/zero":{"value":0.0,"state":{"tied":"{pattern/displacement} * 2"}}"#;
+        let own = format!(r#""pattern/displacement":{{"value":{value},"state":"fixed"}}"#);
+        std::fs::write(&path, now.replace(zero, &format!("{own},{tied}"))).unwrap();
+        let opened = Project::open(&path).unwrap();
+        let snapshot = opened.snapshot();
+        assert!(!snapshot.params.contains_key("pattern/displacement"));
+        let zero = &snapshot.params["pattern/zero"];
+        assert_eq!(zero.state, State::Fixed);
+        assert_eq!(zero.value, 2.0 * value.parse::<f64>().unwrap());
+        let [note] = snapshot.notes() else {
+            panic!("{:?}", snapshot.notes())
+        };
+        assert!(note.contains("pattern/displacement is left out"), "{note}");
+        assert_eq!(note.contains("it was 0.25 mm"), is_moved, "{note}");
+        assert!(matches!(
+            opened.execute(Command::Calculate { revision: None }),
+            Ok(Reply::Calculated { .. })
+        ));
+        let set = Command::Set {
+            name: "pattern/zero".into(),
+            value: 0.0,
+        };
+        opened.execute(set).unwrap();
+        assert!(opened.snapshot().notes().is_empty());
+        save(&opened, &path).unwrap();
+        assert!(Project::open(&path).unwrap().snapshot().notes().is_empty());
+    }
+    let own = r#""pattern/displacement":{"value":0.0,"state":"fixed"}"#;
+    let old = now
+        .replace(zero, &format!("{own},{zero}"))
+        .replace(r#"[1.0,"g/scale"]"#, r#"[1.0,"pattern/displacement"]"#);
+    std::fs::write(&path, old).unwrap();
+    let snapshot = Project::open(&path).unwrap().snapshot();
+    assert_eq!(
+        snapshot.experiment.restraints,
+        [restraint("pattern/background/0")]
+    );
+    let [_, note] = snapshot.notes() else {
+        panic!("{:?}", snapshot.notes())
+    };
+    assert!(note.contains("restraints"), "{note}");
+}
+
+#[test]
 fn other_files_are_refused_and_change_nothing() {
     let directory = directory("refused-files");
     let path = directory.join("p.json");

@@ -177,7 +177,7 @@ pub(crate) struct Part<'a> {
     pub offset: usize,
     alone: bool,
     /// Every parameter as the model and as the whole name it.
-    names: Vec<(String, String)>,
+    pub names: Vec<(String, String)>,
 }
 
 impl Part<'_> {

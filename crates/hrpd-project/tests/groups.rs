@@ -84,7 +84,8 @@ fn the_usual_ones_leave_out_what_needs_a_reason() {
     assert_eq!(of(&experiment, Group::Zero), ["one/zero", "two/zero"]);
     let cell = of(&experiment, Group::Cell);
     assert!(cell.contains(&"g/a".into()) && !cell.contains(&"g/b".into()));
-    assert_eq!(of(&experiment, Group::Widths), ["one/W", "two/W"]);
+    let widths = ["one", "two"].map(|own| ["U", "V", "W", "X", "Y"].map(|w| format!("{own}/{w}")));
+    assert_eq!(of(&experiment, Group::Widths), widths.concat());
     let atoms = of(&experiment, Group::Atoms);
     assert!(atoms.contains(&"g/S1/x".into()) && !atoms.iter().any(|name| name.ends_with("/occ")));
 

@@ -86,9 +86,14 @@ pub struct Statistics {
     /// The Rp that counting noise alone would leave: √(2/π) Σσ / Σy, the mean of what a random
     /// pattern gives.
     pub expected_rp: Option<f64>,
-    /// Durbin-Watson d of the weighted residuals and its limit Q: Hill & Flack, J. Appl. Cryst.
-    /// 20 (1987) 356.
+    /// Durbin-Watson d of the weighted residuals and the least that noise gives, the first of
+    /// [`Self::durbin_watson_range`].
     pub durbin_watson: Option<(f64, f64)>,
+    /// The d that noise alone gives at the 99.9 % level, to either side. The free parameters take
+    /// a part of the noise out and lift the mean of d from 2 to at most 2(n - 1)/(n - p), of Hill &
+    /// Flack, J. Appl. Cryst. 20 (1987) 356: to there where they are smooth along the pattern, and
+    /// hardly where each acts on a point or two or stands for what another one does.
+    pub durbin_watson_range: Option<[f64; 2]>,
     /// 2 Σ (y ln(y/c) - (y - c)) in counts: Antoniadis, Berruyer & Filhol, Acta Cryst. A46 (1990)
     /// 692. `None` where the data are not counts.
     pub deviance: Option<f64>,
@@ -139,11 +144,14 @@ impl Statistics {
         let steps: f64 = (residuals.windows(2))
             .map(|pair| (pair[1] - pair[0]).powi(2))
             .sum();
-        let durbin_watson = (squares > 0.0 && points > free).then(|| {
-            let (n, freedom) = (points as f64, (points - free) as f64);
-            let limit = 2.0 * ((n - 1.0) / freedom - 3.0901 / (n + 2.0).sqrt());
-            (steps / squares, limit)
+        let watched = squares > 0.0 && points > free;
+        let durbin_watson_range = watched.then(|| {
+            let freedom = (points - free) as f64;
+            let noise = 2.0 * 3.0901 / (freedom + 2.0).sqrt();
+            let highest = 2.0 * (points as f64 - 1.0) / freedom;
+            [2.0 - noise, highest.max(2.0) + noise]
         });
+        let durbin_watson = durbin_watson_range.map(|[low, _]| (steps / squares, low));
         let possible = calculated.iter().all(|c| *c > 0.0);
         let counts = counted.filter(|_| possible);
         let deviance = counts.and_then(|sigma| Counts::new(observed, Some(sigma)).ok());
@@ -157,19 +165,25 @@ impl Statistics {
             expected_rp: (noise.filter(|_| total > 0.0))
                 .map(|noise| std::f64::consts::FRAC_2_PI.sqrt() * noise / total),
             durbin_watson,
+            durbin_watson_range,
             deviance,
             akaike: deviance.map(|d| d + 2.0 * free as f64),
             schwarz: deviance.map(|d| d + free as f64 * (points as f64).ln()),
         }
     }
 
+    /// `None` too where d is inside [`Self::durbin_watson_range`] and tells nothing: the free
+    /// parameters widen the range by more than the noise does, or the points are too few.
     #[must_use]
     pub fn serial_correlation(&self) -> Option<SerialCorrelation> {
-        self.durbin_watson.map(|(d, limit)| match d {
-            _ if d < limit => SerialCorrelation::Positive,
-            _ if d > 4.0 - limit => SerialCorrelation::Negative,
-            _ => SerialCorrelation::None,
-        })
+        let ((d, _), [low, high]) = self.durbin_watson.zip(self.durbin_watson_range)?;
+        let noise = 2.0 - low;
+        match d {
+            _ if d < low => Some(SerialCorrelation::Positive),
+            _ if d > high => Some(SerialCorrelation::Negative),
+            _ if high - noise - 2.0 <= noise && low > 0.0 => Some(SerialCorrelation::None),
+            _ => None,
+        }
     }
 }
 
@@ -217,7 +231,8 @@ mod tests {
         assert!(all.at_reflections.is_none(), "one point, one parameter");
         let (d, limit) = all.durbin_watson.unwrap();
         near(d, (1.0 + 0.0 + 9.0) / 6.0);
-        near(limit, 2.0 * (1.0 - 3.0901 / 6.0_f64.sqrt()));
+        near(limit, 2.0 * (1.0 - 3.0901 / 5.0_f64.sqrt()));
+        assert_eq!(all.serial_correlation(), None, "four points tell nothing");
         near(
             all.expected_rp.unwrap(),
             (2.0 / std::f64::consts::PI).sqrt() * 8.0 / 60.0,
@@ -258,5 +273,42 @@ mod tests {
         assert_eq!(of(&pairs), Some(SerialCorrelation::None));
         let turns = |i: usize| if i.is_multiple_of(2) { 1.0 } else { -1.0 };
         assert_eq!(of(&turns), Some(SerialCorrelation::Negative));
+    }
+    /// The heights of peaks that do not overlap, each `width` points long and the mean of its
+    /// data, take a part of the noise away.
+    #[test]
+    fn many_free_heights_do_not_make_noise_look_like_a_misfit() {
+        let mut state = 1_u64;
+        let mut uniform = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 11) as f64 / 2.0_f64.powi(53)
+        };
+        let noise: Vec<f64> = (0..6000)
+            .map(|_| (0..12).map(|_| uniform()).sum::<f64>() - 6.0)
+            .collect();
+        let of = |width: usize, push: &dyn Fn(usize) -> f64| {
+            let y: Vec<f64> = (noise.iter().enumerate())
+                .map(|(i, e)| 100.0 + e + push(i))
+                .collect();
+            let mean = |own: &[f64]| own.iter().sum::<f64>() / own.len() as f64;
+            let fitted = (y.chunks(width)).flat_map(|own| vec![mean(own); own.len()]);
+            let fitted: Vec<f64> = fitted.collect();
+            let free = y.len().div_ceil(width);
+            Statistics::new([&y, &fitted, &fitted], &vec![1.0; y.len()], None, free)
+        };
+        for (width, told) in [(1000, Some(SerialCorrelation::None)), (10, None), (3, None)] {
+            let own = of(width, &|_| 0.0);
+            let [low, high] = own.durbin_watson_range.unwrap();
+            let (d, _) = own.durbin_watson.unwrap();
+            assert!(
+                low < 2.0 && 2.0 < high && low < d && d < high,
+                "{low} {d} {high}"
+            );
+            assert_eq!(own.serial_correlation(), told, "{width}: {d}");
+        }
+        let bent = of(10, &|i| 4.0 * (i as f64 / 1.6).sin());
+        assert_eq!(bent.serial_correlation(), Some(SerialCorrelation::Positive));
     }
 }

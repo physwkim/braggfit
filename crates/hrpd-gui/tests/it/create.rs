@@ -58,17 +58,6 @@ fn experiment(screen: &Screen) -> std::sync::Arc<Experiment> {
 fn it_refines_as_an_input_of_the_same_content_does() {
     let there = folder("same");
     input(&there);
-    let same = there.join("same.toml");
-    let text = "[data]\nfile = \"data.xye\"\nsampling = \"point\"\n\
-                [instrument]\nwavelength = 1.2\npolarization = 0.5\nradius_mm = 600\n\
-                [specimen.plate]\n[[phase]]\nname = \"g\"\ncif = \"g.cif\"\n\
-                [parameters]\n\"g/scale\" = { refine = true }\n\
-                \"pattern/background/*\" = { refine = true }\n";
-    std::fs::write(&same, text).unwrap();
-    let mut screen = Screen::new("input", Some(&same)).ready();
-    let by_input = refined(&mut screen);
-    drop(screen);
-
     let mut screen = Screen::new("new", None);
     screen.picture("new-nothing-open");
     by_key(&mut screen);
@@ -124,7 +113,27 @@ fn it_refines_as_an_input_of_the_same_content_does() {
         free.clone()
             .all(|name| name == "g/scale" || name.starts_with("pattern/background/"))
     );
-    assert_eq!(refined(&mut screen), by_input);
+    // Those of the input are not estimated.
+    let [w, x] = ["W", "X"].map(|own| {
+        let params = &screen.session().view().snapshot.params;
+        params[&format!("pattern/{own}")].value
+    });
+    let by_form = refined(&mut screen);
+    drop(screen);
+
+    let same = there.join("same.toml");
+    let text = format!(
+        "[data]\nfile = \"data.xye\"\nsampling = \"point\"\n\
+                [instrument]\nwavelength = 1.2\npolarization = 0.5\nradius_mm = 600\n\
+                [specimen.plate]\n[[phase]]\nname = \"g\"\ncif = \"g.cif\"\n\
+                [parameters]\n\"g/scale\" = {{ refine = true }}\n\
+                \"pattern/background/*\" = {{ refine = true }}\n\
+                \"pattern/W\" = {w}\n\"pattern/X\" = {x}\n"
+    );
+    std::fs::write(&same, text).unwrap();
+    let mut screen = Screen::new("input", Some(&same)).ready();
+    let by_input = refined(&mut screen);
+    assert_eq!(by_form, by_input);
 }
 
 #[test]

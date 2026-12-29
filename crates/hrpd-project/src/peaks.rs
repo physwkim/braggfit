@@ -145,7 +145,20 @@ fn put(snapshot: &mut Snapshot, pattern: &str, mut peaks: Vec<Listed>) {
     }
 }
 
-/// Outside of a range that is searched the peaks stay.
+/// What a search has found, in words.
+pub fn found(peaks: &[Listed]) -> String {
+    let count = peaks.len();
+    match peaks.iter().filter(|own| !own.used).count() {
+        0 => format!("{count} peaks found"),
+        unused => format!(
+            "{count} peaks found, {unused} of them not used: the like of each stands beside other \
+             strong lines too, so that it is part of the shape of the lines"
+        ),
+    }
+}
+
+/// Outside of a range that is searched the peaks stay. One that is part of the shape of the strong
+/// lines is listed but not used.
 pub(crate) fn find(
     snapshot: &mut Snapshot,
     pattern: &str,
@@ -155,6 +168,12 @@ pub(crate) fn find(
     let mut found = fitted(snapshot, pattern, |data, lines| {
         hrpd_index::find(data, lines, search, threads)
     })?;
+    let (points, lines) = data(snapshot, pattern)?;
+    let peaks: Vec<Peak> = found.iter().map(|own| own.peak.clone()).collect();
+    let shape = hrpd_index::repeated(&points, &lines, &peaks, search, threads);
+    for (own, shape) in found.iter_mut().zip(shape.or_else(|e| refuse(pattern, e))?) {
+        own.used = !shape;
+    }
     let from = search.from.unwrap_or(f64::NEG_INFINITY);
     let to = search.to.unwrap_or(f64::INFINITY);
     let kept = snapshot.peaks(pattern).iter();
