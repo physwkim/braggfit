@@ -2509,6 +2509,9 @@ impl Server {
         let Reply::Started(job) = started else {
             unreachable!("this request starts a job");
         };
+        if let Some(call) = self.call {
+            project.call_started(call, job.id());
+        }
         Ok(json!({ "job": job.id(), "base_revision": base }))
     }
 
@@ -5225,6 +5228,7 @@ impl ServerHandler for Server {
         };
         let server = Self {
             called_on: opening,
+            call: number,
             ..self.clone()
         };
         let answer = match allowed {

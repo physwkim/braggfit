@@ -1395,6 +1395,12 @@ impl Project {
         number
     }
 
+    pub fn call_started(&self, number: u64, job: u64) {
+        let mut owned = self.owned();
+        owned.beside.call_started(number, job);
+        owned.tell();
+    }
+
     /// With the reason if the call was refused.
     pub fn call_ended(&self, number: u64, end: Result<(), String>) {
         let mut owned = self.owned();

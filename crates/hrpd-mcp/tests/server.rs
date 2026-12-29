@@ -2639,6 +2639,10 @@ fn a_running_fit_is_watched_and_cancelled() {
     );
     let busy = client.set(base, json!([{ "name": "g/scale", "value": 1 }]));
     assert!(busy.is_err());
+    let calls = shared.beside().calls;
+    let started = calls.iter().filter(|call| call.job.is_some());
+    let started: Vec<_> = started.map(|call| (&*call.tool, call.job)).collect();
+    assert_eq!(started, [("refine", Some(job))]);
     client.call("cancel", json!({ "job": job })).unwrap();
     let ended = client.until(job, |status| status["state"] != "running");
     assert!(

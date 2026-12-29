@@ -101,6 +101,8 @@ pub struct Server {
     known: Arc<Mutex<Option<Opening>>>,
     /// What was open when the call began that this clone is for.
     called_on: Option<Opening>,
+    /// The number of that call.
+    call: Option<u64>,
 }
 
 impl std::fmt::Debug for Server {
@@ -121,6 +123,7 @@ impl Server {
         Self {
             known: Arc::new(Mutex::new(opening)),
             called_on: None,
+            call: None,
             project: Arc::new(Mutex::new(project)),
             folders: Arc::new(folders),
             reader,
