@@ -1947,14 +1947,12 @@ fn changed_by(
             renew(&mut next, current, &common)?;
         }
         Command::SetSampling { pattern, sampling } => {
-            if let Sampling::Bins { width } = sampling
-                && !(width.is_finite() && *width > 0.0)
-            {
-                return Err(EngineError::Unsupported(format!(
-                    "a bin width of {width}: it has to be above 0"
-                )));
+            let own = member(&mut next, pattern)?;
+            if let Sampling::Bins { width } = sampling {
+                let unit = axis::Axis::of(&own.setup).unit();
+                hrpd_engine::check_bins(&own.setup.data.two_theta, *width, unit)?;
             }
-            member(&mut next, pattern)?.setup.sampling = *sampling;
+            own.setup.sampling = *sampling;
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::SetTerms { pattern, terms } => {

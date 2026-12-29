@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
-use crate::EngineError;
 use crate::TimeOfFlight;
 use crate::model::{Sampling, Setup};
+use crate::{EnergyDispersive, EngineError};
 
 /// Largest quadrature error of a bin mean, as a fraction of the peak height.
 const ACCURACY: f64 = 2.0e-5;
@@ -14,6 +14,8 @@ const ACCURACY: f64 = 2.0e-5;
 const WIDEST: f64 = 3.0;
 /// Rounding of 2θ in data files, as a fraction of the bin.
 const OVERLAP: f64 = 1.0e-3;
+/// Bins that fill less of the step than this leave a gap that no rounding explains.
+const FILLED: f64 = 0.99;
 
 /// What a data point is the mean over.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +42,89 @@ impl Bins {
             Self::Width(width) => Some(width),
             Self::Relative(part) => Some(part * x),
         }
+    }
+}
+
+/// The unit of the axis of the data.
+pub(crate) fn unit_of(setup: &Setup) -> &'static str {
+    if TimeOfFlight::of(setup).is_some() {
+        "µs"
+    } else if EnergyDispersive::of(setup).is_some() {
+        "keV"
+    } else {
+        "°"
+    }
+}
+
+/// Refuses bins that overlap. With what to say of narrower ones than the steps: a slit narrower
+/// than the step of a scan has them, and data of which only some points were kept.
+fn check(
+    positions: &[f64],
+    width: impl Fn(f64) -> f64,
+    unit: &str,
+) -> Result<Option<String>, EngineError> {
+    if let Some(wrong) =
+        (positions.iter().map(|&x| width(x))).find(|w| !(*w > 0.0 && w.is_finite()))
+    {
+        return Err(EngineError::Unsupported(format!(
+            "a bin width of {wrong} {unit}: it has to be above 0"
+        )));
+    }
+    let mut fullest: Option<[f64; 2]> = None;
+    for pair in positions.windows(2) {
+        let (step, own) = (pair[1] - pair[0], 0.5 * (width(pair[0]) + width(pair[1])));
+        if own > step * (1.0 + OVERLAP) {
+            return Err(EngineError::Unsupported(format!(
+                "a bin width of {own} {unit} does not fit points {step:.6} {unit} apart at {} \
+                 {unit}",
+                pair[0]
+            )));
+        }
+        if fullest.is_none_or(|[step_before, before]| own * step_before > before * step) {
+            fullest = Some([step, own]);
+        }
+    }
+    let narrow = fullest.filter(|[step, own]| own < &(FILLED * step));
+    Ok(narrow.map(|[step, own]| {
+        format!(
+            "the bin width, {own:.6} {unit}, is below the step of the data, {step:.6} {unit}: \
+             that is right only where the detector sees no more than that at each point, and \
+             otherwise the peak widths come out too large"
+        )
+    }))
+}
+
+/// Refuses a bin width that does not fit between the points or is not above 0. `Some` holds what
+/// to say of one that fits and leaves gaps between all of them, which can be right.
+pub fn check_bins(
+    positions: &[f64],
+    width: f64,
+    unit: &str,
+) -> Result<Option<String>, EngineError> {
+    check(positions, |_| width, unit)
+}
+
+/// The width of bins without a gap: the least step of the data, which gaps and left out points
+/// only make larger. `None` where the points do not rise or are fewer than two.
+#[must_use]
+pub fn bin_width_of(positions: &[f64]) -> Option<f64> {
+    let steps = || positions.windows(2).map(|pair| pair[1] - pair[0]);
+    let least = steps().reduce(f64::min).filter(|least| *least > 0.0)?;
+    // Without the last digits of the differences.
+    let digits = (4.0 - least.log10().floor()) as i32;
+    let ten = 10_f64.powi(digits);
+    Some((least * ten).round() / ten)
+}
+
+pub(crate) fn bin_warning(setup: &Setup) -> Result<Option<String>, EngineError> {
+    let bins = Bins::of(setup);
+    match bins {
+        Bins::Point => Ok(None),
+        _ => check(
+            &setup.data.two_theta,
+            |x| bins.at(x).unwrap_or(f64::NAN),
+            unit_of(setup),
+        ),
     }
 }
 
@@ -125,6 +210,7 @@ impl Nodes {
         bins: Bins,
         count: usize,
         dense: &[bool],
+        unit: &str,
     ) -> Result<Self, EngineError> {
         let points = two_theta.len();
         let ends = [two_theta[0], two_theta[points - 1]];
@@ -137,15 +223,7 @@ impl Nodes {
                 points,
             });
         };
-        for (pair, width) in two_theta.windows(2).zip(widths.windows(2)) {
-            let (step, width) = (pair[1] - pair[0], 0.5 * (width[0] + width[1]));
-            if !(width > 0.0 && width <= step * (1.0 + OVERLAP)) {
-                return Err(EngineError::Unsupported(format!(
-                    "a bin width of {width} does not fit points {step:.6} apart at {}",
-                    pair[0]
-                )));
-            }
-        }
+        check(two_theta, |x| bins.at(x).unwrap_or(f64::NAN), unit)?;
         let (one, several) = (gauss_legendre(1), gauss_legendre(count));
         let (mut x, mut owner) = (Vec::new(), Vec::new());
         for (i, center) in two_theta.iter().enumerate() {
@@ -225,7 +303,7 @@ mod tests {
     fn a_block_holds_all_nodes_of_its_points() {
         let x: Vec<f64> = (0..40).map(|i| 10.0 + 0.1 * f64::from(i)).collect();
         let dense: Vec<bool> = (0..40).map(|i| i % 7 < 3).collect();
-        let nodes = Nodes::new(&x, Bins::Width(0.1), 5, &dense).unwrap();
+        let nodes = Nodes::new(&x, Bins::Width(0.1), 5, &dense, "°").unwrap();
         let values: Vec<f64> = nodes.x.iter().map(|x| x.sin()).collect();
         for count in [1, 4, 5, 6, 16, values.len()] {
             let blocks = nodes.blocks(count);

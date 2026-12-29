@@ -2669,6 +2669,7 @@ impl<'a> Model<'a> {
             Bins::of(self.setup),
             self.dense.count,
             &self.dense.points,
+            sampling::unit_of(self.setup),
         )?;
         self.polynomials = OnceLock::new();
         let (x, w) = sampling::gauss_legendre(self.dense.layers);
@@ -4790,6 +4791,7 @@ impl<'a> Model<'a> {
                 )
             })
             .chain(self.terms.warnings([first, last]))
+            .chain(sampling::bin_warning(self.setup).ok().flatten())
             .collect()
     }
 
