@@ -2,10 +2,10 @@
 
 use std::fmt::Write as _;
 
-use crate::sequence::{FileEnd, FileResult};
+use crate::sequence::FileResult;
 
-/// The most ranges of numbers, and the most parameters, that the sentence names.
-const NAMED: usize = 3;
+/// The most ranges of numbers, parameters and files that a sentence names.
+pub(crate) const NAMED: usize = 3;
 
 /// Numbers are those in the sequence, from 1.
 #[derive(Clone, Debug, Default)]
@@ -13,6 +13,8 @@ pub struct Tally {
     pub done: usize,
     pub accepted: usize,
     pub not_accepted: Vec<usize>,
+    /// The name of each of the first [`NAMED`] of these, with the reason.
+    refused: Vec<(String, String)>,
     /// Those accepted with a warning.
     pub warned: Vec<usize>,
     /// Those of [`Self::warned`] with an Rwp far above the lowest before them.
@@ -36,10 +38,13 @@ impl Tally {
     pub(crate) fn add(&mut self, file: &FileResult) {
         self.done += 1;
         self.frames |= file.item.frame.is_some();
-        let FileEnd::Accepted(_) = &file.end else {
+        if let Some(reason) = file.end.refusal() {
             self.not_accepted.push(self.done);
+            if self.refused.len() < NAMED {
+                self.refused.push((file.item.short(), reason));
+            }
             return;
-        };
+        }
         self.accepted += 1;
         if let Some(rise) = file.rise.filter(|rise| rise.warned()) {
             self.start
@@ -60,6 +65,19 @@ impl Tally {
     /// `count`: how many the sequence has.
     #[must_use]
     pub fn verdict(&self, count: usize) -> String {
+        let mut text = self.of_accepted(count);
+        let mut sign = "; not accepted: ";
+        for (number, (name, reason)) in self.not_accepted.iter().zip(&self.refused) {
+            let _ = write!(text, "{sign}number {number} ({name}: {reason})");
+            sign = ", ";
+        }
+        match self.not_accepted.len() - self.refused.len() {
+            0 => text,
+            more => format!("{text} and {more} more"),
+        }
+    }
+
+    fn of_accepted(&self, count: usize) -> String {
         let what = if self.frames { "frames" } else { "files" };
         let Self { done, accepted, .. } = self;
         let mut text = format!("{done} of {count} {what} done, {accepted} accepted");

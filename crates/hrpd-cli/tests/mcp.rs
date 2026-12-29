@@ -174,6 +174,7 @@ fn a_sequence_refines_every_file_and_leaves_the_project() {
     let set = json!({ "base_revision": 0, "changes": free });
     let base = client.call("set_parameters", set)["revision"].clone();
     let files = ["data.xye", "none.xye", "data.xye"];
+    std::fs::write(folder.join("none.xye"), "no numbers\n").unwrap();
     std::fs::write(
         folder.join("run.txt"),
         "data.xye T=5K\nnone.xye 10\ndata.xye 20",

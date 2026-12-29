@@ -126,10 +126,12 @@ fn frames_are_a_sequence() {
     let pairs = place("many.gr");
     let points = (0..500).map(|i| format!("{} 1\n", 0.2 * f64::from(i)));
     std::fs::write(&pairs, points.collect::<String>()).unwrap();
+    let broken = place("broken.h5");
+    std::fs::write(&broken, "not HDF5").unwrap();
     let sequence = |frames: Option<&str>| Sequence {
         method: Method::Rietveld,
         pattern: None,
-        files: vec![path.clone(), place("missing.h5"), pairs.clone()],
+        files: vec![path.clone(), broken.clone(), pairs.clone()],
         others: Vec::new(),
         frames: frames.map(|text| text.parse().unwrap()),
         start: Start::Last,

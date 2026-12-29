@@ -256,6 +256,7 @@ fn every_file_keeps_its_iterations_if_asked() {
         .into();
     data(&project, &files[0], 1.0, 7);
     data(&project, &files[2], 2.0, 8);
+    std::fs::write(&files[1], "no numbers\n").unwrap();
     let plain = run(&project, sequence(&files, Start::Last)).id;
     let refused = |id: u64, file: usize| {
         let job = project.job_by_id(id).unwrap();
@@ -298,6 +299,7 @@ fn values_given_for_the_files_are_in_the_results_and_in_the_table() {
     for index in [0, 2] {
         data(&project, &files[index], 1.0, 7);
     }
+    std::fs::write(&files[1], "no numbers\n").unwrap();
     let table = directory.join("table.csv");
     let given = |name: &str, values: &[f64]| Sequence {
         x_axis: Some(XAxis {
@@ -565,7 +567,9 @@ fn a_sequence_continues_after_a_failure_and_agrees_with_single_fits() {
     for (index, factor) in [(0, 1.0), (1, 1.1), (4, 1.2)] {
         data(&project, &files[index], factor, 7 + index as u64);
     }
-    std::fs::write(&files[2], "no numbers\n").unwrap();
+    for index in [2, 3] {
+        std::fs::write(&files[index], "no numbers\n").unwrap();
+    }
 
     let table = directory.join("table.csv");
     let last = run(
@@ -779,6 +783,40 @@ fn a_parameter_at_its_bound_is_named_in_the_verdict() {
         "{text}"
     );
     assert!(text.ends_with("g/scale at its bound in number 2"), "{text}");
+}
+
+#[test]
+fn what_was_not_accepted_is_named_with_the_reason() {
+    let project = project(50);
+    let directory = directory("named");
+    let files: Vec<_> = (1..=6)
+        .map(|n| directory.join(format!("{n}.xye")))
+        .collect();
+    data(&project, &files[0], 1.0, 5);
+    let refused = Command::Sequence(sequence(&files, Start::Last));
+    let refused = project.execute(refused).unwrap_err().to_string();
+    let lost = |n: usize| files[n].display();
+    let expected = format!("no file {}, {}, {} and 2 more", lost(1), lost(2), lost(3));
+    assert!(refused.contains(&expected), "{refused}");
+
+    for file in &files[1..] {
+        std::fs::write(file, "no numbers").unwrap();
+    }
+    let status = run(&project, sequence(&files, Start::Last));
+    let verdict = status.tally().verdict(6);
+    let FileEnd::Failed(reason) = &status.files[1].end else {
+        panic!("{verdict}");
+    };
+    let expected =
+        format!("1 accepted, none with a warning; not accepted: number 2 (2.xye: {reason})");
+    assert!(verdict.contains(&expected), "{verdict}");
+    assert!(verdict.contains("number 4 (4.xye: ") && !verdict.contains("5.xye"));
+    assert!(verdict.ends_with(" and 2 more"), "{verdict}");
+    let none = run(&project, sequence(&files[1..2], Start::Last));
+    let verdict = none.tally().verdict(1);
+    let expected =
+        format!("1 of 1 files done, 0 accepted; not accepted: number 1 (2.xye: {reason})");
+    assert_eq!(verdict, expected);
 }
 
 #[test]
@@ -1057,7 +1095,9 @@ fn a_table_replaces_no_other_file() {
     };
     project.execute(save).unwrap();
     let before = std::fs::read(&beside).unwrap();
-    let error = ask(&directory.join("a.xye")).err().unwrap().to_string();
+    let file = directory.join("a.xye");
+    data(&project, &file, 1.0, 7);
+    let error = ask(&file).err().unwrap().to_string();
     assert!(error.contains("a file of another kind"), "{error}");
     let error = ask(&beside).err().unwrap().to_string();
     assert!(error.contains("one of the files to refine"), "{error}");
