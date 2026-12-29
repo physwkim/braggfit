@@ -5,7 +5,7 @@ use toml::{Table, Value};
 
 use super::*;
 
-/// What stands in README.md, or of a block a part of it that no other block has; what replaces
+/// What stands on a page, or of a block a part of it that no other block has; what replaces
 /// signs there that are no values; and the input around it. `@` is its place in that, `@line`
 /// takes the lines of a block one after the other and `@table` its tables. What the input leaves
 /// out comes from [`complete`].
@@ -393,6 +393,18 @@ const PIECES: &[Entry] = &[
     ("variable_slit = true", &[], INSTRUMENT),
     ("overflow_below = 20", &[], INSTRUMENT),
     ("lorentz = \"corrected\"", &[], INSTRUMENT),
+    ("lorentz = \"in_plane\"", &[], INSTRUMENT),
+    (
+        "{ monochromator = 26.6, mosaic = 1.0 }",
+        &[],
+        "[instrument]\npolarization = @",
+    ),
+    ("texture_order = 6", &[], PLATE),
+    (
+        "{ order = 6, axis = \"scattering_vector\" }",
+        &[],
+        "[[phase]]\ntexture_order = @",
+    ),
     (
         "intensity_curve = { points = [[10, 1], [90, 0.9]] }",
         &[],
@@ -979,6 +991,11 @@ const PIECES: &[Entry] = &[
         "[instrument]\nradiation = \"neutron\"\n[[phase]]\ncif = \"Li1.cif\"\nlengths = { @ }",
     ),
     (
+        "{ cylinder = { mu_r, per_angstrom } }",
+        &[("mu_r, per_angstrom", "mu_r = 0.1, per_angstrom = 0.16")],
+        FLIGHT,
+    ),
+    (
         "{ exponential = { coefficient } }",
         &[("coefficient", "coefficient = 0.1")],
         FLIGHT,
@@ -1379,7 +1396,7 @@ fn blocks_of_input_run() {
         let shown = readme.blocks.iter().map(|(_, text)| text);
         let shown: Vec<&String> = shown.filter(|text| text.contains(entry.0)).collect();
         let [text] = shown[..] else {
-            panic!("{} blocks of README.md have {}", shown.len(), entry.0);
+            panic!("{} blocks of the pages have {}", shown.len(), entry.0);
         };
         blocks.retain(|block| block != text);
         failures.extend(run(&folder, entry, text));

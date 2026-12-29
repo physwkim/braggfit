@@ -1,4 +1,4 @@
-//! The commands of the block at the top and of the prose. They run in one folder, which has the
+//! The commands of the `sh` blocks and of the prose. They run in one folder, which has the
 //! projects and lists that they name.
 
 use super::*;
@@ -71,6 +71,7 @@ const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("hrpd rietveld examples/lab6-4b-sim.toml", &[]),
     ("hrpd zone cold.toml", &[]),
+    ("hrpd help rietveld", &[]),
     ("hrpd pcr pbso4.toml --out pbso4.pcr", &[]),
     ("hrpd sequence lab6.h5 --list run.txt", &[]),
     (
@@ -333,8 +334,10 @@ const NOT_RUN: [&str; 5] = [
      --surface difference --level 0.4",
     "hrpd-gui picture --help",
 ];
-/// A crate, no command.
-const CRATES: [&str; 1] = ["hrpd-project"];
+/// Crates and the names of the programs, no commands.
+const NAMES: [&str; 3] = ["hrpd", "hrpd-gui", "hrpd-project"];
+/// Opens a window.
+const WINDOW: &str = "target/release/hrpd-gui lab6.h5";
 
 pub const VALENCES: &str = "data_made\nloop_\n_valence_param_atom_1\n_valence_param_atom_1_valence\n\
                         _valence_param_atom_2\n_valence_param_atom_2_valence\n_valence_param_Ro\n\
@@ -896,21 +899,27 @@ fn told(failed: &[String]) {
 }
 
 #[test]
-fn the_first_block_runs_line_by_line() {
+fn the_blocks_of_commands_run_line_by_line() {
     let readme = readme();
-    let folder = prepared("block", &readme);
-    let (_, block) = &readme.blocks[0];
+    let blocks = readme
+        .blocks
+        .iter()
+        .filter(|(language, _)| language == "sh");
     let mut failed = Vec::new();
-    for line in block.lines().filter(|line| !line.starts_with("cargo ")) {
-        let line = line.split(" #").next().unwrap().trim();
-        let script = line.split(' ').find(|word| word.starts_with("scripts/"));
-        if let Some(script) = script {
-            assert!(root().join(script).is_file(), "{line}");
-        } else if let Some((name, path)) = line.split_once('=').filter(|(name, _)| *name == "hrpd")
-        {
-            assert_eq!((name, path), ("hrpd", "target/release/hrpd"));
-        } else {
-            failed.extend(failure(&shell(&folder, line)).map(|why| format!("{line}\n{why}")));
+    for (at, (_, block)) in blocks.enumerate() {
+        let folder = prepared(&format!("block{at}"), &readme);
+        for line in block.lines().filter(|line| !line.starts_with("cargo ")) {
+            let line = line.split(" #").next().unwrap().trim();
+            let script = line.split(' ').find(|word| word.starts_with("scripts/"));
+            if let Some(script) = script {
+                assert!(root().join(script).is_file(), "{line}");
+            } else if let Some((name, path)) =
+                line.split_once('=').filter(|(name, _)| *name == "hrpd")
+            {
+                assert_eq!((name, path), ("hrpd", "target/release/hrpd"));
+            } else if line != WINDOW {
+                failed.extend(failure(&shell(&folder, line)).map(|why| format!("{line}\n{why}")));
+            }
         }
     }
     told(&failed);
@@ -928,7 +937,7 @@ fn commands_of_the_prose_run() {
     };
     let shown = readme.spans.iter().map(String::as_str);
     let shown = shown.filter(|span| span.starts_with("hrpd"));
-    let shown = shown.filter(|span| !CRATES.contains(span));
+    let shown = shown.filter(|span| !NAMES.contains(span));
     // `hrpd NAME` alone tells of a command and is no example.
     let (names, examples): (Vec<_>, Vec<_>) = shown.partition(|span| {
         span.strip_prefix("hrpd ")

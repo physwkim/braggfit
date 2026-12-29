@@ -1,5 +1,6 @@
-//! Runs the examples of README.md as they stand there: input blocks, pieces of input, commands and
-//! calls of an AI client. One that is new or changed has to be entered here, else the test fails.
+//! Runs the examples of README.md and of every page in docs/reference as they stand there: input
+//! blocks, pieces of input, commands and calls of an AI client. One that is new or changed has to be
+//! entered here, else the test fails.
 
 #![cfg(unix)]
 
@@ -35,44 +36,68 @@ struct Readme {
     of_clients: Vec<Vec<String>>,
 }
 
+/// README.md first, then the pages of the reference by name.
 fn readme() -> Readme {
-    let text = std::fs::read_to_string(root().join("README.md")).unwrap();
-    let (mut blocks, mut prose, mut open) = (Vec::new(), String::new(), false);
+    let pages = std::fs::read_dir(root().join("docs/reference")).unwrap();
+    let mut pages: Vec<PathBuf> = pages.map(|page| page.unwrap().path()).collect();
+    pages.retain(|page| page.extension().is_some_and(|ending| ending == "md"));
+    pages.sort();
+    assert!(!pages.is_empty());
+    let mut all = Readme {
+        blocks: Vec::new(),
+        spans: BTreeSet::new(),
+        of_clients: Vec::new(),
+    };
+    for path in std::iter::once(root().join("README.md")).chain(pages) {
+        read_page(&path, &mut all);
+    }
+    all
+}
+
+fn read_page(path: &Path, all: &mut Readme) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let (mut paragraphs, mut open) = (vec![String::new()], false);
     for line in text.lines() {
         if let Some(language) = line.trim_start().strip_prefix("```") {
             open = !open;
             if open {
-                blocks.push((language.to_owned(), String::new()));
+                all.blocks.push((language.to_owned(), String::new()));
             }
         } else if open {
-            let (_, block) = blocks.last_mut().unwrap();
+            let (_, block) = all.blocks.last_mut().unwrap();
             *block += line;
             block.push('\n');
+        } else if line.trim().is_empty() {
+            paragraphs.push(String::new());
         } else {
-            prose += line;
+            let prose = paragraphs.last_mut().unwrap();
+            *prose += line;
             prose.push(' ');
         }
     }
-    assert!(!open);
+    let name = path.display();
+    assert!(!open, "{name} ends within a block");
     let spans_of = |text: &str| -> Vec<String> {
         (text.split('`').skip(1).step_by(2))
             .map(|span| span.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect()
     };
-    let sentences = prose.split(". ");
-    let of_clients = sentences
-        .filter(|text| text.contains("MCP") || text.contains("AI client"))
-        .map(spans_of)
-        .collect();
-    let spans = spans_of(&prose).into_iter().collect();
-    Readme {
-        blocks,
-        spans,
-        of_clients,
+    for prose in &paragraphs {
+        let ticks = prose.matches('`').count();
+        assert!(
+            ticks % 2 == 0,
+            "{name}: a backtick is not closed in {prose}"
+        );
+        all.spans.extend(spans_of(prose));
+        let sentences = prose.split(". ");
+        let of_clients = sentences
+            .filter(|text| text.contains("MCP") || text.contains("AI client"))
+            .map(spans_of);
+        all.of_clients.extend(of_clients);
     }
 }
 
-/// The entries of a table of this test and the examples of README.md have to be the same ones.
+/// The entries of a table of this test and the examples of the pages have to be the same ones.
 fn same_examples<'a>(
     shown: impl IntoIterator<Item = &'a str>,
     entered: impl IntoIterator<Item = &'a str>,
@@ -83,7 +108,7 @@ fn same_examples<'a>(
     let gone: Vec<_> = entered.difference(&shown).collect();
     assert!(
         new.is_empty() && gone.is_empty(),
-        "in README.md and not entered in this test: {new:#?}\nentered and not in README.md: {gone:#?}"
+        "on a page and not entered in this test: {new:#?}\nentered and on no page: {gone:#?}"
     );
 }
 
