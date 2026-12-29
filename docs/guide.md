@@ -1,8 +1,8 @@
 # hrpd user guide
 
 This guide takes you from a fresh copy of hrpd to refinements of your own data. It is written for people who know
-powder diffraction and have used FullProf or GSAS-II. The [README](../README.md) is the reference: it lists every
-option. The guide shows the usual way through. It is also there as a [PDF](guide.pdf).
+powder diffraction and have used FullProf or GSAS-II. The [reference pages](reference/README.md) in
+`docs/reference` list every option. The guide shows the usual way through. It is also there as a [PDF](guide.pdf).
 
 The commands are meant to be typed in order, in the folder of the repository. The outputs are real; `[...]` marks
 lines left out here.
@@ -272,8 +272,8 @@ noise. `"likelihood"` treats raw counts by Poisson statistics; it is meant for v
 
 Two or three columns, with or without title lines, always work: 2θ, intensity, σ. hrpd also reads GSAS (`.fxye`,
 `.gsa`, `.raw`), PANalytical (`.xrdml`, `.udf`, `.csv`), Bruker (`.uxd`), Rigaku (`.ras`), Sietronics (`.cpi`), Fit2D
-(`.chi`), RIETAN, powder CIF, files that begin with the first angle, the step and the last, and NXazint1d HDF5. The
-[README](../README.md) has the details.
+(`.chi`), RIETAN, powder CIF, files that begin with the first angle, the step and the last, and NXazint1d HDF5. The page
+[Patterns and other data](reference/data.md) has the details.
 
 To leave out a region write `excluded = [[20.0, 21.5]]` in `[data]`, or press "exclude" above the plot and drag.
 
@@ -578,7 +578,7 @@ weight fraction Si                59.552%  esd 0.112
 
 The fractions add up to 100 % of the crystalline phases in the model. An amorphous part or a phase you did not find is
 not in them. Mixtures of phases that absorb very differently need a correction for the grain size (microabsorption);
-see the [README](../README.md).
+see [weight fractions](reference/phases.md#weight-fractions).
 
 ### A series of files
 
@@ -677,7 +677,8 @@ net moment of A: 1.6334 μB per cell (-0.7897, -1.089, -1.125 along a, b, c), 1.
 Take the warning seriously: the second solution has the two atoms exchanged and fits as well.
 
 The table of magnetic form factors is not part of hrpd. The example brings a made-up one. For your own work
-`scripts/fetch-magnetic-form-factors.sh` and the [README](../README.md) tell how to supply the table. Tools has
+`scripts/fetch-magnetic-form-factors.sh` and the page [Magnetic structures](reference/magnetism.md#form-factors) tell how to
+supply the table. Tools has
 "Propagation vector", "Magnetic structures" and "Structure in 3D", and an `.mcif` file is read like a CIF.
 
 ## 7. Coming from FullProf or GSAS-II
@@ -848,7 +849,7 @@ and `calculated_LaB6` lie beside the curves, the reflections are in `pattern/ref
 - Many weak reflections in a Le Bail fit bias the cell and the widths by up to 0.5 esd, because intensities cannot be
   negative. The program warns.
 - Bins wider than three times the narrowest peak are refused.
-- In published test cases a few values lie outside the expected range. The list "Known limits" at the end of the
-  [README](../README.md) names them, with numbers.
+- In published test cases a few values lie outside the expected range. The page
+  [Validation and known limits](reference/validation.md#results-outside-their-allowed-range) names them, with numbers.
 
 If you find a fault, keep the project file. It holds the data and the history, so somebody else can see what you saw.
