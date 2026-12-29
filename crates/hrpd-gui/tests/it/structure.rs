@@ -1027,3 +1027,22 @@ fn a_long_count_leaves_the_names_of_the_steps() {
     let left = |text: &str| screen.harness.get_by_label(text).rect().left();
     assert_eq!(left("3 Scale, bkg"), left("1 Data"));
 }
+
+#[test]
+fn a_cancelled_run_is_no_failure() {
+    let mut screen = slow("cancelled");
+    screen.click("Refine");
+    screen.until("step", |s| {
+        s.session().shown().unwrap().wanted.step.is_some()
+    });
+    screen.click("Cancel");
+    screen.until("end", |s| s.sees("Cancelled — result not applied"));
+    screen.settle();
+    screen.drawer("Result");
+    assert!(screen.sees("· rejected run: Rwp "));
+    assert!(screen.sees("Show the refinement that was not kept"));
+    for text in ["Not converged", "problem", "Problems", "Fix the last freed"] {
+        assert!(!screen.sees(text), "{text}");
+    }
+    screen.picture("cancelled");
+}

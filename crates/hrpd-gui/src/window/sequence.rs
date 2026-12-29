@@ -393,8 +393,8 @@ impl Sequence {
             Some(End::Sequence {
                 cancelled: true, ..
             }) => {
-                let text = format!("⚠ cancelled after {done}");
-                ui.label(colored(text, desk.colors.critical));
+                let text = format!("Cancelled after {done}");
+                ui.label(colored(text, desk.colors.notice));
             }
             Some(End::Failed(reason)) => {
                 ui.label(colored(format!("⚠ {reason}"), desk.colors.critical));

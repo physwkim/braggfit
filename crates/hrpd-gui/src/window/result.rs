@@ -429,11 +429,13 @@ fn misfit(ui: &mut Ui, shown: Option<&Shown>, judged: &Judged, wanted: &mut Opti
 
 fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<Target>) {
     let verdict = &judged.verdict;
-    ui.label(colored(
-        &verdict.text,
-        summary::color(verdict.kind, desk.colors),
-    ));
-    if !judged.problems.is_empty() {
+    let cancelled = summary::cancelled(judged, desk.view.refinement.as_ref());
+    let (text, color) = match cancelled {
+        true => (summary::CANCELLED, desk.colors.notice),
+        false => (&*verdict.text, summary::color(verdict.kind, desk.colors)),
+    };
+    ui.label(colored(text, color));
+    if !judged.problems.is_empty() && !cancelled {
         heading(ui, "Problems");
         if let Some(texts) = desk.notation.texts() {
             ui.label(colored(texts, desk.colors.muted));

@@ -1,8 +1,9 @@
 //! The line that stays in sight: what is wrong first, then how well it fits.
 
 use egui::Color32;
+use hrpd_engine::Status;
 use hrpd_mcp::view::{Grade, Judged, counted};
-use hrpd_project::{JobStatus, Kind};
+use hrpd_project::{End, JobStatus, Kind};
 
 use crate::plot::Colors;
 
@@ -20,6 +21,15 @@ pub fn color(kind: Grade, colors: &Colors) -> Color32 {
         Grade::Converged => colors.ink,
     }
 }
+
+/// Whether the refinement that is judged was stopped by someone, which is no fault of the model.
+pub fn cancelled(judged: &Judged, refinement: Option<&JobStatus>) -> bool {
+    let own = refinement.filter(|job| rejected(judged) && judged.job == Some(job.id));
+    let end = own.and_then(|job| job.end.as_ref());
+    matches!(end, Some(End::Refined { outcome, .. }) if outcome.status == Status::Cancelled)
+}
+
+pub const CANCELLED: &str = "Cancelled — result not applied";
 
 /// How many problems there are, where the verdict does not say it.
 pub fn count(judged: &Judged) -> Option<String> {
