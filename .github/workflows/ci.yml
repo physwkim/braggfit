@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  # Newer lints and compilers come in by a change here, not by themselves.
+  RUSTUP_TOOLCHAIN: 1.98.0
+  NEXTEST: cargo-nextest@0.9.140
+
+jobs:
+  lint:
+    name: fmt, clippy, doc tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --all --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --doc --workspace --locked
+
+  minimum-rust:
+    name: declared Rust version, ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: without the window
+            declared-by: hrpd-cli
+            packages: --workspace --exclude hrpd-gui
+          - name: window
+            declared-by: hrpd-gui
+            packages: -p hrpd-gui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: the version of Cargo.toml
+        id: declared
+        env:
+          PACKAGE: ${{ matrix.declared-by }}
+        run: |
+          rust=$(cargo metadata --no-deps --locked --format-version 1 |
+              jq -er --arg own "$PACKAGE" '.packages[] | select(.name == $own).rust_version')
+          rustup toolchain install "$rust" --profile minimal
+          echo "rust=$rust" >>"$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.declared.outputs.rust }}
+        with:
+          key: ${{ matrix.declared-by }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check ${{ matrix.packages }} --locked
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.declared.outputs.rust }}
+
+  build:
+    name: build the tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: ${{ env.NEXTEST }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - name: every test is in one set
+        run: .github/scripts/test-sets.sh --workspace --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests
+          path: ${{ runner.temp }}/tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  test:
+    name: tests ${{ matrix.slice }} of 10
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      # The window is drawn by the processor.
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: software Vulkan and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers fontconfig fonts-noto-cjk
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: ${{ env.NEXTEST }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tests
+          path: ${{ runner.temp }}
+      # Unpacked where they were built: the tests know the programs and their folders by path.
+      - run: >
+          cargo nextest run --profile ci --partition slice:${{ matrix.slice }}/10
+          --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to "$GITHUB_WORKSPACE" --extract-overwrite
+
+  other-systems:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      # The tests compare files byte by byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: ${{ env.NEXTEST }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --workspace --locked
+      # The tests of hrpd-mcp are for Unix only: they make symbolic links.
+      - run: cargo nextest run --profile ci --locked -p hrpd-io -p hrpd-crystal -p hrpd-magnetic
+      - run: >
+          cargo nextest run --profile ci --locked -p hrpd-cli
+          --test cif --test first_fit --test pcr --test peaks --test simulate

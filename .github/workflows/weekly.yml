@@ -1,0 +1,56 @@
+name: Weekly
+
+on:
+  schedule:
+    - cron: "17 18 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  # As in ci.yml.
+  RUSTUP_TOOLCHAIN: 1.98.0
+
+jobs:
+  ignored:
+    name: ignored tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: cargo-nextest@0.9.140
+      - name: Python with h5py
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --only-binary :all: h5py==3.16.0
+          echo "HRPD_TEST_PYTHON=$RUNNER_TEMP/python/bin/python" >>"$GITHUB_ENV"
+      - run: cargo nextest run --workspace --locked --profile weekly --run-ignored all
+
+  nist:
+    name: NIST SRM 660c
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: scripts/fetch-nist-660c.sh
+      - run: cargo build --release --workspace --locked
+      - run: scripts/validate-nist-660c.sh
