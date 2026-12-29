@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{EngineError, PeakShape, Phase, State, Symmetric};
 use hrpd_index::Peak;
+use hrpd_index::resolution::divided;
 use phasesmith_io::{SpaceGroupInfo, space_group_by_hall_symbol, space_group_by_symbol};
 use serde::{Deserialize, Serialize};
 
@@ -92,18 +93,15 @@ fn median(values: impl Iterator<Item = f64>) -> f64 {
     values.get(values.len() / 2).copied().unwrap_or(0.0)
 }
 
-/// The Gaussian variance and the Lorentzian FWHM of a typical peak (Thompson, Cox & Hastings,
-/// J. Appl. Cryst. 20 (1987) 79).
-fn typical(peaks: &[&Peak]) -> [f64; 2] {
-    let parts = peaks.iter().map(|peak| {
-        let eta = peak.eta.clamp(0.0, 1.0);
-        let share = 0.72928 * eta + 0.19289 * eta * eta + 0.07783 * eta.powi(3);
-        let left = 1.0 - 0.74417 * share - 0.24781 * share * share - 0.00810 * share.powi(3);
-        let gauss = peak.fwhm * left.max(0.01).sqrt() / 2.354_820_045;
-        (gauss * gauss, share * peak.fwhm)
-    });
-    let (gauss, lorentz): (Vec<f64>, Vec<f64>) = parts.unzip();
-    [median(gauss.into_iter()), median(lorentz.into_iter())]
+/// W and X of a typical one of `peaks`, which are over 2θ.
+pub(crate) fn typical(peaks: &[&Peak]) -> [f64; 2] {
+    let parts = peaks.iter().map(|peak| divided(peak.fwhm, peak.eta));
+    let (gauss, lorentz): (Vec<f64>, Vec<f64>) = parts.map(|[g, l]| (g, l)).unzip();
+    let cosine = median(peaks.iter().map(|own| (0.5 * own.at).to_radians().cos()));
+    [
+        median(gauss.into_iter()),
+        median(lorentz.into_iter()) * cosine,
+    ]
 }
 
 impl AddCell {
@@ -172,14 +170,13 @@ impl AddCell {
         let used = current.peaks(pattern).iter().filter(|own| own.used);
         let peaks: Vec<&Peak> = used.map(|own| &own.peak).collect();
         if angles && shape && !peaks.is_empty() {
-            let [gauss, lorentz] = typical(&peaks);
+            let [w, x] = typical(&peaks);
             let most = 2.0 * median(peaks.iter().map(|own| own.fwhm));
-            let cosine = median(peaks.iter().map(|own| (0.5 * own.at).to_radians().cos()));
             let starts = [
                 ("U", 0.0, most * most),
                 ("V", 0.0, 0.0),
-                ("W", gauss, most * most),
-                ("X", lorentz * cosine, most),
+                ("W", w, most * most),
+                ("X", x, most),
                 ("Y", 0.0, most),
             ];
             for (width, value, most) in starts {
@@ -205,5 +202,33 @@ fn free(next: &mut Snapshot, name: &str, limits: Option<[f64; 2]>) {
     {
         let [min, max] = limits.map_or([None; 2], |own| own.map(Some));
         own.state = State::Free { min, max };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_start_widths_are_those_that_make_the_peak() {
+        for [variance, lorentz] in [[4e-4, 0.01], [1e-4, 0.05], [2e-3, 0.0]] {
+            let [fwhm, eta] = hrpd_index::resolution::voigt(variance, lorentz);
+            let peak = Peak {
+                at: 20.0,
+                at_esd: 0.0,
+                height: 1.0,
+                height_esd: 0.0,
+                fwhm,
+                fwhm_esd: 0.0,
+                area: 1.0,
+                eta,
+                skew: 0.0,
+                base: [0.0; 2],
+            };
+            let [w, x] = typical(&[&peak]);
+            assert!((w / variance - 1.0).abs() < 0.05, "{w} {variance}");
+            let wanted = lorentz * 10_f64.to_radians().cos();
+            assert!((x - wanted).abs() < 0.01 * fwhm, "{x} {wanted}");
+        }
     }
 }

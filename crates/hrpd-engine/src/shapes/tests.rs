@@ -183,7 +183,7 @@ fn widths(position: f64, [a, b]: [f64; 2]) -> Widths {
 const BROADENING: [f64; 2] = [1.0e-6, 4.0e-4];
 
 fn points(x: &[f64]) -> Nodes {
-    Nodes::new(x, Bins::Point, 1, &[]).unwrap()
+    Nodes::new(x, Bins::Point, 1, &[], "°").unwrap()
 }
 
 /// Of peaks that lie at their Bragg angles.

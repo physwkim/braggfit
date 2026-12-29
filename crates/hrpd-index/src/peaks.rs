@@ -118,6 +118,10 @@ const SLOPED: usize = 8;
 /// By how much of itself a tail may miss the counts. In 21 patterns of known cells 24 of the 26
 /// lines between this and the whole of a tail are reflections; half of those below are none.
 const MISFIT: f64 = 0.35;
+/// A bump below this share of a strong line may be part of the shape of that line.
+const COMPANION: f64 = 0.05;
+/// The lines beside which the like of a companion is looked for: the next ones.
+const NEXT: usize = 8;
 const MOST_IN_GROUP: usize = 8;
 
 impl Wavelengths {
@@ -435,7 +439,7 @@ impl<'a> Pattern<'a> {
         });
         let points = self.y.iter().zip(&self.sigma).zip(&taken);
         let (y, sigma) = points
-            .map(|((y, sigma), sum)| (y - sum, sigma.hypot(0.05 * sum)))
+            .map(|((y, sigma), sum)| (y - sum, sigma.hypot(COMPANION * sum)))
             .unzip();
         Self {
             x: self.x,
@@ -560,6 +564,69 @@ impl Pattern<'_> {
         peaks
     }
 
+    /// Whether what is left of the pattern has the like of `weak` beside the `lines` next to
+    /// `strong` too: at the same distance in widths, or in wavelength if the places are `angles`.
+    fn repeats(&self, weak: &Peak, strong: &Peak, lines: &[Peak], angles: bool) -> bool {
+        // A line that was split has its height in two.
+        let height = |own: &Peak| {
+            let near = lines.iter().filter(|p| (p.at - own.at).abs() < own.fwhm);
+            near.map(|p| p.height).sum::<f64>()
+        };
+        let share = weak.height / height(strong);
+        let one = Wavelengths::default();
+        // Of the curvature at a place in errors: what is expected of the companion of a line, and
+        // what of it is found.
+        let look = |other: &Peak, place: f64| {
+            let i = self.x.partition_point(|x| *x < place);
+            if i == 0 || i == self.x.len() {
+                return None;
+            }
+            let like = Peak {
+                at: self.x[i],
+                height: share * height(other),
+                ..other.clone()
+            };
+            let s = (0.8 * other.fwhm / FWHM / self.step(i)).max(0.8);
+            let weights = self.bending(i, s)?;
+            let first = i - weights.len() / 2;
+            let [bend, error] = self.weighted(&weights, first, &self.y);
+            let points = weights.iter().zip(&self.x[first..]);
+            let expected: f64 = points.map(|(w, x)| w * profile(&like, &one, *x)).sum();
+            (expected > 0.0).then_some([expected / error, bend.min(expected) / error])
+        };
+        // The shape of the lines changes along the pattern.
+        let away = |own: &Peak| (own.at - strong.at).abs();
+        let mut next: Vec<&Peak> = (lines.iter())
+            .filter(|own| away(own) > strong.fwhm)
+            .collect();
+        next.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        next.truncate(NEXT);
+        let is_shared = |place: &dyn Fn(&Peak) -> f64| {
+            let seen = next.iter().filter_map(|own| look(own, place(own)));
+            let seen: Vec<[f64; 2]> = seen
+                .map(|[expected, found]| [found * expected, expected * expected])
+                .collect();
+            let found: f64 = seen.iter().map(|own| own[0]).sum();
+            let whole: f64 = seen.iter().map(|own| own[1]).sum();
+            // One of them may have a line of its own there.
+            let most = seen.iter().max_by(|a, b| a[0].total_cmp(&b[0]));
+            let Some([most, its]) = most else {
+                return false;
+            };
+            // A bump that was found is mostly one that the scatter has raised.
+            found > 3.0 * whole.sqrt()
+                && found - most > 2.0 * (whole - its).sqrt()
+                && found > whole / 3.0
+        };
+        let tan = |at: f64| (0.5 * at).to_radians().tan();
+        let far = weak.at - strong.at;
+        [0.0, -0.25, 0.25, -0.5, 0.5].iter().any(|by| {
+            is_shared(&|own| own.at + (far / strong.fwhm + by) * own.fwhm)
+                || angles
+                    && is_shared(&|own| own.at + far * tan(own.at) / tan(strong.at) + by * own.fwhm)
+        })
+    }
+
     /// The places of two lines of the usual width where they explain a broad top of what is left of
     /// the pattern better than one line of any width, and else its own.
     fn resolved(
@@ -640,6 +707,33 @@ pub fn find(
         return refuse("no peak stands out from the scatter of the data");
     }
     Ok(peaks)
+}
+
+/// Which peaks are part of the shape of the strong ones: a weak one beside a strong one whose like
+/// stands at the same distance from the other strong ones too. The end of the band of a
+/// monochromator and weak lines of the source make such.
+pub fn repeated(
+    data: &Data<'_>,
+    wavelengths: &Wavelengths,
+    peaks: &[Peak],
+    search: &Search,
+    threads: usize,
+) -> Result<Vec<bool>, IndexError> {
+    let pattern = Pattern::new(data, search, threads)?;
+    let beside = |weak: &Peak, strong: &Peak| {
+        let far = (weak.at - strong.at).abs() / strong.fwhm;
+        weak.height < COMPANION * strong.height && far < 2.0 * TAIL + 1.0
+    };
+    let is_line = |own: &&Peak| !peaks.iter().any(|strong| beside(own, strong));
+    let lines: Vec<Peak> = peaks.iter().filter(is_line).cloned().collect();
+    let left = pattern.without(&lines, wavelengths);
+    // Only an angle has several wavelengths.
+    let angles = wavelengths.0.len() > 1;
+    let is_repeated = |weak: &Peak| {
+        let mut strong = lines.iter().filter(|strong| beside(weak, strong));
+        strong.any(|strong| left.repeats(weak, strong, &lines, angles))
+    };
+    Ok(each(threads, peaks.len(), 1, |i| is_repeated(&peaks[i])))
 }
 
 /// The peaks at these places, each kept however weak it is.

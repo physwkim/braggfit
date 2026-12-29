@@ -1,4 +1,6 @@
-use hrpd_index::{Data, Filter, Peak, Search, Smoothing, Wavelengths, find, fit, merged, profile};
+use hrpd_index::{
+    Data, Filter, Peak, Search, Smoothing, Wavelengths, find, fit, merged, profile, repeated,
+};
 
 /// A generator of the same numbers every time (splitmix64).
 struct Draw(u64);
@@ -361,5 +363,62 @@ fn a_smoothing_that_is_none_is_refused() {
         (Filter::Fourier, 502),
     ] {
         assert!(Smoothing { by, points }.curve(&[1.0], &[1.0]).is_err());
+    }
+}
+
+/// The peaks found that are lines, and those that are part of the shape of the others.
+fn told_apart(made: &[Peak], waves: &Wavelengths, seed: u64) -> [Vec<f64>; 2] {
+    let (x, y) = (places(), counts(made, waves, seed));
+    let data = Data {
+        places: &x,
+        counts: &y,
+        errors: None,
+    };
+    let search = Search::default();
+    let found = find(&data, waves, &search, 0).unwrap();
+    let is_shape = repeated(&data, waves, &found, &search, 0).unwrap();
+    let (shape, lines): (Vec<_>, Vec<_>) = found.iter().zip(is_shape).partition(|own| own.1);
+    [lines, shape].map(|peaks| peaks.iter().map(|own| own.0.at).collect())
+}
+
+fn strong() -> Vec<Peak> {
+    let lines = [(18.3, 9e3), (29.0, 2e4), (37.7, 1.4e4), (46.0, 1.7e4)];
+    let more = [(55.2, 9e3), (64.9, 2e4), (73.4, 1.2e4), (82.1, 1.5e4)];
+    let all = lines.into_iter().chain(more);
+    all.map(|(at, height)| peak(at, height, 0.12)).collect()
+}
+
+#[test]
+fn a_bump_beside_every_strong_line_is_part_of_their_shape() {
+    let one = Wavelengths::default();
+    let two = Wavelengths(vec![[1.0, 1.0], [1.544_39 / 1.540_56, 0.5]]);
+    let tan = |at: f64| (0.5 * at).to_radians().tan();
+    let in_widths = |own: &Peak| own.at - 3.8 * own.fwhm;
+    let in_wavelength = |own: &Peak| own.at - 0.9 * tan(own.at);
+    let places: [&dyn Fn(&Peak) -> f64; 2] = [&in_widths, &in_wavelength];
+    for (waves, place) in [one, two].iter().zip(places) {
+        let mut count = 0;
+        for seed in 0..10 {
+            let mut made = strong();
+            let of = |own: &Peak| peak(place(own), 0.012 * own.height, own.fwhm);
+            let bumps: Vec<Peak> = made.iter().map(of).collect();
+            made.extend(bumps);
+            let [lines, shape] = told_apart(&made, waves, seed);
+            assert_eq!(lines.len(), strong().len(), "{seed}: {lines:?} {shape:?}");
+            count += shape.len();
+        }
+        assert!(count > 10, "{count}");
+    }
+}
+
+#[test]
+fn a_weak_line_beside_one_or_two_strong_ones_is_a_line() {
+    let waves = Wavelengths::default();
+    for seed in 0..10 {
+        let mut made = strong();
+        made.push(peak(64.9 - 0.45, 500.0, 0.12));
+        assert_eq!(told_apart(&made, &waves, seed)[0].len(), 9, "{seed}");
+        made.push(peak(73.4 - 0.45, 350.0, 0.12));
+        assert_eq!(told_apart(&made, &waves, seed)[0].len(), 10, "{seed}");
     }
 }

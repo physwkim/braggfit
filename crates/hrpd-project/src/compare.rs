@@ -506,7 +506,7 @@ fn signals(own: &Decomposed, of_one: f64) -> Vec<f64> {
     let count = own.reflections.len();
     let without = |i: usize| {
         let others: Vec<bool> = (0..count).map(|other| other != i).collect();
-        ((own.squares_with(&others) - own.squares).max(0.0) / of_one).sqrt()
+        (own.missed_with(&others) / of_one).sqrt()
     };
     (0..count).map(without).collect()
 }
@@ -566,7 +566,7 @@ fn candidates(all: &[Result<Sorted, String>]) -> Vec<Candidate> {
             let fitted = all.squares_with(present);
             let reflections = all.determined(present, of_one);
             let (squares, heights) = match &like {
-                None => (fitted, reflections),
+                None => (all.squares + all.missed_with(present), reflections),
                 Some(Like { other, on }) => {
                     let mut there = vec![false; other.decomposed.reflections.len()];
                     let mut beside = 0;
@@ -578,7 +578,8 @@ fn candidates(all: &[Result<Sorted, String>]) -> Vec<Candidate> {
                     }
                     let other = &other.decomposed;
                     let on_it = other.determined(&there, of_one);
-                    (other.squares_with(&there), on_it + beside)
+                    let squares = other.squares + other.missed_with(&there);
+                    (squares, on_it + beside)
                 }
             };
             let spent = (heights + own.constants) as f64 + PER_PEAK * all.foreign.len() as f64;

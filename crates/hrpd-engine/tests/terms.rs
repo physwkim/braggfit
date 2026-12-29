@@ -619,3 +619,25 @@ fn an_overall_displacement_refines_and_cannot_be_told_from_that_of_all_atoms() {
     assert!(why.contains(PB) && !why.contains("scale"), "{why}");
     assert!(why.ends_with("; fix one of them or tie them"), "{why}");
 }
+
+/// Its law is that of a plate in symmetric reflection.
+#[test]
+fn a_plate_under_a_fixed_beam_or_in_transmission_has_no_displacement() {
+    let has = |specimen: Option<TermSpec>| {
+        let mut setup = setup(Vec::new());
+        setup.radius_mm = Some(200.0);
+        let own = specimen.map(|own| own.build(&setup.phases).unwrap());
+        setup.terms = own.into_iter().collect();
+        let params = hrpd_engine::initial_parameters(&setup).unwrap();
+        params.contains_key("pattern/displacement")
+    };
+    let through = |incidence| {
+        Some(TermSpec::Transmission {
+            mu_t: 0.5,
+            incidence,
+        })
+    };
+    assert!(has(None) && has(Some(TermSpec::VariableSlit)));
+    assert!(!has(Some(TermSpec::FixedIncidence { incidence: 5.0 })));
+    assert!(!has(through(Some(30.0))) && !has(through(None)));
+}

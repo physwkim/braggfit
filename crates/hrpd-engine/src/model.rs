@@ -552,7 +552,8 @@ pub struct Setup {
     ///
     /// [`Asymmetry`]: crate::Asymmetry
     pub shape: Option<PeakShape>,
-    /// Bragg-Brentano radius; enables `pattern/displacement` (mm).
+    /// Bragg-Brentano radius; enables `pattern/displacement` (mm), but not beside
+    /// [`TermSpec::FixedIncidence`](crate::TermSpec) or `Transmission`.
     pub radius_mm: Option<f64>,
     pub phases: Vec<Phase>,
     pub background_terms: usize,

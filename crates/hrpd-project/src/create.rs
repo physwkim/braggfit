@@ -4,10 +4,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use hrpd_engine::{EngineError, Weighting};
-use hrpd_io::{Azint, Distances, Loaded};
+use hrpd_index::{Data as Points, Search, Wavelengths};
+use hrpd_io::{Azint, Distances, Loaded, Pattern};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cell::typical;
 use crate::instrument::{Given, Second};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -543,6 +545,7 @@ impl New {
             })
             .collect();
         let mut patterns = Vec::new();
+        let mut starts = Vec::new();
         for path in &self.patterns {
             let fail = |error| format!("{}: {error}", path.display());
             let count = hrpd_io::frames(path).map_err(fail)?;
@@ -554,6 +557,10 @@ impl New {
                     path.display()
                 ));
             }
+            starts.push(match (instrument.widths, &instrument.resolution) {
+                (None, None) => self.widths_in(&data),
+                _ => None,
+            });
             let weighting = self.weighting.filter(|_| data.sigma.is_none());
             patterns.push(json!({
                 "data": {
@@ -611,10 +618,35 @@ impl New {
                 input["parameters"][format!("{own}/{name}")] = json!(value);
             }
         }
+        for (own, [w, x]) in names.iter().zip(starts).filter_map(|(n, s)| Some((n, s?))) {
+            input["parameters"][format!("{own}/W")] = json!(w);
+            input["parameters"][format!("{own}/X")] = json!(x);
+        }
         for (name, value) in instrument.starts().filter(|_| !is_pairs) {
             input["parameters"][format!("*/{name}")] = json!(value);
         }
         Ok(input)
+    }
+
+    /// W and X of peaks as wide as those that stand out in the data; none if there are none. How
+    /// they change with the angle is left to the refinement.
+    fn widths_in(&self, data: &Pattern) -> Option<[f64; 2]> {
+        let first = self.wavelength?;
+        let second = self.second.iter();
+        let second = second.map(|line| [line.wavelength / first, line.ratio]);
+        let lines = match &self.second {
+            None => Vec::new(),
+            Some(_) => std::iter::once([1.0, 1.0]).chain(second).collect(),
+        };
+        let points = Points {
+            places: &data.two_theta,
+            counts: &data.intensity,
+            errors: data.sigma.as_deref(),
+        };
+        let found = hrpd_index::find(&points, &Wavelengths(lines), &Search::default(), 0).ok()?;
+        let clear = found.iter().filter(|peak| peak.fwhm_esd < 0.2 * peak.fwhm);
+        let clear: Vec<_> = clear.collect();
+        (!clear.is_empty()).then(|| typical(&clear))
     }
 
     /// What a person has to know about the refinement that this made.

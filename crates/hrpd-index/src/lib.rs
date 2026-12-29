@@ -30,7 +30,7 @@ pub use given::{refined, sound};
 pub use index::{Method, Options, Stage, index};
 pub use limits::{Content, Limits};
 pub use merit::{Assigned, Cell, Line, explained};
-pub use peaks::{Data, Peak, Search, Wavelengths, find, fit, merged, profile};
+pub use peaks::{Data, Peak, Search, Wavelengths, find, fit, merged, profile, repeated};
 pub use reduce::{niggli, same_lattice};
 pub use smooth::{Filter, Smoothing};
 pub use supercell::{Beside, MOST as MOST_TIMES, Supercell, supercells};

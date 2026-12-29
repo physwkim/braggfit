@@ -1747,7 +1747,7 @@ fn optics(
     let is_through = specimen.is_through();
     let is_across = round || is_through && setting.shifts_about_an_axis;
     let is_along = setting.has_offset_along();
-    let offset = is_active(shifts.sycos) && !is_across;
+    let offset = is_active(shifts.sycos) && !is_across && !is_through;
     let beside_axis = is_across && is_active(shifts.sycos) || is_along && is_active(shifts.sysin);
     let is_as_usual = round && setting.is_neutron() && setting.shifts_about_an_axis;
     if is_shifted && !is_through && !is_as_usual {
@@ -1757,7 +1757,9 @@ fn optics(
         writeln!(toml, "radius_mm = {radius:?}").ok()?;
         let unit = Unit::scale(-radius * PI / 360.0);
         let name = "pattern/displacement";
-        links.set(name, 0.0);
+        if !is_through {
+            links.set(name, 0.0);
+        }
         if offset {
             links.set(name, unit.of(shifts.sycos.item.value.get()));
             links.refine(name, shifts.sycos, unit, log);
@@ -1890,8 +1892,8 @@ fn shifted(setting: &Setting, round: bool, is_seen: bool, log: &mut Log) {
     }
 }
 
-/// The shifts that a phase has besides those of its pattern, with `SySin` of the pattern where the
-/// specimen has none of that form.
+/// The shifts that a phase has besides those of its pattern, with `SyCos` and `SySin` of the pattern
+/// where the specimen has none of that form.
 fn own_shifts(
     setting: &Setting,
     contribution: &Contribution,
@@ -1901,9 +1903,15 @@ fn own_shifts(
 ) -> &'static str {
     let pattern = setting.pattern;
     let is_by_angle = pattern.flight.is_none() && pattern.energy.is_none() && !pattern.is_list;
-    let of_all = Some(pattern.shifts.sysin)
-        .filter(|&param| is_by_angle && is_active(param) && !setting.has_offset_along());
+    let of_all = |param, is_missing: bool| {
+        Some(param).filter(|&param| is_by_angle && is_active(param) && is_missing)
+    };
+    let sine_of_all = of_all(pattern.shifts.sysin, !setting.has_offset_along());
     let about_axis = setting.shifts_about_an_axis;
+    let cosine_of_all = of_all(
+        pattern.shifts.sycos,
+        setting.specimen().is_through() && !about_axis,
+    );
     let across = if about_axis {
         "shift_cos_2theta"
     } else {
@@ -1920,7 +1928,8 @@ fn own_shifts(
             taken.extend([(zero, "zero"), (cosine, across), (sine, "shift_sin_2theta")]);
         }
     }
-    taken.extend(of_all.map(|param| (param, "shift_sin_2theta")));
+    taken.extend(cosine_of_all.map(|param| (param, across)));
+    taken.extend(sine_of_all.map(|param| (param, "shift_sin_2theta")));
     if taken.is_empty() {
         return "";
     }

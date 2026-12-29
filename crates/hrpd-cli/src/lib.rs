@@ -158,6 +158,7 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
             search = input.search.map(|search| search_of(path, search));
         } else {
             let snapshot = project.snapshot();
+            notes.extend_from_slice(snapshot.notes());
             let members = snapshot.experiment.patterns.iter();
             for phase in members.flat_map(|member| &member.setup.phases) {
                 for note in hrpd_pcr::cif_notes(phase) {

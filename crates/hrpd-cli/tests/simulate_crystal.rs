@@ -98,6 +98,20 @@ fn a_simulated_crystal_is_refined_to_the_model_it_is_of() {
         format!("[data]\nfile = \"{list}\"\n[data.intensities]\nformat = \"columns\"\n{flipping}")
     };
     let stage = "[[stage]]\nfree = [\"g/scale\"]\n[[stage]]\nfree = [\"g/scale\", \"g/m/mz\"]\n";
+    let wrong = stage.replace("g/m/mz", "g/m/mzz");
+    write("wrong.toml", input(&of("", "made.hkl"), 1.5, 0.4) + &wrong);
+    let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .current_dir(&place.0)
+        .args(["rietveld", "wrong.toml"])
+        .output()
+        .unwrap();
+    let [said, told] = [done.stdout, done.stderr].map(|text| String::from_utf8(text).unwrap());
+    assert!(!done.status.success());
+    assert!(
+        told.contains("stage 2: ") && told.contains("g/m/mzz"),
+        "{told}"
+    );
+    assert!(!said.contains("== stage"), "{said}");
     write("fit.toml", input(&of("", "made.hkl"), 1.5, 0.4) + stage);
     let said = place.run(&["rietveld", "fit.toml"]).unwrap();
     for (name, truth) in [("g/scale", 1.0), ("g/m/mz", 2.0)] {

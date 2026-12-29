@@ -13,7 +13,7 @@ use hrpd_project::index::{
     Cell, Content, Found, Index, Known, Limits, Method, Options, PlaceKind, Places, System,
     cells_of,
 };
-use hrpd_project::peaks::{PeakEdit, Search};
+use hrpd_project::peaks::{PeakEdit, Search, found};
 use hrpd_project::{
     AddCell, Caller, Command as Request, Compare, End, JobStatus, Method as Fit, Project, Reply,
 };
@@ -455,8 +455,8 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
             ..Caller::default()
         };
         project.execute_as(caller, find)?;
-        let count = project.snapshot().peaks(&pattern).len();
-        println!("{pattern}: {count} peaks found");
+        let snapshot = project.snapshot();
+        println!("{pattern}: {}", found(snapshot.peaks(&pattern)));
     }
     let mut cells = Vec::new();
     for phase in 1..=args.phases {

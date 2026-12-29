@@ -348,7 +348,7 @@ fn a_line_ends_below_the_rounding_error() {
             heights: false,
         };
         let x: Vec<f64> = (0..10000).map(|i| 15000.0 + f64::from(i)).collect();
-        let nodes = Nodes::new(&x, Bins::Point, 1, &[]).unwrap();
+        let nodes = Nodes::new(&x, Bins::Point, 1, &[], "µs").unwrap();
         let pulse = shape.exponentials().unwrap();
         let pulsed = Pulsed { floor: 0.0, pulse };
         let y = pulsed.profile(&nodes, &peaks, &[]).unwrap().accumulation.y;

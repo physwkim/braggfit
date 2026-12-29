@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
 use hrpd_mcp::waves::{place, satellite, special, vectors};
-use hrpd_project::peaks::Search;
+use hrpd_project::peaks::{Search, found};
 use hrpd_project::waves::{Found, Kind, Options, Supercell, multiples};
 use hrpd_project::{Caller, Command as Request, End, Reply, Waves};
 
@@ -83,8 +83,8 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
             ..Caller::default()
         };
         project.execute_as(caller, find)?;
-        let count = project.snapshot().peaks(&pattern).len();
-        println!("{pattern}: {count} peaks found");
+        let snapshot = project.snapshot();
+        println!("{pattern}: {}", found(snapshot.peaks(&pattern)));
     }
     let waves = Waves {
         pattern: Some(pattern),

@@ -169,6 +169,36 @@ fn a_condition_on_two_parameters_is_told_as_one() {
     assert!(!result(&outcome, "g/scale").at_bound);
 }
 
+/// Peaks narrower than the X that is fixed: no W makes up for it.
+#[test]
+fn a_width_at_its_bound_names_the_fixed_ones_to_free() {
+    let (mut setup, mut truth) = exact();
+    for (name, value) in [
+        ("U", 0.0),
+        ("V", 0.0),
+        ("W", 2e-5),
+        ("X", 0.002),
+        ("Y", 0.0),
+    ] {
+        truth.get_mut(&format!("pattern/{name}")).unwrap().value = value;
+    }
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
+    let told = |x: f64, y| {
+        let changes = [
+            ("g/scale", 0.01, FREE),
+            ("pattern/W", 1e-3, FREE),
+            ("pattern/X", x, State::Fixed),
+            ("pattern/Y", 0.0, y),
+        ];
+        let warnings = fit(&setup, &start(&truth, &changes)).warnings;
+        let told = warnings.into_iter().find(|text| text.contains("next"));
+        told.map(|text| text.split("; ").nth(1).unwrap().to_owned())
+    };
+    let rest = "free pattern/X, pattern/Y, pattern/U, pattern/V next";
+    assert_eq!(told(0.06, State::Fixed).as_deref(), Some(rest));
+    assert_eq!(told(0.002, State::Fixed), None);
+}
+
 #[test]
 fn a_fit_that_stops_early_is_not_yet_at_the_bound_ahead() {
     let (mut setup, truth) = exact();

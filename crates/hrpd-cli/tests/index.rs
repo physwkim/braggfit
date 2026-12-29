@@ -16,6 +16,43 @@ fn hrpd(folder: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// 1 0 0, which the group forbids, is on the flank of 0 1 1, the most skewed line of the pattern.
+#[test]
+fn the_error_of_a_shape_is_no_reflection_that_is_seen() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let cell = ["--try", "5.6 7.1 8.9 90 90 90"];
+    let done = hrpd(&examples, &[&["index", "search.toml"], &cell[..]].concat());
+    let said = String::from_utf8(done.stdout).unwrap();
+    let mut table = said
+        .lines()
+        .skip_while(|own| !own.starts_with("cell  behind"));
+    let first = table.nth(1).unwrap_or_default();
+    assert!(first.ends_with("  P 21 21 21"), "{said}");
+}
+
+/// The tails of all lines end at the same distance, as behind a monochromator.
+#[test]
+fn bumps_in_the_shape_of_the_lines_do_not_hide_the_cell() {
+    let folder = scratch::folder().join("index-shape");
+    std::fs::create_dir_all(&folder).unwrap();
+    let two_theta: Vec<f64> = (0..11_000).map(|i| 12.0 + 0.005 * f64::from(i)).collect();
+    let cell = [4.157, 4.157, 4.157, 90.0, 90.0, 90.0];
+    let counts = pattern::counts(&two_theta, cell, |_| true, 0.0, &[]);
+    let points = two_theta.iter().enumerate().map(|(i, at)| {
+        let tail = counts.get(i + 44).map_or(0.0, |y| 0.02 * (y - 100.0));
+        format!("{at:.3} {}\n", (counts[i] + tail).round())
+    });
+    std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
+    let text = "[data]\nfile = \"data.xy\"\nsampling = \"point\"\n\
+                weighting = \"sqrt\"\n[instrument]\nwavelength = 1.0\npolarization = 0.5\n";
+    std::fs::write(folder.join("a.toml"), text).unwrap();
+    let done = hrpd(&folder, &["index", "a.toml", "--compare", "0"]);
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(said.contains("part of the shape of the lines"), "{said}");
+    let best = said.lines().find(|line| line.starts_with("  1 ")).unwrap();
+    assert!(best.contains("cubic") && best.contains(" P 4.15"), "{said}");
+}
+
 #[test]
 fn the_cell_of_a_pattern_is_found() {
     let folder = scratch::folder().join("index-cli");

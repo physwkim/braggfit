@@ -1105,7 +1105,11 @@ fn fractions(fractions: &[Fraction]) {
 }
 
 fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
-    let experiment = &project.snapshot().experiment;
+    let snapshot = project.snapshot();
+    for note in snapshot.notes() {
+        println!("note: {note}");
+    }
+    let experiment = &snapshot.experiment;
     let told = of_cifs(experiment);
     let notes = (input.iter()).flat_map(|input| input.notes(folder(path), project));
     for note in notes.filter(|note| !told.contains(note)) {
@@ -1156,6 +1160,9 @@ fn stages(
     last: impl Fn(&Outcome) -> Result<(), Error>,
 ) -> Result<bool, Error> {
     let staged = input.map_or(&[][..], |input| &input.stages);
+    if let Some(input) = input {
+        input.check_stages(project)?;
+    }
     let stages = staged.len().max(1);
     let mut number = 0;
     for stage in 0..stages {
