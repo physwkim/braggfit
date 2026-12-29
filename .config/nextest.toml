@@ -25,17 +25,6 @@ not (
 fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 15 }
 
-# Their waits end after 60 s without progress, which one computation beside other tests can take.
-[[profile.ci.overrides]]
-filter = '''
-binary_id(hrpd-gui::it) and (
-    test(=lattice::a_phase_becomes_a_stack_of_layers)
-    or test(=reach::every_command_has_a_widget)
-    or test(=search::the_waves_of_a_modulated_phase_are_searched_in_the_window)
-)
-'''
-threads-required = "num-test-threads"
-
 # The longest first, so that none is left over at the end.
 [[profile.ci.overrides]]
 filter = '''
