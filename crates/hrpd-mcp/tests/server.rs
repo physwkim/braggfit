@@ -6750,7 +6750,13 @@ fn one_undo_takes_back_what_one_call_changed() {
     let changed = shared.snapshot();
     assert_ne!(changed.params, start.params);
 
-    client.call("undo", base()).unwrap();
+    let undone = client.call("undo", base()).unwrap();
+    let step = undone["undone"].as_array().unwrap();
+    let revisions: Vec<_> = step.iter().map(|own| own["revision"].as_u64()).collect();
+    let last = changed.revision;
+    assert_eq!(revisions, [Some(last - 2), Some(last - 1), Some(last)]);
+    assert!(step[0]["made_by"].to_string().contains("g/scale"));
+    assert_eq!(step[0]["author"], "ai");
     assert_eq!(shared.snapshot().params, start.params);
     let list = client.call("list_snapshots", json!({})).unwrap();
     let entries = list["snapshots"].as_array().unwrap();
@@ -6759,7 +6765,8 @@ fn one_undo_takes_back_what_one_call_changed() {
     let last = &entries.last().unwrap()["made_by"];
     assert_eq!(*last, json!({ "undo": { "back_to": start.revision } }));
 
-    client.call("redo", base()).unwrap();
+    let redone = client.call("redo", base()).unwrap();
+    assert_eq!(redone["redone"], undone["undone"]);
     assert_eq!(shared.snapshot().params, changed.params);
     let error = client.call("redo", base()).unwrap_err();
     assert!(error.contains("there is nothing to redo"), "{error}");

@@ -2244,6 +2244,11 @@ struct Changed {
     /// Positions of a solution, which no refinement moves until they are freed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     fixed: Vec<String>,
+    /// The step that undo took back, or that redo brought back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    undone: Vec<Entry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    redone: Vec<Entry>,
 }
 
 impl Changed {
@@ -2256,6 +2261,8 @@ impl Changed {
             stages: Vec::new(),
             search: None,
             fixed: Vec::new(),
+            undone: Vec::new(),
+            redone: Vec::new(),
         }
     }
 }
@@ -2438,10 +2445,28 @@ impl Server {
 
     fn step(&self, base: u64, command: Command) -> Answer {
         let project = self.project()?;
-        match project.execute_as(caller(base), command).map_err(words)? {
-            Reply::Snapshot(snapshot) => answer(&Changed::of(&snapshot)),
-            _ => unreachable!("the reply to this request"),
-        }
+        let undoes = matches!(command, Command::Undo);
+        let Reply::Snapshot(made) = project.execute_as(caller(base), command).map_err(words)?
+        else {
+            unreachable!("the reply to this request");
+        };
+        let mut until = history(&project)?;
+        until.retain(|own| own.revision <= made.revision);
+        let steps = hrpd_project::steps::steps(&until);
+        let end = if undoes { steps.redo } else { Some(steps.at) };
+        let moved = hrpd_project::steps::grouped(&until)
+            .find(|step| step.last().map(|last| last.revision) == end)
+            .map(|step| step.iter().map(|own| Entry::new(own)).collect());
+        let moved = moved.unwrap_or_default();
+        let (undone, redone) = match undoes {
+            true => (moved, Vec::new()),
+            false => (Vec::new(), moved),
+        };
+        answer(&Changed {
+            undone,
+            redone,
+            ..Changed::of(&made)
+        })
     }
 
     /// Puts `opened` in the place of what is open, by `replace` when there is something.
