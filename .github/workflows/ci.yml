@@ -158,6 +158,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --workspace --locked
       - run: cargo nextest run --profile ci --locked -p braggfit-io -p braggfit-crystal -p braggfit-magnetic -p braggfit-mcp
-      - run: >
+      # Also after a failure of the tests above, so that one run shows all.
+      - if: ${{ !cancelled() }}
+        run: >
           cargo nextest run --profile ci --locked -p braggfit-cli
           --test cif --test first_fit --test pcr --test peaks --test simulate
