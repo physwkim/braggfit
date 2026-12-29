@@ -8,7 +8,7 @@ window, `hrpd-gui`, and a command line, `hrpd`; an AI client can work in the sam
 
 ## Build and first run
 
-You need Rust 1.89 or newer and a C compiler; the script needs `curl` and `python3`. It fetches a public pattern of the
+You need Rust 1.95 or newer and a C compiler; the script needs `curl` and `python3`. It fetches a public pattern of the
 NIST standard LaB6.
 
 ```sh

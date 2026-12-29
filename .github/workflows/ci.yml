@@ -42,19 +42,9 @@ jobs:
       - run: cargo test --doc --workspace --locked
 
   minimum-rust:
-    name: declared Rust version, ${{ matrix.name }}
+    name: declared Rust version
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: without the window
-            declared-by: hrpd-cli
-            packages: --workspace --exclude hrpd-gui
-          - name: window
-            declared-by: hrpd-gui
-            packages: -p hrpd-gui
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,20 +52,17 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: the version of Cargo.toml
         id: declared
-        env:
-          PACKAGE: ${{ matrix.declared-by }}
         run: |
           rust=$(cargo metadata --no-deps --locked --format-version 1 |
-              jq -er --arg own "$PACKAGE" '.packages[] | select(.name == $own).rust_version')
+              jq -er '[.packages[].rust_version] | unique | if length == 1 then .[0] else error("several versions") end')
           rustup toolchain install "$rust" --profile minimal
           echo "rust=$rust" >>"$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.declared.outputs.rust }}
         with:
-          key: ${{ matrix.declared-by }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check ${{ matrix.packages }} --locked
+      - run: cargo check --workspace --locked
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.declared.outputs.rust }}
 

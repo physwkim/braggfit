@@ -2,8 +2,7 @@
 name = "hrpd-gui"
 version.workspace = true
 edition.workspace = true
-# egui and rsplot need more than the rest of the workspace.
-rust-version = "1.95"
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
