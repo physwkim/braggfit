@@ -40,7 +40,7 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 - X-ray intensities of a crystal are taken as corrected for polarization.
 - μR and the polarization of a FullProf powder list are used, and are not to be given a second time.
 - A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the reflection is left out.
-- Equivalent reflections stay apart in the refinement; `hrpd reflections` writes their means.
+- Equivalent reflections stay apart in the refinement; `braggfit reflections` writes their means.
 
 ## Weights
 
@@ -132,7 +132,7 @@ of symmetry.
 **Satellites** take ratios too, which FullProf has none of: the nuclei give them nothing, and the ratio is that of the
 handed part of the moments alone, so a sine wave has 1 everywhere and a helix tells its sense. A satellite that falls on a
 reflection of the nuclei interferes with them and is refused; give such a wave as k = 0. A map of the moments
-(`hrpd density`) cannot be made from such ratios.
+(`braggfit density`) cannot be made from such ratios.
 
 **Twins**, which FullProf does not have either, give quotients of the sums over the crystals. The field is the same for all
 of them and so along other axes in each: the matrices of `twins` turn it, and where the file itself has the domains,
@@ -159,7 +159,7 @@ the patterns only, and its texture on patterns and powder lists.
 
 ## Merge a list
 
-`hrpd reduce crystal.hkl --format hklf4 --cell "5 6 7 90 90 90" --out merged.txt` merges the equivalents of a crystal before
+`braggfit reduce crystal.hkl --format hklf4 --cell "5 6 7 90 90 90" --out merged.txt` merges the equivalents of a crystal before
 a refinement, without a project. An AI client has `reduce_crystal_data`, and the window has Tools > Single-crystal data.
 
 It prints the Laue classes that the cell allows with the R_int of each, R_int, R_meas and R_sigma in shells of d, the
@@ -201,7 +201,7 @@ the place of its atoms: `intensities = { path = "powder.int", amount = "strength
 ### Magnetic and superspace groups
 
 `--group` also takes the operations that generate a magnetic group or one of superspace, with semicolons between them, a
-magnetic Hall symbol, or the symbols that `hrpd magnetic-group` and `hrpd superspace-groups` know: `--group "Pn'ma'"`,
+magnetic Hall symbol, or the symbols that `braggfit magnetic-group` and `braggfit superspace-groups` know: `--group "Pn'ma'"`,
 `--group 62.448`, `--group "Pnma(0,0,g)ss0"` with a, b, g for α, β, γ. Those of superspace are in the axes of the tables,
 for one wave.
 
@@ -217,7 +217,7 @@ for one wave.
 
 ## Planes of the reciprocal lattice
 
-`hrpd reciprocal-plane 0 0 1 --cell "5.411 5.411 5.411 90 90 90" --group "F m -3 m" --d-min 0.8 --out plane.svg` draws the
+`braggfit reciprocal-plane 0 0 1 --cell "5.411 5.411 5.411 90 90 90" --group "F m -3 m" --d-min 0.8 --out plane.svg` draws the
 plane of the reciprocal lattice perpendicular to a direction u v w of the crystal, with dots for the nodes and crosses for
 those that the group forbids, and prints how many there are, with the intensities and settings on it. An AI client has
 `reciprocal_plane`, and the window has Tools > Reciprocal planes, where the body turns with the mouse and the pointer reads
@@ -245,20 +245,20 @@ give, one in each line: ω χ φ with 2θ = 2ω, or 2θ ω χ φ.
 
 ## Find twin laws
 
-**From the cell.** `hrpd twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may
+**From the cell.** `braggfit twins --cell "3.84 3.89 11.7 90 90 90" --group "P m m m"` looks for the laws by which a crystal may
 twin: rotations that bring its lattice, or one in `--index` (5) of its points, onto itself with a·a, a·b and so on within
 `--tolerance` (0.03) of the lengths of both axes. It prints each law once for all that the symmetry of the crystal makes
 equal, with the axis and angle, the obliquity of a twofold one, and the matrix for `--twin` and `twins`, which take h k l to
 the indices in the twin. An AI client has `twin_laws`, and the window has Tools > Twin laws.
 
 **From the domains as they were found.**
-`hrpd twin-domains --ub "0.2 0 0; 0 0.2 0; 0 0 0.1" --ub "0 -0.2 0; 0.2 0 0; 0 0 0.1"` gives the law from their UB matrices,
+`braggfit twin-domains --ub "0.2 0 0; 0 0.2 0; 0 0 0.1" --ub "0 -0.2 0; 0.2 0 0; 0 0 0.1"` gives the law from their UB matrices,
 the domain that the indices are of first, all on the same axes and in the same frame, UB taking h k l as a column. In their
 place `--supercell` has a, b, c of each domain in the axes of a smaller cell that all share, and `--axes` with `--cell` the
 directions of a, b, c of each in one frame. It prints the angle between the domains and how many reflections fall together.
 An AI client has `twin_domains`, and the window has it in Tools > Twin laws, "By the domains found".
 
-**Merge a twin.** `hrpd reduce` counts a reflection of a twin with the measured one if its indices are whole within
+**Merge a twin.** `braggfit reduce` counts a reflection of a twin with the measured one if its indices are whole within
 `--tolerance`, or, with `--overlap 0.5`, if it is within half a degree. `--domain-group "R -3 m"` beside a `--group` of
 lower symmetry leaves out what the space group of the domains forbids in each of them, and yet merges only what `--group`
 makes equivalent.

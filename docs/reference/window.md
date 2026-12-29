@@ -13,7 +13,7 @@ The [user guide](../guide.md) goes through a first refinement in the window with
 
 ## System libraries
 
-`hrpd-gui [input]` needs system libraries that a desktop has and a bare server lacks. On Debian and Ubuntu they are
+`braggfit-gui [input]` needs system libraries that a desktop has and a bare server lacks. On Debian and Ubuntu they are
 
 - `libxkbcommon0`, `libxkbcommon-x11-0`, `libwayland-client0`, `libwayland-egl1`, `libx11-6`, `libx11-xcb1`, `libxcb1`, `libxcursor1`,
   `libxi6`, `libfontconfig1`, `libdbus-1-3`,
@@ -24,7 +24,7 @@ The command line needs none of them.
 
 ## Layout
 
-`hrpd-gui [input]` opens the project in a window. The steps of a refinement are on the left (Ctrl+1 to Ctrl+7), the parameters of the
+`braggfit-gui [input]` opens the project in a window. The steps of a refinement are on the left (Ctrl+1 to Ctrl+7), the parameters of the
 chosen one on the right, and Result, History and Series open below the plot (Ctrl+J).
 
 - **Steps.** The box of a step refines those of its parameters that a first refinement takes, or fixes them; every parameter is in
@@ -92,7 +92,7 @@ refined again by the Rietveld fit after it.
 
 ## An AI client at work
 
-"AI client" in the menu Tools switches on the same server as [`hrpd mcp`](commands.md#server-for-an-ai-client) for the project in the
+"AI client" in the menu Tools switches on the same server as [`braggfit mcp`](commands.md#server-for-an-ai-client) for the project in the
 window, and shows the address and the token.
 
 - **What it does.** While the server is on, a line below the menus says what the AI does, with "Stop" for a job of its own, and a click on
@@ -106,4 +106,4 @@ window, and shows the address and the token.
 ## After a crash
 
 If the window ends without being closed, by a fault of its own or because the display is gone, it leaves what was not saved in
-`recovered/` of its settings folder (`~/.config/hrpd`), and the next window offers to open it. A process that is killed cannot do that.
+`recovered/` of its settings folder (`~/.config/braggfit`), and the next window offers to open it. A process that is killed cannot do that.

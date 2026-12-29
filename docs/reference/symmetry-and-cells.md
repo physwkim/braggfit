@@ -16,7 +16,7 @@ Other cells and axes for a phase, lower symmetry, and the space, magnetic and su
 
 ## Usual cells of a lattice
 
-`hrpd cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists:
+`braggfit cell "a b c α β γ"` takes any cell of a lattice, with its centring (`--lattice`), and lists:
 
 1. the reduced cell of Niggli,
 2. the usual cell of each symmetry that the lattice has, the highest first,
@@ -32,7 +32,7 @@ new axes as it is.
 
 ## Take a phase to other axes
 
-`hrpd axes project.json phase "1 0 1; 0 1 0; -1 0 0" --save new.json` takes new axes in the old ones by rows, any vectors
+`braggfit axes project.json phase "1 0 1; 0 1 0; -1 0 0" --save new.json` takes new axes in the old ones by rows, any vectors
 of the lattice that are right-handed, and `--origin "0 0 0.25"` in the old axes. Over MCP this is `change_axes`.
 
 - **What goes along** in every pattern: atoms, displacements, moments with their waves, symmetry, special positions, ties,
@@ -44,12 +44,12 @@ of the lattice that are right-handed, and `--origin "0 0 0.25"` in the old axes.
   phases and a strain whose law of h, k, l is another one there are refused by name.
 
 **Standard setting.** The word `standard` in place of the axes takes the phase to the standard setting of its space group
-in the tables, with the origin there: `hrpd axes new.json phase standard --save usual.json`, in the window the button in
+in the tables, with the origin there: `braggfit axes new.json phase standard --save usual.json`, in the window the button in
 Tools, Conventional cell. A monoclinic cell gets the shortest axes that leave the symbol as it is.
 
 ## Write a phase in a subgroup
 
-`hrpd lower project.json phase "-x,-y,-z; -x+1/2,-y,z+1/2" --save new.json` writes a phase in the subgroup that these
+`braggfit lower project.json phase "-x,-y,-z; -x+1/2,-y,z+1/2" --save new.json` writes a phase in the subgroup that these
 operations make, for a structure that turned out to have less symmetry. The crystal and its calculated pattern stay the
 same.
 
@@ -63,8 +63,8 @@ same.
 - In a phase with moments the operations are those of its magnetic group; without any, the phase takes the symmetry of its
   moments as a whole.
 - An atom whose rounded coordinates, as 0.33333 for 1/3, lie beside its special position is put exactly there first, which
-  a note tells with both coordinates; so does `hrpd stack-layers`.
-- A subgroup keeps the cell: for one that loses translations go to the larger cell with `hrpd axes` first.
+  a note tells with both coordinates; so does `braggfit stack-layers`.
+- A subgroup keeps the cell: for one that loses translations go to the larger cell with `braggfit axes` first.
 
 Refused by name are modulated phases, layers with faults, rigid bodies, moments with another wave vector than 0, and
 anything whose pattern would change, such as a texture or a strain by direction with terms that the subgroup writes
@@ -74,15 +74,15 @@ Over MCP this is `lower_symmetry`, and in the window the button Write in it belo
 
 ## Displace atoms at random
 
-`hrpd random-displacements model.toml phase --box 0.2 --supercell 4,4,4 --seed 1 --save disorder.json` makes a model of
+`braggfit random-displacements model.toml phase --box 0.2 --supercell 4,4,4 --seed 1 --save disorder.json` makes a model of
 disorder: the phase becomes a supercell without symmetry, and each atom goes anywhere in a cube with an edge of 0.2 Å
 round its place. The mean square displacement along any direction is a twelfth of the square of the edge, on top of the
 displacement parameters.
 
-`hrpd simulate` then writes the pattern, with the weaker reflections and with the diffuse scattering between them, on a
+`braggfit simulate` then writes the pattern, with the weaker reflections and with the diffuse scattering between them, on a
 grid that is finer the larger the supercell is.
 
-Phases that `hrpd lower` refuses are refused, and more than 20000 atoms. Over MCP this is `random_displacements`, and in
+Phases that `braggfit lower` refuses are refused, and more than 20000 atoms. Over MCP this is `random_displacements`, and in
 the window the button Displace at random of Tools, Conventional cell.
 
 ## Move a cell by hand
@@ -96,10 +96,10 @@ and magnetic reflections of the trial cell are not shown. An AI client has `tria
 
 ## Find space groups and magnetic groups
 
-`hrpd groups` lists the space groups, or with `--magnetic` the 1651 magnetic ones, by a part of the symbol (`"n'ma'"`), a
+`braggfit groups` lists the space groups, or with `--magnetic` the 1651 magnetic ones, by a part of the symbol (`"n'ma'"`), a
 number, the crystal system, the lattice or the type.
 
-`hrpd magnetic-group "Pn'ma'" --point "0.5 0 0"` prints the operations of one, the net moment that it allows, and the site
+`braggfit magnetic-group "Pn'ma'" --point "0.5 0 0"` prints the operations of one, the net moment that it allows, and the site
 and moment at a point; `--axes` and `--origin` bring it from the setting of the BNS tables to that of a phase. P21' may be
 P2 with 1' or P2_1', and is refused for the number instead. A group of types I to III has the same symbol after Opechowski
 and Guccione as in the BNS tables; for type IV the number stands alone.
@@ -110,15 +110,15 @@ is given by a wave vector instead.
 
 **Name operations.** The same command, tool and window find the group that operations make, its BNS and OG numbers, its
 magnetic point group, and the axes and the origin of the tables in their own:
-`hrpd magnetic-group "-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1"`.
+`braggfit magnetic-group "-x+1/2,-y,z+1/2,-1; -x,y+1/2,-z,1; -x,-y,-z,-1"`.
 
 **Magnetic Hall symbols** after González-Platas, Katcho and Rodríguez-Carvajal (J. Appl. Cryst. 54, 338, 2021) do as well,
-with a change of axes and origin after a colon: `hrpd magnetic-group "-P 4n' 1'u : -a/4-b/4,a/4-b/4,c;-1/8,-1/8,0"`. One
+with a change of axes and origin after a colon: `braggfit magnetic-group "-P 4n' 1'u : -a/4-b/4,a/4-b/4,c;-1/8,-1/8,0"`. One
 that could also be a BNS symbol needs the word before it, as `Hall P 4 2`.
 
 ## Space groups from the intensities
 
-`hrpd absences fit.hrpd --to 40` tells which space groups go with the intensities of a Le Bail or Pawley fit: those that
+`braggfit absences fit.h5 --to 40` tells which space groups go with the intensities of a Le Bail or Pawley fit: those that
 forbid no reflection that is seen, the ones with the fewest reflections first, then those with a single place against
 them, which is named.
 
@@ -131,7 +131,7 @@ An AI client has `groups_from_reflections`, and the window Tools, Space groups, 
 
 ## Place a magnetic group in a phase
 
-`hrpd magnetic-group "P_c4/mcc" --in project.hrpd --phase name --wave 0,0,0.5` finds where the group can lie in the axes of
+`braggfit magnetic-group "P_c4/mcc" --in project.h5 --phase name --wave 0,0,0.5` finds where the group can lie in the axes of
 a phase: for each place that is not a domain of another one the axes and the origin, the operations for the phase, and the
 moment that each atom may have. The wave vector is that of the phase if left out, and has to be 0 or half a vector of the
 reciprocal lattice.
@@ -141,11 +141,11 @@ given by atom: its moments keep their sizes and turn to where the group lets the
 
 ## Magnetic subgroups
 
-`hrpd magnetic-subgroups --in project.hrpd --phase name --no-grey` lists the magnetic groups that moments with wave vector 0
+`braggfit magnetic-subgroups --in project.h5 --phase name --no-grey` lists the magnetic groups that moments with wave vector 0
 can have in a phase: the subgroups of its space group with time reversal, one of each class of conjugates, with index,
 type, BNS number, the axes and origin of the tables, and operations that make it.
 
-`hrpd magnetic-subgroups "Pnma1'" --all` does so from a group by name, by its operations or by a Hall symbol. Operations of
+`braggfit magnetic-subgroups "Pnma1'" --all` does so from a group by name, by its operations or by a Hall symbol. Operations of
 superspace, `"-x1,-x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1"`, are taken too; a subgroup is named by the group of its average
 crystal.
 
@@ -159,15 +159,15 @@ symmetry of a phase.
 
 ## Superspace groups
 
-`hrpd superspace-groups "P n m a"` lists the superspace groups that a group of the average crystal makes with a wave: with
+`braggfit superspace-groups "P n m a"` lists the superspace groups that a group of the average crystal makes with a wave: with
 every kind of wave vector that it allows, one group of each class that a choice of axes, origin or wave vector joins, and
 operations that make it, as `modulated-site` and a modulated phase take them.
 
-- `hrpd superspace-groups 62.442 --pick 4` does so for a magnetic group and prints the operations of the fourth, with its
+- `braggfit superspace-groups 62.442 --pick 4` does so for a magnetic group and prints the operations of the fourth, with its
   centring translations.
 - `--grey` adds time reversal by itself to a space group.
 - `--waves "0 0 0.31"` leaves the groups with these wave vectors, and `--count 2` takes two of every kind, or three.
-- `hrpd superspace-groups --in project.hrpd --phase name` is for the space group of a phase in its own axes, with its wave
+- `braggfit superspace-groups --in project.h5 --phase name` is for the space group of a phase in its own axes, with its wave
   if it is modulated.
 
 **Symbols.** After the wave vector a symbol has a letter for each place of the average one: by which part of a turn the
@@ -184,12 +184,12 @@ the window Tools, Space groups, where Use for gives one to a modulated phase.
 
 ## What a superspace group allows at a site
 
-`hrpd modulated-site "-x1,x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1" --point "0 0.2 0"` prints what a superspace group lets the waves
+`braggfit modulated-site "-x1,x2,-x3,-x4,1; x1,x2,x3,x4+1/2,-1" --point "0 0.2 0"` prints what a superspace group lets the waves
 of an atom be: the operations that keep its average position, for each harmonic the cosines and sines of position,
 occupancy, displacement parameters and moment in the names of the parameters of a phase, how many parts are free, and the
 waves of each equivalent atom.
 
-`hrpd modulated-site --in project.hrpd --phase name` does so for the atoms of a modulated phase, whose own waves then go
+`braggfit modulated-site --in project.h5 --phase name` does so for the atoms of a modulated phase, whose own waves then go
 round the orbit in numbers.
 
 - `--harmonics "1; 2"` takes other orders.

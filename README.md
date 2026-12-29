@@ -1,8 +1,8 @@
-# hrpd-rs
+# BraggFit
 
-hrpd refines crystal structures against powder diffraction patterns, by the Rietveld and the Le Bail method. It is for
+BraggFit refines crystal structures against powder diffraction patterns, by the Rietveld and the Le Bail method. It is for
 beamline users and anyone else with a merged pattern: X-rays or neutrons, by angle, time of flight or energy. There is a
-window, `hrpd-gui`, and a command line, `hrpd`; an AI client can work in the same project beside you.
+window, `braggfit-gui`, and a command line, `braggfit`; an AI client can work in the same project beside you.
 
 ![A mixture of two phases refined in the window](docs/guide/mixture.png)
 
@@ -14,9 +14,9 @@ NIST standard LaB6.
 ```sh
 cargo build --release
 scripts/fetch-nist-660c.sh
-hrpd=target/release/hrpd
-$hrpd rietveld examples/lab6.toml --save lab6.h5
-target/release/hrpd-gui lab6.h5
+braggfit=target/release/braggfit
+$braggfit rietveld examples/lab6.toml --save lab6.h5
+target/release/braggfit-gui lab6.h5
 ```
 
 The last line opens the result in the window. On a bare server the window needs some
@@ -44,10 +44,10 @@ the window and choose the pattern and a CIF file.
 
 ## Limits
 
-hrpd takes merged patterns only, no detector images, and in published test cases a few values lie outside the expected range:
+BraggFit takes merged patterns only, no detector images, and in published test cases a few values lie outside the expected range:
 see the [known limits](docs/reference/validation.md) before you rely on a result.
 
 ## Licence
 
-MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), as you choose. hrpd is built on PhaseSmith
+MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), as you choose. BraggFit is built on PhaseSmith
 ([MIT](LICENSE-PhaseSmith)); the data and code of others are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

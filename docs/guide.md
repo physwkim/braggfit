@@ -1,17 +1,17 @@
-# hrpd user guide
+# BraggFit user guide
 
-This guide takes you from a fresh copy of hrpd to refinements of your own data. It is written for people who know
+This guide takes you from a fresh copy of BraggFit to refinements of your own data. It is written for people who know
 powder diffraction and have used FullProf or GSAS-II. The [reference pages](reference/README.md) in
 `docs/reference` list every option. The guide shows the usual way through. It is also there as a [PDF](guide.pdf).
 
 The commands are meant to be typed in order, in the folder of the repository. The outputs are real; `[...]` marks
 lines left out here.
 
-## 1. What hrpd does, and how to build it
+## 1. What BraggFit does, and how to build it
 
-hrpd refines structures against powder patterns by the Rietveld method. It also does Le Bail fits, finds peaks, cells,
+BraggFit refines structures against powder patterns by the Rietveld method. It also does Le Bail fits, finds peaks, cells,
 atom positions and magnetic moments, and runs a model through a series of files. There are two programs over the same
-code: `hrpd-gui`, a window, and `hrpd`, for the command line.
+code: `braggfit-gui`, a window, and `braggfit`, for the command line.
 
 It works on **merged patterns only**: a list of angle, intensity and, if you have it, σ. It does not read detector
 images, does not merge the modules or scans of a detector, and does not correct raw counts for dead time or
@@ -25,10 +25,10 @@ To build it you need:
 ```sh
 cargo build --release
 export PATH=$PWD/target/release:$PATH
-hrpd --version
+braggfit --version
 ```
 ```text
-hrpd 0.1.0
+braggfit 0.1.0
 ```
 
 The command line needs nothing else. The window loads some system libraries when it starts. A Linux desktop normally
@@ -47,7 +47,7 @@ scripts/fetch-nist-660c.sh
 ## 2. A first refinement in the window
 
 ```sh window
-hrpd-gui examples/lab6.toml
+braggfit-gui examples/lab6.toml
 ```
 
 ![The window with the LaB6 example open and step 3 chosen](guide/opened.png)
@@ -95,7 +95,7 @@ the bond lengths for a journal.
 ## 3. The same from the command line
 
 ```sh
-hrpd rietveld examples/lab6.toml --save lab6.h5
+braggfit rietveld examples/lab6.toml --save lab6.h5
 ```
 
 The output has one block for each stage. This is the last:
@@ -126,10 +126,10 @@ phase LaB6: cell 4.156946 4.156946 4.156946 90.000000 90.000000 90.000000
 The file `lab6.h5` is a project. The window opens it, and every command takes it as input:
 
 ```sh
-hrpd params lab6.h5
-hrpd correlations lab6.h5
-hrpd cif lab6.h5 --out lab6.cif
-hrpd archive lab6.h5 --out lab6-report.html
+braggfit params lab6.h5
+braggfit correlations lab6.h5
+braggfit cif lab6.h5 --out lab6.cif
+braggfit archive lab6.h5 --out lab6-report.html
 ```
 
 `params` lists every parameter with its name, its value and whether it is fixed, free or tied. These names are what
@@ -216,15 +216,15 @@ free = ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/x"]
 | `[[phase]]` | A name of your choice and a CIF. One block for each phase. `anomalous = "table"` in it adds f′ and f″; without it the program prints a note. |
 | `[specimen.capillary]` | The absorption correction, see below. |
 | `[[stage]]` | What becomes free in this stage. What was free before stays free. `*` stands for anything. |
-| `[parameters]` | Start values, by the names that `hrpd params` lists. Longer forms: `{ value = 0.01, min = 0, max = 0.1 }`, `{ tie = "pattern/S_L" }`. |
+| `[parameters]` | Start values, by the names that `braggfit params` lists. Longer forms: `{ value = 0.01, min = 0, max = 0.1 }`, `{ tie = "pattern/S_L" }`. |
 
 So that anybody can run this example, its data are simulated. `sed` makes the specimen from the same file: it takes out
 `[data]` and puts in the values that the refinement has to find.
 
 ```sh
 sed -e '/^\[data\]/,/^$/d' -e '/^"pattern\/X"/c "pattern/X" = 0.01\n"pattern/zero" = 0.003\n"pattern/background/0" = 1e6\n"LaB6/scale" = 1\n"LaB6/a" = 4.157' try/capillary.toml > try/truth-capillary.toml
-hrpd simulate try/truth-capillary.toml --from 7 --to 70 --step 0.01 --counts 50000 --out try/capillary.xye
-hrpd rietveld try/capillary.toml --save try/capillary.h5
+braggfit simulate try/truth-capillary.toml --from 7 --to 70 --step 0.01 --counts 50000 --out try/capillary.xye
+braggfit rietveld try/capillary.toml --save try/capillary.h5
 ```
 ```text
 [...]
@@ -252,9 +252,9 @@ That is the next subject.
 
 - `"point"`: the detector stood at each angle, so each number is the height of the pattern there. This is a step scan.
 - `{ bin_width = 0.010 }`: the counts between two angles were averaged. Reduction programs for strip detectors, such
-  as mythen-reduce, write this. hrpd averages the model over the same bins.
+  as mythen-reduce, write this. BraggFit averages the model over the same bins.
 
-**The program cannot find out for you.** Averaging makes a peak wider, and W takes that up. `hrpd simulate` wrote
+**The program cannot find out for you.** Averaging makes a peak wider, and W takes that up. `braggfit simulate` wrote
 heights in the example above, and the refinement took them for bins 0.010° wide, so W came out too low by 0.010²/12 =
 0.000008. Rwp did not show it. In your own data the wrong choice falsifies the widths, and with them size and strain.
 
@@ -270,7 +270,7 @@ noise. `"likelihood"` treats raw counts by Poisson statistics; it is meant for v
 
 ### Formats
 
-Two or three columns, with or without title lines, always work: 2θ, intensity, σ. hrpd also reads GSAS (`.fxye`,
+Two or three columns, with or without title lines, always work: 2θ, intensity, σ. BraggFit also reads GSAS (`.fxye`,
 `.gsa`, `.raw`), PANalytical (`.xrdml`, `.udf`, `.csv`), Bruker (`.uxd`), Rigaku (`.ras`), Sietronics (`.cpi`), Fit2D
 (`.chi`), RIETAN, powder CIF, files that begin with the first angle, the step and the last, and NXazint1d HDF5. The page
 [Patterns and other data](reference/data.md) has the details.
@@ -282,7 +282,7 @@ To leave out a region write `excluded = [[20.0, 21.5]]` in `[data]`, or press "e
 > The repository shows this with **simulated 4B patterns only**. No real 4B pattern has been validated. Check your
 > first results against a standard.
 
-- **Wavelength**: one line. Take the refined value of your last standard. hrpd ships no instrument file.
+- **Wavelength**: one line. Take the refined value of your last standard. BraggFit ships no instrument file.
 - **Polarization**: `"corrected"` if mythen-reduce was told to correct it. If not, give the fraction.
 - **Bins**: mythen-reduce averages over bins as wide as its step, so `sampling = { bin_width = … }` with that step.
   Let it write 0.010°. At 0.003° neighbouring bins share counts, and the esds are too small by a factor of about 1.3.
@@ -293,10 +293,10 @@ To leave out a region write `excluded = [[20.0, 21.5]]` in `[data]`, or press "e
   `[instrument]` and `offset = true` under `[specimen.capillary]` add `pattern/offset_across` and
   `pattern/offset_along`, in mm. Do not free all three at once unless the data go to high angles.
 
-hrpd calculates μR. For a powder that fills 60 % of a capillary with a radius of 0.1 mm:
+BraggFit calculates μR. For a powder that fills 60 % of a capillary with a radius of 0.1 mm:
 
 ```sh
-hrpd calculator matter LaB6 --cell "4.157 4.157 4.157 90 90 90" --units 1 --wavelength 0.62 --packing 0.6 --radius 0.1
+braggfit calculator matter LaB6 --cell "4.157 4.157 4.157 90 90 90" --units 1 --wavelength 0.62 --packing 0.6 --radius 0.1
 ```
 ```text
 mass     203.7650 g/mol
@@ -316,7 +316,7 @@ correction" ▸ "Absorption in a capillary".
 
 In the usual flat-plate geometry the plate turns with the detector. If the plate stands still at an angle α to the
 beam and only the detector moves, two things change: the absorption depends on the angle, and a plate that is too high
-or too low shifts the lines by another law. Tell hrpd so:
+or too low shifts the lines by another law. Tell BraggFit so:
 
 ```toml
 # try/plate.toml
@@ -365,8 +365,8 @@ The data are made as before, for a beam that meets the plate 0.3 mm further alon
 
 ```sh
 sed -e '/^\[data\]/,/^$/d' -e '/^"pattern\/X"/c "pattern/X" = 0.01\n"pattern/offset_along" = 0.3\n"pattern/background/0" = 1e6\n"LaB6/scale" = 1\n"LaB6/a" = 4.157' try/plate.toml > try/truth-plate.toml
-hrpd simulate try/truth-plate.toml --from 15 --to 125 --step 0.01 --counts 50000 --out try/plate.xye
-hrpd rietveld try/plate.toml --save try/plate.h5
+braggfit simulate try/truth-plate.toml --from 15 --to 125 --step 0.01 --counts 50000 --out try/plate.xye
+braggfit rietveld try/plate.toml --save try/plate.h5
 ```
 ```text
 [...]
@@ -385,7 +385,7 @@ The same data refined as a symmetric plate also converge. This makes that input 
 
 ```sh
 sed -e '/^\[specimen/,/^offset/d' -e 's/offset_along/displacement/' try/plate.toml > try/wrong.toml
-hrpd rietveld try/wrong.toml
+braggfit rietveld try/wrong.toml
 ```
 ```text
 [...]
@@ -439,7 +439,7 @@ errors of the wavelength, the geometry or the peak shape. In the plate example a
 
 ```sh exit=2
 sed 's/max_iterations = 200/max_iterations = 2/' examples/lab6.toml > try/max.toml
-hrpd rietveld try/max.toml
+braggfit rietveld try/max.toml
 ```
 ```text
 [...]
@@ -460,7 +460,7 @@ Here the cell starts at 4.25 Å instead of 4.156:
 
 ```sh exit=2
 sed 's/^\[parameters\]/&\n"LaB6\/a" = { value = 4.25 }/' examples/lab6.toml > try/cell.toml
-hrpd rietveld try/cell.toml
+braggfit rietveld try/cell.toml
 ```
 ```text
 [...]
@@ -486,11 +486,11 @@ zero by hand. The lines must overlap at the start. If the cell is unknown, find 
 **`warning: … is held at …, without an esd: the data do not determine it; fix it`** Do as it says: fix that parameter.
 
 **`unresolved correlation: pattern/U / pattern/V`** The data see only a combination of the two. Fix one of them, or
-tie them. `hrpd correlations lab6.h5` lists the strong ones of a saved fit, −0.996 for these two.
+tie them. `braggfit correlations lab6.h5` lists the strong ones of a saved fit, −0.996 for these two.
 A high correlation of the cell with zero or displacement is normal. More data at high angles lower it.
 
 **`error: unknown parameter …`** A name in `[parameters]` or `[[stage]]` is misspelt. All names are
-checked before the first fit. `hrpd params` on the input lists the right ones.
+checked before the first fit. `braggfit params` on the input lists the right ones.
 
 **"Converged", but the plot is bad.** Converged means only that no small step makes the fit better. Look at Rwp,
 the plot and "Worst regions". Often a second phase, the widths or the background are behind it.
@@ -504,7 +504,7 @@ is the same as for a Rietveld fit, without stages for the scale and the atoms. I
 box that says "Rietveld".
 
 ```sh
-hrpd lebail examples/lab6-lebail.toml
+braggfit lebail examples/lab6-lebail.toml
 ```
 ```text
 [...]
@@ -564,8 +564,8 @@ free = ["pattern/W", "pattern/X"]
 
 ```sh
 sed -e '/^\[data\]/,/^$/d' -e '/^"pattern\/X"/c "pattern/X" = 0.03\n"pattern/background/0" = 1e6\n"LaB6/scale" = 1\n"Si/scale" = 0.6' try/mixture.toml > try/truth-mixture.toml
-hrpd simulate try/truth-mixture.toml --from 15 --to 120 --step 0.02 --counts 20000 --out try/mixture.xye
-hrpd rietveld try/mixture.toml --save try/mixture.h5
+braggfit simulate try/truth-mixture.toml --from 15 --to 120 --step 0.02 --counts 20000 --out try/mixture.xye
+braggfit rietveld try/mixture.toml --save try/mixture.h5
 ```
 ```text
 [...]
@@ -585,7 +585,7 @@ see [weight fractions](reference/phases.md#weight-fractions).
 One model runs through many files, each fit starting from the last good one:
 
 ```sh
-hrpd sequence lab6.h5 data/nist660c/100a.xye data/nist660c/200a.xye data/nist660c/300a.xye --table series.csv
+braggfit sequence lab6.h5 data/nist660c/100a.xye data/nist660c/200a.xye data/nist660c/300a.xye --table series.csv
 ```
 ```text
 [...]
@@ -605,8 +605,8 @@ Fit the first file well before you start the series, and look at a few fits in t
 ### Peaks and an unknown cell
 
 ```sh
-hrpd peaks examples/lab6.toml --save peaks.h5
-hrpd index peaks.h5 --systems cubic,tetragonal,hexagonal --compare 1
+braggfit peaks examples/lab6.toml --save peaks.h5
+braggfit index peaks.h5 --systems cubic,tetragonal,hexagonal --compare 1
 ```
 ```text
 pattern: 31 peaks, 25 used
@@ -621,8 +621,8 @@ The columns before the volume are the rank and two figures of merit, then how ma
 `--compare` fits the whole pattern with the first cells and lists the space groups. Groups in one line cannot be told
 apart by their absences.
 
-**Check the peak list first.** One false peak can give a false cell. Here hrpd leaves out six small bumps, because the
-like of each stands beside other strong lines too; the list of `hrpd peaks` marks them "not used". A line of an
+**Check the peak list first.** One false peak can give a false cell. Here BraggFit leaves out six small bumps, because the
+like of each stands beside other strong lines too; the list of `braggfit peaks` marks them "not used". A line of an
 impurity is not told that way: take it out yourself, with `--unused` or in the window. The table of space groups is a
 help and not a verdict either.
 
@@ -637,8 +637,8 @@ cell", "Compare the cells" and "Le Bail fit".
 a rigid SO4 group.
 
 ```sh
-hrpd search examples/search.toml --save solved.h5
-hrpd rietveld solved.h5 --stages examples/search-stages.toml --save solved-fit.h5
+braggfit search examples/search.toml --save solved.h5
+braggfit rietveld solved.h5 --stages examples/search-stages.toml --save solved-fit.h5
 ```
 ```text
 [...]
@@ -658,9 +658,9 @@ pattern does not tell apart. In the window: Tools ▸ "Search for a structure".
 names the propagation vector and the magnetic atoms.
 
 ```sh
-hrpd representations examples/moments.toml --atom Mn1 --wave 0,0,0
-hrpd search examples/moments.toml --save moments.h5
-hrpd rietveld moments.h5 --save moments-fit.h5
+braggfit representations examples/moments.toml --atom Mn1 --wave 0,0,0
+braggfit search examples/moments.toml --save moments.h5
+braggfit rietveld moments.h5 --save moments-fit.h5
 ```
 ```text
 [...]
@@ -676,17 +676,17 @@ net moment of A: 1.6334 μB per cell (-0.7897, -1.089, -1.125 along a, b, c), 1.
 
 Take the warning seriously: the second solution has the two atoms exchanged and fits as well.
 
-The table of magnetic form factors is not part of hrpd. The example brings a made-up one. For your own work
+The table of magnetic form factors is not part of BraggFit. The example brings a made-up one. For your own work
 `scripts/fetch-magnetic-form-factors.sh` and the page [Magnetic structures](reference/magnetism.md#form-factors) tell how to
 supply the table. Tools has
 "Propagation vector", "Magnetic structures" and "Structure in 3D", and an `.mcif` file is read like a CIF.
 
 ## 7. Coming from FullProf or GSAS-II
 
-The button "Notation: hrpd" switches the names and units in the window to those of FullProf or GSAS-II. Files keep the
-hrpd ones.
+The button "Notation: BraggFit" switches the names and units in the window to those of FullProf or GSAS-II. Files keep the
+BraggFit ones.
 
-| FullProf | hrpd | note |
+| FullProf | BraggFit | note |
 |---|---|---|
 | `Zero` | `pattern/zero` | |
 | `SyCos` | `pattern/displacement` | in mm; needs `radius_mm`. Read as `<phase>/shift_cos_theta` for a plate under a fixed beam or in transmission |
@@ -694,32 +694,32 @@ hrpd ones.
 | `Scale` | `<phase>/scale` | another normalization, so the numbers differ |
 | `Bov` | `<phase>/b_overall` | |
 | `Biso` | `<phase>/<atom>/uiso` | B = 8π² U |
-| `Occ` | `<phase>/<atom>/occ` | FullProf: occupancy × site multiplicity / general multiplicity. hrpd: 1 is a full site |
-| `U`, `V`, `W` | `pattern/U`, `V`, `W` | FullProf: FWHM² in deg². hrpd: variance in deg², smaller by 8 ln 2 = 5.545 |
-| `X`, `Y` | `pattern/Y`, `pattern/X` | **exchanged**: X goes with tan θ in FullProf and with 1/cos θ in hrpd |
+| `Occ` | `<phase>/<atom>/occ` | FullProf: occupancy × site multiplicity / general multiplicity. BraggFit: 1 is a full site |
+| `U`, `V`, `W` | `pattern/U`, `V`, `W` | FullProf: FWHM² in deg². BraggFit: variance in deg², smaller by 8 ln 2 = 5.545 |
+| `X`, `Y` | `pattern/Y`, `pattern/X` | **exchanged**: X goes with tan θ in FullProf and with 1/cos θ in BraggFit |
 | `S_L`, `D_L` | `pattern/S_L`, `pattern/H_L` | |
 | `Pref1` | `<phase>/march` | March-Dollase |
 | `muR` | `pattern/muR` | |
 | codewords | `[[stage]]`, `tie = "…"`, `min`, `max` | parameters with the same codeword number become tied |
-| Le Bail (`Jbt` = 2) | `hrpd lebail` | |
+| Le Bail (`Jbt` = 2) | `braggfit lebail` | |
 
-| GSAS-II | hrpd | note |
+| GSAS-II | BraggFit | note |
 |---|---|---|
-| `U`, `V`, `W` | the same names | GSAS-II: 0.0001 deg². hrpd: deg² |
-| `X`, `Y` | the same names | GSAS-II: 0.01 deg. hrpd: deg |
-| `SH/L` | `pattern/S_L` + `pattern/H_L` | hrpd starts each from half of it |
+| `U`, `V`, `W` | the same names | GSAS-II: 0.0001 deg². BraggFit: deg² |
+| `X`, `Y` | the same names | GSAS-II: 0.01 deg. BraggFit: deg |
+| `SH/L` | `pattern/S_L` + `pattern/H_L` | BraggFit starts each from half of it |
 | `Zero`, `Polariz.`, `Lam` | `pattern/zero`, `polarization`, `wavelength` | |
 
-**A `.pcr` into hrpd.** In the window "Import" ▸ "FullProf PCR…". On the command line `hrpd-pcr check` says whether a
-file can be read, and `hrpd-pcr convert` writes a project folder. **A project as `.pcr`:** "Export" ▸ "PCR file for
-FullProf…", or `hrpd pcr`:
+**A `.pcr` into BraggFit.** In the window "Import" ▸ "FullProf PCR…". On the command line `braggfit-pcr check` says whether a
+file can be read, and `braggfit-pcr convert` writes a project folder. **A project as `.pcr`:** "Export" ▸ "PCR file for
+FullProf…", or `braggfit pcr`:
 
 ```sh
 mkdir -p try/pcr
-hrpd pcr try/mixture.h5 --out try/pcr/mixture.pcr
-hrpd-pcr check try/pcr/mixture.pcr
-hrpd-pcr convert try/pcr/mixture.pcr --out try/back
-hrpd rietveld try/back/project.toml
+braggfit pcr try/mixture.h5 --out try/pcr/mixture.pcr
+braggfit-pcr check try/pcr/mixture.pcr
+braggfit-pcr convert try/pcr/mixture.pcr --out try/back
+braggfit rietveld try/back/project.toml
 ```
 ```text
 [...]
@@ -738,11 +738,11 @@ altered:
 - restraints and rigid bodies: their atoms are written free
 - a thin plate, a film, some corrections of roughness and extinction: there is no counterpart
 
-If the curve of the `.pcr` would differ by more than 0.1 % of the highest point, hrpd refuses and says so. `--anyway`
+If the curve of the `.pcr` would differ by more than 0.1 % of the highest point, BraggFit refuses and says so. `--anyway`
 writes the file all the same. The capillary example shows it:
 
 ```sh exit=1
-hrpd pcr try/capillary.h5 --out try/pcr/capillary.pcr
+braggfit pcr try/capillary.h5 --out try/pcr/capillary.pcr
 ```
 ```text
 error: a .pcr would not give the curve of this project:
@@ -751,12 +751,12 @@ pattern: the curve of the file is 0.289 % of the highest point off at most, at 1
 --anyway writes it all the same
 ```
 
-On the way in, `hrpd-pcr convert` stops at something that a project cannot hold. `--drop-unsupported` leaves it out
+On the way in, `braggfit-pcr convert` stops at something that a project cannot hold. `--drop-unsupported` leaves it out
 with a note.
 
 **A `.instprm`** is read by "From file…" in the form "New refinement" and by "Import" ▸ "Instrument (.instprm, .prm,
 .irf)…" in an open project. Files for constant wavelength (type `PXC` or `PNC`) with one wavelength work; the units
-are converted and the notes say how. hrpd does not read GSAS-II project files (`.gpx`): export the CIF and the data
+are converted and the notes say how. BraggFit does not read GSAS-II project files (`.gpx`): export the CIF and the data
 from there.
 
 ## 8. Working with an AI client
@@ -777,8 +777,8 @@ panel names. Do not put it into a chat, an e-mail or a repository. The server li
 (127.0.0.1). What the client reads may go to the company that runs the AI: think of that before you open unpublished
 data.
 
-Without a window, `hrpd mcp lab6.h5 --folder .` serves a project over stdio, and `--http 8123` over HTTP. HTTP takes
-the token from the environment variable `HRPD_MCP_TOKEN` or prints a random one. With
+Without a window, `braggfit mcp lab6.h5 --folder .` serves a project over stdio, and `--http 8123` over HTTP. HTTP takes
+the token from the environment variable `BRAGGFIT_MCP_TOKEN` or prints a random one. With
 `--export` the client writes only into that folder.
 
 An AI makes mistakes in crystallography that sound right. Check the result as you would check that of a new student:
@@ -786,15 +786,15 @@ plot, distances, esds.
 
 ## 9. Files, troubleshooting and limits
 
-### Files that hrpd writes
+### Files that BraggFit writes
 
 | file | from | content |
 |---|---|---|
 | `.h5` | "Save as…", `--save` | the project with its data and history, and the results as plain HDF5 tables |
 | `.json` | the same | the project with its data and history |
-| `.cif` | `hrpd cif`, "Export" | the structure with esds |
-| `.cif`, `.html`, `.tex` | `hrpd archive`, "Export" | the whole refinement for an archive, or a report |
-| `.csv` and `-sequence.h5` | `hrpd sequence --table` | a series |
+| `.cif` | `braggfit cif`, "Export" | the structure with esds |
+| `.cif`, `.html`, `.tex` | `braggfit archive`, "Export" | the whole refinement for an archive, or a report |
+| `.csv` and `-sequence.h5` | `braggfit sequence --table` | a series |
 
 Reading the `.h5` in Python (needs `h5py` and `numpy`):
 
@@ -823,7 +823,7 @@ LaB6/a 4.156945580923779 +- 2.592264445908806e-06
 
 Here Rwp is a fraction, not a percentage. `pattern` is the name of the pattern. `background`, `difference`, `I_errors`
 and `calculated_LaB6` lie beside the curves, the reflections are in `pattern/reflections_LaB6`, and the covariances in
-`refinement/covariance`. hrpd itself reads back only the project in the file, so changing the tables changes nothing.
+`refinement/covariance`. BraggFit itself reads back only the project in the file, so changing the tables changes nothing.
 
 ### Troubleshooting
 

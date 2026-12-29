@@ -10,7 +10,7 @@ What is taken over from input files of other programs, and how a project becomes
 - [Pawley refinement](#pawley-refinement)
 - [Pair distribution function of MolPDF](#pair-distribution-function-of-molpdf)
 
-Files that `hrpd` writes for other programs are under [reflections](results.md#reflections-for-other-programs),
+Files that `braggfit` writes for other programs are under [reflections](results.md#reflections-for-other-programs),
 [maps](results.md#files-of-a-map) and [structure files](structure-files.md).
 
 ## Structures from other programs
@@ -37,7 +37,7 @@ restraints, and a molecule (`MOLEX`) as a rigid body whose Z-matrix can be refin
 - Occupancies are m/M times the occupancy there and are turned back.
 - The images a restraint names by the number of an operation are found by its distance, as the order of the operations differs
   between versions of those programs; a note says when the coordinates of the file do not settle one.
-- `BVPARM` and `BVEL` come back as the options of `hrpd valences` and `hrpd valence-map` that ask for the same.
+- `BVPARM` and `BVEL` come back as the options of `braggfit valences` and `braggfit valence-map` that ask for the same.
 
 One that says more becomes a whole project: see [GLOpSAnn](#structure-search-of-glopsann), [Pawley](#pawley-refinement) and
 [MolPDF](#pair-distribution-function-of-molpdf).
@@ -69,12 +69,12 @@ a PCR file, `magnetic_form_factors` in `import_model`.
 `geometry` and `temperature` in `import_model`.
 
 **Search for a structure or for moments.** A PCR file that looks for them in the list of one phase (`Cry` 2 or 3) becomes a project
-for `hrpd search` too: what has a codeword moves within the limits of the file, the rest stays, with the cooling, cycles and seed of
+for `braggfit search` too: what has a codeword moves within the limits of the file, the rest stays, with the cooling, cycles and seed of
 an annealing. Random trials become an annealing within the same limits. With `Ipr` −1 or −2 the points of the profile come along
-from the `.spr` file beside it. `hrpd rietveld` refines the same file from its values.
+from the `.spr` file beside it. `braggfit rietveld` refines the same file from its values.
 
 **The list of a crystal.** A PCR file that calculates it (`Cry` 4) becomes a project without data. A note has the command of
-`hrpd simulate-crystal` with the range of angles and, for flipping ratios, the orientation and the beam.
+`braggfit simulate-crystal` with the range of angles and, for flipping ratios, the orientation and the beam.
 
 **Atoms under some of the operators only** (`In`, `Fin`) get the group of the operators they all share; the images that it does not
 give become atoms of their own (`O_2`, ...), whose coordinates, occupancy and displacements are tied to the first. FullProf
@@ -83,7 +83,7 @@ differ from it where the atoms do not have its symmetry.
 
 ## A project as a PCR file
 
-`hrpd pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR file for FullProf, with the present values, what is refined, ties and
+`braggfit pcr pbso4.toml --out pbso4.pcr` writes a project as a PCR file for FullProf, with the present values, what is refined, ties and
 limits as codewords, and the names of our parameters as comments. Beside it come the measured points and, where a phase needs one,
 its list of reflections. A file that is there already with other contents, as after a refinement, is not written over.
 
@@ -129,7 +129,7 @@ displacement modes, sizes and strains without a counterpart there.
 ## Structure search of GLOpSAnn
 
 A `.cfl` file that also says how `GLOpSAnn` is to look for its structure (`HKL-OBS`, `OPTIMIZE`, `VARY`, ...) becomes a project for
-`hrpd search` by `hrpd-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`.
+`braggfit search` by `braggfit-pcr convert one.cfl --out FOLDER`, by the import of a PCR file in the window or by `import_model`.
 
 - **Taken over:** list, points of a profile (`PROFILE-OBS`), what moves within which limits, ties, `DFIX`, `AFIX`, `Damin`,
   `Coordination` and bond valences as contacts with the weights of `OPTIMIZE` among them, the number of runs and cycles.
@@ -142,7 +142,7 @@ Notes name what was left out.
 ## Pawley refinement
 
 A `.cfl` file with the patterns and phases of a Pawley refinement (`PATTERN_`, `PHASE_`, `PAWLEY`, `COMMANDS`) becomes a project for
-`hrpd lebail` in the same ways, with the data file that it names beside it.
+`braggfit lebail` in the same ways, with the data file that it names beside it.
 
 **Taken over**
 
@@ -166,12 +166,12 @@ A `.cfl` file with the patterns and phases of a Pawley refinement (`PATTERN_`, `
 - Of the harmonics of a size those of triclinic, monoclinic (unique axis b) and orthorhombic crystals are converted, turned at the
   starting cell, and the first three of cubic ones; elsewhere only the constant.
 - Those of a strain are converted except for classes where the program does not widen by them (hexagonal, cubic) or by ones without
-  the symmetry of the crystal; it refines them all by one amount, `hrpd lebail` each by itself.
+  the symmetry of the crystal; it refines them all by one amount, `braggfit lebail` each by itself.
 - A shape of the instrument over times of flight is not converted; what is only left out needs `--drop-unsupported`.
 
 ## Pair distribution function of MolPDF
 
-A `.cfl` file of `MolPDF` with a measured G(r) (`PDFGETFILE`) becomes a project for `hrpd rietveld` in the same ways.
+A `.cfl` file of `MolPDF` with a measured G(r) (`PDFGETFILE`) becomes a project for `braggfit rietveld` in the same ways.
 
 - **Taken over:** several patterns of X-rays and neutrons, phases with their fractions, `DELTAS`, `SPHSIZE`, `SHARPF` with its model,
   `VARY`, `FIX`, `EQUAL`, `GVARY`, `GFIX`, and the distances and angles of `RESTR_FILE`.

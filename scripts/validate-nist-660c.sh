@@ -18,7 +18,7 @@ run() {
         sed -e "s|^file = .*|file = \"$data/$name.xye\"|" \
             -e "s|^cif = .*|cif = \"$root/examples/LaB6.cif\"|" "$input" >"$run.toml"
         code=0
-        "$root/target/release/hrpd" "$method" "$run.toml" >"$run.log" 2>&1 || code=$?
+        "$root/target/release/braggfit" "$method" "$run.toml" >"$run.log" 2>&1 || code=$?
         [[ $code == 0 ]] || ok=0
         line+=" $code $(awk '$1 == "LaB6/a" { a = $2; e = $4 } END { print a, e }' "$run.log")"
     done

@@ -1,6 +1,6 @@
 # Calculator
 
-`hrpd calculator` has small calculations without a project. An AI client has `calculator`, and the window has Tools >
+`braggfit calculator` has small calculations without a project. An AI client has `calculator`, and the window has Tools >
 Calculator; both also take the phases of the project for `factors` and `positions`.
 
 | name | gives |
@@ -26,7 +26,7 @@ Calculator; both also take the phases of the project for `factors` and `position
 
 ## Matter and factors
 
-`hrpd calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90" --wavelength 1.5406` is an example. The X-ray
+`braggfit calculator matter CeO2 --units 4 --cell "5.411 5.411 5.411 90 90 90" --wavelength 1.5406` is an example. The X-ray
 absorption is the photoelectric part, from f″: scattering, which adds more the lighter the element and the shorter the
 wavelength, is not in it. The built-in tables have no neutron absorption; `--neutron-absorption` takes it.
 
@@ -34,7 +34,7 @@ An atom without a displacement in the CIF gets U = 0.005 Å² in `factors`, as i
 
 ## Positions
 
-`hrpd calculator positions --cif sulfate.cif --along 0.9 O1 O2` gives the fractional coordinates of the atoms and those in Å
+`braggfit calculator positions --cif sulfate.cif --along 0.9 O1 O2` gives the fractional coordinates of the atoms and those in Å
 in axes at right angles, their centroid, and with `--along` the place at that many Å from the first towards the second: the
 hydrogen of a donor O1 and its acceptor O2.
 
@@ -45,52 +45,52 @@ hydrogen of a donor O1 and its acceptor O2.
 
 ## Displacements
 
-`hrpd calculator displacements --cell "5 6 7 90 100 90" "0.01 0.012 0.02 0 0.003 0"` gives U, B and β from any one of them,
+`braggfit calculator displacements --cell "5 6 7 90 100 90" "0.01 0.012 0.02 0 0.003 0"` gives U, B and β from any one of them,
 by `--kind`, the equivalent U and B, and the axes of the ellipsoid with the r.m.s. displacement along each. Six values are
 11 22 33 12 13 23, or with `--shelx` 11 22 33 23 13 12; a single number is isotropic and needs no cell.
 
 ## Matrices
 
-`hrpd calculator matrices "P I" "b a -c"` multiplies matrices, the first on the left, and prints the determinant, the
+`braggfit calculator matrices "P I" "b a -c"` multiplies matrices, the first on the left, and prints the determinant, the
 inverse and the eigenvectors of the product. A matrix is written row by row, `1 0 0; 0 1/2 1/2; 0 -1/2 1/2`, or by a name,
 here and in every option that takes one: `I` and `-I`, new axes as `a+b -b 1/2c`, or two lattices of
 `P A B C I F R_obv R_rev`, which take the axes of the first to a cell of the second.
 
 ## Orientation
 
-`hrpd calculator orientation "0 -0.2 0; 0.2 0 0; 0 0 0.1"` gives the cell, its volume and the axes a, b and c along those of
+`braggfit calculator orientation "0 -0.2 0; 0.2 0 0; 0 0 0.1"` gives the cell, its volume and the axes a, b and c along those of
 the diffractometer from a UB matrix, whose columns are a*, b* and c* (its rows with `--transposed`). `--multiplied-by` takes
 the wavelength, or 2π, where the matrix holds it.
 
 ## Star
 
-`hrpd calculator star "P m -3 m" "0 0 1/2"` lists the arms of the star of a propagation vector with an operation that leads
+`braggfit calculator star "P m -3 m" "0 0 1/2"` lists the arms of the star of a propagation vector with an operation that leads
 to each, whether −k is among them, and the operations of its little group. With `--cell` and `--wavelength` it adds d, Q and
 2θ of the satellite of 0 0 0.
 
 ## Ions
 
-`hrpd calculator ions Fe3+ Dy3+` prints the electron configuration of atoms and ions, the ground state by Hund's rules with
+`braggfit calculator ions Fe3+ Dy3+` prints the electron configuration of atoms and ions, the ground state by Hund's rules with
 S, L, J and g, the ordered and effective moments of J and of the spin alone, and the spin of d⁴ to d⁷ in a strong octahedral
 field. With more than one open shell it gives the configuration only.
 
 ## Radii
 
-`hrpd calculator radii radii.txt "Fe3+ 6 HS" O2-` looks up radii of ions in a table of your own, and adds those of two ions.
+`braggfit calculator radii radii.txt "Fe3+ 6 HS" O2-` looks up radii of ions in a table of your own, and adds those of two ions.
 The table has a line for each radius, as `Fe3+ VI HS 0.65 0.79`: the ion, its coordination in either kind of numbers, a spin
 state where there is one, the radius in Å, and a second one, as the crystal radius, if you have it. No table comes with
-hrpd.
+BraggFit.
 
 ## Faces
 
-`hrpd calculator faces --cell "5 5 8 90 90 90" --group "P 4/m m m" "1 0 0 0.05" "0 0 1 0.02"` takes faces of a crystal with
+`braggfit calculator faces --cell "5 5 8 90 90 90" --group "P 4/m m m" "1 0 0 0.05" "0 0 1 0.02"` takes faces of a crystal with
 their distances in mm from a point inside, and prints the area of each, the volume, the surface, the longest and the least
 width, and the radius of the sphere with the same volume. With `--group` a face stands for its whole form. `--file` reads the
 faces from a text, one in a line, or from a CIF that lists them, which gives the cell too.
 
 ## Files of other programs
 
-`hrpd calculator file crystal.p4p` prints what a file of another program says of a crystal:
+`braggfit calculator file crystal.p4p` prints what a file of another program says of a crystal:
 
 | file | program | read |
 |---|---|---|
@@ -104,7 +104,7 @@ the group with its usual axes and origin. Records of further domains and faces i
 
 ## Symmetry
 
-`hrpd calculator symmetry "P n m a"` prints the operations of a space group with their elements, and its Wyckoff positions.
+`braggfit calculator symmetry "P n m a"` prints the operations of a space group with their elements, and its Wyckoff positions.
 The group may also be a number, a Hall symbol or operations from which the others come (`"-x,y+1/2,-z; -x,-y,-z"`).
 
 | option | meaning |
@@ -120,7 +120,7 @@ the setting of the tables that the output names.
 
 ## Molecule
 
-`hrpd calculator molecule molecule.sdf` prints the Z-matrix of a molecule of an .xyz, .mol, .sdf, .pdb or .cif file, and the
+`braggfit calculator molecule molecule.sdf` prints the Z-matrix of a molecule of an .xyz, .mol, .sdf, .pdb or .cif file, and the
 torsions about bonds that are in no ring and not known to be double, with the number of atoms that each turns: these are what
 a search has to vary. The atoms on one side of such a bond follow one torsion, the others are held to it, so that a change of
 it turns the whole group.
@@ -136,6 +136,6 @@ blocks of SHELXL, each between `<name>` and `</name>` as DSR writes them; none i
 layout is not public.
 
 **As a rigid body.**
-`hrpd calculator molecule molecule.sdf --body own --cell "6 7 8 90 105 90" --group "P 21/c" --cif own.cif` also prints the
+`braggfit calculator molecule molecule.sdf --body own --cell "6 7 8 90 105 90" --group "P 21/c" --cif own.cif` also prints the
 molecule as a `[[body]]` of an input and writes the CIF of a crystal that holds it, with its first atom at a general place;
 for a molecule of a CIF, `--body` without `--cell` gives the body where it stands in that structure.

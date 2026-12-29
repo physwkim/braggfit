@@ -240,7 +240,7 @@ class Run:
         self.jobs[name] = text
 
     def refine(self):
-        program = ROOT / "target/release/hrpd"
+        program = ROOT / "target/release/braggfit"
 
         def one(item):
             name, text = item
@@ -860,8 +860,8 @@ def main():
     if unknown := set(chosen) - set(sets):
         parser.error(f"unknown: {', '.join(unknown)}")
     build = ["cargo", "build", "--release", "-q", "--manifest-path", ROOT / "Cargo.toml"]
-    subprocess.run([*build, "-p", "hrpd-cli"], check=True)
-    subprocess.run([*build, "-p", "hrpd-engine", "--examples"], check=True)
+    subprocess.run([*build, "-p", "braggfit-cli"], check=True)
+    subprocess.run([*build, "-p", "braggfit-engine", "--examples"], check=True)
     with tempfile.TemporaryDirectory() as scratch:
         work = arguments.keep or pathlib.Path(scratch)
         work.mkdir(parents=True, exist_ok=True)

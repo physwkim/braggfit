@@ -1,6 +1,6 @@
 # These run their 64 seeds on every core by themselves.
 [[profile.default.overrides]]
-filter = 'package(hrpd-engine) and test(pulls)'
+filter = 'package(braggfit-engine) and test(pulls)'
 threads-required = 8
 priority = 50
 
@@ -11,15 +11,15 @@ priority = 50
 [profile.ci]
 default-filter = '''
 not (
-    (binary_id(hrpd-engine::known_answers) and test(=representation_pulls_are_standard_normal))
-    or (binary_id(hrpd-engine::known_answers) and test(=superspace_pulls_are_standard_normal))
-    or (binary_id(hrpd-engine::known_answers) and test(=absorbed_pulls_are_standard_normal))
-    or (binary_id(hrpd-crystal) and test(=superspace::tests::there_are_as_many_groups_with_more_waves))
-    or (binary_id(hrpd-project::results) and test(=h5py_reads_it))
-    or (binary_id(hrpd-cli::mcp) and test(=a_session_on_real_data))
-    or (binary_id(hrpd-pcr::damage) and test(=files_of_a_directory))
-    or (binary_id(hrpd-gui::it) and test(=window::a_session_on_real_data))
-    or (binary_id(hrpd-gui::it) and test(=window::frame_time_of_30000_points))
+    (binary_id(braggfit-engine::known_answers) and test(=representation_pulls_are_standard_normal))
+    or (binary_id(braggfit-engine::known_answers) and test(=superspace_pulls_are_standard_normal))
+    or (binary_id(braggfit-engine::known_answers) and test(=absorbed_pulls_are_standard_normal))
+    or (binary_id(braggfit-crystal) and test(=superspace::tests::there_are_as_many_groups_with_more_waves))
+    or (binary_id(braggfit-project::results) and test(=h5py_reads_it))
+    or (binary_id(braggfit-cli::mcp) and test(=a_session_on_real_data))
+    or (binary_id(braggfit-pcr::damage) and test(=files_of_a_directory))
+    or (binary_id(braggfit-gui::it) and test(=window::a_session_on_real_data))
+    or (binary_id(braggfit-gui::it) and test(=window::frame_time_of_30000_points))
 )
 '''
 fail-fast = false
@@ -28,19 +28,19 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 # The longest first, so that none is left over at the end.
 [[profile.ci.overrides]]
 filter = '''
-(binary_id(hrpd-engine) and test(derivatives))
-or (binary_id(hrpd-cli::readme) and test(/^inputs::/))
+(binary_id(braggfit-engine) and test(derivatives))
+or (binary_id(braggfit-cli::readme) and test(/^inputs::/))
 '''
 priority = 40
 
 # Once a week and by hand: ignored, but in need of nothing that a runner lacks.
 [profile.weekly]
 default-filter = '''
-(binary_id(hrpd-engine::known_answers) and test(=representation_pulls_are_standard_normal))
-or (binary_id(hrpd-engine::known_answers) and test(=superspace_pulls_are_standard_normal))
-or (binary_id(hrpd-engine::known_answers) and test(=absorbed_pulls_are_standard_normal))
-or (binary_id(hrpd-crystal) and test(=superspace::tests::there_are_as_many_groups_with_more_waves))
-or (binary_id(hrpd-project::results) and test(=h5py_reads_it))
+(binary_id(braggfit-engine::known_answers) and test(=representation_pulls_are_standard_normal))
+or (binary_id(braggfit-engine::known_answers) and test(=superspace_pulls_are_standard_normal))
+or (binary_id(braggfit-engine::known_answers) and test(=absorbed_pulls_are_standard_normal))
+or (binary_id(braggfit-crystal) and test(=superspace::tests::there_are_as_many_groups_with_more_waves))
+or (binary_id(braggfit-project::results) and test(=h5py_reads_it))
 '''
 fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 15 }
@@ -48,8 +48,8 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 # Never by CI: three need data of one's own, the last measures a graphics card.
 [profile.by-hand]
 default-filter = '''
-(binary_id(hrpd-cli::mcp) and test(=a_session_on_real_data))
-or (binary_id(hrpd-pcr::damage) and test(=files_of_a_directory))
-or (binary_id(hrpd-gui::it) and test(=window::a_session_on_real_data))
-or (binary_id(hrpd-gui::it) and test(=window::frame_time_of_30000_points))
+(binary_id(braggfit-cli::mcp) and test(=a_session_on_real_data))
+or (binary_id(braggfit-pcr::damage) and test(=files_of_a_directory))
+or (binary_id(braggfit-gui::it) and test(=window::a_session_on_real_data))
+or (binary_id(braggfit-gui::it) and test(=window::frame_time_of_30000_points))
 '''

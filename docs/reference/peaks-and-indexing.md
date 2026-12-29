@@ -16,7 +16,7 @@ From a pattern alone to the cell, the possible space groups and the propagation 
 
 ## Input for an unknown sample
 
-`hrpd peaks` and `hrpd index` need no `[[phase]]`; this is a complete `data.toml`:
+`braggfit peaks` and `braggfit index` need no `[[phase]]`; this is a complete `data.toml`:
 
 ```toml
 [data]
@@ -34,7 +34,7 @@ The formula of a monochromator is under [Polarization](data.md#polarization).
 
 ## Find the peaks
 
-`hrpd peaks` lists the peaks of a pattern with their place, d, width, height and area, each with its uncertainty. A new
+`braggfit peaks` lists the peaks of a pattern with their place, d, width, height and area, each with its uncertainty. A new
 search replaces the list, and none of this changes the model or its refinement.
 
 - A peak is listed if it stands out by `--significance` of its standard deviations, 5 unless told otherwise. Data without
@@ -50,7 +50,7 @@ search replaces the list, and none of this changes the model or its refinement.
 | `--within 3=0.02` | How far a cell may place the reflection of peak 3 from it. Without this it comes from the fit: 3 esd, at least a third of the width or 0.03°. |
 | `--smooth polynomial:7` | Looks for the peaks in counts smoothed by a parabola fitted around each point. |
 | `--smooth fourier:6` | The same with no period shorter than 6 points left. |
-| `--threads` | Limits the processors that find and fit the peaks, also where `hrpd index` and `hrpd propagation` look for them first. The peaks do not depend on it. |
+| `--threads` | Limits the processors that find and fit the peaks, also where `braggfit index` and `braggfit propagation` look for them first. The peaks do not depend on it. |
 
 Smoothing is for looking and searching only: peaks and model are always fitted to the measured counts, and the search
 allows for neighbours that smoothing has made alike.
@@ -66,7 +66,7 @@ typed there. An AI client has `other_lines`. A weak peak there is not of the sam
 
 ## Peak lists for other programs
 
-`hrpd peaks data.toml --table found.dic` writes the peaks that are used as an input file for another program that looks
+`braggfit peaks data.toml --table found.dic` writes the peaks that are used as an input file for another program that looks
 for the cell. The ending says for which:
 
 | ending | program | tried |
@@ -89,7 +89,7 @@ pattern should be that of a standard whose grains are large and free of strain. 
 
 - **Window:** Tools, Instrument widths. The picture has the width of each peak by itself beside the law. A peak far above
   it is of something else or is two, and is better taken out of the list.
-- **Command line:** `hrpd peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0`, with the peaks that it finds
+- **Command line:** `braggfit peaks data.toml --widths widths.irf --refine U,V,W --hold X=0,Y=0`, with the peaks that it finds
   or, with `--keep`, those of a saved project. `--to-pattern` with `--save` gives the widths to the pattern.
 - **AI client:** `fit_resolution`.
 
@@ -130,7 +130,7 @@ exact. Over MCP it is `place_error`.
 
 ## Size and strain
 
-`hrpd peaks data.toml --williamson-hall sample.whp` gives the size of the crystallites and the strain in them from the
+`braggfit peaks data.toml --williamson-hall sample.whp` gives the size of the crystallites and the strain in them from the
 breadths of the peaks in use, and Tools, Size and strain draws it. An AI client has `williamson_hall`.
 
 β* is the area of a peak over its height, in 1/d. D is averaged over the volume, in Å, and ε is Δd/d.
@@ -149,7 +149,7 @@ The points go to a file of WinPLOTR with their h k l, 0 0 0 if no phase has a re
 
 ## Widths of a refined pattern
 
-`hrpd resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as a resolution file, to be read for
+`braggfit resolution lab6.h5 --out lab6.irf` writes the widths that a refined pattern has as a resolution file, to be read for
 other samples. The sizes, strains and own widths of the phases belong to the sample and are left out. In the window it is
 "Widths of …" under Export, over MCP `export` with `widths`.
 
@@ -159,7 +159,7 @@ it. With the pulse `crossover` it is for Res = 6, where `difA` has none.
 
 ## Look for the cell
 
-`hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of
+`braggfit index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of
 `--systems`. Up to five of them may belong to another phase (`--impurities`, up to all but five), and the places may have
 a zero shift. A peak that is wider than its neighbours counts as several merged ones, and its place as less sure.
 
@@ -211,7 +211,7 @@ itself. Over MCP it is `cells_file` of `index`, in the window "From .sum…" und
 
 ### A plain list of places
 
-`hrpd index lines.txt --as d` takes the list of a table or another program: a text file with a place on each line, d in Å,
+`braggfit index lines.txt --as d` takes the list of a table or another program: a text file with a place on each line, d in Å,
 `q` = 2π/d in Å⁻¹, or `2theta` in degrees with `--wavelength 1.5406`. A second number on a line is the error of the place,
 not an intensity; `--error 0.01` gives one for all, and without either it is 0.02° of 2θ or 0.0015 Å⁻¹ of q. Only angles
 have a zero shift. There is no pattern then to compare the cells with, nor for `--lebail`. Over MCP it is `places` of
@@ -235,11 +235,11 @@ A wrong cell falls behind because it leaves peaks unexplained or needs reflectio
 choose others than the best for the first phase, `--name` names the phase.
 
 Which space groups go with the intensities of a finished fit is told by
-[`hrpd absences`](symmetry-and-cells.md#space-groups-from-the-intensities).
+[`braggfit absences`](symmetry-and-cells.md#space-groups-from-the-intensities).
 
 ## Propagation vector
 
-`hrpd propagation` looks for the propagation vector k of the first 24 peaks (`--lines`) that no phase of the pattern
+`braggfit propagation` looks for the propagation vector k of the first 24 peaks (`--lines`) that no phase of the pattern
 explains; with `--all-peaks` also of those at a reflection, for the difference of a cold and a warm pattern. It needs the
 cell and the group of the phase.
 
@@ -277,7 +277,7 @@ the moments of its atoms; two vectors that belong together go on together. **AI 
 
 ## Brillouin zone
 
-`hrpd zone cold.toml` gives the first Brillouin zone of a phase: its faces, and the special points and lines with their
+`braggfit zone cold.toml` gives the first Brillouin zone of a phase: its faces, and the special points and lines with their
 letters in one part of it that the symmetry repeats. The propagation vectors of the phase, and each
 `--vector "0.5 0 0.5"`, are moved into this part and named.
 

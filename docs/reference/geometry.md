@@ -13,7 +13,7 @@ What a structure says of its bonds, with or without a fit.
 
 ## From a project or a CIF
 
-A CIF does in place of a project or an input, `hrpd geometry pbso4.cif`, as it does for `restraints`, `polyhedra`, `valences`,
+A CIF does in place of a project or an input, `braggfit geometry pbso4.cif`, as it does for `restraints`, `polyhedra`, `valences`,
 `charges`, `valence-map`, `draw` and `groups`. Without a fit the esds come from those of the cell and the positions in the CIF,
 taken as independent since a CIF has no correlations; a phase whose cell, positions or occupancies are no longer those of its CIF
 has none.
@@ -23,11 +23,11 @@ until you set another.
 
 ## Distances and angles
 
-`hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
+`braggfit geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 
 ## Restraints from the present values
 
-`hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
+`braggfit restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put
 the values you know from elsewhere in their place. What the entries mean is under [restraints](parameters.md#restraints).
 
@@ -36,7 +36,7 @@ the values you know from elsewhere in their place. What the entries mean is unde
 
 ## Coordination polyhedra
 
-`hrpd polyhedra pbso4.h5 --centre S --corners O --reach 2.2` gives the coordination polyhedron of each such atom:
+`braggfit polyhedra pbso4.h5 --centre S --corners O --reach 2.2` gives the coordination polyhedron of each such atom:
 
 - the volume of the convex hull and the mean distance with their esds,
 - the effective distance (N/Σd⁻³)^⅓ and the distortion ⟨((d − d̄)/d̄)²⟩,
@@ -53,7 +53,7 @@ with up to 12 ideal ones; all must have the same number of corners. The file was
 
 ## Bond valences
 
-`hrpd valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives
+`braggfit valences pbso4.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives
 
 - the bond valence sum of every atom, s = exp((r0 − d)/b) over the bonds to `--reach` (4.5 Å), with the esd of the distances,
 - the global instability index in four forms: the root mean square of sum − charge over the atoms of the cell (the usual one)
@@ -76,7 +76,7 @@ than 0.3 gets no parameters.
 
 ## Charges of the ions
 
-`hrpd charges pbso4.h5` finds what `--charges` needs: of the common charges of the elements those that make the cell neutral, where
+`braggfit charges pbso4.h5` finds what `--charges` needs: of the common charges of the elements those that make the cell neutral, where
 the sign of S, N, P, C, H and the like follows from the atoms bonded to them, so that S has 6+ in a sulphate, 2− in a sulphide and
 1− in the pairs of pyrite.
 
@@ -90,7 +90,7 @@ the sign of S, N, P, C, H and the like follows from the atoms bonded to them, so
 
 ## Bond valence maps
 
-`hrpd valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives
+`braggfit valence-map li2o.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives
 |sum − charge| for one ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way
 without end first opens along a, b and c and in one, two and three directions (percolation).
 
@@ -107,7 +107,7 @@ parameters come with the program.
 
 ## Many structures side by side
 
-`hrpd survey PbSO4.cif Li2O.cif --table bvparm.cif` puts many structures side by side, each as its CIF has it and without a
+`braggfit survey PbSO4.cif Li2O.cif --table bvparm.cif` puts many structures side by side, each as its CIF has it and without a
 project: the charges as `charges` finds them, what they leave in the cell, the instability index in three forms, and with `--map`
 the same map for each, of the ion that may move or of the one that `--ion Li+` names, with the share and the volume of the cell that
 is open to it and how far it has to rise along a, b and c and in all directions.

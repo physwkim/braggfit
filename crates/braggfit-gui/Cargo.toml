@@ -1,0 +1,44 @@
+[package]
+name = "braggfit-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+braggfit-io.workspace = true
+braggfit-crystal.workspace = true
+braggfit-engine.workspace = true
+braggfit-project.workspace = true
+braggfit-cli = { path = "../braggfit-cli" }
+braggfit-mcp = { path = "../braggfit-mcp" }
+braggfit-search.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Without x11 and wayland winit finds no window system on Linux.
+eframe = { version = "0.38.1", default-features = false, features = [
+    "wgpu",
+    "default_fonts",
+    "x11",
+    "wayland",
+    "clipboard",
+    # File names in Korean.
+    "system_fonts",
+] }
+egui = "0.38.1"
+egui-wgpu = { version = "0.38.1", default-features = false }
+egui_extras = { version = "0.38.1", default-features = false }
+rsplot = "0.9.0"
+rfd = "0.17"
+pollster = "0.4"
+
+[dev-dependencies]
+rust-hdf5.workspace = true
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+egui_system_font_provider = "0.38.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[bin]]
+name = "braggfit-gui"
+path = "src/main.rs"

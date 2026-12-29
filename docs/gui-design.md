@@ -1,4 +1,4 @@
-# hrpd-gui 창 설계 (초안)
+# braggfit-gui 창 설계 (초안)
 
 그림은 `tests/it` 그림 시험(53개 통과)으로 그린 것이고
 저장소 밖에 둔다. 그림 이름은 그 화면 그림의 파일 이름이다.
@@ -85,8 +85,8 @@
 | Rwp Rp Rexp, Bragg R | Bragg R은 반사 적분세기 기준 | rbragg, R_B |
 | refine 체크 | FullProf codeword 0/≠0. 같은 codeword는 "= tie" 식 | codeword, tie, constraint |
 
-상단에 **표기 전환** `hrpd / FullProf / GSAS-II`를 둔다. Uiso↔Biso, U V W 값, X Y의 이름과 값을
-그 프로그램의 것으로 보여 주고 그대로 입력받는다. 저장, `.toml`, AI는 hrpd 표기 하나다. 전환한 상태는
+상단에 **표기 전환** `BraggFit / FullProf / GSAS-II`를 둔다. Uiso↔Biso, U V W 값, X Y의 이름과 값을
+그 프로그램의 것으로 보여 주고 그대로 입력받는다. 저장, `.toml`, AI는 BraggFit 표기 하나다. 전환한 상태는
 폭 패널 머리에 늘 적는다(예: "FullProf notation"). Occ는 환산하지 않고 설명만 둔다.
 PCR(있음)과 `.instprm`(없음, 7절 6단계) 가져오기도 환산한다.
 
@@ -119,7 +119,7 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 - 단계의 체크: ☑ 모두 정련, ◧ 일부, ☐ 고정. 체크는 그 묶음에서 보통 정련하는 것만 켠다
   (폭에서는 W→U,V는 사용자가 고른다). 순서를 강제하지 않는다. 자동으로 다음 단계를 켜지 않는다.
 - More는 앞의 어느 단계에도 들지 않는 변수(모멘트, 강체, 흡수 보정 등)가 있을 때만 나온다. 변수를
-  단계에 나누는 규칙의 주인은 hrpd-project 하나다(창과 AI가 같은 답을 낸다).
+  단계에 나누는 규칙의 주인은 braggfit-project 하나다(창과 AI가 같은 답을 낸다).
 - Background points: 그림을 눌러 점을 놓고 끌어 옮긴다. 엔진의 점 배경(`SetBackground`의 Points)을 쓴다.
 - Export ▸ Plot image: PNG, BMP, SVG, EPS, PS(아래 "그림 저장").
 - 단계 3은 배경 항 수도 바꾼다. 단계 1은 파장, 장비, 구간, 가중. 단계 2는 CIF, 원자 목록, 공간군.
@@ -217,20 +217,20 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 ### 그림 저장
 
 `Export ▸ Plot image…`는 지금 보는 패턴·범위·눈금을 PNG, BMP, SVG, EPS, PS로 쓴다. 그리는 코드는 MCP의 `plot`과
-하나(`hrpd-mcp`의 plot.rs를 함께 씀)라서 창과 AI의 그림이 같다. rsplot의 SVG는 PNG를 감싼 것뿐이어서
+하나(`braggfit-mcp`의 plot.rs를 함께 씀)라서 창과 AI의 그림이 같다. rsplot의 SVG는 PNG를 감싼 것뿐이어서
 확대하면 깨진다. 벡터 SVG는 이 공용 그리기에 SVG 출력을 더해 만든다.
 
 ## 5. 창과 AI(MCP)
 
 ### 규칙
 
-- 새 기능은 먼저 **hrpd-project의 명령이나 공용 읽기 코드**로 만들고, 창과 MCP가 그것을 부른다. 창에만
+- 새 기능은 먼저 **braggfit-project의 명령이나 공용 읽기 코드**로 만들고, 창과 MCP가 그것을 부른다. 창에만
   있는 기능은 화면 표시뿐이다(표기 전환, 설명 언어, 확대, 접기).
-- 변수를 단계(scale, zero, cell, widths, atoms …)에 나누는 주인은 hrpd-gui 밖(hrpd-project) 하나다.
-- 표기 전환은 표시만 한다. MCP는 늘 hrpd 이름과 단위로 말하고 답에 그렇다고 적는다
+- 변수를 단계(scale, zero, cell, widths, atoms …)에 나누는 주인은 braggfit-gui 밖(braggfit-project) 하나다.
+- 표기 전환은 표시만 한다. MCP는 늘 BraggFit 이름과 단위로 말하고 답에 그렇다고 적는다
   (`list_parameters`, `get_result`, `compare`에 단위 한 줄: U V W는 가우스 분산 deg², X(1/cosθ)
   Y(tanθ)는 로렌츠 FWHM deg, uiso Å²).
-- 상태 소유자는 지금처럼 hrpd-project 하나다.
+- 상태 소유자는 지금처럼 braggfit-project 하나다.
 
 ### 대조표
 
@@ -277,13 +277,13 @@ AI changed 3 parameters since your last action   [Show] [Undo AI changes]
   최근 목록. 읽기 호출은 프로젝트를 바꾸지 않으므로 기록이 아니라 이 목록에만 남는다.
 - **바꾼 것:** 사람이 마지막으로 손댄 스냅샷과 비교해 바뀐 변수에 "AI" 표시를 하고 위의 띠를 띄운다.
 - **되돌리기:** 지금 `set_parameters` 한 번은 변경 하나마다 스냅샷을 만든다("Refine all"도 마찬가지).
-  명령 묶음 하나를 **한 걸음**으로 적게 하고 Undo/Redo를 hrpd-project 명령으로 만든다. "Undo AI
+  명령 묶음 하나를 **한 걸음**으로 적게 하고 Undo/Redo를 braggfit-project 명령으로 만든다. "Undo AI
   changes"는 마지막 사람 걸음으로 `Restore`한다. AI 작업이 도는 중이면 먼저 Stop.
 - **AI가 사람이 보는 것을 알기:** 읽기 전용 `view_state` — 고른 단계, 패턴, 각도 범위, 고른 변수, 표기,
-  돌고 있는 작업 번호. 화면 없는 `hrpd mcp`에서는 "창 없음".
+  돌고 있는 작업 번호. 화면 없는 `braggfit mcp`에서는 "창 없음".
 - **AI가 가리키기:** `point_at`(변수 이름이나 패턴+각도 범위, 짧은 말). 창이 그 줄이나 구간을 강조하고
   "AI: …"를 붙인다. 화면을 억지로 옮기지 않고 [Go there]를 둔다. 프로젝트는 바뀌지 않는다.
-- 보는 곳과 가리킨 곳은 hrpd-project가 갖되 기록·저장에 넣지 않는 상태로 둔다(명령 `Focus`, `Point`).
+- 보는 곳과 가리킨 곳은 braggfit-project가 갖되 기록·저장에 넣지 않는 상태로 둔다(명령 `Focus`, `Point`).
 - **AI가 하면 안 되는 것:** 지금 `open_project`는 `base_revision`만 맞으면 프로젝트를 **기록까지 통째로**
   바꾼다. 되돌릴 수 없고 저장 안 한 작업이 사라진다. 창 안의 서버에서는 저장 안 한 프로젝트가 있으면
   거절하고, 창에 "AI wants to open …" [Allow] [Deny]를 띄운다.
@@ -344,7 +344,7 @@ F = FullProf 사용자, G = GSAS-II 사용자. "걸림"은 제안대로 만들�
 
 ### 남는 코드
 
-- hrpd-project, session.rs(Action 통로), desk.rs(칸 확정·거절), table.rs의 표와 remarks, picture.rs·그림,
+- braggfit-project, session.rs(Action 통로), desk.rs(칸 확정·거절), table.rs의 표와 remarks, picture.rs·그림,
   server.rs, search·sequence 화면: 그대로.
 - window/mod.rs: 상단 줄, 상태 띠, 배치를 고친다.
 - parameters.rs: 표는 남고 단계 거르기를 더한다. model.rs: 절 단위로 나눠 옮긴다.

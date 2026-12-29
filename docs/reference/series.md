@@ -13,7 +13,7 @@ One model against file after file, the picture of a series, and sums, conversion
 
 ## Refine a series
 
-`hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the input
+`braggfit sequence` refines the stages of the input first, then each file from the last accepted result, or from the input
 with `--start initial`. A file is accepted if its fit converged on a solution. One that is not, or cannot be read, is
 recorded, and the next one starts from the one before. The files are cut to the range of the input's data.
 
@@ -44,7 +44,7 @@ each file in their order. It is a column of the table, and the parameters can be
 - The files are looked for beside the list. A name with blanks stands in quotes, and what follows `#` or `!` is a remark.
 - For several patterns together a line names a file of each.
 
-`hrpd sequence lab6.h5 --list run.txt` takes such a list, as "List…" in Series and `list` in `run_sequence` do.
+`braggfit sequence lab6.h5 --list run.txt` takes such a list, as "List…" in Series and `list` in `run_sequence` do.
 
 ## Table and summary
 
@@ -86,7 +86,7 @@ An AI client has `plot_series`, which also writes these formats to a file.
 
 "Combine" below Side by side writes the sum, the mean or the difference (the first less the second) of these patterns as a
 new data file, each multiplied by a factor first if you give them.
-`hrpd combine difference sample.xye can.xye --factors 1,0.8 --out less.xye` and the tool `combine_patterns` do the same.
+`braggfit combine difference sample.xye can.xye --factors 1,0.8 --out less.xye` and the tool `combine_patterns` do the same.
 
 - **Monitor counts** can stand in place of factors, "by monitor" or `--monitors 1000,1200`: all patterns are then scaled
   to the mean of these counts, or to the one of `--monitor-to 1000`. The counts are taken as exact.
@@ -105,27 +105,27 @@ refinement is better given the data as measured, with a zero shift and a backgro
 
 A file that does not say how it is laid out is read with `--as` by all of these; see
 [Files that do not say their layout](data.md#files-that-do-not-say-their-layout). An example is
-`hrpd pattern adjust many.dat --as columns:1,3 --factor 2 --out third.xye`.
+`braggfit pattern adjust many.dat --as columns:1,3 --factor 2 --out third.xye`.
 
 ### Slope
 
-`hrpd pattern derivative sample.xye --points 7 --out slope.xye` gives at each point the slope of a parabola fitted to the
+`braggfit pattern derivative sample.xye --points 7 --out slope.xye` gives at each point the slope of a parabola fitted to the
 points around it, three or more. It is not taken over a gap.
 
 ### Another axis
 
-`hrpd pattern convert sample.xye --from angle:1.5406 --to Q --out q.xye` writes the same points over 2θ at another
+`braggfit pattern convert sample.xye --from angle:1.5406 --to Q --out q.xye` writes the same points over 2θ at another
 wavelength, times of flight, energies, d, Q, 1/d or sin θ/λ. A project knows its own axis, with its zero shift.
 
 ### Efficiency of a detector
 
 It comes from a sample that scatters evenly, each point by the smoothed curve:
-`hrpd pattern efficiency flat.xye --smooth polynomial:101 --out efficiency.xye`. Any text file of places and efficiencies
-then corrects a pattern: `hrpd pattern correct sample.xye --efficiency efficiency.xye --out corrected.xye`.
+`braggfit pattern efficiency flat.xye --smooth polynomial:101 --out efficiency.xye`. Any text file of places and efficiencies
+then corrects a pattern: `braggfit pattern correct sample.xye --efficiency efficiency.xye --out corrected.xye`.
 
 ### Shift, range, background, factor and steps
 
-`hrpd pattern adjust sample.xye --shift 0.02 --background 15 --step 0.02 --out even.xye` does what is asked for in this
+`braggfit pattern adjust sample.xye --shift 0.02 --background 15 --step 0.02 --out even.xye` does what is asked for in this
 order:
 
 1. Places times `--stretch` and plus `--shift` (one number, or z1,z2,z3 of z1 + z2 cos θ + z3 sin θ).
@@ -140,6 +140,6 @@ amorphous.
 
 ### Area between two places
 
-`hrpd pattern integrate sample.xye --from 20 --to 24 --ends 5`, or `integrate_pattern`, gives the area with and without a
+`braggfit pattern integrate sample.xye --from 20 --to 24 --ends 5`, or `integrate_pattern`, gives the area with and without a
 straight background, through the means of a few points at each limit, and the height, the centroid and the width of what
 stands above it.

@@ -1,6 +1,6 @@
 # Search for a structure
 
-`hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It can also look for magnetic
+`braggfit search` looks for the positions of the atoms of one phase by simulated annealing. It can also look for magnetic
 moments and for the waves of a modulated phase. The [guide](../guide.md) has a worked example.
 
 - [How a search works](#how-a-search-works)
@@ -235,7 +235,7 @@ one to believe; if only one run found the best, the exit code is 2.
 - `nearest`, `angle` and `torsion` contacts become restraints, in place of those of a solution taken before. Your own
   stay, unless they are of the same distance.
 - What the Le Bail stages refined of the cell, the zero and the displacement comes along.
-- The positions stay fixed until a stage frees them: `hrpd rietveld solved.h5 --stages FILE` takes a TOML file with only
+- The positions stay fixed until a stage frees them: `braggfit rietveld solved.h5 --stages FILE` takes a TOML file with only
   `[[stage]]`.
 
 The solutions of a search are kept until the next search, so the second can be taken after the first was refined. A saved

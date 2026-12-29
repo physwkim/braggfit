@@ -13,7 +13,7 @@
 
 ## CIF of a structure
 
-`hrpd cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit. A phase that differs between the
+`braggfit cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit. A phase that differs between the
 patterns needs `--pattern`.
 
 The file has the number of the space group, the volume of the cell, the radiation, the wavelength and the R factors, with a block
@@ -30,7 +30,7 @@ reversal that keep them, and one atom of each orbit.
 - Atoms of one site that the moments tell apart are named `Mn1_1`, `Mn1_2`.
 - The magnetic space group is given by its operations, not by its number or symbol.
 - Moments have esds only for k = 0 and components by atom.
-- A wave that does not repeat within 12 cells, and a modulated phase, are refused; `hrpd draw` writes some of their cells.
+- A wave that does not repeat within 12 cells, and a modulated phase, are refused; `braggfit draw` writes some of their cells.
 - The operations and moments are tested against structures worked out by hand, and the file read back gives the same pattern.
   VESTA 3.5.8 read one of nine cells with its atoms and moments.
 
@@ -49,7 +49,7 @@ The layouts of CaRIne and PowderCell follow files and pages shown in public; nei
 
 ## Archive CIF
 
-`hrpd archive lab6.h5 --out lab6-archive.cif --with items.cif` writes the whole refinement as one CIF for an archive or a journal, by
+`braggfit archive lab6.h5 --out lab6-archive.cif --with items.cif` writes the whole refinement as one CIF for an archive or a journal, by
 the names of the core and the powder dictionary of the IUCr:
 
 - a block for each phase with its density, bonds and angles,
@@ -69,7 +69,7 @@ dictionaries have no names.
 
 ## Structure report
 
-`hrpd archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg` writes the same as a structure report for people:
+`braggfit archive lab6.h5 --out lab6-report.html --with items.cif --picture lab6.svg` writes the same as a structure report for people:
 tables of the crystal, the measurement, the refinement, the atoms, the distances and the angles, with the plot of each fit and the
 number of points and reflections in place of their lists. The file stands alone, a picture given is put into it. The title and the
 authors are those of `--with`.
@@ -81,7 +81,7 @@ stays beside it.
 
 ## Drawings for other programs
 
-`hrpd draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments
+`braggfit draw lab6.h5 --out lab6.vesta --reach 3.1 --centre La --corners B` writes a phase for a program that draws it, with the moments
 as arrows, bonds, and polyhedra around the centre. The ending picks the program:
 
 | Ending | For | Content |
@@ -105,13 +105,13 @@ Occupancies are averages over the waves.
 
 - `--amplitudes Q1` shows what this mode alone does, from where all amplitudes are 0, and is drawn for 1 where the amplitude is 0.
 - `--wave 0,0,0.5 --representation 2` shows the displacements of one representation of a wave vector, numbered as
-  `hrpd representations` does with `--displacements`, with the coefficient 1 for the first basis vector of each orbit, or for
+  `braggfit representations` does with `--displacements`, with the coefficient 1 for the first basis vector of each orbit, or for
   `--atoms Pb --vectors 1,3`.
 
 Over MCP `structure` and `export` of `drawing` take it as `mode`. In the window "Draw this representation" stands under the basis
 vectors, and the 3D view has a list of the amplitudes beside the name of the phase; "Export these arrows…" writes the file.
 
-**With a map.** `--map lab6.grd` lets VESTA open a map of `hrpd density` or `hrpd valence-map` with the structure; it lies in the
+**With a map.** `--map lab6.grd` lets VESTA open a map of `braggfit density` or `braggfit valence-map` with the structure; it lies in the
 folder of the drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is
 the field "map". Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it
 leaves out is printed.
@@ -120,7 +120,7 @@ leaves out is printed.
 
 **What was tried.** The files follow the published descriptions, for `.vesta` an unofficial one (vestacrystparser), and the tests
 read them back by those. VESTA 3.5.8 read `.vesta` (atoms, ellipsoids, moments, bonds, polyhedra and the map), `.mcif`, the CIF of
-`hrpd cif` and `.grd`, and wrote the same numbers back; how long it draws the arrows and at what height the surface was not looked
+`braggfit cif` and `.grd`, and wrote the same numbers back; how long it draws the arrows and at what height the surface was not looked
 at. `.fst` was not opened in FullProf Studio, nor `.sch` and `.dat` in their programs.
 
 ## The structure in 3D
@@ -156,17 +156,17 @@ not hide it.
 
 ## A picture without a window
 
-`hrpd-gui picture model.toml model.png` writes it without a window, with the same renderer, also of a CIF. It needs a graphics card or
+`braggfit-gui picture model.toml model.png` writes it without a window, with the same renderer, also of a CIF. It needs a graphics card or
 a driver that stands in for one.
 
 Its options are named after the list beside the view, as in
-`hrpd-gui picture lab6.h5 lab6.png --plane 1,1,0 --cells 2 2 1 --without-bonds La-B --surface difference --level 0.4`, and
-`hrpd-gui picture --help` lists them: the eye along an axis or a direction, polyhedra, ellipsoids, arrows, the surface of a map in a
-file, and one mode as for `hrpd draw`.
+`braggfit-gui picture lab6.h5 lab6.png --plane 1,1,0 --cells 2 2 1 --without-bonds La-B --surface difference --level 0.4`, and
+`braggfit-gui picture --help` lists them: the eye along an axis or a direction, polyhedra, ellipsoids, arrows, the surface of a map in a
+file, and one mode as for `braggfit draw`.
 
 ## Simulated powder data
 
-`hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
+`braggfit simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
 calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated intensities are
 the counts.
 
@@ -180,7 +180,7 @@ start one from CIF files alone, to simulate from given steps.
 
 ## Simulated crystal data
 
-`hrpd simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase has
+`braggfit simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase has
 between two angles, equivalents and satellites each for itself, as a list for `[data.intensities]` with `format = "columns"`. The
 values are F² of the cell, at a scale of 1, with extinction; an anisotropic one and magnetic domains count too, though a powder
 pattern refuses both.

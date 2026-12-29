@@ -77,9 +77,9 @@ free = ["A/scale", "pattern/background/*"]
 free = ["A/Mn/m*"]
 ```
 
-`hrpd params` lists the components that the operations leave free, `hrpd rietveld … --save fit.h5` keeps the result.
+`braggfit params` lists the components that the operations leave free, `braggfit rietveld … --save fit.h5` keeps the result.
 
-`hrpd random-moments fit.h5 phase --size 4 --save start.json` gives the atoms random moments between a half of this size (μB)
+`braggfit random-moments fit.h5 phase --size 4 --save start.json` gives the atoms random moments between a half of this size (μB)
 and all of it, others with another `--seed`. The refined parameters of the moments change, or where none is refined all that
 are not tied; atoms tied to others follow them.
 
@@ -207,7 +207,7 @@ the other way.
   axis of the helix, they make a cone.
 - A cone of a `.pcr` file (`Jbt` 5) becomes that where its axis is refined; FullProf takes the same codewords, but its steps did
   not reach a known axis in our trials.
-- The search for moments (`hrpd search`) takes components or sizes and angles, not a helix.
+- The search for moments (`braggfit search`) takes components or sizes and angles, not a helix.
 
 ## Basis vectors
 
@@ -228,7 +228,7 @@ In the window and in `set_model` these are the corrections `magnetic_lines`, `sa
 
 ## Representations
 
-`hrpd representations model.toml --atom Mn1 --wave 0,0,0.5` prints the list of representations. It starts with a table to print:
+`braggfit representations model.toml --atom Mn1 --wave 0,0,0.5` prints the list of representations. It starts with a table to print:
 for each operation its symmetry element and the matrix of every representation. A number other than 0, ±1 and ±i has a letter
 there, `a*` is its complex conjugate, and below stand the values, where possible as a formula such as exp(2πi/3) or
 exp(2πi(kz/2)). MCP answers with the same as `elements`, `matrices` and `constants`, and the window has the matrices beside the
@@ -261,7 +261,7 @@ out come after them.
 
 ## What the result says
 
-These stand in the part Result below the plot, in `get_result` and in `hrpd rietveld`.
+These stand in the part Result below the plot, in `get_result` and in `braggfit rietveld`.
 
 **Warnings**, named before the R values: a site without a form factor, a moment that is zero within its esd, one above that of
 the free ion by more than its esd, and coefficients correlated by more than 0.9.

@@ -40,9 +40,9 @@ cif Fm-3m 'F m -3 m' 5.4649 5.4649 5.4649 90
 cif Pnma 'P n m a' 8.482 5.398 6.959 90
 
 failed=0
-cargo run --release -q --manifest-path "$root/Cargo.toml" -p hrpd-engine --example reference -- \
+cargo run --release -q --manifest-path "$root/Cargo.toml" -p braggfit-engine --example reference -- \
     "$tables" "$work" || failed=1
-python3 -I - "$root/crates/hrpd-engine/data/anomalous.txt" "$tables/anomalous.csv" <<'PY' || failed=1
+python3 -I - "$root/crates/braggfit-engine/data/anomalous.txt" "$tables/anomalous.csv" <<'PY' || failed=1
 import csv, math, sys
 
 ours, z = {}, None

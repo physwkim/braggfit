@@ -6,7 +6,7 @@ MIT, see [LICENSE-PhaseSmith](LICENSE-PhaseSmith).
 
 ## Anomalous scattering factors: EPDL2025
 
-`crates/hrpd-engine/data/anomalous.txt` is adapted from the Evaluated Photon Data Library EPDL2025,
+`crates/braggfit-engine/data/anomalous.txt` is adapted from the Evaluated Photon Data Library EPDL2025,
 part of EPICS2025, by D. E. Cullen, distributed by Lawrence Livermore National Laboratory:
 <https://nuclear.llnl.gov/EPICS/ENDF2025/EPDL2025.ALL>. The table is not covered by the MIT or Apache-2.0
 licence of this repository but by the licence of its source, which the EPICS site states as "The EPICS
@@ -50,7 +50,7 @@ above, whose file states "This program is in the public domain". The colours of 
 
 ## Extinction after Becker and Coppens: bc-extinction-paper
 
-The coefficients of both forms in `crates/hrpd-engine/src/becker_coppens.rs`, and the 36 reference values of its tests, are taken
+The coefficients of both forms in `crates/braggfit-engine/src/becker_coppens.rs`, and the 36 reference values of its tests, are taken
 from the files `src/bcextn/curves.py`, `recipes/bc2025.py` and `data/bcdata_*table1pts.json` of the repository of T. Kittelmann, D. D. DiJulio, S. Xu and
 J. I. Márquez Damián, <https://github.com/tkittel/bc-extinction-paper>, at commit `316d98b0b78efb39f4763ff60eb7cbd383aa7773`, under Apache-2.0
 ([LICENSE-APACHE](LICENSE-APACHE)). Modified: the formulas are written anew in Rust, with derivatives. The papers are
@@ -67,7 +67,7 @@ Database (SRD 128), <https://www.nist.gov/pml/x-ray-transition-energies-database
 
 The package is `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`; the licence texts are in its folder `fonts`. The
 plots of the MCP server use only Hack (MIT, copyright 2018 Source Foundry Authors; with parts of Bitstream Vera Sans Mono,
-copyright 2003 Bitstream Inc., Bitstream Vera License). `hrpd-gui` contains all of them: Hack, Ubuntu Light (Ubuntu Font
+copyright 2003 Bitstream Inc., Bitstream Vera License). `braggfit-gui` contains all of them: Hack, Ubuntu Light (Ubuntu Font
 Licence 1.0), Noto Emoji (SIL Open Font License 1.1) and emoji-icon-font (MIT, copyright 2014 John Slegers).
 
 ## tiny-skia
@@ -137,10 +137,10 @@ SOFTWARE.
 
 ## roxmltree
 
-hrpd-pcr reads XML with roxmltree by Yevhenii Reizner, <https://github.com/RazrFalcon/roxmltree>, under MIT
+braggfit-pcr reads XML with roxmltree by Yevhenii Reizner, <https://github.com/RazrFalcon/roxmltree>, under MIT
 or Apache-2.0.
 
-## Other packages of hrpd-gui
+## Other packages of braggfit-gui
 
 egui, eframe, wgpu, winit, rfd and rsplot are under MIT or Apache-2.0. Among the packages they need, foldhash, slotmap and
 zlib-rs are under Zlib, libloading under ISC, and yoke and zerofrom under Unicode-3.0.

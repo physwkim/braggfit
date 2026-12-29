@@ -1,6 +1,6 @@
-# hrpd reference
+# BraggFit reference
 
-Every command, key, unit, default and limit, by topic. New to hrpd? Start with the [user guide](../guide.md).
+Every command, key, unit, default and limit, by topic. New to BraggFit? Start with the [user guide](../guide.md).
 
 **Programs**
 

@@ -36,12 +36,12 @@ nuclear, magnetic and mixed observations instead.
 
 ## Correlations
 
-`hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix.
+`braggfit correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix.
 **Window:** "Correlations" of the Result and Export. **AI client:** over MCP it is `correlations`.
 
 ## List of reflections
 
-`hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data (those centred outside,
+`braggfit reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data (those centred outside,
 which a Le Bail fit takes along, are left out) with d, position, width, |F|² observed and calculated and the real and imaginary
 part of F; as a table, or as a CIF by the name of the file.
 
@@ -59,7 +59,7 @@ curves. **AI client:** over MCP it is `reflections`.
 
 ## Reflections for other programs
 
-The ending after `--out` picks the format of `hrpd reflections`:
+The ending after `--out` picks the format of `braggfit reflections`:
 
 | Ending | For |
 |---|---|
@@ -102,7 +102,7 @@ too.
 
 ## Merged list of a crystal
 
-Of a list of integrated intensities of a crystal `hrpd reflections` gives the means over equivalent reflections instead, as a
+Of a list of integrated intensities of a crystal `braggfit reflections` gives the means over equivalent reflections instead, as a
 table or with `--out merged.int` as a list to load again: by the magnetic group for satellites and wherever moments add to the
 main reflections, by the space group else.
 
@@ -123,7 +123,7 @@ are refused. Patterns by time of flight or energy get a wavelength that puts the
 
 ## Density maps
 
-`hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
+`braggfit density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
 rms of the map and the nearest atom. The last column of the list has the other peaks within 3.5 Å, at most six, as their number
 in the list and the distance. The unit is e/Å³ with X-rays and fm/Å³ with neutrons.
 
@@ -209,7 +209,7 @@ moment.
 
 ## Resonance at an absorption edge
 
-`hrpd anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt` says what resonant scattering changes in
+`braggfit anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt` says what resonant scattering changes in
 a pattern near an absorption edge, from a joint fit with a second X-ray pattern away from it.
 
 - `without_resonance` is the pattern with the f′ and f″ that the model has in the second, and both the data and the model less it

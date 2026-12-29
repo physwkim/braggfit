@@ -1,0 +1,12 @@
+[package]
+name = "braggfit-index"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fearless_simd.workspace = true
+braggfit-threads.workspace = true
+serde.workspace = true
+thiserror.workspace = true

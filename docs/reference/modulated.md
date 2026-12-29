@@ -76,7 +76,7 @@ operations = ["-x1,1/2+x2,1/2-x3,x5,x4,1"]  # two that the axis exchanges; x₅ 
 `satellites = [[1, 0], [0, 1]]`, with one wave vector `[[1], [3]]`, leaves a pattern of the satellites up to `order` only these,
 their opposites and those that the operations take them to. They keep their numbers.
 
-Without `atoms`, for a phase with `lebail = true` or in the file of `hrpd lebail`, `[phase.modulated]` gives the places of the
+Without `atoms`, for a phase with `lebail = true` or in the file of `braggfit lebail`, `[phase.modulated]` gives the places of the
 satellites up to `order` alone, less those that the `operations` forbid, and their intensities come from the data. With time
 reversal in one of the `operations` those that only moments give are among them.
 

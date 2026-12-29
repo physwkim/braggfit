@@ -35,7 +35,7 @@ run() {
         sed -i -e '/^\[\[stage\]\]$/{N;/uiso/d}' -e 's|"LaB6/scale", ||' "$work/$name.toml"
     code=0
     start=$(date +%s.%N)
-    "$root/target/release/hrpd" "$method" "$work/$name.toml" --save "$work/$name.json" \
+    "$root/target/release/braggfit" "$method" "$work/$name.toml" --save "$work/$name.json" \
         >"$work/$name.log" 2>&1 || code=$?
     echo "exit $code $(awk "BEGIN { print $(date +%s.%N) - $start }")" >>"$work/$name.log"
 }
@@ -109,7 +109,7 @@ done
 echo "sequence over the ten repeats against each alone"
 for step in 0.003 0.010; do
     for start in last initial; do
-        "$root/target/release/hrpd" sequence "$work/rep-$step-01.toml" "$data"/repeats/rep??-$step.xye \
+        "$root/target/release/braggfit" sequence "$work/rep-$step-01.toml" "$data"/repeats/rep??-$step.xye \
             --start $start --table "$work/$step-$start.csv" >"$work/$step-$start.log" 2>&1 &
     done
 done

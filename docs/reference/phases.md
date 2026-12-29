@@ -23,7 +23,7 @@ The keys of `[[phase]]`, except those that [broaden or shift](broadening.md) its
 
 - The X-ray form factor is that of the ion a CIF names (`Pb2+`, `O2-`). An ion that is not in the table counts as the neutral
   atom, with a warning. Neutrons see the nucleus alone.
-- A CIF without atoms serves `hrpd lebail` only.
+- A CIF without atoms serves `braggfit lebail` only.
 - An atom that cannot be read (an occupancy below zero, a coordinate that is no number, no label) is refused with its
   values; none is left out.
 - A displacement below zero is kept as it stands and named; refine it from zero or with a lower limit of its own.
@@ -213,7 +213,7 @@ that of the `.pcr`, and its cell too where the two are far apart, as in FullProf
 
 ## Le Bail fit of one phase
 
-`lebail = true` under `[[phase]]` lets `hrpd rietveld` take the intensities of this phase from the data and those of the other
+`lebail = true` under `[[phase]]` lets `braggfit rietveld` take the intensities of this phase from the data and those of the other
 phases from their structure: for an impurity whose cell is known and whose atoms are not. Its scale, atoms and moments cannot
 be refined then, and the mixture has no weight fractions.
 
@@ -225,7 +225,7 @@ leaves the magnetic ones alone.
 
 ## Which intensities are extracted
 
-`extraction` beside `lebail`, or in the file of `hrpd lebail`, says which of these intensities the data give, as the options of
+`extraction` beside `lebail`, or in the file of `braggfit lebail`, says which of these intensities the data give, as the options of
 a Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
 = 1.4 } }`.
 

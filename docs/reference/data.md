@@ -62,12 +62,12 @@ left out is said under the pattern.
 - Without `I_errors` the `weighting` has to be given: normalised intensities are not counts.
 - What else the file says, such as a monitor that was not applied, is printed.
 - Every number in the entry with one value for each frame, such as the temperature of the sample, goes with the frame into
-  the results of `hrpd sequence`.
+  the results of `braggfit sequence`.
 
 ## Files that do not say their layout
 
 A file of several banks, or one that does not say how it is laid out, is given its layout with `--as` in the commands
-`hrpd pattern`, `as` in `[data]` and in `load_data`, and "read as" beside "Load data…" in the window. This goes for
+`braggfit pattern`, `as` in `[data]` and in `load_data`, and "read as" beside "Load data…" in the window. This goes for
 angles, times, energies and G(r).
 
 | Option | Meaning |
@@ -83,7 +83,7 @@ file = "banks.gss"
 as = "fullprof:14,2"               # the second bank; or "gsas-times:2", "columns:1,3"
 ```
 
-Example: `hrpd pattern adjust many.dat --as columns:1,3 --factor 2 --out third.xye`.
+Example: `braggfit pattern adjust many.dat --as columns:1,3 --factor 2 --out third.xye`.
 
 The banks of time, intensity and σ of ISIS are format 14 of FullProf. Their intensities are taken times 1000 unless a line
 `# fac_y` says otherwise.
@@ -150,7 +150,7 @@ radiation = "neutron"              # constant wavelength; X-rays without this li
 - `patterns = ["n"]` under a `[[phase]]` leaves it out of the others, as for a phase that only one temperature or one sample
   has.
 - The esds of unequally weighted patterns stay those of the data.
-- `hrpd lebail` leaves out the lists of intensities and G(r), which have no lines to take intensities from: a note says so,
+- `braggfit lebail` leaves out the lists of intensities and G(r), which have no lines to take intensities from: a note says so,
   and what only they have keeps its value.
 
 ## Neutrons
@@ -320,7 +320,7 @@ density maps. Its scales give no weight fractions.
 
 ### Which pairs make a peak
 
-`hrpd pairs nacl.json --reach 5 --out pairs.txt` tells which pairs a peak is made of: their distance, the two atoms, how
+`braggfit pairs nacl.json --reach 5 --out pairs.txt` tells which pairs a peak is made of: their distance, the two atoms, how
 many the cell has, the area of the peak in the radial distribution function and its width, with the factor on it for near
 pairs. **Window:** Reflections under Tools, with the distance as a field. **AI client:** over MCP `pairs` or `export`.
 

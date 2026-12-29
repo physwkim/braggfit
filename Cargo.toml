@@ -9,14 +9,14 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-hrpd-io = { path = "crates/hrpd-io" }
-hrpd-engine = { path = "crates/hrpd-engine" }
-hrpd-magnetic = { path = "crates/hrpd-magnetic" }
-hrpd-search = { path = "crates/hrpd-search" }
-hrpd-index = { path = "crates/hrpd-index" }
-hrpd-crystal = { path = "crates/hrpd-crystal" }
-hrpd-threads = { path = "crates/hrpd-threads" }
-hrpd-project = { path = "crates/hrpd-project" }
+braggfit-io = { path = "crates/braggfit-io" }
+braggfit-engine = { path = "crates/braggfit-engine" }
+braggfit-magnetic = { path = "crates/braggfit-magnetic" }
+braggfit-search = { path = "crates/braggfit-search" }
+braggfit-index = { path = "crates/braggfit-index" }
+braggfit-crystal = { path = "crates/braggfit-crystal" }
+braggfit-threads = { path = "crates/braggfit-threads" }
+braggfit-project = { path = "crates/braggfit-project" }
 phasesmith-workflows = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
 phasesmith-model = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
 phasesmith-core = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
@@ -41,17 +41,17 @@ codegen-units = 1
 [profile.dev.package."*"]
 opt-level = 3
 
-[profile.dev.package.hrpd-engine]
+[profile.dev.package.braggfit-engine]
 opt-level = 3
 
-[profile.dev.package.hrpd-magnetic]
+[profile.dev.package.braggfit-magnetic]
 opt-level = 3
 
-[profile.dev.package.hrpd-search]
+[profile.dev.package.braggfit-search]
 opt-level = 3
 
-[profile.dev.package.hrpd-index]
+[profile.dev.package.braggfit-index]
 opt-level = 3
 
-[profile.dev.package.hrpd-crystal]
+[profile.dev.package.braggfit-crystal]
 opt-level = 3

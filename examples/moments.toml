@@ -3,8 +3,8 @@
 #   one 1.2 -0.7 2.1   two -0.4 1.9 -1.1   (μB along a, b, c), scale 0.3
 # A powder pattern does not tell them from the same moments all turned about, nor with the two atoms exchanged.
 #
-#   hrpd search   examples/moments.toml --save solved.h5
-#   hrpd rietveld solved.h5
+#   braggfit search   examples/moments.toml --save solved.h5
+#   braggfit rietveld solved.h5
 
 [data]
 file = "moments.xy"

@@ -76,7 +76,7 @@ nor its FAULTS has this.
 
 ## Make layers from a structure
 
-`hrpd stack-layers project.json phase Mn --save new.json` makes such layers from a structure without faults. Over MCP this
+`braggfit stack-layers project.json phase Mn --save new.json` makes such layers from a structure without faults. Over MCP this
 is `stack_layers`, and in the window the button Make layers of Tools, Conventional cell.
 
 - Each plane of Mn along c becomes a layer with the atoms nearest to it, and one Mn of it is its origin; a label in place of
@@ -89,20 +89,20 @@ is `stack_layers`, and in the window the button Make layers of Tools, Convention
 - Atoms start fixed at the values of the structure.
 - Phases with moments, modulation, Le Bail or own intensities are refused, and restraints or ties on the atoms have to be
   taken away first.
-- Another stacking direction comes to c with [`hrpd axes`](symmetry-and-cells.md#take-a-phase-to-other-axes).
+- Another stacking direction comes to c with [`braggfit axes`](symmetry-and-cells.md#take-a-phase-to-other-axes).
 
 ## Draw a stack, a rod or a plane
 
 The window has all of these under the layers of the phase, an AI client the tool `layers`.
 
-**An order.** `hrpd layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these
+**An order.** `braggfit layers draw faulted.toml --layers 60 --seed 2 --hold "11-20: A"` draws an order with these
 probabilities, the same for the same seed, and prints the `count` that puts it into the input; a held piece keeps its order,
 and the layers around it follow the probabilities given that.
 
-**A rod.** `hrpd layers rod faulted.toml 1 0 --from 0 --to 3 --out rod.txt` writes |F|² per layer along h k l with l of any
+**A rod.** `braggfit layers rod faulted.toml 1 0 --from 0 --to 3 --out rod.txt` writes |F|² per layer along h k l with l of any
 value.
 
-**A plane.** `hrpd layers image faulted.toml --plane h0l --to 3 --out plane.png` draws a plane of reciprocal space (`h0l`,
+**A plane.** `braggfit layers image faulted.toml --plane h0l --to 3 --out plane.png` draws a plane of reciprocal space (`h0l`,
 `0kl`, `hhl`, `h-hl`) as electron diffraction shows it.
 
 - The spots have the width `--width` (FWHM, Å⁻¹), and `--brightness` and `--decades` set the grey, 0 decades for a linear
@@ -111,7 +111,7 @@ value.
   spots and streaks can be compared with a measured one and their strengths cannot.
 - An infinite stack is calculated there as stacks of 100 layers on average (`--layers`).
 
-**A structure.** `hrpd layers structure faulted.toml --layers 60 --seed 2 --out stack.cif` writes a stack as a crystal of
+**A structure.** `braggfit layers structure faulted.toml --layers 60 --seed 2 --out stack.cif` writes a stack as a crystal of
 symmetry P 1 with every atom of its layers, for a program that takes structures.
 
 - `--cycle 1,2` writes the crystal of transitions that repeat for ever instead (here ABAB…), in its smallest cell.

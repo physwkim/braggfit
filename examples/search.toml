@@ -4,8 +4,8 @@
 #   O  0.0310 0.5061 0.4024   0.0855 0.4138 0.0024   0.8151 0.3278 0.2261   0.1278 0.2487 0.3408
 # A powder pattern does not tell it from its mirror image, nor from either with another origin.
 #
-#   hrpd search   examples/search.toml --save solved.h5
-#   hrpd rietveld solved.h5 --stages examples/search-stages.toml
+#   braggfit search   examples/search.toml --save solved.h5
+#   braggfit rietveld solved.h5 --stages examples/search-stages.toml
 
 [data]
 file = "search.xy"

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Magnetic form factors <j0>, <j2>, <j4> of 95 ions, from neutronpy, for hrpd-magnetic.
+# Magnetic form factors <j0>, <j2>, <j4> of 95 ions, from neutronpy, for braggfit-magnetic.
 #
 # The coefficients are those of P. J. Brown, published by the Institut Laue-Langevin
 # (https://www.ill.eu/sites/ccsl/ffacts/ffachtml.html) and in International Tables for
 # Crystallography C, 4.4.5; neutronpy adds Ce3+ after M. Blume et al., J. Chem. Phys. 37, 1245 (1962).
 #
 # LICENCE NOT SETTLED: neutronpy is under the MIT licence, but nothing shows that this covers the
-# tables, and the ILL pages state no licence. hrpd therefore does not ship them. Whether your use
+# tables, and the ILL pages state no licence. BraggFit therefore does not ship them. Whether your use
 # is allowed is for you to judge; do not commit or pass on the file.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)

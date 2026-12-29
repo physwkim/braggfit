@@ -1,5 +1,5 @@
 # What lab6.xye, the data of lab6-4b-sim.toml, is simulated from:
-#   hrpd simulate examples/lab6-4b-truth.toml --from 5 --to 70 --step 0.003 --counts 50000 --out examples/lab6.xye
+#   braggfit simulate examples/lab6-4b-truth.toml --from 5 --to 70 --step 0.003 --counts 50000 --out examples/lab6.xye
 
 [instrument]
 polarization = "corrected"

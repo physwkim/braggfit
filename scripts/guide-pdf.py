@@ -117,7 +117,7 @@ def main():
         source = Path(folder) / "guide.html"
         source.write_text(page((DOCS / "guide.md").read_text(encoding="utf-8")), encoding="utf-8")
         options = ["--headless", "--disable-gpu", "--no-pdf-header-footer", "--generate-pdf-document-outline"]
-        own = [f"--user-data-dir={folder}/profile", "--user-agent=hrpd", f"--print-to-pdf={DOCS / 'guide.pdf'}"]
+        own = [f"--user-data-dir={folder}/profile", "--user-agent=braggfit", f"--print-to-pdf={DOCS / 'guide.pdf'}"]
         done = subprocess.run([chrome(), *options, *own, source.as_uri()], capture_output=True, text=True)
         if done.returncode:
             sys.exit(done.stderr)
