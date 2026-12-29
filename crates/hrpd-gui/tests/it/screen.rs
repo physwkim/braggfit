@@ -152,9 +152,15 @@ impl Screen {
     #[track_caller]
     fn fail(&mut self, what: &str) -> ! {
         self.picture("late");
+        let texts = By::new().role(egui::accesskit::Role::Label);
+        let texts = self.harness.query_all(texts);
+        let texts: Vec<String> = texts
+            .filter_map(|text| text.accesskit_node().value())
+            .collect();
         panic!(
-            "{what}, see the picture \"late\"; on the screen:\n{}",
-            self.names()
+            "{what}, see the picture \"late\"; on the screen:\n{}  {}",
+            self.names(),
+            texts.join("\n  ")
         );
     }
 
