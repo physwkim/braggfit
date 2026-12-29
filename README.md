@@ -299,6 +299,8 @@ fixed: over a limited range of angles the scale and the displacement parameters 
 `pattern/offset_across` and `pattern/offset_along`, how far (mm) the capillary is off the axis at right angles to the beam,
 towards the side where 2θ is counted, and along the beam. They move a line by (across cos 2θ − along sin 2θ) / `radius_mm`.
 `[specimen.transmission]` and `[specimen.fixed_incidence]` take `offset = true` too.
+For a plate that turns with the detector `radius_mm` alone adds `pattern/displacement` (mm), which moves a line by cos θ;
+under a fixed beam and in transmission that law does not hold, and the offsets take its place.
 
 `refine_wavelength = true` in `[instrument]` adds `pattern/wavelength`, that of the first line; the others and all widths
 change in proportion, f′ and f″ stay. The lines give only the ratio of cell to wavelength, so a refinement that frees

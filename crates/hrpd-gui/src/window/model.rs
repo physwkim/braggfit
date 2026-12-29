@@ -1078,7 +1078,7 @@ impl Model {
                     radius_mm: cells::parse_optional(text)?,
                 }])
             });
-            let hint = "of a Bragg-Brentano goniometer, brings in the displacement; empty without";
+            let hint = "from the sample to the detector, for the displacement or the offsets; empty if not known";
             ui.label(colored(hint, desk.colors.muted));
         }
         if !has_data {

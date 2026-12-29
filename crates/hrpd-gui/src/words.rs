@@ -159,10 +159,12 @@ static ZERO: About = about(
     &["zero", "zero shift", "offset", "2theta"],
 );
 static DISPLACEMENT: About = about(
-    "How far a flat sample is off the axis (Bragg-Brentano), which moves peaks by cos θ. \
+    "How far a flat sample that turns with the detector (Bragg-Brentano) is off the axis, which \
+     moves peaks by cos θ. A plate under a fixed beam or in transmission has offsets instead. \
      FullProf: SyCos. GSAS-II: Sample displacement.",
-    "평판 시료가 회전축에서 벗어난 거리입니다(Bragg-Brentano). 피크를 cos θ에 비례해 옮깁니다. \
-     FullProf의 SyCos, GSAS-II의 Sample displacement에 해당합니다.",
+    "검출기와 함께 도는 평판 시료(Bragg-Brentano)가 회전축에서 벗어난 거리입니다. 피크를 cos θ에 \
+     비례해 옮깁니다. 고정된 빔을 받는 평판이나 투과 배치에서는 offset을 씁니다. FullProf의 \
+     SyCos, GSAS-II의 Sample displacement에 해당합니다.",
     &["displacement", "sample shift", "shft", "sycos"],
 );
 static ACROSS: About = about(
