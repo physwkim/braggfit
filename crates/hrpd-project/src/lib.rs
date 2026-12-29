@@ -2155,6 +2155,9 @@ fn changed_by(
                 parameter(&mut next, name)?.state = State::Tied(formula.clone());
             }
             hrpd_engine::check_ties(&next.params)?;
+            next.params = hrpd_engine::estimated_scales(&*next.experiment, &next.params, |name| {
+                current.params.contains_key(name)
+            })?;
             if !read.restraints.is_empty() {
                 let experiment = Arc::make_mut(&mut next.experiment);
                 experiment.restraints.extend_from_slice(&read.restraints);

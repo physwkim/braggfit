@@ -140,8 +140,9 @@ pub use pattern::{MagneticImages, SiteImage, magnetic_images};
 pub use pattern::{TrialReflection, TrialWaves, wave_names};
 pub use plate::{Pitschke, Plate, PlateLine, Roughness};
 pub use refine::{
-    Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
-    is_scale, lebail, not_in_lebail, parameters, phases_at, rietveld, shared, sigma_of,
+    Calculation, calculate, calculate_all, calculate_extracted, estimated_scales, explain,
+    initial_parameters, is_scale, lebail, not_in_lebail, parameters, phases_at, rietveld, shared,
+    sigma_of,
 };
 pub use restraints::polyhedra::{
     Contacts, Coordination, Corner, Hull, Polyhedra, Polyhedron, Regularity,

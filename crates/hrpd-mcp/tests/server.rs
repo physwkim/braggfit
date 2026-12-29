@@ -5591,16 +5591,19 @@ fn the_search_of_an_input_is_given_to_the_tool() {
 fn a_new_project_is_what_an_input_of_the_same_content_is() {
     let place = example("new-project");
     let folder = place.root.join("project");
-    let input = "[data]\nfile = \"search.xy\"\nsampling = { bin_width = 0.02 }\n\
+    let input = |folder: &Path, widths: &str| {
+        let text = "[data]\nfile = \"search.xy\"\nsampling = { bin_width = 0.02 }\n\
                  weighting = \"sqrt\"\n\
                  [instrument]\nwavelength = 1.5\npolarization = 0.9\naxial = [0.001, 0.002]\n\
                  radius_mm = 700\n[specimen.capillary]\nmu_r = 0.06\noffset = true\n\
                  [[phase]]\nname = \"sulfate\"\ncif = \"search.cif\"\n\
                  [parameters]\n\"sulfate/scale\" = { refine = true }\n\
                  \"pattern/background/*\" = { refine = true }\n";
-    std::fs::write(folder.join("same.toml"), input).unwrap();
+        std::fs::write(folder.join("same.toml"), format!("{text}{widths}")).unwrap();
+    };
+    input(&folder, "");
     let client = place.client();
-    let refined = |opened: &Value| {
+    let refined = |client: &Client, opened: &Value| {
         let asked = json!({ "base_revision": opened["revision"] });
         let job = client.call("refine", asked).unwrap()["job"].clone();
         client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
@@ -5608,8 +5611,7 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
         result["patterns"][0]["factors"].clone()
     };
     let opened = json!({ "path": "same.toml" });
-    let by_input = refined(&client.call("open_project", opened).unwrap());
-    assert!(by_input["rwp_percent"].is_number(), "{by_input}");
+    client.call("open_project", opened.clone()).unwrap();
 
     let asked = json!({
         "patterns": ["search.xy"],
@@ -5660,7 +5662,19 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
 
     with(json!({})).unwrap();
     let made = client.call("list_snapshots", json!({})).unwrap();
-    assert_eq!(refined(&json!({ "revision": made["current"] })), by_input);
+    // Those of the input are not estimated.
+    let widths = ["W", "X"].map(|own| {
+        let asked = json!({ "name": format!("pattern/{own}") });
+        let listed = client.call("list_parameters", asked).unwrap();
+        format!("\"pattern/{own}\" = {}\n", listed["parameters"][0]["value"])
+    });
+    let other = example("new-project-by-input");
+    input(&other.root.join("project"), &widths.concat());
+    let other = other.client();
+    let by_input = refined(&other, &other.call("open_project", opened).unwrap());
+    assert!(by_input["rwp_percent"].is_number(), "{by_input}");
+    let by_tool = refined(&client, &json!({ "revision": made["current"] }));
+    assert_eq!(by_tool, by_input);
 
     // What only the intensities determine is ticked by now, and a Le Bail fit goes all the same.
     let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
@@ -7494,7 +7508,8 @@ fn parameters_are_listed_and_freed_by_the_steps_of_a_refinement() {
     ]);
     let base = client.set(base, free).unwrap();
     assert_eq!(refined("cell"), ["g/a", "g/c"]);
-    assert_eq!(refined("widths"), ["pattern/W"]);
+    let widths = ["U", "V", "W", "X", "Y"].map(|own| format!("pattern/{own}"));
+    assert_eq!(refined("widths"), widths);
     let atoms = ["g/Pb1/uiso", "g/Pb1/x", "g/Pb1/y", "g/Pb1/z"];
     assert_eq!(refined("atoms"), atoms);
     client
