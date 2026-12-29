@@ -147,8 +147,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --workspace --locked
-      # The tests of hrpd-mcp are for Unix only: they make symbolic links.
-      - run: cargo nextest run --profile ci --locked -p hrpd-io -p hrpd-crystal -p hrpd-magnetic
+      - run: cargo nextest run --profile ci --locked -p hrpd-io -p hrpd-crystal -p hrpd-magnetic -p hrpd-mcp
       - run: >
           cargo nextest run --profile ci --locked -p hrpd-cli
           --test cif --test first_fit --test pcr --test peaks --test simulate

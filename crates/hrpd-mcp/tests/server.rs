@@ -2849,8 +2849,13 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
         format!("calculated_{}", head.len() - 4)
     );
     let outside = place.root.join("x");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&place.root, place.root.join("project/link")).unwrap();
-    for path in ["../x", "link/x", outside.to_str().unwrap()] {
+    let mut paths = vec!["../x", outside.to_str().unwrap()];
+    if cfg!(unix) {
+        paths.push("link/x");
+    }
+    for path in paths {
         for kind in ["cif", "xye", "curves", "report", "project"] {
             let refused = client.raw("export", json!({ "kind": kind, "path": path }));
             assert!(refused.unwrap_err().contains("outside"), "{kind} {path}");

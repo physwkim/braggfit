@@ -193,6 +193,7 @@ fn create(target: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     use super::*;
@@ -224,23 +225,29 @@ mod tests {
         assert!(root.join("export/a.txt").exists());
         assert!(root.join("project/b.txt").exists());
 
-        symlink(root.join("outside"), root.join("project/link")).unwrap();
-        symlink(root.join("outside/new"), root.join("project/dangling")).unwrap();
         std::fs::write(root.join("outside/old"), "old").unwrap();
-        symlink(root.join("outside/old"), root.join("project/file")).unwrap();
+        let refused = |outside: &Path| {
+            assert!(folders.write_text(outside, "x").is_err(), "{outside:?}");
+        };
         for outside in [
             Path::new("../outside/x"),
             Path::new("../x"),
             &root.join("outside/x"),
             &root.join("project/../outside/x"),
-            &root.join("project/link/x"),
-            &root.join("project/dangling"),
-            &root.join("project/file"),
             &root.join("export-2"),
             Path::new(".."),
             Path::new(""),
         ] {
-            assert!(folders.write_text(outside, "x").is_err(), "{outside:?}");
+            refused(outside);
+        }
+        #[cfg(unix)]
+        {
+            symlink(root.join("outside"), root.join("project/link")).unwrap();
+            symlink(root.join("outside/new"), root.join("project/dangling")).unwrap();
+            symlink(root.join("outside/old"), root.join("project/file")).unwrap();
+            for link in ["link/x", "dangling", "file"] {
+                refused(&root.join("project").join(link));
+            }
         }
         let left: Vec<_> = std::fs::read_dir(root.join("outside")).unwrap().collect();
         assert_eq!(left.len(), 1);
@@ -265,6 +272,7 @@ mod tests {
         let both = read("a").unwrap_err();
         assert!(both.contains("project/a") && both.contains("export/a"));
         std::fs::remove_file(root.join("export/a")).unwrap();
+        #[cfg(unix)]
         symlink(root.join("project/a"), root.join("export/a")).unwrap();
         read("a").unwrap();
         for lost in [
