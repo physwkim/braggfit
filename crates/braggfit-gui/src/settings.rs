@@ -54,8 +54,51 @@ fn file(folder: &Path) -> PathBuf {
     folder.join("window.json")
 }
 
-/// The usual ones if there are none yet.
+/// Up to the first start under the name BraggFit the folder beside `folder` was the one in use.
+/// It stays as it is; `folder` appears with everything in it or not at all.
+fn take_over(folder: &Path) -> Result<(), String> {
+    let old = folder.with_file_name("hrpd");
+    if folder.exists() || !old.is_dir() {
+        return Ok(());
+    }
+    let half = folder.with_file_name(format!(".braggfit.{}.new", std::process::id()));
+    let copied = copy(&old, &half).and_then(|()| std::fs::rename(&half, folder));
+    let Err(error) = copied else {
+        return Ok(());
+    };
+    let _ = std::fs::remove_dir_all(&half);
+    // Another window may have been faster.
+    match folder.exists() {
+        true => Ok(()),
+        false => Err(format!(
+            "The settings, instruments and unsaved work in {} were not taken over: {error}",
+            old.display()
+        )),
+    }
+}
+
+/// With the times of the files, by which [`kept`] sorts.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let from = entry?.path();
+        let to = to.join(from.file_name().unwrap_or_default());
+        if from.is_dir() {
+            copy(&from, &to)?;
+            continue;
+        }
+        std::fs::copy(&from, &to)?;
+        // Windows keeps the time itself, and would want a file that is open for writing.
+        if cfg!(not(windows)) {
+            std::fs::File::open(&to)?.set_modified(from.metadata()?.modified()?)?;
+        }
+    }
+    Ok(())
+}
+
+/// The usual ones if there are none yet, not even in the folder of the old name.
 pub fn read(folder: &Path) -> Result<Settings, String> {
+    take_over(folder)?;
     let path = file(folder);
     let fail = |error: &dyn std::fmt::Display| {
         format!("{}: {error}; the usual settings are used", path.display())

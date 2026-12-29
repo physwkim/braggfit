@@ -2900,6 +2900,53 @@ fn the_curves_and_their_difference_line_up() {
 }
 
 #[test]
+fn the_settings_of_the_old_name_are_taken_over_once() {
+    let path = folder("old-name").join("p.json");
+    save(&project(400), &path);
+    let [old, new] = ["hrpd", "settings"].map(|name| path.with_file_name(name));
+    for inner in ["recovered", "instruments"] {
+        std::fs::create_dir_all(old.join(inner)).unwrap();
+    }
+    let window = |notation: &str| format!(r#"{{ "notation": "{notation}" }}"#);
+    std::fs::write(old.join("window.json"), window("FullProf")).unwrap();
+    std::fs::write(old.join("instruments/ours.json"), "{}").unwrap();
+    let work = old.join("recovered/work-1.json");
+    std::fs::copy(&path, &work).unwrap();
+    let hours = std::time::SystemTime::now() - Duration::from_secs(3 * 3600 + 60);
+    let file = std::fs::File::options().write(true).open(&work).unwrap();
+    file.set_modified(hours).unwrap();
+
+    let screen = open(&path);
+    assert!(screen.sees("Notation: FullProf"));
+    assert!(screen.sees("BraggFit ended without being closed 3 h ago"));
+    drop(screen);
+    assert!(new.join("instruments/ours.json").is_file());
+    assert!(work.is_file() && old.join("window.json").is_file());
+    let names = std::fs::read_dir(path.parent().unwrap()).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    assert_eq!(names.filter(|name| name.starts_with('.')).count(), 0);
+
+    std::fs::write(old.join("window.json"), window("Gsas")).unwrap();
+    assert!(open(&path).sees("Notation: FullProf"));
+}
+
+/// A link to nothing stands for a file that cannot be read.
+#[cfg(unix)]
+#[test]
+fn settings_of_the_old_name_that_cannot_be_copied_are_told_and_not_half_taken() {
+    let path = folder("old-name-broken").join("p.json");
+    save(&project(400), &path);
+    let old = path.with_file_name("hrpd");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("window.json"), r#"{ "notation": "FullProf" }"#).unwrap();
+    std::os::unix::fs::symlink("nothing", old.join("broken")).unwrap();
+    let screen = open(&path);
+    assert!(screen.sees("were not taken over"), "{}", screen.names());
+    assert!(screen.sees("Notation: BraggFit"));
+    assert!(!path.with_file_name("settings").exists());
+}
+
+#[test]
 fn a_panic_of_a_frame_loses_no_work() {
     let path = folder("panic").join("p.json");
     save(&project(400), &path);
