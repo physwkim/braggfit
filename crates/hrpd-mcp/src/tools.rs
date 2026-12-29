@@ -2534,6 +2534,7 @@ impl Server {
             temperature: asked.temperature,
         };
         let place = |opened: &Opened| {
+            opened.project.started_by(Author::Ai);
             self.put(opened, asked.base_revision, |project, caller| {
                 project.import(caller, path.to_owned(), &opened.project)
             })
@@ -3000,6 +3001,7 @@ impl Server {
                 opened,
                 notes: more,
             } = create(&new, &server.reader)?;
+            opened.project.started_by(Author::Ai);
             notes.extend(more);
             notes.extend(opened.notes.iter().cloned());
             let place = || {

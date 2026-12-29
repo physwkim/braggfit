@@ -1709,6 +1709,12 @@ impl Project {
         owned.history = vec![Arc::new(start)];
     }
 
+    /// Says who made what the history starts with.
+    pub fn started_by(&self, author: Author) {
+        let mut owned = self.owned();
+        Arc::make_mut(&mut owned.history[0]).author = author;
+    }
+
     /// Says that no file holds what this project was made of.
     pub fn without_file(&self) {
         self.owned().saved = None;

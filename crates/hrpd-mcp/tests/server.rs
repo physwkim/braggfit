@@ -5832,6 +5832,8 @@ fn a_new_project_takes_g_of_r_alone_or_beside_angles() {
     let asked_for = json!({ "name": "pattern/qdamp" });
     let falls = client.call("list_parameters", asked_for).unwrap();
     assert_eq!(falls["parameters"][0]["value"], json!(0.04), "{falls}");
+    let list = client.call("list_snapshots", json!({})).unwrap();
+    assert_eq!(list["snapshots"][0]["author"], "ai", "{list}");
     let undone = client.raw("undo", json!({ "base_revision": made["revision"] }));
     assert!(undone.is_err(), "what New made is the start: {undone:?}");
     let models = client.call("list_models", json!({})).unwrap();
