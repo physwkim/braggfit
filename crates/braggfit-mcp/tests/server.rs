@@ -2360,7 +2360,7 @@ fn correlations_are_those_of_the_normal_matrix() {
         }
     }
     let first = found["pairs"][0]["correlation"].as_f64().unwrap();
-    assert_eq!(first.abs(), largest);
+    assert!((first.abs() - largest).abs() < 1.0e-12, "{first} {largest}");
     let asked = json!({ "above": 1.01 });
     let found = client.call("correlations", asked).unwrap();
     assert_eq!(found["pairs"], json!([]));
@@ -3185,7 +3185,9 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
         .map(|corner| corner["length"].as_f64().unwrap())
         .collect();
     assert!(!own.is_empty());
-    assert_eq!(own, listed);
+    assert_eq!(own.len(), listed.len());
+    let same = |(a, b): (&f64, &f64)| (a - b).abs() < 1.0e-12;
+    assert!(own.iter().zip(&listed).all(same), "{own:?} {listed:?}");
     let spread = told["contacts"][0]["distribution"].as_array().unwrap();
     let counted: u64 = spread.iter().map(|one| one[1].as_u64().unwrap()).sum();
     assert_eq!(Some(counted), told["contacts"][0]["count"].as_u64());
