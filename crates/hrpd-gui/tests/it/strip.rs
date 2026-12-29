@@ -54,6 +54,10 @@ fn a_failed_refinement_says_why_and_what_to_fix() {
     screen.until("verdict", |s| s.sees("Not converged: "));
     assert!(screen.sees("result not applied"));
     let steps = screen.session().view().lines.len();
+    assert!(screen.sees("· rejected run: Rwp "));
+    screen.drawer("Result");
+    assert!(screen.sees("Numbers of the rejected run, not of the present model"));
+    assert!(screen.sees("Values of the rejected run"));
     screen.picture("strip-failed");
 
     screen.click("Fix the last freed parameters");

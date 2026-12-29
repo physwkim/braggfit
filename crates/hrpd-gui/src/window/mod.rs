@@ -1845,10 +1845,14 @@ impl App {
             }
             let (rwp, chi2) = summary::values(judged);
             let language = self.settings.language;
-            ui.label(format!("· {rwp}"))
+            let (of, ink) = match summary::rejected(judged) {
+                true => ("rejected run: ", colors.muted),
+                false => ("", colors.ink),
+            };
+            ui.label(colored(format!("· {of}{rwp}"), ink))
                 .on_hover_text(words::RWP.text(language));
             if let Some(chi2) = chi2 {
-                ui.label(format!("· {chi2}"))
+                ui.label(colored(format!("· {chi2}"), ink))
                     .on_hover_text(words::CHI2.text(language));
             }
             if shown.is_some_and(|shown| shown.moved) {

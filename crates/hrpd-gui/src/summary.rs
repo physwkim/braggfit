@@ -28,6 +28,12 @@ pub fn count(judged: &Judged) -> Option<String> {
     (count > 0 && !said).then(|| format!("⚠ {}", counted(count, "problem")))
 }
 
+/// Whether the numbers are of a refinement whose values were not kept, so that they say nothing of
+/// the present model.
+pub fn rejected(judged: &Judged) -> bool {
+    judged.revision.is_none() && judged.file.is_none()
+}
+
 /// Rwp, and Chi2 where the verdict does not say it.
 pub fn values(judged: &Judged) -> (String, Option<String>) {
     let factors = &judged.factors;

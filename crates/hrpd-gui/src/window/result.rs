@@ -12,6 +12,8 @@ use crate::notation::Notation;
 use crate::session::{Shown, View};
 use crate::{summary, table, words};
 
+const REJECTED: &str = "⚠ Numbers of the rejected run, not of the present model. The project kept \
+    the values from before it.";
 /// Between the text of a column and its scroll bar, which lies over the column.
 const BESIDE: f32 = 14.0;
 
@@ -43,12 +45,20 @@ pub fn show(
         }
     };
     let (mut named, mut region) = (None, None);
+    let rejected = summary::rejected(judged);
+    if rejected {
+        ui.label(colored(REJECTED, desk.colors.warning).strong());
+        ui.visuals_mut().override_text_color = Some(desk.colors.muted);
+    }
     ui.columns(3, |columns| {
         let parts: [&mut dyn FnMut(&mut Ui); 3] = [
             &mut |ui| agreement(ui, desk, judged, &mut named),
             &mut |ui| {
                 values(ui, desk, judged);
-                correlations(ui, desk, shown);
+                // These are of the snapshot, not of the run.
+                if !rejected {
+                    correlations(ui, desk, shown);
+                }
             },
             &mut |ui| {
                 for pattern in &judged.patterns {
@@ -56,7 +66,8 @@ pub fn show(
                     kinds(ui, desk, pattern);
                 }
                 net_moments(ui, desk, judged);
-                misfit(ui, shown, judged, &mut region);
+                misfit(ui, shown.filter(|_| !rejected), judged, &mut region);
+                ui.visuals_mut().override_text_color = None;
                 maps.show(ui, desk, requests);
             },
         ];
@@ -80,7 +91,11 @@ fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<
     if let Some(note) = &judged.note {
         ui.label(colored(note, desk.colors.muted));
     }
-    heading(ui, "Agreement");
+    let title = match summary::rejected(judged) {
+        true => "Agreement of the rejected run",
+        false => "Agreement",
+    };
+    heading(ui, title);
     let lists = judged
         .patterns
         .iter()
@@ -152,7 +167,9 @@ fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<
         "iterations",
         &judged.iterations.to_string(),
     );
-    let snapshot = judged.revision.map_or("none".into(), |r| r.to_string());
+    let snapshot = judged
+        .revision
+        .map_or("none: not kept".into(), |r| r.to_string());
     fact(ui, desk.colors, "snapshot", &snapshot);
 }
 
@@ -282,7 +299,11 @@ fn values(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
     // The model may have become another one since.
     let refined = judged.revision.and_then(|revision| desk.view.at(revision));
     let experiment = &refined.unwrap_or(&desk.view.snapshot).experiment;
-    heading(ui, "Refined values");
+    let title = match summary::rejected(judged) {
+        true => "Values of the rejected run",
+        false => "Refined values",
+    };
+    heading(ui, title);
     if desk.notation != Notation::Hrpd {
         let text = format!("{} notation", desk.notation.word());
         ui.label(colored(text, desk.colors.muted))
