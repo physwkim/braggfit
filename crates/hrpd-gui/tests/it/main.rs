@@ -30,6 +30,7 @@ mod result;
 mod scratch;
 mod screen;
 mod search;
+mod second;
 mod session;
 mod settings;
 #[path = "../../../hrpd-mcp/tests/setup/mod.rs"]

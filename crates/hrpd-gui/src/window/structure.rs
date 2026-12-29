@@ -22,7 +22,7 @@ use super::desk::{colored, name};
 use super::fragment::{Fragmenting, Pick};
 use crate::plot::Colors;
 use crate::scene::{IN_WINDOW, Marked, Scene, Shell, arrow_color, shell_color, shells};
-use crate::session::{Action, At, Export, Pace, Session, Shown, Subject, View};
+use crate::session::{Action, At, Export, Pace, Session, Shown, SnapshotId, Subject, View};
 
 /// Å
 const LONGEST: f64 = 2.5;
@@ -830,7 +830,7 @@ impl Solid {
         ui: &mut Ui,
         colors: &Colors,
         session: &Session,
-        revision: u64,
+        now: SnapshotId,
         fragment: &mut Fragmenting,
     ) -> bool {
         let (step, built) = match &self.made {
@@ -880,14 +880,14 @@ impl Solid {
                     }
                     ui.separator();
                     let chosen = (&mut self.which, &mut self.level);
-                    if surface(ui, structure, chosen, colors, revision) {
+                    if surface(ui, structure, chosen, colors, now.revision) {
                         let pattern = shown_in(session, &self.phase);
                         let action = Action::Density {
                             pattern,
                             phase: self.phase.clone(),
                             synthesis: Synthesis::default(),
                         };
-                        session.send(action, revision, Subject::Window);
+                        session.send(action, now, Subject::Window);
                     }
                     ui.separator();
                     let ball = self.marked.picked;

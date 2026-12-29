@@ -6,6 +6,7 @@ use std::sync::Arc;
 use egui::{ColorImage, TextureHandle, TextureOptions, Ui, vec2};
 use hrpd_engine::{Phase, StackOrder};
 use hrpd_mcp::layers::{self, Along, Draw, Image, Net, Of, Order, Picture, Rod};
+use hrpd_project::Opening;
 use rsplot::{CurveSpec, Plot1D, YAxis};
 
 use super::crystal::Answer;
@@ -19,7 +20,7 @@ use crate::session::Export;
 const TALLEST: f32 = 420.0;
 
 pub struct Stacking {
-    of: String,
+    of: Option<(Opening, String)>,
     order: [String; 3],
     cycle: [String; 1],
     rod: [String; 2],
@@ -72,7 +73,7 @@ fn whole<T: std::str::FromStr>(text: &str, what: &str) -> Result<Option<T>, Stri
 impl Stacking {
     pub fn new(render: &egui_wgpu::RenderState) -> Self {
         Self {
-            of: String::new(),
+            of: None,
             order: Default::default(),
             cycle: Default::default(),
             rod: Default::default(),
@@ -135,8 +136,9 @@ impl Stacking {
         phase: &Phase,
         requests: &mut Vec<Request>,
     ) {
-        if self.of != phase.name {
-            self.of.clone_from(&phase.name);
+        let of = (desk.view.project(), phase.name.clone());
+        if self.of.as_ref() != Some(&of) {
+            self.of = Some(of);
             (self.drawn, self.curve, self.texture) = (None, None, None);
             (self.along, self.picture) = (Answer::default(), Answer::default());
         }

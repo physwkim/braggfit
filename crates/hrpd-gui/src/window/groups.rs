@@ -18,6 +18,7 @@ use super::Request;
 use super::crystal::{Answer, field, given};
 use super::desk::{Desk, caption, colored, name};
 use crate::magnetic::set;
+use crate::session::SnapshotId;
 
 mod lower;
 mod superspace;
@@ -53,7 +54,7 @@ pub struct Browser {
     space: Answer<Calculated>,
     magnetic: Answer<MagneticGroup>,
     /// Of the snapshot with this number.
-    places: Option<(u64, Answer<Places>)>,
+    places: Option<(SnapshotId, Answer<Places>)>,
     lower: Lower,
     superspace: Waves,
     waves: Option<Answer<ModulatedSites>>,
@@ -430,12 +431,12 @@ impl Browser {
             if button.on_hover_text(about).clicked() {
                 let (snapshot, name) = (snapshot.clone(), phase.name.clone());
                 let mut answer = Answer::default();
-                let revision = snapshot.revision;
+                let of = desk.view.now();
                 answer.ask(ui.ctx(), move || {
                     let phase = hrpd_mcp::magnetic::phase(&snapshot, Some(&name))?;
                     places(own.bns, &phase, None)
                 });
-                self.places = Some((revision, answer));
+                self.places = Some((of, answer));
             }
             let Some(before) = &phase.magnetic else {
                 continue;
@@ -455,7 +456,7 @@ impl Browser {
         if self
             .places
             .as_ref()
-            .is_some_and(|own| own.0 != snapshot.revision)
+            .is_some_and(|own| own.0 != desk.view.now())
         {
             self.places = None;
         }

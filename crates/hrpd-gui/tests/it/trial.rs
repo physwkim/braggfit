@@ -31,8 +31,8 @@ fn near() -> Command {
 fn by_client(path: &std::path::Path, asked: Value) -> Value {
     let folder = path.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
-    session.send(Action::Serve(0), 0, Subject::Window);
-    let client = Client::new(&until("server", || session.place().server.clone()));
+    session.send(Action::Serve(0), session.view().now(), Subject::Window);
+    let client = Client::looking(&until("server", || session.place().server.clone()));
     let opened = client.call("open_project", json!({ "path": path, "base_revision": 0 }));
     opened.unwrap();
     client.call("trial_cell", asked).unwrap()

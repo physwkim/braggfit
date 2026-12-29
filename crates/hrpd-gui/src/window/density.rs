@@ -13,7 +13,7 @@ use hrpd_project::given::Given;
 use super::desk::{Desk, colored, fold, name};
 use super::{Purpose, Request};
 use crate::cells;
-use crate::session::{Action, Subject};
+use crate::session::{Action, SnapshotId, Subject};
 
 /// The tallest that the drawing of a plane becomes (points).
 const TALLEST: f64 = 460.0;
@@ -173,7 +173,7 @@ impl Maps {
                     },
                 };
                 desk.session
-                    .send(action, snapshot.revision, Subject::Window);
+                    .send(action, SnapshotId::of(snapshot), Subject::Window);
             }
         });
     }
@@ -338,7 +338,7 @@ impl Maps {
             let button = ui.add_enabled(asked.is_ok(), Button::new("Draw plane"));
             let reason = asked.as_ref().err().cloned().unwrap_or_default();
             if let (true, Ok(asked)) = (button.on_disabled_hover_text(reason).clicked(), asked) {
-                let base = desk.view.snapshot.revision;
+                let base = desk.view.now();
                 desk.session
                     .send(Action::Section(asked), base, Subject::Window);
             }

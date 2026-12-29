@@ -127,7 +127,7 @@ impl Form {
             let pattern = member.map_or("", |own| &own.name);
             match self.read(pattern, phase.as_ref()) {
                 Ok(asked) => {
-                    let base = desk.view.snapshot.revision;
+                    let base = desk.view.now();
                     let action = Action::Absences(Box::new(asked));
                     desk.session.send(action, base, Subject::Window);
                 }

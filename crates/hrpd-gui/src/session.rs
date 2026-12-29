@@ -1,7 +1,7 @@
 //! The project behind the window. The window sends actions and reads the last [`View`]; every
 //! command, file and calculation runs on a thread of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -43,8 +43,8 @@ use hrpd_project::steps::{Steps, steps};
 use hrpd_project::williamson_hall::WilliamsonHall;
 use hrpd_project::{
     Author, Caller, Command, Compare, CrystalSimulation, End, Index, Job, JobStatus, Kind, Method,
-    Project, ProjectError, Reached, Reply, Search, Sequence, Simulation, Snapshot, Survey, Waves,
-    azint, guarded, index, waves,
+    Opening, Project, ProjectError, Reached, Reply, Search, Sequence, Simulation, Snapshot, Survey,
+    Waves, azint, guarded, index, waves,
 };
 use serde_json::Value;
 
@@ -105,12 +105,12 @@ pub enum Action {
     /// Commands that hold parts of the model as they were in the snapshot `of`.
     Replace {
         commands: Vec<Command>,
-        of: u64,
+        of: SnapshotId,
     },
     /// All bodies, as [`hrpd_mcp::view::bodies`] reads them from the snapshot `of`.
     Bodies {
         asked: Vec<Value>,
-        of: u64,
+        of: SnapshotId,
     },
     Geometry {
         reach: f64,
@@ -192,6 +192,29 @@ pub enum Action {
     },
     Serve(u16),
     StopServing,
+}
+
+impl Action {
+    /// Not of one that has all that it needs.
+    fn reads_the_project(&self) -> bool {
+        match self {
+            Self::ControlFile(..) | Self::Combine(..) | Self::Serve(_) | Self::StopServing => false,
+            Self::Export(export, _) => !matches!(
+                export,
+                Export::CrystalList(_)
+                    | Export::PowderList(_)
+                    | Export::Picture(_)
+                    | Export::Cif(_)
+                    | Export::Rod(_)
+                    | Export::Layers(_)
+                    | Export::Plane(..)
+                    | Export::Resolution(_)
+                    | Export::WilliamsonHall(_)
+                    | Export::Changed(_)
+            ),
+            _ => true,
+        }
+    }
 }
 
 pub struct Pcr {
@@ -352,6 +375,22 @@ pub struct Done {
     pub opened: Option<Box<Form>>,
 }
 
+/// A snapshot among those of every project that was open: the revisions of each count from its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SnapshotId {
+    pub opening: Opening,
+    pub revision: u64,
+}
+
+impl SnapshotId {
+    pub fn of(snapshot: &Snapshot) -> Self {
+        Self {
+            opening: snapshot.opening,
+            revision: snapshot.revision,
+        }
+    }
+}
+
 /// What the watcher last saw of the project.
 pub struct View {
     pub snapshot: Arc<Snapshot>,
@@ -416,14 +455,18 @@ impl View {
         steps(&self.history)
     }
 
-    /// What tells the open project from those before it: the first of its snapshots, as the
-    /// numbers go on when another one takes its place.
-    pub fn project(&self) -> Option<u64> {
-        self.history.first().map(|start| start.revision)
+    /// What tells the open project from those before it.
+    pub fn project(&self) -> Opening {
+        self.snapshot.opening
     }
 
-    pub fn at(&self, revision: u64) -> Option<&Arc<Snapshot>> {
-        self.history.iter().find(|s| s.revision == revision)
+    pub fn now(&self) -> SnapshotId {
+        SnapshotId::of(&self.snapshot)
+    }
+
+    /// `None` for one of another project too.
+    pub fn at(&self, id: SnapshotId) -> Option<&Arc<Snapshot>> {
+        self.history.iter().find(|s| SnapshotId::of(s) == id)
     }
 }
 
@@ -432,7 +475,7 @@ impl View {
 pub enum Source {
     #[default]
     Current,
-    Revision(u64),
+    Revision(SnapshotId),
     /// The last refinement, whether or not it converged.
     Fit,
     /// One of a sequence, from 1.
@@ -473,14 +516,26 @@ impl At {
 pub struct Wanted {
     pub source: Source,
     /// The snapshot whose curves are laid over them.
-    pub against: Option<u64>,
-    pub revision: u64,
+    pub against: Option<SnapshotId>,
+    /// The present one; `None` before the first look.
+    pub now: Option<SnapshotId>,
     /// The last refinement, once it ended.
     pub ended: Option<u64>,
     pub step: Option<At>,
 }
 
 impl Wanted {
+    /// A window that has not seen yet that another project is open may ask for one of its past.
+    fn leave_former(&mut self) {
+        let Some(now) = self.now else {
+            return;
+        };
+        if matches!(self.source, Source::Revision(id) if id.opening != now.opening) {
+            self.source = Source::Current;
+        }
+        self.against = self.against.filter(|id| id.opening == now.opening);
+    }
+
     /// Without what changes by itself while a fit runs.
     pub fn at_rest(self) -> Self {
         Self { step: None, ..self }
@@ -516,15 +571,17 @@ pub struct Shown {
 /// Where the project is kept and who else may reach it.
 #[derive(Clone, Debug, Default)]
 pub struct Place {
-    /// With a revision of the project it is of: a client can open another one.
-    file: Option<(PathBuf, u64)>,
+    /// With a snapshot of the project it is of: a client can open another one.
+    file: Option<(PathBuf, SnapshotId)>,
     /// What the project was recovered from, as long as no other file holds it.
     recovered: Option<PathBuf>,
     pub folder: PathBuf,
     pub stages: Vec<Vec<(String, State)>>,
     /// The snapshot that the stages were read with.
-    pub opened: u64,
+    pub opened: Option<SnapshotId>,
     pub server: Option<Serving>,
+    /// The project that all below was calculated in.
+    opening: Option<Opening>,
     pub geometry: Option<Arc<Geometry>>,
     pub polyhedra: Option<Arc<polyhedra::Shown>>,
     /// With the snapshot that it was found in.
@@ -534,6 +591,20 @@ pub struct Place {
     pub landscape: Option<Arc<landscape::Mapped>>,
     pub density: Option<Arc<Drawn>>,
     pub section: Option<Arc<Cut>>,
+}
+
+impl Place {
+    fn enter(&mut self, opening: Opening) {
+        self.opening = Some(opening);
+        self.geometry = None;
+        self.polyhedra = None;
+        self.absences = None;
+        self.valences = None;
+        self.charges = None;
+        self.landscape = None;
+        self.density = None;
+        self.section = None;
+    }
 }
 
 /// The distances and angles in a snapshot.
@@ -576,6 +647,7 @@ impl Shared {
     fn want(&self, change: impl FnOnce(&mut Wanted)) {
         if let Some(wanted) = &mut *locked(&self.wanted) {
             change(wanted);
+            wanted.leave_former();
         }
         self.asked.notify_all();
     }
@@ -586,13 +658,25 @@ impl Shared {
         let before = Arc::clone(&locked(&self.view));
         let view = look(project, Some(&before));
         let running = view.running().is_some();
-        let revision = view.snapshot.revision;
+        let now = view.now();
         let ended = view.refinement.as_ref().filter(|job| job.end.is_some());
         let ended = ended.map(|job| job.id);
         let step = self.reach(&view);
+        {
+            let mut place = locked(&self.place);
+            if place.opening != Some(now.opening) {
+                Arc::make_mut(&mut place).enter(now.opening);
+            }
+        }
         *locked(&self.view) = Arc::new(view);
         self.want(|wanted| {
-            wanted.revision = revision;
+            if wanted
+                .now
+                .is_some_and(|before| before.opening != now.opening)
+            {
+                wanted.source = Source::Current;
+            }
+            wanted.now = Some(now);
             wanted.ended = ended;
             wanted.step = step.filter(|_| wanted.source == Source::Current);
         });
@@ -604,7 +688,9 @@ impl Shared {
     /// The one place where the values of a running fit come in.
     fn reach(&self, view: &View) -> Option<At> {
         let mut last = locked(&self.reached);
-        let job = view.handle.as_ref().filter(|job| job.running());
+        let status = view.job.as_ref();
+        let of_it = status.is_some_and(|job| job.snapshot.opening == view.project());
+        let job = (view.handle.as_ref()).filter(|job| of_it && job.running());
         let reached = job.and_then(|job| {
             job.watch();
             // Before the first step it is the model itself.
@@ -643,7 +729,7 @@ enum Wake {
 
 struct Request {
     action: Action,
-    base: u64,
+    base: SnapshotId,
     subject: Subject,
 }
 
@@ -744,7 +830,7 @@ impl Session {
                 shared: Arc::clone(&shared),
                 reader,
                 painter: painter.map(Lent::new),
-                own: BTreeSet::new(),
+                own: HashSet::new(),
                 http: None,
                 requests: requests.clone(),
             };
@@ -793,12 +879,12 @@ impl Session {
     }
 
     /// Lays the curves of snapshot `against` over those that are shown.
-    pub fn overlay(&self, against: Option<u64>) {
+    pub fn overlay(&self, against: Option<SnapshotId>) {
         self.shared.want(|wanted| wanted.against = against);
     }
 
-    /// `base` is the revision that the person saw when they decided this.
-    pub fn send(&self, action: Action, base: u64, subject: Subject) {
+    /// `base` is the snapshot that the person saw when they decided this.
+    pub fn send(&self, action: Action, base: SnapshotId, subject: Subject) {
         let request = Request {
             action,
             base,
@@ -849,8 +935,8 @@ impl Session {
     /// Where the project was opened or saved last.
     pub fn file(&self) -> Option<PathBuf> {
         let place = self.place();
-        let (path, revision) = place.file.as_ref()?;
-        self.view().at(*revision).map(|_| path.clone())
+        let (path, id) = place.file.as_ref()?;
+        self.view().at(*id).map(|_| path.clone())
     }
 
     /// Writes what no file holds into `folder`, for a window that ends without being closed.
@@ -858,8 +944,9 @@ impl Session {
         let project = self.project.as_ref().filter(|project| project.unsaved())?;
         let place = self.place();
         let path = place.recovered.clone().unwrap_or_else(|| {
-            let file = place.file.as_ref().and_then(|(path, _)| path.file_stem());
-            let name = file.map_or("unnamed".into(), |stem| stem.to_string_lossy());
+            let file = self.file();
+            let stem = file.as_ref().and_then(|path| path.file_stem());
+            let name = stem.map_or("unnamed".into(), |stem| stem.to_string_lossy());
             let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
             folder.join(format!("{name}-{}.json", now.as_nanos()))
         });
@@ -1105,8 +1192,9 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         Err(_) if wanted.ended.is_none() && !refined(project) => None,
         found => Some(found),
     };
-    let overlay = wanted.against.map(|revision| {
-        let snapshot = view::shown(project, Some(revision))?;
+    let of = |id: SnapshotId| view::shown(&project.seen_in(id.opening), Some(id.revision));
+    let overlay = wanted.against.map(|id| {
+        let snapshot = of(id)?;
         let curves = view::curves(project, &snapshot)?;
         Ok(Overlay { snapshot, curves })
     });
@@ -1146,15 +1234,16 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
             },
         };
     }
-    let revision = match wanted.source {
-        Source::Revision(revision) => Some(revision),
+    let past = match wanted.source {
+        Source::Revision(id) => Some(id),
         Source::Current | Source::Fit | Source::File { .. } => None,
     };
-    let snapshot = view::shown(project, revision).unwrap_or_else(|_| project.snapshot());
+    let snapshot = past.and_then(|id| of(id).ok());
+    let snapshot = snapshot.unwrap_or_else(|| project.snapshot());
     let curves = view::curves(project, &snapshot);
     let moved = match (&found, &curves) {
         (Some(Ok(found)), Ok(now)) => {
-            found.judged.revision.is_some() && revision.is_none() && differ(&found.curves, now)
+            found.judged.revision.is_some() && past.is_none() && differ(&found.curves, now)
         }
         _ => false,
     };
@@ -1244,10 +1333,33 @@ struct Worker {
     /// Draws structures for a client.
     painter: Option<Lent>,
     /// The snapshots that this window made.
-    own: BTreeSet<u64>,
+    own: HashSet<SnapshotId>,
     http: Option<Http>,
     /// To itself, for the stages that are left.
     requests: Sender<Asked>,
+}
+
+/// The project as a person knew it who decided something.
+struct Basis {
+    /// Refuses `at` once another project is open.
+    project: Project,
+    at: SnapshotId,
+}
+
+impl Basis {
+    fn new(project: &Project, at: SnapshotId) -> Self {
+        Self {
+            project: project.seen_in(at.opening),
+            at,
+        }
+    }
+
+    fn caller(&self) -> Caller {
+        Caller {
+            base: Some(self.at.revision),
+            ..Caller::default()
+        }
+    }
 }
 
 /// Said to a person who has the window in front of them.
@@ -1257,6 +1369,9 @@ fn words(error: ProjectError) -> String {
             "not applied: someone else changed the project meanwhile (snapshot {current}). \
              Look at the values it has now and enter this again"
         ),
+        ProjectError::Replaced(_) => "not applied: another project was opened meanwhile. \
+             Look at it and enter this again"
+            .into(),
         ProjectError::Busy(_) => {
             "not applied: a refinement or a search is running. Cancel it or wait for its end".into()
         }
@@ -1296,22 +1411,44 @@ impl Worker {
     }
 
     /// The own changes since `shown` do not make it out of date.
-    fn caller(&self, shown: u64) -> Caller {
-        self.caller_until(shown, u64::MAX)
+    fn basis(&self, shown: SnapshotId) -> Basis {
+        self.basis_until(shown, u64::MAX)
     }
 
-    fn caller_until(&self, shown: u64, last: u64) -> Caller {
-        let mut base = shown;
-        while base < last && self.own.contains(&(base + 1)) {
-            base += 1;
+    fn basis_until(&self, shown: SnapshotId, last: u64) -> Basis {
+        let mut at = shown;
+        let next = |at: SnapshotId| SnapshotId {
+            revision: at.revision + 1,
+            ..at
+        };
+        while at.revision < last && self.own.contains(&next(at)) {
+            at = next(at);
         }
-        Caller {
-            base: Some(base),
-            ..Caller::default()
+        Basis::new(&self.project, at)
+    }
+
+    /// Whether what was read until now is of the project `seen` is of: none is opened twice.
+    fn still(&self, seen: SnapshotId) -> Result<(), String> {
+        if self.project.snapshot().opening == seen.opening {
+            return Ok(());
+        }
+        Err(words(ProjectError::Replaced(seen.revision)))
+    }
+
+    /// Whatever its present snapshot is, but in no other project.
+    fn execute_in(&self, seen: SnapshotId, command: &Command) -> Result<Reply, String> {
+        loop {
+            self.still(seen)?;
+            let revision = self.project.snapshot().revision;
+            let basis = Basis::new(&self.project, SnapshotId { revision, ..seen });
+            match (basis.project).execute_as(basis.caller(), command.clone()) {
+                Err(ProjectError::Stale { .. }) => {}
+                done => return done.map_err(words),
+            }
         }
     }
 
-    fn change(&mut self, commands: Vec<Command>, caller: Caller) -> Result<Done, String> {
+    fn change(&mut self, commands: Vec<Command>, basis: &Basis) -> Result<Done, String> {
         let count = commands.len() as u64;
         let anew = commands.iter().any(view::makes_parameters_anew);
         let loaded = commands.iter().filter_map(|command| match command {
@@ -1325,12 +1462,17 @@ impl Worker {
             _ => None,
         });
         let loaded: Vec<_> = loaded.collect();
-        let changed = self.project.change(caller, commands).map_err(words)?;
+        let changed = basis.project.change(basis.caller(), commands);
+        let changed = changed.map_err(words)?;
         let last = changed.revision;
-        self.own.extend(last + 1 - count..=last);
+        let made = (last + 1 - count..=last).map(|revision| SnapshotId {
+            revision,
+            ..basis.at
+        });
+        self.own.extend(made);
         let mut done = Done::default();
         if anew {
-            let before = view::shown(&self.project, Some(last - count))?;
+            let before = view::shown(&basis.project, Some(last - count))?;
             done.notes = changed.lost_ties(&before);
         }
         done.notes.extend_from_slice(changed.notes());
@@ -1344,15 +1486,16 @@ impl Worker {
         Ok(done)
     }
 
-    fn step(&mut self, command: Command, base: u64) -> Result<(), String> {
-        let made = self.project.execute_as(self.caller(base), command);
+    fn step(&mut self, command: Command, base: SnapshotId) -> Result<(), String> {
+        let basis = self.basis(base);
+        let made = basis.project.execute_as(basis.caller(), command);
         if let Reply::Snapshot(snapshot) = made.map_err(words)? {
-            self.own.insert(snapshot.revision);
+            self.own.insert(SnapshotId::of(&snapshot));
         }
         Ok(())
     }
 
-    fn undo_ai(&mut self) -> Result<(), String> {
+    fn undo_ai(&mut self, base: SnapshotId) -> Result<(), String> {
         let job = self.project.job();
         let theirs = job.filter(|job| job.author() == Author::Ai && job.status().end.is_none());
         if let Some(job) = theirs {
@@ -1364,31 +1507,28 @@ impl Worker {
             return Err("there is nothing of an AI to undo".into());
         }
         // Whatever the AI did meanwhile goes as well.
-        let caller = Caller::default();
-        let made = self
-            .project
-            .execute_as(caller, Command::Restore { revision });
-        if let Reply::Snapshot(snapshot) = made.map_err(words)? {
-            self.own.insert(snapshot.revision);
+        let made = self.execute_in(base, &Command::Restore { revision })?;
+        if let Reply::Snapshot(snapshot) = made {
+            self.own.insert(SnapshotId::of(&snapshot));
         }
         Ok(())
     }
 
-    fn start(&self, command: Command, base: u64) -> Result<Done, String> {
-        let started = self.project.execute_as(self.caller(base), command);
+    fn start(&self, command: Command, base: SnapshotId) -> Result<Done, String> {
+        let basis = self.basis(base);
+        let started = basis.project.execute_as(basis.caller(), command);
         started.map(|_| Done::default()).map_err(words)
     }
 
-    fn stage(&mut self, mut stages: Stages, caller: Caller) -> Result<Done, String> {
+    fn stage(&mut self, mut stages: Stages, mut basis: Basis) -> Result<Done, String> {
         let Some(commands) = stages.left.next() else {
             return Ok(Done::default());
         };
         let method = stages.method;
-        let done = self.change(commands, caller)?;
-        let base = self.project.snapshot().revision;
-        let started = self
-            .project
-            .execute_as(self.caller(base), Command::Refine { method });
+        let count = commands.len() as u64;
+        let done = self.change(commands, &basis)?;
+        basis.at.revision += count;
+        let started = (basis.project).execute_as(basis.caller(), Command::Refine { method });
         let Reply::Started(job) = started.map_err(words)? else {
             unreachable!("a refinement starts a job");
         };
@@ -1420,32 +1560,32 @@ impl Worker {
                 stages.count
             ));
         };
-        let caller = Caller {
-            base: Some(snapshot.revision),
-            ..Caller::default()
-        };
-        self.stage(stages, caller)
+        self.stage(stages, Basis::new(&self.project, SnapshotId::of(snapshot)))
     }
 
-    fn act(&mut self, action: Action, base: u64) -> Result<Done, String> {
+    fn act(&mut self, action: Action, base: SnapshotId) -> Result<Done, String> {
+        let of_project = action.reads_the_project();
+        if of_project {
+            self.still(base)?;
+        }
         match action {
-            Action::Change(commands) => return self.change(commands, self.caller(base)),
+            Action::Change(commands) => return self.change(commands, &self.basis(base)),
             Action::Replace { commands, of } => {
-                return self.change(commands, self.caller_until(base, of));
+                self.still(of)?;
+                return self.change(commands, &self.basis_until(base, of.revision));
             }
             Action::Bodies { asked, of } => {
-                let snapshot = view::shown(&self.project, Some(of))?;
+                self.still(of)?;
+                let basis = self.basis_until(base, of.revision);
+                let snapshot = view::shown(&basis.project, Some(of.revision))?;
                 let bodies = view::bodies(&snapshot, asked)?;
-                self.change(
-                    vec![Command::SetBodies(bodies)],
-                    self.caller_until(base, of),
-                )?;
+                self.change(vec![Command::SetBodies(bodies)], &basis)?;
             }
             Action::Geometry { reach } => {
                 let (snapshot, found) = view::geometry(&self.project, None, reach)?;
                 let revision = snapshot.revision;
                 let geometry = Some(Arc::new(Geometry { revision, found }));
-                self.place(|place| place.geometry = geometry);
+                self.keep(base, |place| place.geometry = geometry)?;
             }
             Action::Restrain(soft) => {
                 let snapshot = self.project.snapshot();
@@ -1456,12 +1596,12 @@ impl Worker {
                     return Err("there is no distance or angle to restrain anew".into());
                 }
                 let commands = vec![Command::SetRestraints(all)];
-                self.change(commands, self.caller_until(base, snapshot.revision))?;
+                self.change(commands, &self.basis_until(base, snapshot.revision))?;
             }
             Action::Polyhedra { phase, asked, step } => {
                 let found =
                     polyhedra::polyhedra(&self.project, None, phase.as_deref(), asked, step)?;
-                self.place(|place| place.polyhedra = Some(Arc::new(found)));
+                self.keep(base, |place| place.polyhedra = Some(Arc::new(found)))?;
             }
             Action::Valences {
                 phase,
@@ -1471,7 +1611,7 @@ impl Worker {
             } => {
                 let asked = parameters(&charges, &pairs, table.as_deref())?;
                 let found = valence::valences(&self.project, None, phase.as_deref(), asked)?;
-                self.place(|place| place.valences = Some(Arc::new(found)));
+                self.keep(base, |place| place.valences = Some(Arc::new(found)))?;
             }
             Action::Charges {
                 phase,
@@ -1481,16 +1621,16 @@ impl Worker {
             } => {
                 let asked = parameters(&charges, &pairs, table.as_deref())?;
                 let found = valence::find_charges(&self.project, None, phase.as_deref(), asked)?;
-                self.place(|place| place.charges = Some(Arc::new(found)));
+                self.keep(base, |place| place.charges = Some(Arc::new(found)))?;
             }
             Action::Absences(asked) => {
                 let of = self.project.snapshot().revision;
                 let found = from_reflections(&asked, || Ok(self.project.clone()))?;
-                self.place(|place| place.absences = Some((of, Arc::new(found))));
+                self.keep(base, |place| place.absences = Some((of, Arc::new(found))))?;
             }
             Action::ValenceMap(asked) => {
                 let found = landscape::landscape(&self.project, &asked)?;
-                self.place(|place| place.landscape = Some(Arc::new(found)));
+                self.keep(base, |place| place.landscape = Some(Arc::new(found)))?;
             }
             Action::Density {
                 pattern,
@@ -1499,10 +1639,10 @@ impl Worker {
             } => {
                 let (pattern, phase) = (Some(pattern.as_str()), Some(phase.as_str()));
                 let drawn = density(&self.project, None, pattern, phase, synthesis)?;
-                self.place(|place| {
+                self.keep(base, |place| {
                     place.density = Some(Arc::new(drawn));
                     place.section = None;
-                });
+                })?;
             }
             Action::GivenDensity {
                 phase,
@@ -1511,22 +1651,22 @@ impl Worker {
             } => {
                 let phase = Some(phase.as_str());
                 let drawn = given_density(&self.project, None, None, phase, &given, synthesis)?;
-                self.place(|place| {
+                self.keep(base, |place| {
                     place.density = Some(Arc::new(drawn));
                     place.section = None;
-                });
+                })?;
             }
             Action::Section(asked) => {
                 let drawn = locked(&self.shared.place).density.clone();
                 let cut = drawn.ok_or(NO_MAP)?.section(asked)?;
-                self.place(|place| place.section = Some(Arc::new(cut)));
+                self.keep(base, |place| place.section = Some(Arc::new(cut)))?;
             }
             Action::Undo => self.step(Command::Undo, base)?,
             Action::Redo => self.step(Command::Redo, base)?,
-            Action::UndoAi => self.undo_ai()?,
+            Action::UndoAi => self.undo_ai(base)?,
             Action::Refine(method) => return self.start(Command::Refine { method }, base),
             Action::Stage(commands, method) => {
-                self.change(commands, self.caller(base))?;
+                self.change(commands, &self.basis(base))?;
                 return self.start(Command::Refine { method }, base);
             }
             Action::Stages(stages, method) => {
@@ -1535,7 +1675,7 @@ impl Worker {
                     left: stages.into_iter(),
                     method,
                 };
-                return self.stage(stages, self.caller(base));
+                return self.stage(stages, self.basis(base));
             }
             Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
             Action::Search(search) => return self.start(Command::Search(search), base),
@@ -1557,10 +1697,10 @@ impl Worker {
             }
             Action::New(new) => return self.create(&new, base),
             Action::Save(path) => {
-                let saved = self.project.execute(Command::Save { path: path.clone() });
-                if let Reply::Saved(snapshot) = saved.map_err(words)? {
+                let saved = self.execute_in(base, &Command::Save { path: path.clone() })?;
+                if let Reply::Saved(snapshot) = saved {
                     self.place(|place| {
-                        place.file = Some((path.clone(), snapshot.revision));
+                        place.file = Some((path.clone(), SnapshotId::of(&snapshot)));
                     });
                     forget(&mut locked(&self.shared.place));
                 }
@@ -1573,7 +1713,7 @@ impl Worker {
                 pattern,
             } => {
                 let commands = given.commands(&self.project.snapshot(), &pattern)?;
-                self.change(commands, self.caller(base))?;
+                self.change(commands, &self.basis(base))?;
                 return Ok(Done {
                     notes: given.notes,
                     ..said(format!("took the instrument of {}", path.display()))
@@ -1586,7 +1726,10 @@ impl Worker {
             }
             Action::Export(export, path) => {
                 let mut words = format!("wrote {}", path.display());
-                let file = self.exported(&export, &path, &mut words)?;
+                let file = self.exported(&export, base, &path, &mut words)?;
+                if of_project {
+                    self.still(base)?;
+                }
                 std::fs::write(&path, file).map_err(|e| format!("{}: {e}", path.display()))?;
                 return Ok(said(words));
             }
@@ -1622,11 +1765,22 @@ impl Worker {
         (self.shared.repaint)();
     }
 
+    /// For what was calculated in the project that `seen` is of.
+    fn keep(&self, seen: SnapshotId, change: impl FnOnce(&mut Place)) -> Result<(), String> {
+        let mut place = locked(&self.shared.place);
+        // A project that comes later clears the place, which waits for this lock.
+        self.still(seen)?;
+        change(Arc::make_mut(&mut place));
+        drop(place);
+        (self.shared.repaint)();
+        Ok(())
+    }
+
     fn folder(&self) -> PathBuf {
         locked(&self.shared.place).folder.clone()
     }
 
-    fn open(&mut self, path: &Path, base: u64) -> Result<Done, String> {
+    fn open(&mut self, path: &Path, base: SnapshotId) -> Result<Done, String> {
         let opened = (self.reader)(From::File(path))?;
         let done = self.take_over(opened, base, path, true)?;
         Ok(Done {
@@ -1635,7 +1789,7 @@ impl Worker {
         })
     }
 
-    fn create(&mut self, new: &New, base: u64) -> Result<Done, String> {
+    fn create(&mut self, new: &New, base: SnapshotId) -> Result<Done, String> {
         let Created { opened, notes } = hrpd_mcp::create(new, &self.reader)?;
         let mut files = new
             .patterns
@@ -1657,15 +1811,16 @@ impl Worker {
     fn take_over(
         &mut self,
         opened: Opened,
-        base: u64,
+        base: SnapshotId,
         path: &Path,
         is_project: bool,
     ) -> Result<Done, String> {
         let search = opened.search.unwrap_or_default();
         let (form, mut notes) = Form::of(search, &opened.project.snapshot());
         notes.extend(opened.notes);
-        let taken = (self.project).take_over(self.caller(base), &opened.project, true);
-        let revision = taken.map_err(words)?.revision;
+        let basis = self.basis(base);
+        let taken = (basis.project).take_over(basis.caller(), &opened.project, true);
+        let id = SnapshotId::of(&*taken.map_err(words)?);
         self.own.clear();
         let folder = match path.parent() {
             Some(folder) if !folder.as_os_str().is_empty() => folder.to_owned(),
@@ -1674,18 +1829,10 @@ impl Worker {
         let moved = folder != self.folder();
         forget(&mut locked(&self.shared.place));
         self.place(|place| {
-            place.file = is_project.then(|| (path.to_owned(), revision));
+            place.file = is_project.then(|| (path.to_owned(), id));
             place.folder = folder;
             place.stages = opened.stages;
-            place.opened = revision;
-            place.geometry = None;
-            place.polyhedra = None;
-            place.absences = None;
-            place.valences = None;
-            place.charges = None;
-            place.landscape = None;
-            place.density = None;
-            place.section = None;
+            place.opened = Some(id);
         });
         // The folders of a server are those it was started with.
         if moved && let Some(http) = self.http.take() {
@@ -1701,9 +1848,9 @@ impl Worker {
         })
     }
 
-    fn pcr(&mut self, asked: Pcr, base: u64) -> Result<Done, String> {
+    fn pcr(&mut self, asked: Pcr, base: SnapshotId) -> Result<Done, String> {
         let folders = Folders::new(&self.folder(), None)?;
-        let caller = self.caller(base);
+        let basis = self.basis(base);
         let converted = hrpd_mcp::read_pcr(
             &asked.path,
             Beside {
@@ -1720,14 +1867,15 @@ impl Worker {
             &self.reader,
             |opened| {
                 let from = asked.path.clone();
-                let placed = self.project.import(caller, from, &opened.project);
+                let placed = (basis.project).import(basis.caller(), from, &opened.project);
                 placed.map_err(words)
             },
         )?;
-        self.own.insert(converted.placed.revision);
+        let placed = SnapshotId::of(&converted.placed);
+        self.own.insert(placed);
         self.place(|place| {
             place.stages = converted.opened.stages;
-            place.opened = converted.placed.revision;
+            place.opened = Some(placed);
         });
         Ok(Done {
             notes: converted.notes,
@@ -1739,13 +1887,15 @@ impl Worker {
     fn exported(
         &self,
         export: &Export,
+        base: SnapshotId,
         path: &Path,
         words: &mut String,
     ) -> Result<Vec<u8>, String> {
         let snapshot = self.project.snapshot();
         let text = match export {
             Export::Plot(plot) => {
-                let picture = picture(&self.project, plot, Format::of(path)?)?;
+                let project = self.project.seen_in(base.opening);
+                let picture = picture(&project, plot, Format::of(path)?)?;
                 return Ok(picture.file);
             }
             Export::CrystalList(text) | Export::PowderList(text) => {

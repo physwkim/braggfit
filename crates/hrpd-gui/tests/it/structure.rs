@@ -152,7 +152,7 @@ fn it_follows_the_model_and_undo() {
         name: "p/a".into(),
         value: 4.1,
     };
-    let base = screen.session().view().snapshot.revision;
+    let base = screen.session().view().now();
     let session = screen.session();
     session.send(Action::Change(vec![set]), base, Subject::Window);
     screen.until("new length", |s| length(s) == Some(4.1));
@@ -511,7 +511,7 @@ fn a_map_has_its_surface_in_the_picture_that_is_saved_and_a_client_gets() {
     let own = solid(&screen).structure().unwrap().surface.clone().unwrap();
     assert!(own.map.both() && !own.about.is_empty());
 
-    let set = screen.session().view().snapshot.revision;
+    let set = screen.session().view().now();
     let map = Synthesis {
         kind: MapKind::Observed,
         ..Synthesis::default()
@@ -711,7 +711,7 @@ fn what_an_ion_meets_has_its_surface_where_it_can_go_on() {
         pairs,
         ..Asked::default()
     };
-    let now = screen.session().view().snapshot.revision;
+    let now = screen.session().view().now();
     let action = Action::ValenceMap(Box::new(asked));
     screen.session().send(action, now, Subject::Window);
     screen.until("map", |s| s.session().place().landscape.is_some());
@@ -1008,7 +1008,7 @@ fn atoms_chosen_in_the_picture_become_a_z_matrix_and_a_rigid_body() {
     screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
-    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let client = Client::looking(screen.session().place().server.as_ref().unwrap());
     for (own, hydrogens) in found.iter().zip([true, false]) {
         let asked = json!({
             "revision": revision, "atoms": atoms, "without_hydrogens": !hydrogens, "body": "molecule",

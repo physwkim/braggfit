@@ -34,7 +34,7 @@ impl Server {
              appear here at once, and the history says who made them.",
         );
         ui.add_space(6.0);
-        let base = desk.view.snapshot.revision;
+        let base = desk.view.now();
         let Some(serving) = &place.server else {
             ui.horizontal(|ui| {
                 if ui.button("Let an AI client in").clicked() {

@@ -21,7 +21,7 @@ use hrpd_project::{Author, Command, End, Origin, Project};
 use serde_json::json;
 
 use crate::common::{
-    Client, anonymous, by_command_line, filled, folder, input, project, save, setup, until,
+    Client, anonymous, by_command_line, filled, folder, id, input, project, save, setup, until,
 };
 use crate::reach::{changes, chooses, enters};
 use crate::screen::{SIZES, Screen, card};
@@ -54,9 +54,9 @@ fn steps(screen: &mut Screen) {
 fn by_client(input: &Path, saved: &str) {
     let folder = input.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
-    session.send(Action::Serve(0), 0, Subject::Window);
+    session.send(Action::Serve(0), session.view().now(), Subject::Window);
     let serving = until("server", || session.place().server.clone());
-    let client = Client::new(&serving);
+    let client = Client::looking(&serving);
     let opened = client.call("open_project", json!({ "path": input, "base_revision": 0 }));
     let opened = opened.unwrap();
     let mut revision = opened["revision"].clone();
@@ -147,11 +147,11 @@ fn a_change_by_a_client_appears_without_input() {
     screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::looking(screen.session().place().server.as_ref().unwrap());
     screen.settle();
     screen.picture("ai-on");
     screen.click("All parameters");
     screen.settle();
-    let client = Client::new(screen.session().place().server.as_ref().unwrap());
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&wakes);
     let ctx = screen.harness.ctx.clone();
@@ -237,7 +237,7 @@ fn undoing_an_ai_stops_its_job_first() {
     screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
-    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let client = Client::looking(screen.session().place().server.as_ref().unwrap());
     let base = screen.session().view().snapshot.revision;
     let changes = json!([{ "name": "g/a", "value": 4.158, "refine": true }]);
     let change = json!({ "base_revision": base, "changes": changes });
@@ -245,7 +245,11 @@ fn undoing_an_ai_stops_its_job_first() {
     client
         .call("refine", json!({ "base_revision": base }))
         .unwrap();
-    screen.session().send(Action::UndoAi, 0, Subject::Window);
+    screen.session().send(
+        Action::UndoAi,
+        screen.session().view().now(),
+        Subject::Window,
+    );
     screen.until("undone", |s| {
         !s.session().pending() && s.session().view().theirs.is_none()
     });
@@ -302,7 +306,7 @@ fn a_person_lets_an_ai_only_read() {
     screen.click("Read only");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
-    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let client = Client::looking(screen.session().place().server.as_ref().unwrap());
     assert!(screen.session().view().beside.read_only);
     let base = screen.session().view().snapshot.revision;
     let change = |value: f64| {
@@ -330,7 +334,7 @@ fn of_two_changes_on_one_base_the_later_is_told() {
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
     screen.click("All parameters");
-    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let client = Client::looking(screen.session().place().server.as_ref().unwrap());
     let change = |base: u64, value: f64| {
         let changes = json!([{ "name": "g/a", "value": value }]);
         let change = json!({ "base_revision": base, "changes": changes });
@@ -386,7 +390,9 @@ fn a_message_that_goes_leaves_the_words_of_the_drawer_in_place() {
         if let Some(drawer) = drawer {
             screen.drawer(drawer);
         }
-        screen.session().send(Action::Undo, 0, Subject::Window);
+        screen
+            .session()
+            .send(Action::Undo, screen.session().view().now(), Subject::Window);
         screen.until("refusal", |s| s.sees("Dismiss"));
         screen.harness.run_steps(3);
 
@@ -396,7 +402,9 @@ fn a_message_that_goes_leaves_the_words_of_the_drawer_in_place() {
             value: 2.0,
         };
         let change = Action::Change(vec![change]);
-        screen.session().send(change, base, Subject::Window);
+        screen
+            .session()
+            .send(change, id(screen.session(), base), Subject::Window);
         until("answer", || (!screen.session().pending()).then_some(()));
         assert!(screen.sees("Dismiss"));
         screen.node("History").click();
@@ -601,7 +609,11 @@ fn both_numbers_of_the_axial_divergence_can_be_one() {
             value: 0.012_345_678_901_234,
         };
         let base = s.session().view().snapshot.revision;
-        (s.session()).send(Action::Change(vec![set]), base, Subject::Window);
+        (s.session()).send(
+            Action::Change(vec![set]),
+            id(s.session(), base),
+            Subject::Window,
+        );
     });
     screen.settle();
     let shown = screen.node(field).value().unwrap();
@@ -979,6 +991,10 @@ fn a_sequence_gives_a_table_and_a_trend() {
     screen.until("table", |s| s.sees("table.csv"));
     let before = screen.session().view().snapshot.revision;
     screen.click("Refine all files");
+    screen.until("missing file", |s| s.sees("there is no file"));
+    screen.click("Dismiss");
+    std::fs::write(folder.join("none.xye"), "no numbers\n").unwrap();
+    screen.click("Refine all files");
     screen.until("sequence", |s| {
         let view = s.session().view();
         matches!(
@@ -986,7 +1002,9 @@ fn a_sequence_gives_a_table_and_a_trend() {
             Some(End::Sequence { .. })
         )
     });
-    assert!(screen.sees("⚠ 4 of 4 files done, 3 accepted, none with a warning"));
+    let told =
+        "⚠ 4 of 4 files done, 3 accepted, none with a warning; not accepted: number 3 (none.xye: ";
+    assert!(screen.harness.query_by_label_contains(told).is_some());
     screen.click("parameter to plot");
     let shown = screen
         .harness
@@ -1072,7 +1090,7 @@ fn a_file_of_a_series_opens_as_the_tool_draws_it() {
     screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
-    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let client = Client::looking(screen.session().place().server.as_ref().unwrap());
     screen.click("Close the side");
     let base = screen.session().view().snapshot.revision;
     let asked = json!({ "base_revision": base, "excluded": [[30.0, 32.0]] });
@@ -1453,9 +1471,9 @@ fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
 
     let place = folder.clone();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
-    session.send(Action::Serve(0), 0, Subject::Window);
+    session.send(Action::Serve(0), session.view().now(), Subject::Window);
     let serving = until("server", || session.place().server.clone());
-    let client = Client::new(&serving);
+    let client = Client::looking(&serving);
     let refused = client.call("import_model", json!({ "path": "model.pcr" }));
     let refused = refused.unwrap_err();
     assert!(
@@ -1523,9 +1541,9 @@ fn a_pcr_file_that_leaves_something_open_is_asked_about() {
     let window = format!("{:?}", screen.session().view().snapshot.experiment);
 
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
-    session.send(Action::Serve(0), 0, Subject::Window);
+    session.send(Action::Serve(0), session.view().now(), Subject::Window);
     let serving = until("server", || session.place().server.clone());
-    let client = Client::new(&serving);
+    let client = Client::looking(&serving);
     let asked = |geometry: &str| json!({ "path": "model.pcr", "geometry": geometry, "temperature": 8, "base_revision": 0 });
     client.call("import_model", asked("capillary")).unwrap();
     until("import", || (!session.view().rows.is_empty()).then_some(()));
@@ -1563,7 +1581,11 @@ fn a_command_with_a_calculation_does_not_hold_the_window() {
         cycles: false,
     };
     let session = screen.session();
-    session.send(Action::Sequence(sequence), base, Subject::Window);
+    session.send(
+        Action::Sequence(sequence),
+        id(session, base),
+        Subject::Window,
+    );
     let job = |s: &Screen| s.session().view().sequence.clone();
     screen.until("start", |s| job(s).is_some());
 
@@ -1964,7 +1986,7 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
         takes(&mut screen, |s| {
             let base = s.session().view().snapshot.revision;
             let (action, subject) = (Action::Change(vec![tie]), Subject::Window);
-            s.session().send(action, base, subject);
+            s.session().send(action, id(s.session(), base), subject);
         });
 
         screen.settle();
@@ -2835,7 +2857,11 @@ fn a_panic_of_a_frame_loses_no_work() {
         };
         let session = screen.session();
         let base = session.view().snapshot.revision;
-        session.send(Action::Change(vec![command]), base, Subject::Window);
+        session.send(
+            Action::Change(vec![command]),
+            id(session, base),
+            Subject::Window,
+        );
         screen.until("change", |s| {
             s.session().view().snapshot.experiment.patterns[0].weight == weight
         });

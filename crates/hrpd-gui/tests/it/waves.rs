@@ -13,7 +13,7 @@ use hrpd_project::{AddCell, Command, Project};
 use serde_json::{Value, json};
 
 use crate::cell::counts;
-use crate::common::{Client, folder, save, setup, until};
+use crate::common::{Client, folder, id, save, setup, until};
 use crate::screen::{SIZES, Screen};
 
 const CELL: [f64; 6] = [5.6, 5.6, 7.4, 90.0, 90.0, 90.0];
@@ -81,8 +81,8 @@ fn by_client(input: &Path) -> Value {
 fn asked(input: &Path, mut asked: Value, key: &str) -> Value {
     let folder = input.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
-    session.send(Action::Serve(0), 0, Subject::Window);
-    let client = Client::new(&until("server", || session.place().server.clone()));
+    session.send(Action::Serve(0), session.view().now(), Subject::Window);
+    let client = Client::looking(&until("server", || session.place().server.clone()));
     let opened = client.call("open_project", json!({ "path": input, "base_revision": 0 }));
     let base = opened.unwrap()["revision"].clone();
     asked["base_revision"] = base;
@@ -144,9 +144,11 @@ fn a_vector_is_found_and_given_to_the_phase() {
         phase: "magnet".into(),
         lebail: true,
     };
-    screen
-        .session()
-        .send(Action::Change(vec![lebail]), before, Subject::Window);
+    screen.session().send(
+        Action::Change(vec![lebail]),
+        id(screen.session(), before),
+        Subject::Window,
+    );
     screen.until("the fit without atoms", |s| {
         s.session().view().snapshot.revision > before
     });

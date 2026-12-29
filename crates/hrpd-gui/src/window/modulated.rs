@@ -16,6 +16,7 @@ use super::magnetic::{RandomStart, allowed, ion, kept, kept_number, numbers, pic
 use crate::cells;
 use crate::magnetic as typed;
 use crate::modulated::{self, Of, set};
+use crate::session::SnapshotId;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
 /// In the order of the engine, with the names of their parameters.
@@ -44,8 +45,8 @@ struct State {
     site: usize,
     of: usize,
     random: RandomStart,
-    /// The structure at a revision.
-    now: Option<(u64, Result<Option<Modulated>, String>)>,
+    /// The structure in a snapshot.
+    now: Option<(SnapshotId, Result<Option<Modulated>, String>)>,
 }
 
 impl Waves {
@@ -94,16 +95,16 @@ impl Waves {
 }
 
 impl State {
-    /// Working the values out builds the model, so it is done once for a revision.
+    /// Working the values out builds the model, so it is done once for a snapshot.
     fn now(&mut self, snapshot: &Snapshot, phase: &Phase) -> Result<Option<Modulated>, String> {
         if phase.modulated.is_none() {
             return Ok(None);
         }
         match &self.now {
-            Some((revision, now)) if *revision == snapshot.revision => now.clone(),
+            Some((of, now)) if *of == SnapshotId::of(snapshot) => now.clone(),
             _ => {
                 let now = shared::current(snapshot, &phase.name);
-                self.now = Some((snapshot.revision, now.clone()));
+                self.now = Some((SnapshotId::of(snapshot), now.clone()));
                 now
             }
         }

@@ -56,7 +56,7 @@ impl Desk<'_> {
         match commands.iter().any(model::composed) {
             true => Action::Replace {
                 commands,
-                of: self.view.snapshot.revision,
+                of: self.view.now(),
             },
             false => Action::Change(commands),
         }
@@ -64,7 +64,7 @@ impl Desk<'_> {
 
     /// For a button. A refusal is shown at the foot of the window.
     pub fn change(&self, commands: Vec<Command>) {
-        let base = self.view.snapshot.revision;
+        let base = self.view.now();
         let action = self.action(commands);
         self.session.send(action, base, Subject::Window);
     }
@@ -74,7 +74,7 @@ impl Desk<'_> {
         let edit = Edit {
             key: key.to_owned(),
             text,
-            base: self.view.snapshot.revision,
+            base: self.view.now(),
             changed: true,
         };
         self.enter(edit, commands);
@@ -124,7 +124,7 @@ impl Desk<'_> {
         }
         if response.has_focus() && self.edits.current(key).is_none() {
             let before = self.edits.text(key).unwrap_or(shown).to_owned();
-            let base = self.view.snapshot.revision;
+            let base = self.view.now();
             self.edits.begin(key, before, base);
         }
         if response.changed() {

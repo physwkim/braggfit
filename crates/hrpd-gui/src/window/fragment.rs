@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::desk::{Desk, caption, colored, heading, name};
 use super::structure::phase_of;
-use crate::session::{Action, Subject};
+use crate::session::{Action, SnapshotId, Subject};
 
 struct Made {
     snapshot: Arc<Snapshot>,
@@ -231,7 +231,7 @@ impl Fragmenting {
             {
                 let own = snapshot.experiment.bodies.iter().map(|own| json!(own));
                 let asked: Vec<Value> = own.chain([json!(body.body)]).collect();
-                let of = snapshot.revision;
+                let of = SnapshotId::of(snapshot);
                 let action = Action::Bodies { asked, of };
                 desk.session.send(action, of, Subject::Window);
             }

@@ -2,13 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use crate::session::SnapshotId;
+
 /// What was typed into one field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
     pub key: String,
     pub text: String,
-    /// The revision that was shown when the typing began.
-    pub base: u64,
+    /// The snapshot that was shown when the typing began.
+    pub base: SnapshotId,
     /// Whether anything was typed.
     pub changed: bool,
 }
@@ -29,7 +31,7 @@ pub struct Edits {
 }
 
 impl Edits {
-    pub fn begin(&mut self, key: &str, text: String, base: u64) {
+    pub fn begin(&mut self, key: &str, text: String, base: SnapshotId) {
         self.left = self.current.take().filter(|edit| edit.changed);
         self.current = Some(Edit {
             key: key.to_owned(),
@@ -121,18 +123,24 @@ impl Edits {
 mod tests {
     use super::*;
 
+    fn first() -> SnapshotId {
+        let project = crate::session::empty().unwrap();
+        SnapshotId::of(&project.snapshot())
+    }
+
     #[test]
     fn a_refused_text_stays_until_it_is_accepted_or_dropped() {
         let mut edits = Edits::default();
-        edits.begin("a", "1".into(), 3);
+        let base = first();
+        edits.begin("a", "1".into(), base);
         edits.typed("x".into());
         let edit = edits.finish("a").unwrap();
-        assert_eq!((edit.text.as_str(), edit.base), ("x", 3));
+        assert_eq!((edit.text.as_str(), edit.base), ("x", base));
         edits.sent(&edit);
         assert_eq!(edits.text("a"), Some("x"));
         edits.refuse(edit, "no".into());
         assert_eq!(edits.refused("a").unwrap().text, "x");
-        edits.begin("a", "x".into(), 4);
+        edits.begin("a", "x".into(), first());
         edits.cancel("a");
         assert_eq!(edits.text("a"), None);
     }
@@ -140,9 +148,9 @@ mod tests {
     #[test]
     fn a_field_can_be_left_for_one_that_is_drawn_before_it() {
         let mut edits = Edits::default();
-        edits.begin("b", "1".into(), 0);
+        edits.begin("b", "1".into(), first());
         edits.typed("3".into());
-        edits.begin("a", "2".into(), 0);
+        edits.begin("a", "2".into(), first());
         assert_eq!(edits.finish("b").unwrap().text, "3");
         edits.settle();
         assert!(edits.current("a").is_some());
@@ -152,9 +160,9 @@ mod tests {
     #[test]
     fn a_text_out_of_sight_is_not_lost() {
         let mut edits = Edits::default();
-        edits.begin("a", "1".into(), 0);
+        edits.begin("a", "1".into(), first());
         edits.typed("3".into());
-        edits.begin("b", "2".into(), 0);
+        edits.begin("b", "2".into(), first());
         edits.settle();
         assert_eq!(edits.refused("a").unwrap().text, "3");
     }
@@ -162,7 +170,7 @@ mod tests {
     #[test]
     fn a_field_that_was_only_looked_at_changes_nothing() {
         let mut edits = Edits::default();
-        edits.begin("a", "1".into(), 0);
+        edits.begin("a", "1".into(), first());
         assert_eq!(edits.finish("a"), None);
         assert_eq!(edits.text("a"), None);
     }

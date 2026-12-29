@@ -317,7 +317,7 @@ impl Sequence {
                 table: self.table.clone(),
                 cycles: self.cycles,
             };
-            let base = desk.view.snapshot.revision;
+            let base = desk.view.now();
             let action = Action::Sequence(order);
             desk.session.send(action, base, Subject::Window);
         }

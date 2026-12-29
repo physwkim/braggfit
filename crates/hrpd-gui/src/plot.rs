@@ -19,7 +19,7 @@ use rsplot::{
 };
 
 use crate::picture::{self, Observed, Scale};
-use crate::session::{Shown, Source};
+use crate::session::{Shown, SnapshotId, Source};
 use crate::table::shortened;
 
 pub struct Colors {
@@ -203,8 +203,8 @@ pub struct PatternPlot {
     lower: Plot1D,
     shown: Option<Arc<Shown>>,
     pub data: Observed,
-    /// The same pattern in another snapshot, by its revision.
-    pub other: Option<(u64, Observed)>,
+    /// The same pattern in another snapshot.
+    pub other: Option<(SnapshotId, Observed)>,
     /// Why there is none, although one was asked for.
     pub no_other: Option<String>,
     ruler: Ruler,
@@ -341,7 +341,7 @@ impl PatternPlot {
             job,
             file,
             revision: job.is_none().then_some(shown.snapshot.revision),
-            against: self.other.as_ref().map(|(revision, _)| *revision),
+            against: self.other.as_ref().map(|(id, _)| id.revision),
             smoothing: (self.smoothing)
                 .filter(|_| !self.data.is_against())
                 .map(Into::into),
@@ -521,20 +521,20 @@ impl PatternPlot {
         }
         .against(self.scale);
         let other = shown.overlay.as_ref().zip(shown.wanted.against);
-        let other = other.map(|(overlay, revision)| {
+        let other = other.map(|(overlay, id)| {
             let overlay = overlay.as_ref().map_err(String::clone)?;
             let (name, axis) = (&member.name, self.data.axis);
-            let curves = view::overlay(&overlay.curves, revision, name, axis)?;
+            let curves = view::overlay(&overlay.curves, id.revision, name, axis)?;
             let data = Observed::with(curves, &overlay.snapshot, name).against(self.scale);
-            Ok::<_, String>((revision, data))
+            Ok::<_, String>((id, data))
         });
-        let before_it = self.other.as_ref().map(|(revision, _)| *revision);
+        let before_it = self.other.as_ref().map(|(id, _)| *id);
         (self.other, self.no_other) = match other {
             None => (None, None),
             Some(Ok(other)) => (Some(other), None),
             Some(Err(reason)) => (None, Some(reason)),
         };
-        let laid = self.other.as_ref().map(|(revision, _)| *revision);
+        let laid = self.other.as_ref().map(|(id, _)| *id);
         let laid = laid.is_some() && laid != before_it;
         let params = &shown.values.params;
         let places = Places::of(&shown.values.experiment, params, &member.name).ok();
@@ -830,10 +830,10 @@ impl PatternPlot {
                     let word = across.word(self.data.axis);
                     self.readout += &format!("   {word} {:.5} 1/Å", ruler.drawn(angle));
                 }
-                if let Some((revision, other)) = &self.other
+                if let Some((id, other)) = &self.other
                     && let Some(value) = other.calculated_at(angle)
                 {
-                    self.readout += &format!("   in snapshot {revision} {value:.1}");
+                    self.readout += &format!("   in snapshot {} {value:.1}", id.revision);
                 }
             } else {
                 self.readout.clear();

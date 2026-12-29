@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::desk::{Desk, caption, colored, fact, heading, name};
 use super::{Purpose, Request};
 use crate::model::{self, NewBody};
-use crate::session::{Action, Export, Geometry, Subject};
+use crate::session::{Action, Export, Geometry, SnapshotId, Subject};
 use crate::{cells, curves};
 
 const FORMS: [(Form, &str); 3] = [
@@ -179,14 +179,14 @@ impl Atoms {
                 .map(|b| json!(b))
                 .collect();
             asked.push(new.asked());
-            let of = snapshot.revision;
+            let of = SnapshotId::of(snapshot);
             desk.session
                 .send(Action::Bodies { asked, of }, of, Subject::Window);
         }
     }
 
     pub fn geometry(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
-        let now = desk.view.snapshot.revision;
+        let now = desk.view.now();
         ui.horizontal(|ui| {
             caption(ui, desk.colors, "up to (Å)");
             let response = ui.add(TextEdit::singleline(&mut self.reach).desired_width(60.0));
@@ -277,7 +277,7 @@ impl Atoms {
                     Ok((asked, step)) => {
                         let phase = filled(&self.phase);
                         let action = Action::Polyhedra { phase, asked, step };
-                        let now = desk.view.snapshot.revision;
+                        let now = desk.view.now();
                         desk.session.send(action, now, Subject::Window);
                     }
                     Err(reason) => requests.push(Request::Refuse(reason)),
@@ -351,7 +351,7 @@ impl Atoms {
             })();
             match soft {
                 Ok(soft) => {
-                    let of = desk.view.snapshot.revision;
+                    let of = desk.view.now();
                     let action = Action::Restrain(soft);
                     desk.session.send(action, of, Subject::Window);
                 }
@@ -364,7 +364,7 @@ impl Atoms {
     }
 
     fn valences(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
-        let now = desk.view.snapshot.revision;
+        let now = desk.view.now();
         heading(ui, "Bond valence sums");
         for (label, hint, text) in [
             ("phase", "the only one", &mut self.phase),
@@ -466,7 +466,7 @@ impl Atoms {
             if ui.button("Calculate valence map").clicked() {
                 match self.asked_map() {
                     Ok(asked) => {
-                        let now = desk.view.snapshot.revision;
+                        let now = desk.view.now();
                         let action = Action::ValenceMap(Box::new(asked));
                         desk.session.send(action, now, Subject::Window);
                     }
@@ -537,7 +537,7 @@ impl Atoms {
             if ui.add_enabled(ready, button).clicked() {
                 match self.asked_survey() {
                     Ok(survey) => {
-                        let now = desk.view.snapshot.revision;
+                        let now = desk.view.now();
                         let action = Action::Survey(Box::new(survey));
                         desk.session.send(action, now, Subject::Window);
                     }

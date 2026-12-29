@@ -8,6 +8,7 @@ use hrpd_project::{AddCell, Snapshot};
 
 use super::desk::{Desk, caption, colored, name};
 use super::index::lebail;
+use crate::session::SnapshotId;
 
 const SIGNS: [&str; 6] = ["a Å", "b Å", "c Å", "α °", "β °", "γ °"];
 
@@ -28,17 +29,17 @@ pub struct Trying {
     name: String,
 }
 
-/// The last answer, with its revision, pattern and cell.
+/// The last answer, with its snapshot, pattern and cell.
 struct Last {
-    of: (u64, String, [f64; 6]),
+    of: (SnapshotId, String, [f64; 6]),
     answer: Result<Tried, String>,
 }
 
 #[derive(Clone, PartialEq)]
 enum Origin {
     Typed(String),
-    /// Revision, pattern and phase.
-    Phase(u64, String, String),
+    /// Snapshot, pattern and phase.
+    Phase(SnapshotId, String, String),
 }
 
 impl Default for Trying {
@@ -91,7 +92,7 @@ impl Trying {
             self.phase = None;
         }
         let origin = match phase {
-            Some(own) => Origin::Phase(snapshot.revision, pattern.into(), own.name.clone()),
+            Some(own) => Origin::Phase(SnapshotId::of(snapshot), pattern.into(), own.name.clone()),
             None => Origin::Typed(self.symbol.trim().into()),
         };
         if self.group.as_ref().is_none_or(|(own, _)| *own != origin) {
@@ -102,8 +103,8 @@ impl Trying {
             if let (Some(own), Ok(group)) = (phase, &group)
                 && let Ok(cell) = present(snapshot, [pattern, &own.name], group)
             {
-                let same = matches!(&self.group, Some((Origin::Phase(_, before, name), _))
-                    if before == pattern && *name == own.name);
+                let same = matches!(&self.group, Some((Origin::Phase(of, before, name), _))
+                    if of.opening == snapshot.opening && before == pattern && *name == own.name);
                 // A change elsewhere in the project leaves the sliders where they are.
                 if !same || cell != self.start {
                     (self.start, self.cell, self.middle) = (cell, cell, cell);
@@ -116,7 +117,7 @@ impl Trying {
             return;
         };
         self.cell = group.tied(self.cell);
-        let of = (snapshot.revision, pattern.to_owned(), self.cell);
+        let of = (SnapshotId::of(snapshot), pattern.to_owned(), self.cell);
         if self.tried.as_ref().is_none_or(|last| last.of != of) {
             let answer = Tried::of(snapshot, pattern, group, self.cell);
             self.tried = Some(Last { of, answer });

@@ -32,8 +32,8 @@ fn oblique() -> Command {
 fn client(path: &std::path::Path) -> (Session, Client) {
     let folder = path.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), None, || {}).unwrap();
-    session.send(Action::Serve(0), 0, Subject::Window);
-    let client = Client::new(&until("server", || session.place().server.clone()));
+    session.send(Action::Serve(0), session.view().now(), Subject::Window);
+    let client = Client::looking(&until("server", || session.place().server.clone()));
     let opened = client.call("open_project", json!({ "path": path, "base_revision": 0 }));
     opened.unwrap();
     (session, client)
@@ -81,8 +81,9 @@ fn a_phase_with_atoms_goes_to_the_usual_cell() {
 
     let (session, client) = client(&path);
     let theirs = client.call("conventional_cell", json!({})).unwrap();
-    let base = session.view().snapshot.revision;
-    let turn = json!({ "base_revision": base, "phase": "g", "axes": theirs["cells"][0]["axes"] });
+    let base = session.view().now();
+    let turn =
+        json!({ "base_revision": base.revision, "phase": "g", "axes": theirs["cells"][0]["axes"] });
     client.call("change_axes", turn).unwrap();
     let there = path.with_file_name("theirs.json");
     let saved = json!({ "kind": "project", "path": there });

@@ -97,12 +97,12 @@ fn a_name_for_a_replaced_project_is_not_that_of_the_next_one() {
     screen.click("Save as…");
     // Answered while the next one is still being read.
     let session = screen.session();
-    let base = session.view().snapshot.revision;
+    let base = session.view().now();
     session.send(Action::Open(file), base, Subject::Window);
     let path = there.join("first.hrpd");
     screen.too_late(&asked, &path);
     screen.settle();
-    assert_ne!(screen.session().view().snapshot.revision, base);
+    assert_ne!(screen.session().view().now(), base);
     assert!(!path.exists());
 }
 

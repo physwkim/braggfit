@@ -7,7 +7,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use hrpd_engine::{Experiment, Parameter, State, Term};
-use hrpd_gui::session::{Action, Answer, Session, Source, Subject};
+use hrpd_gui::session::{Action, Answer, Session, SnapshotId, Source, Subject};
 use hrpd_mcp::Opened;
 use hrpd_mcp::structure::{Shown as Drawn, Sight};
 use hrpd_project::{Author, Command, End, Method, Project};
@@ -15,13 +15,13 @@ use serde_json::json;
 
 use crate::common::{Client, folder, project, save, session, until};
 
-fn act(session: &Session, action: Action, base: u64) -> Answer {
+fn act(session: &Session, action: Action, base: SnapshotId) -> Answer {
     session.send(action, base, Subject::Window);
     until("answer", || session.answers().pop())
 }
 
 fn open(session: &Session, path: &Path) {
-    let base = session.view().snapshot.revision;
+    let base = session.view().now();
     act(session, Action::Open(path.into()), base)
         .result
         .unwrap();
@@ -78,7 +78,11 @@ fn it_starts_with_an_empty_project() {
     assert!(!session.unsaved());
     let shown = until("calculation", || session.shown());
     assert!(shown.judged.is_none());
-    let refused = act(&session, Action::Refine(Method::Rietveld), 0);
+    let refused = act(
+        &session,
+        Action::Refine(Method::Rietveld),
+        session.view().now(),
+    );
     assert!(refused.result.unwrap_err().contains("empty"));
 }
 
@@ -99,14 +103,14 @@ fn a_panic_ends_what_it_happened_in_and_nothing_else() {
         })
     };
     let session = Session::start(folder("panic"), Arc::new(reader), None, || {}).unwrap();
-    let failed = act(&session, Action::Open("bad".into()), 0).result;
+    let failed = act(&session, Action::Open("bad".into()), session.view().now()).result;
     let reason = failed.unwrap_err();
     assert!(
         reason.contains("panicked: a forced defect of the reader"),
         "{reason}"
     );
     open(&session, Path::new("good"));
-    let base = session.view().snapshot.revision;
+    let base = session.view().now();
     let count = session.view().history.len();
     let weight = |weight| Command::SetWeight {
         pattern: "pattern".into(),
@@ -156,13 +160,9 @@ fn a_panic_ends_what_it_happened_in_and_nothing_else() {
         let shown = session.shown()?;
         (shown.snapshot.revision == view.snapshot.revision && shown.curves.is_ok()).then_some(())
     });
-    act(
-        &session,
-        Action::Refine(Method::Rietveld),
-        view.snapshot.revision,
-    )
-    .result
-    .unwrap();
+    act(&session, Action::Refine(Method::Rietveld), view.now())
+        .result
+        .unwrap();
     let end = until("end", || {
         let view = session.view();
         let last = view.refinement.as_ref().filter(|job| job.id == 2)?;
@@ -175,19 +175,19 @@ fn a_panic_ends_what_it_happened_in_and_nothing_else() {
 #[test]
 fn own_changes_follow_each_other_and_those_of_others_do_not() {
     let session = opened("conflict", 500);
-    let base = session.view().snapshot.revision;
+    let base = session.view().now();
     // Both were typed while the first snapshot was shown.
     act(&session, set("g/scale", 1.1), base).result.unwrap();
     act(&session, set("g/a", 7.0), base).result.unwrap();
     assert!(session.unsaved());
     act(&session, Action::Serve(0), base).result.unwrap();
     let serving = session.place().server.clone().unwrap();
-    let client = Client::new(&serving);
-    let shown = session.view().snapshot.revision;
+    let client = Client::looking(&serving);
+    let shown = session.view().now();
     client
         .call(
             "set_parameters",
-            json!({ "base_revision": shown, "changes": [{ "name": "g/scale", "value": 1.2 }] }),
+            json!({ "base_revision": shown.revision, "changes": [{ "name": "g/scale", "value": 1.2 }] }),
         )
         .unwrap();
     // The change of the client appears by itself.
@@ -201,14 +201,15 @@ fn own_changes_follow_each_other_and_those_of_others_do_not() {
         .unwrap_err();
     assert!(refused.contains("someone else changed"), "{refused}");
     // The other way round.
-    let base = session.view().snapshot.revision;
+    let base = session.view().now();
     act(&session, set("g/scale", 1.4), base).result.unwrap();
-    let late = json!({ "base_revision": base, "changes": [{ "name": "g/scale", "value": 1.5 }] });
+    let late =
+        json!({ "base_revision": base.revision, "changes": [{ "name": "g/scale", "value": 1.5 }] });
     assert!(client.call("set_parameters", late).is_err());
     assert_eq!(session.view().snapshot.params["g/scale"].value, 1.4);
     // What is not saved here is only given up by the person.
     let file = folder("conflict").join("kept.json");
-    let now = session.view().snapshot.revision;
+    let now = session.view().now();
     let open = |base: u64| {
         let asked = json!({ "path": file, "base_revision": base, "discard_unsaved": true });
         client.call("open_project", asked)
@@ -218,14 +219,14 @@ fn own_changes_follow_each_other_and_those_of_others_do_not() {
     until("saved", || (!session.unsaved()).then_some(()));
     act(&session, set("g/scale", 1.6), now).result.unwrap();
     assert!(session.unsaved());
-    let refused = open(now + 1).unwrap_err();
+    let refused = open(now.revision + 1).unwrap_err();
     assert!(refused.contains("let the person open"), "{refused}");
     assert_eq!(session.view().snapshot.params["g/scale"].value, 1.6);
-    let now = session.view().snapshot.revision;
+    let now = session.view().now();
     act(&session, Action::Save(file.clone()), now)
         .result
         .unwrap();
-    open(now).unwrap();
+    open(now.revision).unwrap();
     act(&session, Action::StopServing, base).result.unwrap();
     assert!(std::net::TcpStream::connect(("127.0.0.1", serving.port)).is_err());
 }
@@ -233,7 +234,7 @@ fn own_changes_follow_each_other_and_those_of_others_do_not() {
 #[test]
 fn a_stage_that_fails_is_the_last() {
     let session = opened("last-stage", 50);
-    let start = session.view().snapshot.revision;
+    let start = session.view().now();
     let set = |state| Command::SetState {
         name: "g/scale".to_owned(),
         state,
@@ -249,13 +250,13 @@ fn a_stage_that_fails_is_the_last() {
     let answer = until("end", || session.answers().pop());
     let refused = answer.result.unwrap_err();
     assert!(refused.starts_with("stage 1 of 2 gave no"), "{refused}");
-    assert_eq!(session.view().snapshot.revision, start + 1);
+    assert_eq!(session.view().snapshot.revision, start.revision + 1);
 }
 
 #[test]
 fn a_fit_is_followed_and_its_curves_are_shown() {
     let session = opened("fit", 1500);
-    let base = session.view().snapshot.revision;
+    let base = session.view().now();
     let free = |name: &str| {
         let state = State::Free {
             min: None,
@@ -299,7 +300,7 @@ fn a_fit_is_followed_and_its_curves_are_shown() {
 #[test]
 fn closing_ends_a_running_fit() {
     let mut session = opened("closing", 40_000);
-    let base = session.view().snapshot.revision;
+    let base = session.view().now();
     let names: Vec<String> = session
         .view()
         .rows
@@ -356,7 +357,7 @@ fn nothing_holds_the_graphics_card_once_the_session_is_closed() {
     let path = folder("card-project").join("project.json");
     save(&project(300), &path);
     open(&session, &path);
-    let base = session.view().snapshot.revision;
+    let base = session.view().now();
     act(&session, Action::Serve(0), base).result.unwrap();
     let client = Client::new(session.place().server.as_ref().unwrap());
     // Its answer may be cut off by the close.

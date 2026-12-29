@@ -52,8 +52,8 @@ fn two_snapshots_are_laid_over_each_other() {
     screen.picture("overlay");
     assert!(screen.sees(&format!("Overlaid with snapshot {before}")));
     let plot = &screen.harness.state().plot;
-    let (revision, other) = plot.other.as_ref().unwrap();
-    assert_eq!(*revision, before);
+    let (id, other) = plot.other.as_ref().unwrap();
+    assert_eq!(id.revision, before);
     let own = plot.data.calculated.as_ref().unwrap();
     let other = other.calculated.as_ref().unwrap();
     let highest = |curve: &[f64]| curve.iter().copied().fold(0.0, f64::max);

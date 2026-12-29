@@ -339,7 +339,7 @@ fn turned(ui: &mut Ui, desk: &Desk<'_>, phase: &str, index: usize, own: &Convent
                 origin: [0.0; 3],
             };
             let commands = vec![Command::ChangeAxes(Box::new(change))];
-            let base = desk.view.snapshot.revision;
+            let base = desk.view.now();
             (desk.session).send(Action::Change(commands), base, Subject::Window);
         }
         let to = match there {

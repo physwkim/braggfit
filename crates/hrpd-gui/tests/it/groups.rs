@@ -12,7 +12,7 @@ use hrpd_project::{AddCell, Command, Method, Project};
 use serde_json::json;
 
 use crate::cell::counts;
-use crate::common::{Client, folder, save, setup, until};
+use crate::common::{Client, folder, id, save, setup, until};
 use crate::screen::{SIZES, Screen};
 use crate::structure::{PEROVSKITE, with};
 use hrpd_gui::session::{Action, Subject};
@@ -81,7 +81,11 @@ fn a_magnetic_group_becomes_the_symmetry_of_a_phase() {
     screen.settle();
     screen.picture("groups-magnetic");
 
-    screen.session().send(Action::Serve(0), 0, Subject::Window);
+    screen.session().send(
+        Action::Serve(0),
+        screen.session().view().now(),
+        Subject::Window,
+    );
     let client = Client::new(&until("server", || screen.session().place().server.clone()));
     let asked = json!({ "group": "123.345", "point": [0.5, 0.5, 0.5] });
     let theirs = client.call("magnetic_group", asked).unwrap();
@@ -228,7 +232,9 @@ fn the_reflections_of_a_fit_lead_to_the_group() {
         lebail: true,
     };
     let fit = Action::Stage(vec![lebail], Method::LeBail);
-    screen.session().send(fit, base, Subject::Window);
+    screen
+        .session()
+        .send(fit, id(screen.session(), base), Subject::Window);
     screen.until("the fit", |s| {
         let view = s.session().view();
         view.snapshot.revision > base + 1 && view.running().is_none()
@@ -245,7 +251,11 @@ fn the_reflections_of_a_fit_lead_to_the_group() {
     assert_eq!(best.groups[0].symbol, "P b n m");
     assert_eq!(best.against, []);
 
-    screen.session().send(Action::Serve(0), 0, Subject::Window);
+    screen.session().send(
+        Action::Serve(0),
+        screen.session().view().now(),
+        Subject::Window,
+    );
     let client = Client::new(&until("server", || screen.session().place().server.clone()));
     let told = client.call(
         "groups_from_reflections",

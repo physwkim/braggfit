@@ -13,6 +13,7 @@ use super::form_factor::{self, Whose};
 use super::{Purpose, Request};
 use crate::cells;
 use crate::magnetic::{self, Number, set};
+use crate::session::SnapshotId;
 
 #[derive(Default)]
 pub struct Structures {
@@ -41,8 +42,8 @@ struct State {
     sublattices: String,
     /// What the choices were worked out from, and they.
     found: Option<(Asked, Result<Choices, String>)>,
-    /// The structure at a revision.
-    now: Option<(u64, Result<Option<Now>, String>)>,
+    /// The structure in a snapshot.
+    now: Option<(SnapshotId, Result<Option<Now>, String>)>,
 }
 
 impl Default for State {
@@ -67,7 +68,7 @@ impl Default for State {
 
 #[derive(Clone, PartialEq)]
 struct Asked {
-    revision: u64,
+    of: SnapshotId,
     site: usize,
     k: [f64; 3],
     quantity: Quantity,
@@ -234,16 +235,16 @@ impl Structures {
 }
 
 impl State {
-    /// Working the values out builds the model, so it is done once for a revision.
+    /// Working the values out builds the model, so it is done once for a snapshot.
     fn now(&mut self, snapshot: &Snapshot, phase: &Phase) -> Result<Option<Now>, String> {
         if phase.magnetic.is_none() {
             return Ok(None);
         }
         match &self.now {
-            Some((revision, now)) if *revision == snapshot.revision => now.clone(),
+            Some((of, now)) if *of == SnapshotId::of(snapshot) => now.clone(),
             _ => {
                 let now = Now::of(snapshot, &phase.name);
-                self.now = Some((snapshot.revision, now.clone()));
+                self.now = Some((SnapshotId::of(snapshot), now.clone()));
                 now
             }
         }
@@ -311,7 +312,7 @@ impl State {
             false => Quantity::Moment,
         };
         self.own(ui, desk, &phase.name, requests);
-        self.find(desk.view.snapshot.revision, phase, sites[self.site].xyz, k);
+        self.find(desk.view.now(), phase, sites[self.site].xyz, k);
         let Some((_, found)) = &self.found else {
             return;
         };
@@ -477,9 +478,9 @@ impl State {
         });
     }
 
-    fn find(&mut self, revision: u64, phase: &Phase, position: [f64; 3], k: [f64; 3]) {
+    fn find(&mut self, of: SnapshotId, phase: &Phase, position: [f64; 3], k: [f64; 3]) {
         let asked = Asked {
-            revision,
+            of,
             site: self.site,
             k,
             quantity: self.quantity,
@@ -494,8 +495,8 @@ impl State {
         }
         let found = asked.own.clone();
         let found = found.and_then(|own| shared::choices(phase, position, k, self.quantity, &own));
-        let same = before
-            .is_some_and(|b| (b.site, b.k, b.quantity) == (asked.site, asked.k, asked.quantity));
+        let choice = |own: &Asked| (own.of.opening, own.site, own.k, own.quantity);
+        let same = before.is_some_and(|before| choice(&before) == choice(&asked));
         if let (Ok(choices), false) = (&found, same) {
             let mut all = choices.representations.iter();
             self.vector = 0;

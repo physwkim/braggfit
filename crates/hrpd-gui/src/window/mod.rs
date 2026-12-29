@@ -67,7 +67,7 @@ use hrpd_project::change::Layout as FileLayout;
 use hrpd_project::combine::Combination;
 use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
-use hrpd_project::{Command, FileList, Kind, Method, Snapshot};
+use hrpd_project::{Command, FileList, Kind, Method, Opening, Snapshot};
 
 use crate::edits::Edits;
 use crate::files::{self, Chooser, Question};
@@ -76,7 +76,9 @@ use crate::picture::Scale;
 use crate::plot::{Colors, Drag, PatternPlot, colors};
 use crate::scene::painter;
 use crate::search::Near;
-use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject, View};
+use crate::session::{
+    Action, Export, Pcr, Place, Session, Shown, SnapshotId, Source, Subject, View,
+};
 use crate::settings::{self, Settings};
 use crate::words::{self, Language};
 use crate::{cells, summary, table};
@@ -207,14 +209,14 @@ struct Asker {
     /// Lives as long as the form or the line of it that asked.
     form: Option<Weak<()>>,
     /// As [`View::project`] has it.
-    project: Option<u64>,
+    project: Option<Opening>,
 }
 
 struct Picked {
     purpose: Purpose,
     asker: Asker,
     /// What the person saw when they asked.
-    base: u64,
+    base: SnapshotId,
     paths: Vec<PathBuf>,
     /// Counts as open until the window has taken the answer.
     _open: Arc<()>,
@@ -689,7 +691,7 @@ impl App {
             input => (None, input),
         };
         if let Some(input) = input {
-            session.send(Action::Open(input), 0, Subject::Window);
+            session.send(Action::Open(input), session.view().now(), Subject::Window);
         }
         let (picks, picked) = channel();
         let (settings, unread) = match home.as_deref().map(settings::read) {
@@ -777,7 +779,7 @@ impl App {
     }
 
     fn send(&self, action: Action) {
-        let base = self.session.view().snapshot.revision;
+        let base = self.session.view().now();
         self.session.send(action, base, Subject::Window);
     }
 
@@ -791,7 +793,7 @@ impl App {
             form: Some(alive.map(Arc::downgrade).unwrap_or_default()),
             project: None,
         };
-        let project = self.session.view().project();
+        let project = Some(self.session.view().project());
         match purpose {
             Purpose::NewData
             | Purpose::NewStructures
@@ -850,7 +852,9 @@ impl App {
     fn is_there(&self, asker: &Asker) -> bool {
         let form = asker.form.as_ref();
         form.is_none_or(|form| form.strong_count() > 0)
-            && (asker.project.is_none() || asker.project == self.session.view().project())
+            && asker
+                .project
+                .is_none_or(|project| project == self.session.view().project())
     }
 
     fn ask(&self, ctx: &egui::Context, purpose: Purpose) {
@@ -860,7 +864,7 @@ impl App {
             _ => place.folder.clone(),
         };
         let question = question(&purpose, &folder, self.session.file().as_deref());
-        let base = self.session.view().snapshot.revision;
+        let base = self.session.view().now();
         let wait = (self.chooser)(question);
         let (picks, ctx) = (self.picks.clone(), ctx.clone());
         let (open, asker) = (Arc::clone(&self.dialogs), self.asker(&purpose));
@@ -1518,7 +1522,10 @@ impl App {
                         self.ask(&ctx, Purpose::Export(Export::Section));
                     }
                     let shown = self.session.shown();
-                    let seen = shown.as_ref().and_then(|shown| self.plot.seen(shown));
+                    // It may still be of the project before.
+                    let shown = (shown.as_ref())
+                        .filter(|shown| shown.snapshot.opening == view.project());
+                    let seen = shown.and_then(|shown| self.plot.seen(shown));
                     let button = ui.add_enabled(seen.is_some(), egui::Button::new("Plot image…"));
                     let about =
                         "The pattern, range and scale that the plot shows now, as a picture or a drawing of lines";
@@ -1710,7 +1717,7 @@ impl App {
             if refine.on_hover_text("Ctrl+R").clicked() {
                 self.send(Action::Refine(self.method));
             }
-            if !place.stages.is_empty() && view.at(place.opened).is_some() {
+            if !place.stages.is_empty() && place.opened.is_some_and(|id| view.at(id).is_some()) {
                 ui.add_enabled_ui(ready, |ui| {
                     ui.menu_button("Stages", |ui| {
                         ui.label("Frees what the input file says and refines");
@@ -1808,7 +1815,7 @@ impl App {
                 let place = self.session.place();
                 let mut params = view.snapshot.params.values();
                 let staged = !place.stages.is_empty()
-                    && view.at(place.opened).is_some()
+                    && place.opened.is_some_and(|id| view.at(id).is_some())
                     && !params.any(|param| matches!(param.state, State::Free { .. }));
                 let next = match staged {
                     true => ". The input file says what to free: press Stages",
@@ -2010,7 +2017,7 @@ impl App {
 
     /// Whether another snapshot was asked for beside the one that is shown.
     fn overlay(&self, ui: &mut Ui, shown: &Shown) -> bool {
-        let Some(revision) = shown.wanted.against else {
+        let Some(SnapshotId { revision, .. }) = shown.wanted.against else {
             return false;
         };
         let refused = match &shown.overlay {
@@ -2081,9 +2088,9 @@ impl App {
                     }
                 }
             });
-            let revision = view.snapshot.revision;
+            let now = view.now();
             let (session, fragment) = (&self.session, &mut self.fragment);
-            if (self.solid).show(ui, colors, session, revision, fragment) {
+            if (self.solid).show(ui, colors, session, now, fragment) {
                 self.side = Side::Fragment;
                 self.folded = false;
             }
@@ -2120,7 +2127,7 @@ impl App {
             ];
             let series = series.map(|(word, color)| (word.to_owned(), color));
             let other = self.plot.other.as_ref();
-            let other = other.map(|(revision, _)| (format!("snapshot {revision}"), colors.other));
+            let other = other.map(|(id, _)| (format!("snapshot {}", id.revision), colors.other));
             let series = series.into_iter().chain(other);
             for (visible, (word, color)) in self.plot.visible.iter_mut().zip(series) {
                 if is_list && word == "background" {
@@ -2248,7 +2255,7 @@ impl App {
             let wanted = self.session.wanted();
             let source = match shown.wanted.source {
                 Source::Current => None,
-                Source::Revision(revision) => Some(format!("Snapshot {revision}")),
+                Source::Revision(id) => Some(format!("Snapshot {}", id.revision)),
                 Source::Fit => Some("The last refinement".into()),
                 Source::File { file, .. } => Some(format!("File {file} of the series")),
             };
@@ -2295,7 +2302,8 @@ impl App {
                 }
             }
             let failed = |job: &hrpd_project::JobStatus| {
-                matches!(job.end, Some(hrpd_project::End::Failed(_)))
+                job.snapshot.opening == view.project()
+                    && matches!(job.end, Some(hrpd_project::End::Failed(_)))
             };
             let refused = shown.curves.is_err() || view.job.as_ref().is_some_and(failed);
             if shown.lacks_length && refused && ui.button("Give the scattering length").clicked() {
@@ -2401,7 +2409,7 @@ impl App {
             && let Some(command) = self.peaks.picked(pattern, peaks, pick)
         {
             let action = Action::Change(vec![command]);
-            let base = view.snapshot.revision;
+            let base = view.now();
             self.session.send(action, base, Subject::Window);
         }
         if let Some(pick) = self.plot.picked.take() {
@@ -2411,7 +2419,7 @@ impl App {
                 Ok(commands) => {
                     let action = Action::Change(commands);
                     self.session
-                        .send(action, snapshot.revision, Subject::Window);
+                        .send(action, SnapshotId::of(snapshot), Subject::Window);
                 }
                 Err(reason) => self.notice = Some((true, reason)),
             }
@@ -2431,7 +2439,7 @@ impl App {
                 Ok(commands) => {
                     let action = Action::Change(commands);
                     self.session
-                        .send(action, snapshot.revision, Subject::Window);
+                        .send(action, SnapshotId::of(snapshot), Subject::Window);
                 }
                 Err(reason) => self.notice = Some((true, reason)),
             }
@@ -2747,7 +2755,7 @@ impl App {
                         Ok(pcr) => {
                             form.sent = true;
                             form.reason = None;
-                            let base = self.session.view().snapshot.revision;
+                            let base = self.session.view().now();
                             self.session.send(Action::Pcr(pcr), base, Subject::Form);
                         }
                         Err(reason) => form.reason = Some(reason),
@@ -2797,7 +2805,8 @@ impl App {
                     path,
                     pattern,
                 };
-                self.session.send(action, snapshot.revision, Subject::Form);
+                self.session
+                    .send(action, SnapshotId::of(snapshot), Subject::Form);
             }
         }
     }
@@ -2815,7 +2824,7 @@ impl App {
                     wavelength: new.wavelength,
                     ..self.settings.clone()
                 });
-                let base = self.session.view().snapshot.revision;
+                let base = self.session.view().now();
                 self.session.send(Action::New(new), base, Subject::Form);
             }
         }

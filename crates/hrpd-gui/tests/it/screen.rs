@@ -225,7 +225,7 @@ impl Screen {
         !self.harness.state().asks_for_files()
             && !session.pending()
             && session.view().running().is_none()
-            && wanted.revision == session.view().snapshot.revision
+            && wanted.now == Some(session.view().now())
             && session.shown().is_some_and(|shown| shown.wanted == wanted)
             && waits.next().is_none()
     }

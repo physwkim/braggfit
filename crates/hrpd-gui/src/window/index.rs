@@ -327,7 +327,7 @@ impl Cells {
                 match self.read(pattern) {
                     Ok(index) => {
                         self.refused = None;
-                        let base = desk.view.snapshot.revision;
+                        let base = desk.view.now();
                         let action = Action::Index(Box::new(index));
                         desk.session.send(action, base, Subject::Window);
                     }
@@ -631,7 +631,7 @@ impl Cells {
                     pattern: pattern.clone(),
                     edit: PeakEdit::Rest { cell: cell.into() },
                 };
-                let base = desk.view.snapshot.revision;
+                let base = desk.view.now();
                 let action = Action::Change(vec![command]);
                 desk.session.send(action, base, Subject::Window);
             }
@@ -661,7 +661,7 @@ impl Cells {
                             cells: found.cells.iter().take(count).map(Trial::from).collect(),
                             threads: 0,
                         };
-                        let base = desk.view.snapshot.revision;
+                        let base = desk.view.now();
                         let action = Action::Compare(Box::new(compare));
                         desk.session.send(action, base, Subject::Window);
                     }
@@ -825,7 +825,7 @@ pub(super) fn lebail(ui: &mut Ui, desk: &Desk<'_>, phase: &mut String, of: &str,
         );
         if start.clicked() {
             let commands = vec![Command::AddCell(Box::new(add))];
-            let base = desk.view.snapshot.revision;
+            let base = desk.view.now();
             let action = Action::Stage(commands, Fit::LeBail);
             desk.session.send(action, base, Subject::Window);
         }

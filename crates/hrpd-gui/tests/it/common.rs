@@ -10,7 +10,7 @@ use hrpd_engine::{
     EnergyDispersive, Experiment, IncidentSpectrum, Line, Member, Phase, PulseShape, Radiation,
     Sampling, Setup, TermSpec, TimeOfFlight, Weighting,
 };
-use hrpd_gui::session::{Serving, Session};
+use hrpd_gui::session::{Serving, Session, SnapshotId};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Method, Project};
 use serde_json::{Value, json};
@@ -213,6 +213,14 @@ pub fn anonymous(path: &Path) -> Value {
     saved
 }
 
+/// One of the project that is open.
+pub fn id(session: &Session, revision: u64) -> SnapshotId {
+    SnapshotId {
+        opening: session.view().project(),
+        revision,
+    }
+}
+
 pub fn session(name: &str) -> Session {
     Session::start(folder(name), Arc::new(hrpd_cli::read), None, || {}).unwrap()
 }
@@ -240,6 +248,13 @@ impl Client {
         let line = head.lines().find(named).unwrap_or_default();
         client.session = line.split_once(": ").map_or("", |(_, id)| id).into();
         client.post(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        client
+    }
+
+    /// One that knows the project that is open, without which no revision may be named.
+    pub fn looking(serving: &Serving) -> Self {
+        let client = Self::new(serving);
+        client.call("view_state", json!({})).unwrap();
         client
     }
 

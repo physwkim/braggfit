@@ -806,7 +806,7 @@ impl Search {
                 match self.form.read(&desk.view.snapshot) {
                     Ok(search) => {
                         self.refused = None;
-                        let base = desk.view.snapshot.revision;
+                        let base = desk.view.now();
                         let action = Action::Search(Box::new(search));
                         desk.session.send(action, base, Subject::Window);
                     }

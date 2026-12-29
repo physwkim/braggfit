@@ -254,7 +254,7 @@ impl Vectors {
                 match self.read(pattern) {
                     Ok(waves) => {
                         self.refused = None;
-                        let base = desk.view.snapshot.revision;
+                        let base = desk.view.now();
                         let action = Action::Waves(Box::new(waves));
                         desk.session.send(action, base, Subject::Window);
                     }

@@ -9,7 +9,7 @@ use super::density::Maps;
 use super::desk::{Desk, caption, colored, fact, fold, heading, parameter_text};
 use crate::cells;
 use crate::notation::Notation;
-use crate::session::{Shown, View};
+use crate::session::{Shown, SnapshotId, View};
 use crate::{summary, table, words};
 
 const REJECTED: &str = "⚠ Numbers of the rejected run, not of the present model. The project kept \
@@ -54,7 +54,7 @@ pub fn show(
         let parts: [&mut dyn FnMut(&mut Ui); 3] = [
             &mut |ui| agreement(ui, desk, judged, &mut named),
             &mut |ui| {
-                values(ui, desk, judged);
+                values(ui, desk, shown, judged);
                 // These are of the snapshot, not of the run.
                 if !rejected {
                     correlations(ui, desk, shown);
@@ -295,9 +295,12 @@ fn net_moments(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
     }
 }
 
-fn values(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
+fn values(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>, judged: &Judged) {
     // The model may have become another one since.
-    let refined = judged.revision.and_then(|revision| desk.view.at(revision));
+    let refined = shown.zip(judged.revision).and_then(|(shown, revision)| {
+        let opening = shown.snapshot.opening;
+        desk.view.at(SnapshotId { opening, revision })
+    });
     let experiment = &refined.unwrap_or(&desk.view.snapshot).experiment;
     let title = match summary::rejected(judged) {
         true => "Values of the rejected run",

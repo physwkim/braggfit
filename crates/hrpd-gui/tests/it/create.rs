@@ -511,7 +511,7 @@ fn what_a_cif_has_wrong_is_said_when_it_is_added_and_when_a_project_is_opened() 
     screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
-    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let client = Client::looking(screen.session().place().server.as_ref().unwrap());
     let base = screen.session().view().snapshot.revision;
     let asked = json!({ "path": "lost.json", "base_revision": base });
     let told = client.call("open_project", asked).unwrap();

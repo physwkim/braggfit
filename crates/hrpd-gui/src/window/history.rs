@@ -4,15 +4,15 @@ use egui_extras::{Column, TableBuilder};
 use hrpd_project::Command;
 
 use super::desk::{Desk, colored, name};
-use crate::session::Source;
-use crate::table;
+use crate::session::{SnapshotId, Source};
+use crate::table::{self, Line};
 
 #[derive(Default)]
 pub struct History {
     /// `None` for the current one.
-    pub chosen: Option<u64>,
+    pub chosen: Option<SnapshotId>,
     /// `None` for the one before `chosen`.
-    pub against: Option<u64>,
+    pub against: Option<SnapshotId>,
 }
 
 impl History {
@@ -24,8 +24,12 @@ impl History {
     }
 
     fn list(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
-        let current = desk.view.snapshot.revision;
-        let known = |revision: &u64| desk.view.at(*revision).is_some();
+        let current = desk.view.now();
+        let id = |line: &Line| SnapshotId {
+            revision: line.revision,
+            ..current
+        };
+        let known = |id: &SnapshotId| desk.view.at(*id).is_some();
         self.chosen = self.chosen.filter(known);
         self.against = self.against.filter(known);
         let chosen = self.chosen.unwrap_or(current);
@@ -55,7 +59,7 @@ impl History {
                 body.rows(20.0, lines.len(), |mut row| {
                     // The latest is on top.
                     let line = &lines[lines.len() - 1 - row.index()];
-                    row.set_selected(line.revision == chosen);
+                    row.set_selected(id(line) == chosen);
                     let number = |value: Option<f64>| {
                         value.map_or_else(String::new, |value| format!("{value:.2}"))
                     };
@@ -75,7 +79,7 @@ impl History {
                     let response = row.response();
                     response.widget_info(|| {
                         let label = format!("snapshot {}", line.revision);
-                        let selected = line.revision == chosen;
+                        let selected = id(line) == chosen;
                         WidgetInfo::selected(Role::Row, true, selected, label)
                     });
                     if response
@@ -84,43 +88,53 @@ impl History {
                         })
                         .clicked()
                     {
-                        self.chosen = (line.revision != current).then_some(line.revision);
+                        self.chosen = (id(line) != current).then_some(id(line));
                     }
                 });
             });
     }
 
     fn compare(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
-        let current = desk.view.snapshot.revision;
+        let current = desk.view.now();
+        let id = |revision| SnapshotId {
+            revision,
+            ..current
+        };
         let chosen = self.chosen.unwrap_or(current);
-        let source = |revision| match revision == current {
+        let source = |id| match id == current {
             true => Source::Current,
-            false => Source::Revision(revision),
+            false => Source::Revision(id),
         };
         ui.horizontal(|ui| {
-            ui.strong(format!("Snapshot {chosen}"));
+            ui.strong(format!("Snapshot {}", chosen.revision));
             if ui.button("Show its curves").clicked() {
                 desk.session.show(source(chosen));
             }
             let back = egui::Button::new("Go back to it");
             if ui.add_enabled(chosen != current, back).clicked() {
-                desk.change(vec![Command::Restore { revision: chosen }]);
+                desk.change(vec![Command::Restore {
+                    revision: chosen.revision,
+                }]);
                 self.chosen = None;
             }
         });
         let before = desk.view.lines.iter().map(|line| line.revision);
-        let before = before.take_while(|revision| *revision < chosen).last();
-        let against = self.against.or(before).unwrap_or(chosen);
+        let before = before
+            .take_while(|revision| *revision < chosen.revision)
+            .last();
+        let against = self.against.or(before.map(id)).unwrap_or(chosen);
         ui.horizontal(|ui| {
             ui.label("Changes since");
             let combo = ComboBox::from_id_salt("against").width(70.0);
-            let response = combo.selected_text(against.to_string()).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.against, None, "the one before");
-                for line in &desk.view.lines {
-                    let text = line.revision.to_string();
-                    ui.selectable_value(&mut self.against, Some(line.revision), text);
-                }
-            });
+            let response = combo
+                .selected_text(against.revision.to_string())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.against, None, "the one before");
+                    for line in &desk.view.lines {
+                        let text = line.revision.to_string();
+                        ui.selectable_value(&mut self.against, Some(id(line.revision)), text);
+                    }
+                });
             name(ui.ctx(), response.response.id, "compare with");
             let overlay = ui.add_enabled(against != chosen, egui::Button::new("Overlay"));
             let overlay = overlay.on_hover_text("Draws the calculated curves of both");
@@ -142,7 +156,11 @@ impl History {
                 .striped(true)
                 .spacing([14.0, 4.0])
                 .show(ui, |ui| {
-                    for text in ["".into(), format!("in {against}"), format!("in {chosen}")] {
+                    for text in [
+                        "".into(),
+                        format!("in {}", against.revision),
+                        format!("in {}", chosen.revision),
+                    ] {
                         ui.label(colored(text, desk.colors.muted));
                     }
                     ui.end_row();
