@@ -17,7 +17,7 @@ pub fn color(kind: Grade, colors: &Colors) -> Color32 {
         Grade::NotConverged | Grade::NotASolution => colors.critical,
         Grade::Problems => colors.warning,
         Grade::AboveNoise | Grade::BelowNoise => colors.notice,
-        Grade::Converged => colors.ink,
+        Grade::Converged | Grade::Cancelled => colors.ink,
     }
 }
 

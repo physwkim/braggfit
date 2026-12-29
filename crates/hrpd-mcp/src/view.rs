@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site, Status};
 use hrpd_project::bragg::{extracted, left_out, partition};
 use hrpd_project::net::net_moments;
 use hrpd_project::{
@@ -1103,13 +1103,16 @@ pub fn progress(status: &JobStatus, asked: Option<usize>) -> Value {
     let (state, detail) = match &status.end {
         None => ("running", Value::Null),
         Some(End::Failed(reason)) => ("failed", json!(reason)),
-        Some(End::Refined { committed, .. }) => match committed {
+        Some(End::Refined { outcome, committed }) => match committed {
             Some(snapshot) => (
                 "converged",
                 json!(format!("made snapshot {}", snapshot.revision)),
             ),
             None => (
-                "not_converged",
+                match outcome.status {
+                    Status::Cancelled => "cancelled",
+                    _ => "not_converged",
+                },
                 json!("no snapshot was made: see get_result"),
             ),
         },

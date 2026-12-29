@@ -103,6 +103,7 @@ pub struct Verdict {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Grade {
+    Cancelled,
     NotConverged,
     NotASolution,
     Problems,
@@ -122,7 +123,9 @@ fn with_problems(problems: usize) -> String {
 impl Verdict {
     fn new(report: &Report, problems: usize, relative_weights: bool) -> Self {
         let chi2 = report.factors.chi2;
-        let (kind, text) = if let Some(reason) = not_converged(report) {
+        let (kind, text) = if report.status == Status::Cancelled {
+            (Grade::Cancelled, "Cancelled — result not applied".into())
+        } else if let Some(reason) = not_converged(report) {
             let text = format!("Not converged: {reason} — result not applied");
             (Grade::NotConverged, text)
         } else if report.factors.unexplained > UNEXPLAINED {
@@ -145,7 +148,10 @@ impl Verdict {
 
     /// Takes in problems that were found after it was made.
     fn count(&mut self, problems: usize) {
-        if !matches!(self.kind, Grade::NotConverged | Grade::NotASolution) {
+        if !matches!(
+            self.kind,
+            Grade::Cancelled | Grade::NotConverged | Grade::NotASolution
+        ) {
             self.kind = Grade::Problems;
             self.text = with_problems(problems);
         }
@@ -515,8 +521,7 @@ pub fn parse_list(text: &str) -> Result<Vec<f64>, String> {
 
 fn not_converged(report: &Report) -> Option<String> {
     match &report.status {
-        Status::Converged => None,
-        Status::Cancelled => Some("cancelled".into()),
+        Status::Converged | Status::Cancelled => None,
         Status::NotConverged(reason) if reason == "max_iterations" => Some(format!(
             "stopped at the iteration limit after {}",
             counted(report.iterations, "iteration")
@@ -919,8 +924,8 @@ mod tests {
             ),
             (
                 report(Status::Cancelled, 1.0, 0.0, 0),
-                Grade::NotConverged,
-                "Not converged: cancelled — result not applied",
+                Grade::Cancelled,
+                "Cancelled — result not applied",
             ),
             (
                 report(done(), 9.0, 0.51, 1),
@@ -960,5 +965,10 @@ mod tests {
         let problems = report(done(), 1.0, 0.0, 0);
         let judged = Judged::new(&problems, &empty(), vec!["a moment".into()]);
         assert_eq!(judged.verdict.text, "Converged · ⚠ 1 problem");
+        let cancelled = report(Status::Cancelled, 1.0, 0.0, 0);
+        let judged = Judged::new(&cancelled, &empty(), Vec::new());
+        assert!(judged.problems.is_empty());
+        let judged = Judged::new(&cancelled, &empty(), vec!["a moment".into()]);
+        assert_eq!(judged.verdict.kind, Grade::Cancelled);
     }
 }

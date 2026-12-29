@@ -2646,14 +2646,12 @@ fn a_running_fit_is_watched_and_cancelled() {
         "{returned:?} of {:?}",
         start.elapsed()
     );
-    assert_eq!(ended["state"], "not_converged");
+    assert_eq!(ended["state"], "cancelled");
     let result = client.call("get_result", json!({})).unwrap();
-    assert!(
-        result["problems"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("cancelled")
-    );
+    assert_eq!(result["verdict"]["kind"], "cancelled");
+    let problems = result["problems"].as_array().unwrap().iter();
+    let mut texts = problems.map(|own| own["text"].as_str().unwrap());
+    assert!(texts.all(|text| !text.contains("cancelled") && !text.contains("converged")));
     assert_eq!(shared.snapshot().revision, base);
 }
 
