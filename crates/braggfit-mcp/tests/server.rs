@@ -92,8 +92,8 @@ impl Place {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("project")).unwrap();
         // The server names files by the path with links and `..` resolved.
-        let root = root.canonicalize().unwrap();
         let folders = Folders::new(&root.join("project"), None).unwrap();
+        let root = folders.project().parent().unwrap().to_owned();
         let reader = |source: Source<'_>| {
             let Source::File(path) = source else {
                 return Err("only files here".into());
@@ -3008,7 +3008,7 @@ fn what_was_exported_is_opened_by_the_same_name() {
         )
     };
     open("it.json").unwrap();
-    let lost = open("other.json").unwrap_err();
+    let lost = open("other.json").unwrap_err().replace('\\', "/");
     assert!(
         lost.contains("/project") && lost.contains("/export"),
         "{lost}"
@@ -6705,7 +6705,7 @@ fn a_search_that_is_cancelled_or_not_repeated_says_so() {
 
     let missing = ended(search(json!({ "intensities": "no.int" })));
     assert_eq!(missing["state"], "failed");
-    let folder = place.root.join("project/no.int");
+    let folder = place.root.join("project").join("no.int");
     assert!(
         missing["detail"]
             .as_str()
@@ -8887,11 +8887,11 @@ fn structure_factors_are_those_of_the_list_of_reflections() {
     assert_eq!(found["operations"].as_array().unwrap().len(), 48);
     assert!(!found["subgroups"].as_array().unwrap().is_empty());
     let asked = json!({ "what": "factors", "cif": "none.cif", "radiation": "xray", "d_min": 1 });
-    let refused = factors(asked).unwrap_err();
+    let refused = factors(asked).unwrap_err().replace('\\', "/");
     assert!(refused.contains("project/none.cif"), "{refused}");
     std::fs::write(place.root.join("project/wrong.cif"), "10 1 1\n").unwrap();
     let asked = json!({ "what": "factors", "cif": "wrong.cif", "radiation": "xray", "d_min": 1 });
-    let refused = factors(asked).unwrap_err();
+    let refused = factors(asked).unwrap_err().replace('\\', "/");
     assert!(refused.contains("project/wrong.cif: "), "{refused}");
     let peroxide = "4\nperoxide\nO 0 0 0\nO 1.46 0 0\nH 0 0.95 0\nH 1.46 0 0.95\n";
     std::fs::write(place.root.join("project/peroxide.xyz"), peroxide).unwrap();

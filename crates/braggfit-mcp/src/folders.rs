@@ -13,9 +13,15 @@ pub struct Folders {
     own: Mutex<BTreeSet<PathBuf>>,
 }
 
-fn real(path: &Path) -> Result<PathBuf, String> {
-    path.canonicalize()
-        .map_err(|error| format!("{}: {error}", path.display()))
+/// `path` with links and `..` resolved. Windows gives it as `\\?\C:\a`, which other programs, LaTeX
+/// among them, do not take.
+pub(crate) fn real(path: &Path) -> Result<PathBuf, String> {
+    let told = |error| format!("{}: {error}", path.display());
+    let real = path.canonicalize().map_err(told)?;
+    let plain = real.to_str().and_then(|own| own.strip_prefix(r"\\?\"));
+    let plain = plain.map(PathBuf::from);
+    let same = plain.filter(|own| own.canonicalize().is_ok_and(|own| own == real));
+    Ok(same.unwrap_or(real))
 }
 
 impl Folders {
@@ -269,8 +275,9 @@ mod tests {
         assert_eq!(folders.input(&whole).unwrap(), whole);
 
         write("export/a");
-        let both = read("a").unwrap_err();
+        let both = read("a").unwrap_err().replace('\\', "/");
         assert!(both.contains("project/a") && both.contains("export/a"));
+        assert!(!both.contains('?'), "{both}");
         std::fs::remove_file(root.join("export/a")).unwrap();
         #[cfg(unix)]
         symlink(root.join("project/a"), root.join("export/a")).unwrap();
@@ -279,6 +286,7 @@ mod tests {
             read("c").unwrap_err(),
             folders.inputs(&["a".into(), "c".into()]).unwrap_err(),
         ] {
+            let lost = lost.replace('\\', "/");
             assert!(lost.starts_with("c is neither"), "{lost}");
             assert!(lost.contains("/project") && lost.contains("/export"));
         }

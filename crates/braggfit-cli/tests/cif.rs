@@ -10,6 +10,11 @@ use braggfit_mcp::magnetic::Own;
 use braggfit_mcp::structure::{Basis, Mode};
 use braggfit_mcp::view::{structure, structure_file};
 
+/// A `\` would begin an escape in the text of an input.
+fn in_input(path: &Path) -> String {
+    path.to_str().unwrap().replace('\\', "/")
+}
+
 #[test]
 fn the_structure_is_that_of_the_project() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny.toml");
@@ -212,13 +217,13 @@ fn a_magnetic_cif_is_written_and_read_with_its_form_factors() {
     let folder = scratch::folder().join("magnetic-cif");
     std::fs::create_dir_all(&folder).unwrap();
     let start = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
-    let start = start.replace("tiny.xye", data.join("tiny.xye").to_str().unwrap());
+    let start = start.replace("tiny.xye", &in_input(&data.join("tiny.xye")));
     let general = "../../../braggfit-engine/tests/data/general.cif";
     let neutrons = start
-        .replace(general, data.join(general).to_str().unwrap())
+        .replace(general, &in_input(&data.join(general)))
         .replace("polarization = 0.5", "radiation = \"neutron\"");
     let table = data.join("made_up_ions.txt");
-    let ion = format!("{{ table = \"{}\", ion = \"MX2\" }}", table.display());
+    let ion = format!("{{ table = \"{}\", ion = \"MX2\" }}", in_input(&table));
     let run = |action: &str, name: &str, text: &str, options: &[&str]| {
         let input = folder.join(name);
         std::fs::write(&input, text).unwrap();
@@ -243,7 +248,7 @@ fn a_magnetic_cif_is_written_and_read_with_its_form_factors() {
     assert!(done, "{said}");
 
     let general = data.join(general);
-    let from_file = neutrons.replace(general.to_str().unwrap(), "m.mcif");
+    let from_file = neutrons.replace(&in_input(&general), "m.mcif");
     let with =
         |label: &str| format!("{from_file}\nmagnetic_form_factors = {{ {label} = {ion} }}\n");
     let project = |name: &str, text: &str| {
@@ -315,7 +320,7 @@ fn of_neutrons(folder: &Path, file: &str, further: &str) -> std::path::PathBuf {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let start = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
     let text = start
-        .replace("tiny.xye", data.join("tiny.xye").to_str().unwrap())
+        .replace("tiny.xye", &in_input(&data.join("tiny.xye")))
         .replace("polarization = 0.5", "radiation = \"neutron\"")
         .replace("../../../braggfit-engine/tests/data/general.cif", file);
     let input = folder.join(format!("{file}.toml"));
@@ -330,7 +335,7 @@ fn a_structure_is_the_same_in_the_og_setting_and_in_its_magnetic_cell() {
     let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/made_up_ions.txt");
     let factor = format!(
         "magnetic_form_factors = {{ Mn1 = {{ table = \"{}\", ion = \"MX2\" }} }}\n",
-        table.display()
+        in_input(&table)
     );
     let operations = "loop_\n_space_group_symop_magn_operation.id
 _space_group_symop_magn_operation.xyz\n1 x,y,z,+1\n2 -y,x,z,+1\n3 -x,-y,z,+1\n4 y,-x,z,+1\n";
@@ -398,7 +403,7 @@ Mn1 x 1 3 0\nMn1 y 1 0 3\n";
     std::fs::write(folder.join("helix.mcif"), text).unwrap();
     let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/made_up_ions.txt");
     let open = |label: &str| {
-        let table = table.display();
+        let table = in_input(&table);
         let given = format!(
             "magnetic_form_factors = {{ {label} = {{ table = \"{table}\", ion = \"MX2\" }} }}\n"
         );

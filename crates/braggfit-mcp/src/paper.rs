@@ -9,6 +9,7 @@ use base64::Engine as _;
 use braggfit_project::Project;
 
 use crate::archive::{self, Items, Made, blocks};
+use crate::folders::real;
 use crate::plot::{self, Plot, picture};
 
 /// What the person adds to the refinement.
@@ -120,10 +121,9 @@ impl Kind {
                 Err(format!("{name}: LaTeX takes PNG, JPEG and PDF, not SVG"))
             }
             (Self::Latex, _) => {
-                let whole = |path: &Path| path.canonicalize().map_err(|e| format!("{name}: {e}"));
-                let picture = whole(own)?;
+                let picture = real(own)?;
                 let folder = report.parent().filter(|folder| *folder != Path::new(""));
-                let folder = whole(folder.unwrap_or(Path::new(".")))?;
+                let folder = real(folder.unwrap_or(Path::new(".")))?;
                 let picture = picture.strip_prefix(&folder).unwrap_or(&picture);
                 let text = picture.display().to_string().replace('\\', "/");
                 if text.contains(['%', '#', '{', '}', '~', '^', '$', '&', '"']) {
