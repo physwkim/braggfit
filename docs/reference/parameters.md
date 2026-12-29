@@ -149,6 +149,6 @@ then shows distances, angles and the torsions about bonds outside rings, with th
 `O2 -x+1,y,z`. The fragment is moved to where most of its atoms are those of the list, and an image is a point without an
 atom in the body.
 
-**Command line:** `braggfit fragment pbso4.h5 S --whole --without-bonds Pb-O --body so4 --save with-so4.h5` does the same: atoms by
-their labels, an image as "O3 x,-y+1/2,z". What is printed as `[[body]]` goes into an input, and `--save` writes the project
+**Command line:** `braggfit fragment pbso4.h5 S --whole --without-bonds Pb-O --body so4 --save with-so4.h5` does the same: atoms
+by their labels, an image as "O3 x,-y+1/2,z". What is printed as `[[body]]` goes into an input, and `--save` writes the project
 with the body in it. **AI client:** `fragment`.

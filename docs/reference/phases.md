@@ -225,9 +225,9 @@ leaves the magnetic ones alone.
 
 ## Which intensities are extracted
 
-`extraction` beside `lebail`, or in the file of `braggfit lebail`, says which of these intensities the data give, as the options of
-a Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
-= 1.4 } }`.
+`extraction` beside `lebail`, or in the file of `braggfit lebail`, says which of these intensities the data give, as the options
+of a Pawley fit do:
+`extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread = 1.4 } }`.
 
 | Key | Meaning |
 |---|---|

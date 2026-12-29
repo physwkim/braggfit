@@ -1,8 +1,8 @@
 # BraggFit
 
-BraggFit refines crystal structures against powder diffraction patterns, by the Rietveld and the Le Bail method. It is for
-beamline users and anyone else with a merged pattern: X-rays or neutrons, by angle, time of flight or energy. There is a
-window, `braggfit-gui`, and a command line, `braggfit`; an AI client can work in the same project beside you.
+BraggFit refines crystal structures against powder diffraction patterns, by the Rietveld and the Le Bail method. It is
+for beamline users and anyone else with a merged pattern: X-rays or neutrons, by angle, time of flight or energy. There
+is a window, `braggfit-gui`, and a command line, `braggfit`; an AI client can work in the same project beside you.
 
 ![A mixture of two phases refined in the window](docs/guide/mixture.png)
 

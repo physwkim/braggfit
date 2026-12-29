@@ -41,9 +41,9 @@ nuclear, magnetic and mixed observations instead.
 
 ## List of reflections
 
-`braggfit reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data (those centred outside,
-which a Le Bail fit takes along, are left out) with d, position, width, |F|² observed and calculated and the real and imaginary
-part of F; as a table, or as a CIF by the name of the file.
+`braggfit reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data (those centred
+outside, which a Le Bail fit takes along, are left out) with d, position, width, |F|² observed and calculated and the real and
+imaginary part of F; as a table, or as a CIF by the name of the file.
 
 - **Observed values** are Rietveld's partition of the data by the model. Their esd comes from the σ of the data alone, with the
   model, its background and the shares taken as exact, so it is too small where reflections overlap; there is none for data
@@ -123,9 +123,9 @@ are refused. Patterns by time of flight or energy get a wavelength that puts the
 
 ## Density maps
 
-`braggfit density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
-rms of the map and the nearest atom. The last column of the list has the other peaks within 3.5 Å, at most six, as their number
-in the list and the distance. The unit is e/Å³ with X-rays and fm/Å³ with neutrons.
+`braggfit density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over
+the rms of the map and the nearest atom. The last column of the list has the other peaks within 3.5 Å, at most six, as their
+number in the list and the distance. The unit is e/Å³ with X-rays and fm/Å³ with neutrons.
 
 **Window:** "Density" of the Result and Export ▸ Density. **AI client:** `density`, and `export` with `section` for a plane.
 
@@ -209,8 +209,8 @@ moment.
 
 ## Resonance at an absorption edge
 
-`braggfit anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt` says what resonant scattering changes in
-a pattern near an absorption edge, from a joint fit with a second X-ray pattern away from it.
+`braggfit anomalous-difference joint.h5 --pattern edge --reference far --out difference.txt` says what resonant scattering changes
+in a pattern near an absorption edge, from a joint fit with a second X-ray pattern away from it.
 
 - `without_resonance` is the pattern with the f′ and f″ that the model has in the second, and both the data and the model less it
   are written.

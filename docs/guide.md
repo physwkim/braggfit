@@ -9,9 +9,9 @@ lines left out here.
 
 ## 1. What BraggFit does, and how to build it
 
-BraggFit refines structures against powder patterns by the Rietveld method. It also does Le Bail fits, finds peaks, cells,
-atom positions and magnetic moments, and runs a model through a series of files. There are two programs over the same
-code: `braggfit-gui`, a window, and `braggfit`, for the command line.
+BraggFit refines structures against powder patterns by the Rietveld method. It also does Le Bail fits, finds peaks,
+cells, atom positions and magnetic moments, and runs a model through a series of files. There are two programs over the
+same code: `braggfit-gui`, a window, and `braggfit`, for the command line.
 
 It works on **merged patterns only**: a list of angle, intensity and, if you have it, σ. It does not read detector
 images, does not merge the modules or scans of a detector, and does not correct raw counts for dead time or
@@ -621,8 +621,8 @@ The columns before the volume are the rank and two figures of merit, then how ma
 `--compare` fits the whole pattern with the first cells and lists the space groups. Groups in one line cannot be told
 apart by their absences.
 
-**Check the peak list first.** One false peak can give a false cell. Here BraggFit leaves out six small bumps, because the
-like of each stands beside other strong lines too; the list of `braggfit peaks` marks them "not used". A line of an
+**Check the peak list first.** One false peak can give a false cell. Here BraggFit leaves out six small bumps, because
+the like of each stands beside other strong lines too; the list of `braggfit peaks` marks them "not used". A line of an
 impurity is not told that way: take it out yourself, with `--unused` or in the window. The table of space groups is a
 help and not a verdict either.
 
@@ -677,14 +677,14 @@ net moment of A: 1.6334 μB per cell (-0.7897, -1.089, -1.125 along a, b, c), 1.
 Take the warning seriously: the second solution has the two atoms exchanged and fits as well.
 
 The table of magnetic form factors is not part of BraggFit. The example brings a made-up one. For your own work
-`scripts/fetch-magnetic-form-factors.sh` and the page [Magnetic structures](reference/magnetism.md#form-factors) tell how to
-supply the table. Tools has
-"Propagation vector", "Magnetic structures" and "Structure in 3D", and an `.mcif` file is read like a CIF.
+`scripts/fetch-magnetic-form-factors.sh` and the page [Magnetic structures](reference/magnetism.md#form-factors) tell how
+to supply the table. Tools has "Propagation vector", "Magnetic structures" and "Structure in 3D", and an `.mcif` file is
+read like a CIF.
 
 ## 7. Coming from FullProf or GSAS-II
 
-The button "Notation: BraggFit" switches the names and units in the window to those of FullProf or GSAS-II. Files keep the
-BraggFit ones.
+The button "Notation: BraggFit" switches the names and units in the window to those of FullProf or GSAS-II. Files keep
+the BraggFit ones.
 
 | FullProf | BraggFit | note |
 |---|---|---|
@@ -710,9 +710,9 @@ BraggFit ones.
 | `SH/L` | `pattern/S_L` + `pattern/H_L` | BraggFit starts each from half of it |
 | `Zero`, `Polariz.`, `Lam` | `pattern/zero`, `polarization`, `wavelength` | |
 
-**A `.pcr` into BraggFit.** In the window "Import" ▸ "FullProf PCR…". On the command line `braggfit-pcr check` says whether a
-file can be read, and `braggfit-pcr convert` writes a project folder. **A project as `.pcr`:** "Export" ▸ "PCR file for
-FullProf…", or `braggfit pcr`:
+**A `.pcr` into BraggFit.** In the window "Import" ▸ "FullProf PCR…". On the command line `braggfit-pcr check` says
+whether a file can be read, and `braggfit-pcr convert` writes a project folder. **A project as `.pcr`:** "Export" ▸ "PCR
+file for FullProf…", or `braggfit pcr`:
 
 ```sh
 mkdir -p try/pcr
@@ -738,8 +738,8 @@ altered:
 - restraints and rigid bodies: their atoms are written free
 - a thin plate, a film, some corrections of roughness and extinction: there is no counterpart
 
-If the curve of the `.pcr` would differ by more than 0.1 % of the highest point, BraggFit refuses and says so. `--anyway`
-writes the file all the same. The capillary example shows it:
+If the curve of the `.pcr` would differ by more than 0.1 % of the highest point, BraggFit refuses and says so.
+`--anyway` writes the file all the same. The capillary example shows it:
 
 ```sh exit=1
 braggfit pcr try/capillary.h5 --out try/pcr/capillary.pcr
@@ -823,7 +823,8 @@ LaB6/a 4.156945580923779 +- 2.592264445908806e-06
 
 Here Rwp is a fraction, not a percentage. `pattern` is the name of the pattern. `background`, `difference`, `I_errors`
 and `calculated_LaB6` lie beside the curves, the reflections are in `pattern/reflections_LaB6`, and the covariances in
-`refinement/covariance`. BraggFit itself reads back only the project in the file, so changing the tables changes nothing.
+`refinement/covariance`. BraggFit itself reads back only the project in the file, so changing the tables changes
+nothing.
 
 ### Troubleshooting
 

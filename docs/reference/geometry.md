@@ -27,9 +27,10 @@ until you set another.
 
 ## Restraints from the present values
 
-`braggfit restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
-value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put
-the values you know from elsewhere in their place. What the entries mean is under [restraints](parameters.md#restraints).
+`braggfit restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its
+present value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position
+changes. Put the values you know from elsewhere in their place. What the entries mean is under
+[restraints](parameters.md#restraints).
 
 **Window:** "Restrain to the present values" adds them to the model. **AI client:** over MCP `geometry` gives them with
 `sigma_distances` and `sigma_angles`.

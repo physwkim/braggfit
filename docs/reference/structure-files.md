@@ -13,8 +13,8 @@
 
 ## CIF of a structure
 
-`braggfit cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit. A phase that differs between the
-patterns needs `--pattern`.
+`braggfit cif lab6.h5 --out lab6.cif` writes the structure of a phase as CIF, with esds after a fit. A phase that differs between
+the patterns needs `--pattern`.
 
 The file has the number of the space group, the volume of the cell, the radiation, the wavelength and the R factors, with a block
 of its own for each of several patterns; Z and the formula only where the CIF of the phase gives Z. No temperature is known here:
@@ -111,17 +111,17 @@ Occupancies are averages over the waves.
 Over MCP `structure` and `export` of `drawing` take it as `mode`. In the window "Draw this representation" stands under the basis
 vectors, and the 3D view has a list of the amplitudes beside the name of the phase; "Export these arrows…" writes the file.
 
-**With a map.** `--map lab6.grd` lets VESTA open a map of `braggfit density` or `braggfit valence-map` with the structure; it lies in the
-folder of the drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the window it is
-the field "map". Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above that, and what it
-leaves out is printed.
+**With a map.** `--map lab6.grd` lets VESTA open a map of `braggfit density` or `braggfit valence-map` with the structure; it lies
+in the folder of the drawing, whose cell must be that of the map, so one cell is drawn, also of waves that need more. In the
+window it is the field "map". Its surface lies halfway between the highest maximum that is at no atom and the lowest atom above
+that, and what it leaves out is printed.
 
 **Window:** "Export a drawing…" under the polyhedra. **AI client:** over MCP it is `export` of `drawing`.
 
 **What was tried.** The files follow the published descriptions, for `.vesta` an unofficial one (vestacrystparser), and the tests
 read them back by those. VESTA 3.5.8 read `.vesta` (atoms, ellipsoids, moments, bonds, polyhedra and the map), `.mcif`, the CIF of
-`braggfit cif` and `.grd`, and wrote the same numbers back; how long it draws the arrows and at what height the surface was not looked
-at. `.fst` was not opened in FullProf Studio, nor `.sch` and `.dat` in their programs.
+`braggfit cif` and `.grd`, and wrote the same numbers back; how long it draws the arrows and at what height the surface was not
+looked at. `.fst` was not opened in FullProf Studio, nor `.sch` and `.dat` in their programs.
 
 ## The structure in 3D
 
@@ -180,10 +180,10 @@ start one from CIF files alone, to simulate from given steps.
 
 ## Simulated crystal data
 
-`braggfit simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase has
-between two angles, equivalents and satellites each for itself, as a list for `[data.intensities]` with `format = "columns"`. The
-values are F² of the cell, at a scale of 1, with extinction; an anisotropic one and magnetic domains count too, though a powder
-pattern refuses both.
+`braggfit simulate-crystal model.toml --out made.hkl --from 5 --to 60` writes every reflection that a single crystal of a phase
+has between two angles, equivalents and satellites each for itself, as a list for `[data.intensities]` with `format = "columns"`.
+The values are F² of the cell, at a scale of 1, with extinction; an anisotropic one and magnetic domains count too, though a
+powder pattern refuses both.
 
 - `--wavelength` takes another than the pattern's, and `--phase` chooses among several.
 - With `--counts 10000` for the strongest the values have Poisson noise and σ, else σ is 0, which needs `weighting = "unit"`.

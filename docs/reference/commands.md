@@ -101,5 +101,5 @@ the token in `BRAGGFIT_MCP_TOKEN`, or a random one printed on stderr. For the se
 
 ## Programs on top of BraggFit
 
-A program on top of `braggfit-project` sends `Command`s, which serde reads and writes, to `Project::execute`. `Refine`, `Sequence` and
-`Search` start a job with progress and cancel, one at a time; every result names the snapshot it belongs to.
+A program on top of `braggfit-project` sends `Command`s, which serde reads and writes, to `Project::execute`. `Refine`, `Sequence`
+and `Search` start a job with progress and cancel, one at a time; every result names the snapshot it belongs to.

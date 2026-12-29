@@ -228,9 +228,9 @@ In the window and in `set_model` these are the corrections `magnetic_lines`, `sa
 
 ## Representations
 
-`braggfit representations model.toml --atom Mn1 --wave 0,0,0.5` prints the list of representations. It starts with a table to print:
-for each operation its symmetry element and the matrix of every representation. A number other than 0, ±1 and ±i has a letter
-there, `a*` is its complex conjugate, and below stand the values, where possible as a formula such as exp(2πi/3) or
+`braggfit representations model.toml --atom Mn1 --wave 0,0,0.5` prints the list of representations. It starts with a table to
+print: for each operation its symmetry element and the matrix of every representation. A number other than 0, ±1 and ±i has a
+letter there, `a*` is its complex conjugate, and below stand the values, where possible as a formula such as exp(2πi/3) or
 exp(2πi(kz/2)). MCP answers with the same as `elements`, `matrices` and `constants`, and the window has the matrices beside the
 characters and "Copy the table" for all of them.
 
