@@ -50,6 +50,8 @@ pub struct Step {
     pub rows: Vec<usize>,
     pub refined: usize,
     pub tied: usize,
+    /// Positions of the fixed rows that the check does not free.
+    pub left: Vec<usize>,
     /// None if there is nothing that a click could free or fix.
     pub check: Option<(Check, Turn)>,
 }
@@ -65,6 +67,7 @@ impl Step {
         let free = those(&|row| matches!(row.state, State::Free { .. }));
         let tied = those(&|row| matches!(row.state, State::Tied(_))).len();
         let waiting = those(&|row| row.usual && row.state == State::Fixed);
+        let left = those(&|row| !row.usual && row.state == State::Fixed);
         let refined = free.len();
         let check = match refined {
             0 => Check::Fixed,
@@ -80,6 +83,7 @@ impl Step {
             rows,
             refined,
             tied,
+            left,
             check: turn.map(|turn| (check, turn)),
         }
     }
@@ -150,6 +154,14 @@ mod tests {
                 "{states:?}"
             );
         }
+    }
+
+    #[test]
+    fn what_a_click_leaves_fixed_is_told() {
+        use State::Fixed;
+        assert_eq!(atoms([Fixed, Fixed, Fixed]).left, [3]);
+        assert_eq!(atoms([FREE, FREE, Fixed]).left, [3]);
+        assert!(atoms([Fixed, FREE, FREE]).left.is_empty());
     }
 
     #[test]

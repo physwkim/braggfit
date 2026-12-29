@@ -63,17 +63,18 @@ pub fn list(
                         Turn::Fix(those) => ("Fixes", those),
                     };
                     let about = |ui: &mut Ui| {
-                        let names = those
-                            .iter()
-                            .map(|index| desk.shown(&rows[*index].name).name);
-                        let mut about: Vec<String> = names.take(12).collect();
-                        if those.len() > about.len() {
-                            about.push("…".into());
+                        let names = named(desk, those, 12).join("\n");
+                        ui.label(format!("{word} {}:\n{names}", those.len()));
+                        if !step.left.is_empty() {
+                            ui.label(left_out(desk, &step));
                         }
-                        ui.label(format!("{word} {}:\n{}", those.len(), about.join("\n")));
                     };
                     if boxed.on_hover_ui(about).clicked() {
                         parameters::turn(desk, place, turn);
+                    }
+                    if *check == Check::Some {
+                        let text = format!("{}/{}", step.refined, step.rows.len());
+                        ui.label(colored(text, desk.colors.muted));
                     }
                 }
                 None => {
@@ -108,6 +109,24 @@ pub fn list(
     chosen
 }
 
+/// The names of the first rows of these.
+fn named(desk: &Desk<'_>, those: &[usize], most: usize) -> Vec<String> {
+    let name = |index: &usize| desk.shown(&desk.view.rows[*index].name).name;
+    let mut names: Vec<String> = those.iter().take(most).map(name).collect();
+    if those.len() > most {
+        names.push("…".into());
+    }
+    names
+}
+
+fn left_out(desk: &Desk<'_>, step: &Step) -> String {
+    let names = named(desk, &step.left, 8).join(", ");
+    format!(
+        "The box of the step leaves out {}: {names}",
+        step.left.len()
+    )
+}
+
 /// The parameters of a step and what else belongs to it.
 pub fn show(
     ui: &mut Ui,
@@ -137,6 +156,9 @@ pub fn show(
             ui.label(colored(step.count(), desk.colors.muted));
             parameters::turn_all(ui, desk, place, &step.rows, ["Refine all", "Fix all"]);
         });
+        if step.check.is_some() && !step.left.is_empty() {
+            ui.label(colored(left_out(desk, &step), desk.colors.muted));
+        }
         let angles = Axis::of(&member.setup) == Axis::Angle;
         if group == Group::Widths && angles {
             parameters::head(ui, desk, desk.notation.widths());

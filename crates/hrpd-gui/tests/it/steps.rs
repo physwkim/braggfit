@@ -94,6 +94,27 @@ fn the_box_of_a_step_refines_and_fixes_it() {
     screen.until("undone", |s| refined(s) == ["g/a", "g/b", "g/c"]);
 }
 
+/// The dash of the box alone does not say that something was left fixed, nor what.
+#[test]
+fn a_step_says_what_its_box_leaves_out() {
+    let path = folder("left").join("p.json");
+    save(&project(300), &path);
+    let mut screen = Screen::opened("left", &path, SIZES[0]);
+    screen.click("refine step 6 Widths");
+    screen.until("widths", |s| !refined(s).is_empty());
+    let step = {
+        let rows = &screen.session().view().rows;
+        hrpd_gui::steps::Step::of(rows, Group::Widths)
+    };
+    assert!(!step.left.is_empty());
+    let count = format!("{}/{}", step.refined, step.rows.len());
+    assert!(screen.sees(&count), "{}", screen.names());
+    screen.picture("left-list");
+    screen.click("6 Widths");
+    screen.until("the step", |s| s.sees("The box of the step leaves out"));
+    screen.picture("left-step");
+}
+
 #[test]
 fn only_what_is_there_is_ticked() {
     let ticks = |screen: &Screen| screen.harness.query_all_by_label("✔").count();
