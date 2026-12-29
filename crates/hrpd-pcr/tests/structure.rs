@@ -1,6 +1,7 @@
-use std::path::Path;
-
 use hrpd_pcr::{cif_notes, structure};
+
+#[path = "../../hrpd-io/tests/support/scratch.rs"]
+mod scratch;
 
 const MAGNETIC: &str = "data_m\n_cell_length_a 4\n_cell_length_b 5\n_cell_length_c 6
 _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90
@@ -12,8 +13,7 @@ _atom_site_moment.crystalaxis_y\n_atom_site_moment.crystalaxis_z\nMn1 0 0 4.6\n"
 
 #[test]
 fn every_structure_file_tells_the_notes_on_its_cif_once_with_the_phase() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("structure-notes");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = scratch::folder();
     let head = MAGNETIC.split("loop_").next().unwrap();
     let plain = format!(
         "{head}_space_group_name_H-M_alt 'P 1'\nloop_\n_atom_site_label\n_atom_site_fract_x\n\
