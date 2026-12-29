@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Line, Params, Phase, Radiation, Sampling, Setup, State, Status, calculate,
-    initial_parameters, lebail, rietveld,
+    Control, Line, Params, Phase, Radiation, Sampling, Setup, State, Status, bin_width_of,
+    calculate, check_bins, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -144,6 +144,45 @@ fn bins_must_fit_between_the_points() {
         setup.sampling = Sampling::Bins { width };
         assert!(calculate(&setup, &truth).is_err(), "{width}");
     }
+}
+
+#[test]
+fn bins_narrower_than_every_step_are_told() {
+    let (mut setup, truth) = averaged();
+    let start = start(&truth, &["pattern/background/0"]);
+    let told = |setup: &Setup| -> Vec<String> {
+        let outcome = rietveld(setup, &start, &Control::default()).unwrap();
+        let about = |text: &String| text.contains("bin width");
+        outcome.warnings.into_iter().filter(about).collect()
+    };
+    assert_eq!(told(&setup), [""; 0]);
+    setup.sampling = Sampling::Bins { width: 0.5 * WIDTH };
+    let warnings = told(&setup);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("0.005000 °") && warnings[0].contains("0.010000 °"));
+
+    // An excluded region.
+    setup.sampling = Sampling::Bins { width: WIDTH };
+    let data = Arc::make_mut(&mut setup.data);
+    data.two_theta.drain(1000..2000);
+    data.intensity.drain(1000..2000);
+    data.sigma.as_mut().unwrap().drain(1000..2000);
+    assert_eq!(told(&setup), [""; 0]);
+}
+
+#[test]
+fn the_width_to_propose_is_the_least_step() {
+    let gap: Vec<f64> = [10.0, 10.01, 10.02, 10.5, 10.51].to_vec();
+    assert_eq!(bin_width_of(&gap), Some(0.01));
+    assert_eq!(check_bins(&gap, 0.01, "°").unwrap(), None);
+    for wrong in [&[][..], &[1.0], &[2.0, 1.0], &[1.0, 1.0]] {
+        assert_eq!(bin_width_of(wrong), None);
+    }
+    let times: Vec<f64> = (0..2000).map(|i| 1000.0 * 1.0004_f64.powi(i)).collect();
+    let width = bin_width_of(&times).unwrap();
+    assert_eq!(check_bins(&times, width, "µs").unwrap(), None);
+    let error = check_bins(&times, 1.1 * width, "µs").unwrap_err();
+    assert!(error.to_string().contains("µs apart"), "{error}");
 }
 
 #[test]

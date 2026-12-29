@@ -148,6 +148,7 @@ pub use restraints::polyhedra::{
 };
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint, Soft};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
+pub use sampling::{bin_width_of, check_bins};
 pub use shapes::{
     Asymmetry, AxisWidths, Folded, HalfWidths, InstrumentWidths, Numerical, PeakShape, Split,
     Symmetric, Triple, Voigt, VoigtWidths,
