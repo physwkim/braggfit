@@ -6807,7 +6807,11 @@ fn an_undone_refinement_is_not_the_result_of_the_project() {
     let result = || client.call("get_result", json!({}));
     let first = run();
     let second = run();
+    let job = json!({ "job": shared.job().unwrap().id() });
+    let revision = || client.call("job_status", job.clone()).unwrap()["revision"].clone();
+    assert_eq!(revision(), second);
     step("undo");
+    assert_eq!(revision(), shared.snapshot().revision);
     let shown = result().unwrap();
     assert_eq!(
         (&shown["revision"], &shown["note"]),

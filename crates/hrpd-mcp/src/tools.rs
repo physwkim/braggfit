@@ -3746,7 +3746,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells, and the structures of survey_structures, 50 at once: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
+        description = "How far a job is and how it ended: `revision`, that of the project now, for the base_revision of the next call; iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells, and the structures of survey_structures, 50 at once: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -3757,9 +3757,11 @@ impl Server {
             let project = server.project()?;
             let status = job_status(&project, asked.job)?;
             let mut value = progress(&status, asked.first_file);
-            if status.snapshot.opening != project.snapshot().opening {
+            let now = project.snapshot();
+            value["revision"] = json!(now.revision);
+            if status.snapshot.opening != now.opening {
                 value["former_project"] =
-                    json!("another project is open now: the revisions here are not of that one");
+                    json!("another project is open now: only `revision` is of that one");
             }
             let sequence = status.kind == hrpd_project::Kind::Sequence;
             if asked.against.is_some() || sequence && status.tally().accepted > 1 {
