@@ -112,8 +112,11 @@ impl Place {
         Self { root, http }
     }
 
+    /// One that has seen the state of what is open.
     fn client(&self) -> Client {
-        Client::new(self.http.port())
+        let client = Client::new(self.http.port());
+        let _ = client.call("view_state", json!({}));
+        client
     }
 
     /// The file of `project`, without who made its snapshots and in how many calls.
@@ -2911,6 +2914,87 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
 }
 
 #[test]
+fn a_revision_of_another_project_is_refused_until_the_client_has_looked() {
+    let shared = project(300, 50);
+    let place = Place::new("replaced", Some(shared.clone()));
+    let path = place.root.join("project").join("same.json");
+    let save = Command::Save { path: path.clone() };
+    shared.execute(save).unwrap();
+    let base = shared.snapshot().revision;
+    let change = json!([{ "name": "g/scale", "value": 3.0 }]);
+    let [client, other] = [place.client(), place.client()];
+    shared.execute(Command::Open { path }).unwrap();
+    assert_eq!(shared.snapshot().revision, base, "as in the file");
+
+    let new = Client::new(place.http.port());
+    for client in [&client, &new] {
+        for refused in [
+            client.set(base, change.clone()).map(drop),
+            client
+                .call("get_result", json!({ "revision": base }))
+                .map(drop),
+            client
+                .call("compare", json!({ "from": base, "to": base }))
+                .map(drop),
+        ] {
+            let reason = refused.unwrap_err();
+            assert!(reason.contains("view_state"), "{reason}");
+        }
+        client.call("list_parameters", json!({})).unwrap();
+        client.set(base, change.clone()).unwrap_err();
+    }
+    let reason = (other.call("open_project", json!({ "path": "same.json" }))).unwrap_err();
+    assert!(reason.contains("view_state"), "{reason}");
+    client.call("view_state", json!({})).unwrap();
+    assert_eq!(client.set(base, change.clone()).unwrap(), base + 1);
+
+    let again = json!({ "path": "same.json", "base_revision": base + 1, "discard_unsaved": true });
+    let opened = client.call("open_project", again).unwrap();
+    assert_eq!(opened["revision"], base);
+    let base = client.set(base, change).unwrap();
+    let (job, ended) = client.refine(base);
+    assert!(ended.get("former_project").is_none(), "{ended}");
+    let again = json!({ "path": "same.json", "base_revision": shared.snapshot().revision,
+        "discard_unsaved": true });
+    client.call("open_project", again).unwrap();
+    let ended = client.call("job_status", json!({ "job": job })).unwrap();
+    assert!(ended["former_project"].is_string(), "{ended}");
+}
+
+#[test]
+fn what_was_exported_is_opened_by_the_same_name() {
+    let root = scratch::folder().join("same-name");
+    let _ = std::fs::remove_dir_all(&root);
+    let [folder, export] = ["project", "export"].map(|name| root.join(name));
+    for made in [&folder, &export] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let shared = project(60, 5);
+    let folders = Folders::new(&folder, Some(&export)).unwrap();
+    let server = Server::new(Some(shared.clone()), folders, Arc::new(hrpd_cli::read));
+    let place = Place::serving(root, server);
+    let client = place.client();
+    let save = json!({ "kind": "project", "path": "it.json" });
+    client.call("export", save).unwrap();
+    assert!(export.join("it.json").exists());
+    let open = |name: &str| {
+        let base = shared.snapshot().revision;
+        client.call(
+            "open_project",
+            json!({ "path": name, "base_revision": base }),
+        )
+    };
+    open("it.json").unwrap();
+    let lost = open("other.json").unwrap_err();
+    assert!(
+        lost.contains("/project") && lost.contains("/export"),
+        "{lost}"
+    );
+    std::fs::copy(export.join("it.json"), folder.join("it.json")).unwrap();
+    assert!(open("it.json").unwrap_err().contains("both folders"));
+}
+
+#[test]
 fn every_tool_answers_for_a_pattern_without_a_phase() {
     let mut setup = project(1500, 50).snapshot().experiment.patterns[0]
         .setup
@@ -5593,7 +5677,7 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     let folder = place.root.join("project");
     let input = "[data]\nfile = \"search.xy\"\nsampling = { bin_width = 0.02 }\n\
                  weighting = \"sqrt\"\n\
-                 [instrument]\nwavelength = 1.5\npolarization = 0.9\naxial = [0.001, 0.002]\n\
+                 [instrument]\nwavelength = 1.5406\npolarization = 0.9\naxial = [0.001, 0.002]\n\
                  radius_mm = 700\n[specimen.capillary]\nmu_r = 0.06\noffset = true\n\
                  [[phase]]\nname = \"sulfate\"\ncif = \"search.cif\"\n\
                  [parameters]\n\"sulfate/scale\" = { refine = true }\n\
@@ -5614,7 +5698,7 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     let asked = json!({
         "patterns": ["search.xy"],
         "structures": [{ "path": "search.cif", "name": "sulfate" }],
-        "wavelength": 1.5,
+        "wavelength": 1.5406,
         "weighting": "sqrt",
         "mu_per_cm": 3.0,
         "instrument": {
@@ -5660,7 +5744,12 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
 
     with(json!({})).unwrap();
     let made = client.call("list_snapshots", json!({})).unwrap();
-    assert_eq!(refined(&json!({ "revision": made["current"] })), by_input);
+    let by_call = refined(&json!({ "revision": made["current"] }));
+    // μR is 0.06 in the one and 3 · 0.02 in the other.
+    for (name, value) in by_input.as_object().unwrap() {
+        let [a, b] = [value, &by_call[name]].map(|value| value.as_f64().unwrap());
+        assert!((a - b).abs() <= 1e-12 * a.abs(), "{name}: {a} {b}");
+    }
 
     // What only the intensities determine is ticked by now, and a Le Bail fit goes all the same.
     let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
@@ -5743,6 +5832,8 @@ fn a_new_project_takes_g_of_r_alone_or_beside_angles() {
     let asked_for = json!({ "name": "pattern/qdamp" });
     let falls = client.call("list_parameters", asked_for).unwrap();
     assert_eq!(falls["parameters"][0]["value"], json!(0.04), "{falls}");
+    let list = client.call("list_snapshots", json!({})).unwrap();
+    assert_eq!(list["snapshots"][0]["author"], "ai", "{list}");
     let undone = client.raw("undo", json!({ "base_revision": made["revision"] }));
     assert!(undone.is_err(), "what New made is the start: {undone:?}");
     let models = client.call("list_models", json!({})).unwrap();
@@ -6661,7 +6752,13 @@ fn one_undo_takes_back_what_one_call_changed() {
     let changed = shared.snapshot();
     assert_ne!(changed.params, start.params);
 
-    client.call("undo", base()).unwrap();
+    let undone = client.call("undo", base()).unwrap();
+    let step = undone["undone"].as_array().unwrap();
+    let revisions: Vec<_> = step.iter().map(|own| own["revision"].as_u64()).collect();
+    let last = changed.revision;
+    assert_eq!(revisions, [Some(last - 2), Some(last - 1), Some(last)]);
+    assert!(step[0]["made_by"].to_string().contains("g/scale"));
+    assert_eq!(step[0]["author"], "ai");
     assert_eq!(shared.snapshot().params, start.params);
     let list = client.call("list_snapshots", json!({})).unwrap();
     let entries = list["snapshots"].as_array().unwrap();
@@ -6670,7 +6767,8 @@ fn one_undo_takes_back_what_one_call_changed() {
     let last = &entries.last().unwrap()["made_by"];
     assert_eq!(*last, json!({ "undo": { "back_to": start.revision } }));
 
-    client.call("redo", base()).unwrap();
+    let redone = client.call("redo", base()).unwrap();
+    assert_eq!(redone["redone"], undone["undone"]);
     assert_eq!(shared.snapshot().params, changed.params);
     let error = client.call("redo", base()).unwrap_err();
     assert!(error.contains("there is nothing to redo"), "{error}");
@@ -7155,7 +7253,7 @@ fn seen() -> Seen {
 fn a_client_sees_the_window_and_points_at_something_there() {
     let shared = project(60, 5);
     let place = Place::new("beside", Some(shared.clone()));
-    let client = place.client();
+    let client = Client::new(place.http.port());
     let state = || client.call("view_state", json!({})).unwrap();
     assert_eq!(state()["window"], json!(null));
     let a = json!({ "parameter": "g/a", "words": "too long for this space group" });
@@ -7545,7 +7643,7 @@ fn an_instrument_of_another_program_starts_a_project_or_goes_onto_a_pattern() {
         "geometry": null, "axial": null, "radius_mm": null, "capillary_radius_mm": null,
     });
     std::fs::write(folder.join("kept.json"), kept.to_string()).unwrap();
-    asked(json!({ "instrument_file": "kept.json", "wavelength": 1.5 })).unwrap();
+    asked(json!({ "instrument_file": "kept.json", "wavelength": 1.5406 })).unwrap();
     let job = client
         .call("refine", json!({ "base_revision": current() }))
         .unwrap()["job"]

@@ -174,39 +174,84 @@ fn each_snapshot_names_its_author_even_after_a_refinement_and_a_reload() {
 }
 
 #[test]
-fn a_revision_number_is_not_given_again_after_an_open() {
+fn an_open_project_has_the_numbers_of_its_file_and_refuses_those_of_another() {
     let project = project(50);
     project.execute(Command::Restore { revision: 1 }).unwrap();
     let path = file("numbers.json");
     project
         .execute(Command::Save { path: path.clone() })
         .unwrap();
-    let old = project.snapshot().revision;
-    project
-        .execute_as(ai(old), Command::Open { path: path.clone() })
-        .unwrap();
+    let old = project.snapshot();
+    let base = old.revision;
+    let open = || Command::Open { path: path.clone() };
+    let before = project.seen_in(old.opening);
+    before.execute_as(ai(base), open()).unwrap();
     let now = project.snapshot();
-    assert_eq!(now.revision, 2 * old + 1);
-    let first = old + 1;
-    assert_eq!(
-        now.origin,
-        Origin::Changed(Command::Restore {
-            revision: first + 1
-        })
-    );
-    stale(project.execute_as(ai(old), scale(1.0)), old, now.revision);
-    assert!(matches!(
-        project.execute(Command::Restore { revision: old }),
-        Err(ProjectError::NoRevision(_))
-    ));
+    assert_eq!((now.revision, &now.origin), (base, &old.origin));
+    assert_ne!(now.opening, old.opening);
+    let unknown = |done: Result<Reply, ProjectError>| matches!(done, Err(ProjectError::Replaced(n)) if n == base);
+    assert!(unknown(before.execute_as(ai(base), scale(1.0))));
+    assert!(unknown(before.execute_as(ai(base), open())));
+    let refine = Command::Refine {
+        method: Method::Rietveld,
+    };
+    assert!(unknown(before.execute_as(ai(base), refine)));
+    let show = Command::Show {
+        revision: Some(base),
+    };
+    assert!(unknown(before.execute(show.clone())));
+    before.execute(Command::Show { revision: None }).unwrap();
+    assert!(project.snapshot().revision == base, "nothing was changed");
+
+    let after = project.seen_in(now.opening);
+    after.execute(show).unwrap();
+    after.execute_as(ai(base), scale(1.0)).unwrap();
+    let next = project.snapshot();
+    assert_eq!((next.revision, next.opening), (base + 1, now.opening));
     let again = file("numbers-again.json");
-    project
-        .execute(Command::Save {
-            path: again.clone(),
+    after
+        .execute(Command::Restore { revision: base })
+        .and_then(|_| {
+            project.execute(Command::Save {
+                path: again.clone(),
+            })
         })
         .unwrap();
-    let [a, b] = [path, again].map(|path| std::fs::read(path).unwrap());
-    assert!(a == b, "a file counts from 0 whatever the project did");
+    project.execute(Command::Open { path: again }).unwrap();
+    let last = project.snapshot();
+    assert_eq!(last.revision, base + 2);
+    assert_eq!(
+        last.origin,
+        Origin::Changed(Command::Restore { revision: base })
+    );
+}
+
+#[test]
+fn a_refinement_is_not_that_of_the_same_number_in_another_project() {
+    let project = project(50);
+    let fixed = Command::SetState {
+        name: "g/scale".into(),
+        state: State::Fixed,
+    };
+    project.execute(sqrt()).unwrap();
+    project.execute(fixed).unwrap();
+    let refine = Command::Refine {
+        method: Method::LeBail,
+    };
+    let path = file("before-the-fit.json");
+    project
+        .execute(Command::Save { path: path.clone() })
+        .unwrap();
+    let Reply::Started(job) = project.execute(refine).unwrap() else {
+        unreachable!();
+    };
+    let _ = job.wait();
+    let revision = project.snapshot().revision;
+    assert!(project.refinement_of(revision).is_some());
+    project.execute(Command::Open { path }).unwrap();
+    project.execute(scale(1.0)).unwrap();
+    assert_eq!(project.snapshot().revision, revision);
+    assert!(project.refinement_of(revision).is_none());
 }
 
 #[test]

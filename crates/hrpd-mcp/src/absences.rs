@@ -21,8 +21,7 @@ const MOST: usize = 20;
 #[serde(deny_unknown_fields)]
 pub struct GroupsFromReflections {
     /// A list to read instead of a phase: an .hkl file of FullProf from profile matching, with h k
-    /// l, multiplicity, intensity, σ, place and FWHM in each line. A relative path starts from the
-    /// project folder.
+    /// l, multiplicity, intensity, σ, place and FWHM in each line.
     pub path: Option<PathBuf>,
     /// Not needed when there is only one.
     pub pattern: Option<String>,

@@ -44,9 +44,13 @@ pub fn words(error: ProjectError) -> String {
             "{error}. Someone changed the project since; look at list_snapshots and compare \
              before trying again"
         ),
+        ProjectError::Replaced(_) => format!("{error}. {LOOK_FIRST}"),
         _ => error.to_string(),
     }
 }
+
+pub const LOOK_FIRST: &str =
+    "Call view_state for its revision, and look at what it holds before you change it";
 
 /// `*` in a pattern stands for any text.
 pub fn matches(pattern: &str, name: &str) -> bool {
@@ -771,7 +775,8 @@ fn ended(project: &Project, status: &JobStatus) -> Result<Found, String> {
     let mut found = of_job(status)?;
     if !found.judged.converged {
         let mut history = history(project)?;
-        history.retain(|snapshot| snapshot.revision <= status.snapshot.revision);
+        let end = (history.iter()).position(|snapshot| Arc::ptr_eq(snapshot, &status.snapshot));
+        history.truncate(end.map_or(0, |end| end + 1));
         found.judged.last_freed = last_freed(&history);
     }
     Ok(found)
@@ -800,7 +805,7 @@ pub fn found(
     if revision.is_none() {
         // One that made no snapshot is the last word on the snapshot it started from.
         if let Some(status) = refinement(project)
-            && status.snapshot.revision == current.revision
+            && Arc::ptr_eq(&status.snapshot, &current)
         {
             return ended(project, &status);
         }

@@ -22,7 +22,7 @@ use crate::cut::Cuts;
 use crate::guard::guarded;
 use crate::nexus::{self, Data, Group};
 use crate::peaks::Listed;
-use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot, container, results};
+use crate::{Author, Command, Fit, Opening, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
 pub const VERSION: u32 = 59;
@@ -168,26 +168,6 @@ struct SavedPhase {
 
 fn by_human(author: &Author) -> bool {
     *author == Author::Human
-}
-
-/// The same history with `first` as the first revision.
-pub(crate) fn numbered(history: Vec<Arc<Snapshot>>, first: u64) -> Vec<Arc<Snapshot>> {
-    let Some(old) = history.first().map(|snapshot| snapshot.revision) else {
-        return history;
-    };
-    if old == first {
-        return history;
-    }
-    let moved = |revision: u64| revision.saturating_sub(old).saturating_add(first);
-    let snapshots = history.into_iter().map(|snapshot| {
-        let mut snapshot = Arc::unwrap_or_clone(snapshot);
-        snapshot.revision = moved(snapshot.revision);
-        if let Some(revision) = snapshot.origin.back_to_mut() {
-            *revision = moved(*revision);
-        }
-        Arc::new(snapshot)
-    });
-    snapshots.collect()
 }
 
 /// Position of a shared value among those kept so far.
@@ -506,6 +486,7 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
     }
     let peaks: Vec<_> = saved.peaks.into_iter().map(Arc::new).collect();
     let mut history = Vec::new();
+    let opening = Opening::new();
     for (revision, mut snapshot) in saved.history.into_iter().enumerate() {
         let (experiment, cuts, needed) = at(&experiments, snapshot.experiment, "experiment")?;
         if saved.format_version < 31 {
@@ -537,6 +518,7 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
                 .and_then(|s| s.report.clone()),
         };
         let mut snapshot = Snapshot {
+            opening,
             revision: revision as u64,
             author: saved.author,
             origin: saved.origin,
@@ -590,8 +572,7 @@ pub(crate) fn write(path: &Path, history: &[Arc<Snapshot>]) -> Result<(), Projec
         path: path.display().to_string(),
         reason: format!("not saved: {reason}"),
     };
-    let numbered = numbered(history.to_vec(), 0);
-    let saved = save(&numbered).map_err(refuse)?;
+    let saved = save(history).map_err(refuse)?;
     if is_json(path) {
         let text = serde_json::to_string(&saved).map_err(|error| refuse(error.to_string()))?;
         // JSON has no NaN or infinity, which would only come to light when the file is opened.
@@ -601,7 +582,7 @@ pub(crate) fn write(path: &Path, history: &[Arc<Snapshot>]) -> Result<(), Projec
         });
     }
     let saved = serde_json::to_value(&saved).map_err(|error| refuse(error.to_string()))?;
-    let results = numbered.last().map(|last| results(last));
+    let results = history.last().map(|last| results(last));
     replace(path, |new| {
         guarded(|| {
             write_hdf5(new, results.as_deref().unwrap_or_default(), saved)?;

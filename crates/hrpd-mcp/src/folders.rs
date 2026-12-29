@@ -46,10 +46,43 @@ impl Folders {
         self.export.as_deref().unwrap_or(&self.project)
     }
 
-    /// A path to read; a relative one starts from the project folder.
-    #[must_use]
-    pub fn input(&self, path: &Path) -> PathBuf {
-        self.project.join(path)
+    /// A path to read. A relative one is looked for in both folders, since data are in the one and
+    /// what the server wrote is in the other.
+    pub fn input(&self, path: &Path) -> Result<PathBuf, String> {
+        if path.is_absolute() {
+            return Ok(path.to_owned());
+        }
+        let Some(export) = &self.export else {
+            return Ok(self.project.join(path));
+        };
+        let [here, there] = [&self.project, export].map(|folder| folder.join(path));
+        let shown = path.display();
+        match [&here, &there].map(|place| place.canonicalize().ok()) {
+            [Some(a), Some(b)] if a != b => Err(format!(
+                "{shown} is in both folders: give the whole path, {} or {}",
+                here.display(),
+                there.display()
+            )),
+            [Some(_), _] => Ok(here),
+            [None, Some(_)] => Ok(there),
+            [None, None] => Err(format!(
+                "{shown} is neither in the project folder {} nor in the export folder {}",
+                self.project.display(),
+                export.display()
+            )),
+        }
+    }
+
+    /// [`Self::input`] of many files; the error names every one that has none.
+    pub fn inputs(&self, paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+        let (found, lost): (Vec<_>, Vec<_>) = (paths.iter())
+            .map(|path| self.input(path))
+            .partition(Result::is_ok);
+        let lost: Vec<String> = lost.into_iter().filter_map(Result::err).collect();
+        match lost.is_empty() {
+            true => Ok(found.into_iter().filter_map(Result::ok).collect()),
+            false => Err(lost.join("; ")),
+        }
     }
 
     fn inside(&self, path: &Path) -> bool {
@@ -212,6 +245,40 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(root.join("outside")).unwrap().collect();
         assert_eq!(left.len(), 1);
         assert_eq!(std::fs::read(root.join("outside/old")).unwrap(), b"old");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_name_to_read_is_looked_for_in_both_folders() {
+        let root = place("read");
+        let folders = folders(&root);
+        let write = |name: &str| std::fs::write(root.join(name), "x").unwrap();
+        let read = |name: &str| folders.input(Path::new(name));
+        write("project/a");
+        write("export/b");
+        assert_eq!(read("a").unwrap(), folders.project.join("a"));
+        assert_eq!(read("b").unwrap(), folders.output().join("b"));
+        let whole = root.join("outside/c");
+        assert_eq!(folders.input(&whole).unwrap(), whole);
+
+        write("export/a");
+        let both = read("a").unwrap_err();
+        assert!(both.contains("project/a") && both.contains("export/a"));
+        std::fs::remove_file(root.join("export/a")).unwrap();
+        symlink(root.join("project/a"), root.join("export/a")).unwrap();
+        read("a").unwrap();
+        for lost in [
+            read("c").unwrap_err(),
+            folders.inputs(&["a".into(), "c".into()]).unwrap_err(),
+        ] {
+            assert!(lost.starts_with("c is neither"), "{lost}");
+            assert!(lost.contains("/project") && lost.contains("/export"));
+        }
+        let alone = Folders::new(&root.join("project"), None).unwrap();
+        assert_eq!(
+            alone.input(Path::new("c")).unwrap(),
+            alone.project.join("c")
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

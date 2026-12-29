@@ -55,7 +55,7 @@ impl Http {
         let mut sessions = LocalSessionManager::default();
         sessions.session_config.keep_alive = None;
         let service =
-            StreamableHttpService::new(move || Ok(server.clone()), Arc::new(sessions), config);
+            StreamableHttpService::new(move || Ok(server.for_client()), Arc::new(sessions), config);
         let (stop, secret) = (cancel.clone(), Arc::<str>::from(token.as_str()));
         let work = move || {
             if let Err(error) = runtime.block_on(serve(listener, service, secret, stop)) {

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_engine::State;
-use hrpd_project::Project;
+use hrpd_project::{Opening, Project, Snapshot};
 use rmcp::ServiceExt as _;
 use serde_json::Value;
 
@@ -97,6 +97,10 @@ pub struct Server {
     folders: Arc<Folders>,
     reader: Reader,
     painter: Option<structure::Painter>,
+    /// Whose revisions the client knows: it opened that project or was shown its state.
+    known: Arc<Mutex<Option<Opening>>>,
+    /// What was open when the call began that this clone is for.
+    called_on: Option<Opening>,
 }
 
 impl std::fmt::Debug for Server {
@@ -113,7 +117,10 @@ impl Server {
     /// clone of `project` meanwhile are seen here, and the other way round.
     #[must_use]
     pub fn new(project: Option<Project>, folders: Folders, reader: Reader) -> Self {
+        let opening = project.as_ref().map(|project| project.snapshot().opening);
         Self {
+            known: Arc::new(Mutex::new(opening)),
+            called_on: None,
             project: Arc::new(Mutex::new(project)),
             folders: Arc::new(folders),
             reader,
@@ -128,6 +135,23 @@ impl Server {
             painter: Some(painter),
             ..self
         }
+    }
+
+    /// For another client. It may have had revisions from a server before this one, of what was open
+    /// then.
+    fn for_client(&self) -> Self {
+        Self {
+            known: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    fn knows(&self, snapshot: &Snapshot) {
+        *self.known.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.opening);
+    }
+
+    fn has_seen(&self, opening: Opening) -> bool {
+        *self.known.lock().unwrap_or_else(PoisonError::into_inner) == Some(opening)
     }
 
     /// Serves one client on the standard input and output until it closes them.

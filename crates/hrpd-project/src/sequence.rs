@@ -22,6 +22,7 @@ use crate::job::End;
 use crate::nexus::{self, Data, Group};
 use crate::notes::sorted;
 use crate::summary::{self, Summary};
+use crate::tally::NAMED;
 use crate::{
     Axis, Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, refined, results,
 };
@@ -244,6 +245,27 @@ pub enum FileEnd {
     Failed(String),
 }
 
+impl FileEnd {
+    /// Why it was not accepted.
+    #[must_use]
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            Self::Accepted(_) => None,
+            Self::Rejected(fit) => Some(match &fit.report.status {
+                Status::NotConverged(reason) if reason == "max_iterations" => {
+                    "not converged at the iteration limit".into()
+                }
+                Status::NotConverged(reason) => reason.clone(),
+                _ => format!(
+                    "false minimum: {:.0} % of the peaks unexplained",
+                    100.0 * fit.report.factors.unexplained
+                ),
+            }),
+            Self::Failed(reason) => Some(reason.clone()),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FileFit {
     pub report: Report,
@@ -347,6 +369,17 @@ impl Sequence {
 
     /// Looks into the files.
     pub(crate) fn steps(&self) -> Result<Vec<Together>, ProjectError> {
+        let lost: Vec<_> = self.every_file().filter(|file| !file.is_file()).collect();
+        if !lost.is_empty() {
+            let shown = lost.iter().take(NAMED);
+            let shown: Vec<_> = shown.map(|file| file.display().to_string()).collect();
+            let more = match lost.len() - shown.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let reason = format!("there is no file {}{more}", shown.join(", "));
+            return Err(ProjectError::Refused(reason));
+        }
         let own = azint::items(&self.files, self.frames).into_iter();
         let mut steps: Vec<Together> = own.map(|item| vec![item]).collect();
         for other in &self.others {
@@ -840,20 +873,12 @@ impl Table {
     }
 
     fn row(&self, result: &FileResult, steps: &[Together]) -> Row {
-        let (kind, fit, message) = match &result.end {
-            FileEnd::Accepted(fit) => ("accepted", Some(fit), String::new()),
-            FileEnd::Rejected(fit) => {
-                let message = match &fit.report.status {
-                    Status::NotConverged(reason) => reason.clone(),
-                    _ => format!(
-                        "false minimum: {:.0} % of the peaks unexplained",
-                        100.0 * fit.report.factors.unexplained
-                    ),
-                };
-                ("rejected", Some(fit), message)
-            }
-            FileEnd::Failed(reason) => ("failed", None, reason.clone()),
+        let (kind, fit) = match &result.end {
+            FileEnd::Accepted(fit) => ("accepted", Some(fit)),
+            FileEnd::Rejected(fit) => ("rejected", Some(fit)),
+            FileEnd::Failed(_) => ("failed", None),
         };
+        let message = result.end.refusal().unwrap_or_default();
         let report = fit.map(|fit| &fit.report);
         let values = self.values.iter().map(|name| {
             let found = report?.values.iter().find(|value| value.name == *name)?;

@@ -174,6 +174,7 @@ fn a_sequence_refines_every_file_and_leaves_the_project() {
     let set = json!({ "base_revision": 0, "changes": free });
     let base = client.call("set_parameters", set)["revision"].clone();
     let files = ["data.xye", "none.xye", "data.xye"];
+    std::fs::write(folder.join("none.xye"), "no numbers\n").unwrap();
     std::fs::write(
         folder.join("run.txt"),
         "data.xye T=5K\nnone.xye 10\ndata.xye 20",
@@ -478,4 +479,27 @@ fn a_counted_g_of_r_gives_its_crystal_back_from_a_wrong_start() {
     for ((name, true_value, within), found) in truth.into_iter().zip(by_cli) {
         assert!((found - true_value).abs() < within, "{name}: {found}");
     }
+}
+
+#[test]
+fn what_a_control_file_lacks_without_moving_the_curve_raises_no_alarm() {
+    let folder = place("mcp-control-file");
+    let input = synthetic(&folder);
+    let text = std::fs::read_to_string(&input).unwrap();
+    let of = |start: &str| {
+        let own =
+            format!("cif = \"g.cif\"\nextinction = {{ model = \"empirical\", start = {start} }}\n");
+        std::fs::write(&input, text.replace("cif = \"g.cif\"\n", &own)).unwrap();
+        let mut client = Client::new(&folder, &[]);
+        client.call("open_project", json!({ "path": "p.toml" }));
+        let asked = json!({ "kind": "pcr", "path": format!("{start}.pcr"), "anyway": true });
+        let told = client.call("export", asked);
+        let own = told["left"].as_array().unwrap().iter();
+        let own = own.filter(|own| own["what"].to_string().contains("extinction"));
+        let own: Vec<bool> = own.map(|own| own["curve_differs"] == true).collect();
+        assert_eq!(own.len(), 1, "{told}");
+        own[0]
+    };
+    assert!(!of("1e-7"));
+    assert!(of("0.3"));
 }

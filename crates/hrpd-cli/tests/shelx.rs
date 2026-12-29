@@ -154,9 +154,20 @@ fn an_input_tells_of_a_displacement_below_zero_in_its_structure_file() {
     assert_eq!(project.snapshot().params["g/O2/uiso"].value, -0.002);
     let notes = input.notes(&folder, &project);
     assert!(
-        notes
-            .iter()
-            .any(|note| note.contains("O2 has a displacement below zero"))
+        notes.iter().any(
+            |note| note.starts_with("g: ") && note.contains("O2 has a displacement below zero")
+        )
+    );
+    let add = hrpd_project::Command::AddPhase {
+        name: "second".into(),
+        path: folder.join("a.cif"),
+    };
+    project.execute(add).unwrap();
+    let made = project.snapshot();
+    assert!(
+        made.notes().iter().any(|note| note.starts_with("second: ")),
+        "{:?}",
+        made.notes()
     );
     for args in [
         &["params", "a.toml"][..],

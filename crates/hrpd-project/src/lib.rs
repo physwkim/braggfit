@@ -64,6 +64,7 @@ pub mod zone;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -115,10 +116,23 @@ pub use waves::Waves;
 /// or a wrong structure.
 pub const UNEXPLAINED: f64 = 0.5;
 
+/// One opening of a project. Opening a file, the same one included, gives another one, never equal
+/// to any before it in this process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Opening(u64);
+
+impl Opening {
+    fn new() -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        Self(COUNT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    /// One more than that of the snapshot before it. A project never gives a number twice, not even
-    /// after [`Command::Open`], so that it names one snapshot for as long as the project lives.
+    /// With [`Self::revision`] it names one snapshot, also after [`Command::Open`].
+    pub opening: Opening,
+    /// The place in the history, from 0, as in the file of the project.
     pub revision: u64,
     pub author: Author,
     pub origin: Origin,
@@ -935,6 +949,8 @@ pub enum ProjectError {
     Attended(u64),
     #[error("revision {base} is out of date: the current one is {current}")]
     Stale { base: u64, current: u64 },
+    #[error("this is not the project that revision {0} was seen in: another one is open")]
+    Replaced(u64),
     #[error(
         "the person at the window has switched on \"Read only\": reading, plot and point_at are \
          allowed, changes, jobs and files are not"
@@ -1124,6 +1140,8 @@ pub struct Project {
     state: Arc<Mutex<Owned>>,
     /// Held while a file is written, so that the last of two saves is the one that stays.
     saving: Arc<Mutex<()>>,
+    /// Of the revisions that this clone is given, see [`Project::seen_in`].
+    known: Option<Opening>,
 }
 
 #[derive(Debug)]
@@ -1160,6 +1178,7 @@ impl Owned {
 
     fn commit_step(&mut self, made: Vec<Snapshot>) -> Arc<Snapshot> {
         for (index, mut next) in made.into_iter().enumerate() {
+            next.opening = self.current().opening;
             next.revision = self.current().revision + 1;
             next.same_step = index > 0;
             self.history.push(Arc::new(next));
@@ -1191,7 +1210,15 @@ impl Owned {
     }
 
     fn replace(&mut self, history: Vec<Arc<Snapshot>>, filed: bool) -> Arc<Snapshot> {
-        self.history = file::numbered(history, self.current().revision + 1);
+        let opening = Opening::new();
+        let of_this = |snapshot| {
+            let snapshot = Arc::unwrap_or_clone(snapshot);
+            Arc::new(Snapshot {
+                opening,
+                ..snapshot
+            })
+        };
+        self.history = history.into_iter().map(of_this).collect();
         self.saved = filed.then(|| self.current().revision);
         self.beside.touched = self.current().revision;
         self.beside.pointed = None;
@@ -1235,6 +1262,7 @@ impl Project {
         }
         let params = initial(&experiment)?;
         Ok(Self::with(vec![Arc::new(Snapshot {
+            opening: Opening::new(),
             revision: 0,
             author: Author::default(),
             origin: Origin::Start,
@@ -1266,7 +1294,35 @@ impl Project {
                 listeners: Vec::new(),
             })),
             saving: Arc::default(),
+            known: None,
         }
+    }
+
+    /// The same project for one who knows its revisions from `opening`: once another project has
+    /// come in its place, a revision that they name is refused.
+    #[must_use]
+    pub fn seen_in(&self, opening: Opening) -> Self {
+        Self {
+            known: Some(opening),
+            ..self.clone()
+        }
+    }
+
+    fn check_seen(&self, owned: &Owned, revision: u64) -> Result<(), ProjectError> {
+        match self.known {
+            Some(known) if known != owned.current().opening => {
+                Err(ProjectError::Replaced(revision))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn at(&self, revision: Option<u64>) -> Result<Arc<Snapshot>, ProjectError> {
+        let owned = self.owned();
+        if let Some(revision) = revision {
+            self.check_seen(&owned, revision)?;
+        }
+        owned.at(revision)
     }
 
     /// Every change is one push or one assignment, so a panic leaves nothing half done.
@@ -1281,6 +1337,9 @@ impl Project {
         let current = owned.current().revision;
         if caller.author == Author::Ai && owned.beside.read_only {
             return Err(ProjectError::ReadOnly);
+        }
+        if let Some(base) = caller.base {
+            self.check_seen(&owned, base)?;
         }
         match caller.base {
             Some(base) if base != current => Err(ProjectError::Stale { base, current }),
@@ -1366,7 +1425,8 @@ impl Project {
     /// The refinement that made the snapshot `revision`, if none has made another since.
     #[must_use]
     pub fn refinement_of(&self, revision: u64) -> Option<Arc<Job>> {
-        self.owned().jobs.made(revision).cloned()
+        let owned = self.owned();
+        owned.jobs.made(&owned.at(Some(revision)).ok()?).cloned()
     }
 
     /// Receives something after every change of the history, every start and end of a job and
@@ -1440,10 +1500,10 @@ impl Project {
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
             Command::Undo => self.step(caller, false).map(Reply::Snapshot),
             Command::Redo => self.step(caller, true).map(Reply::Snapshot),
-            Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
+            Command::Show { revision } => self.at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
             Command::Calculate { revision } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 snapshot.need_data("a calculated pattern")?;
                 let patterns = hrpd_engine::calculate_extracted(
                     &*snapshot.as_fitted(),
@@ -1457,7 +1517,7 @@ impl Project {
                 pattern,
                 simulation,
             } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let data = simulate::simulated(&snapshot, &pattern, &simulation)?;
                 Ok(Reply::Simulated { snapshot, data })
             }
@@ -1466,12 +1526,12 @@ impl Project {
                 pattern,
                 simulation,
             } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let list = crystal::simulated(&snapshot, &pattern, &simulation)?;
                 Ok(Reply::SimulatedCrystal { snapshot, list })
             }
             Command::Reflections { revision } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let patterns = reflections::listed(&snapshot)?;
                 Ok(Reply::Reflections { snapshot, patterns })
             }
@@ -1481,7 +1541,7 @@ impl Project {
                 phase,
                 synthesis,
             } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let density = reflections::density(&snapshot, [&pattern, &phase], &synthesis)?;
                 Ok(Reply::Density { snapshot, density })
             }
@@ -1490,7 +1550,7 @@ impl Project {
                 pattern,
                 reference,
             } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let contrast = reflections::contrast(&snapshot, [&pattern, &reference])?;
                 Ok(Reply::Contrast { snapshot, contrast })
             }
@@ -1507,7 +1567,7 @@ impl Project {
                 Ok(Reply::Told)
             }
             Command::Geometry { revision, reach } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let found = hrpd_engine::geometry(
                     &*snapshot.experiment,
                     &snapshot.params,
@@ -1517,7 +1577,7 @@ impl Project {
                 Ok(Reply::Geometry { snapshot, found })
             }
             Command::Restraints { revision, soft } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let experiment = &*snapshot.experiment;
                 let found = hrpd_engine::restraints(experiment, &snapshot.params, &soft)?;
                 Ok(Reply::Restraints { snapshot, found })
@@ -1527,7 +1587,7 @@ impl Project {
                 phase,
                 asked,
             } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let found = hrpd_engine::valences(
                     &*snapshot.experiment,
                     &snapshot.params,
@@ -1542,7 +1602,7 @@ impl Project {
                 phase,
                 asked,
             } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
                 let found = hrpd_engine::charges(experiment, params, &phase, &asked)?;
                 Ok(Reply::Charges { snapshot, found })
@@ -1552,7 +1612,7 @@ impl Project {
                 phase,
                 asked,
             } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
                 let found = hrpd_engine::landscape(experiment, params, &phase, &asked)?;
                 Ok(Reply::ValenceMap {
@@ -1565,7 +1625,7 @@ impl Project {
                 phase,
                 asked,
             } => {
-                let snapshot = self.owned().at(revision)?;
+                let snapshot = self.at(revision)?;
                 let found = hrpd_engine::polyhedra(
                     &*snapshot.experiment,
                     &snapshot.params,
@@ -1642,9 +1702,17 @@ impl Project {
     pub fn begin(&self) {
         let mut owned = self.owned();
         let mut start = (**owned.current()).clone();
+        start.opening = Opening::new();
+        start.revision = 0;
         start.origin = Origin::Start;
         start.same_step = false;
         owned.history = vec![Arc::new(start)];
+    }
+
+    /// Says who made what the history starts with.
+    pub fn started_by(&self, author: Author) {
+        let mut owned = self.owned();
+        Arc::make_mut(&mut owned.history[0]).author = author;
     }
 
     /// Says that no file holds what this project was made of.
