@@ -7728,9 +7728,12 @@ fn a_control_file_is_told_the_geometry_and_the_temperature() {
         .replacen(plots, &format!("{restraints}{plots}"), 1);
     std::fs::write(folder.join("cooled.pcr"), cooled).unwrap();
     let client = place.client();
-    client
-        .call("open_project", json!({ "path": "search.toml" }))
-        .unwrap();
+    let first = json!({ "path": "held.pcr" });
+    let first = client.call("import_model", first).unwrap();
+    let list = client.call("list_snapshots", json!({})).unwrap();
+    assert_eq!(list["snapshots"][0]["author"], "ai", "{list}");
+    let next = json!({ "path": "search.toml", "base_revision": first["revision"] });
+    client.call("open_project", next).unwrap();
     let import = |more: Value| {
         let listed = client.call("list_snapshots", json!({})).unwrap();
         let mut asked = json!({ "base_revision": listed["current"] });
