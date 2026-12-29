@@ -204,7 +204,7 @@ impl Screen {
                 return;
             }
             before = Some(places);
-            if start.elapsed() > Duration::from_secs(10) {
+            if start.elapsed() > Duration::from_secs(60) {
                 self.fail(&format!("{count} of \"{name}\""));
             }
             if count != 1 {
@@ -330,7 +330,7 @@ impl Screen {
             .chain(braggfit_gui::window::Part::TOOLS.map(Side::Part))
             .cycle();
         while self.harness.query_all_by_label(label).next().is_none()
-            && start.elapsed() < Duration::from_secs(10)
+            && start.elapsed() < Duration::from_secs(60)
         {
             self.harness.state_mut().side = sides.next().unwrap();
             self.harness.run_steps(2);

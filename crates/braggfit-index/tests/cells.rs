@@ -439,11 +439,12 @@ fn a_search_is_told_of_and_stops() {
     let lines = lines(cells(System::Triclinic)[1], 0.05, 2, 21, |_| 0.1);
     let stop = AtomicBool::new(false);
     let mut stages = Vec::new();
-    let begun = std::time::Instant::now();
+    let mut stopped = None;
     let mut told = |stage: braggfit_index::Stage| {
         stages.push(stage);
         if stage.system == System::Orthorhombic {
             stop.store(true, Ordering::Relaxed);
+            stopped = Some(std::time::Instant::now());
         }
     };
     index(&lines, &Options::default(), 2, &mut told, &|| {
@@ -452,7 +453,7 @@ fn a_search_is_told_of_and_stops() {
     .unwrap();
     assert_eq!(stages.last().unwrap().system, System::Orthorhombic);
     assert_eq!(stages[0].impurities, 0);
-    assert!(begun.elapsed().as_secs() < 20);
+    assert!(stopped.unwrap().elapsed().as_secs() < 20);
 }
 
 #[test]

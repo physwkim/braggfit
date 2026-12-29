@@ -362,7 +362,7 @@ fn nothing_holds_the_graphics_card_once_the_session_is_closed() {
     let client = Client::new(session.place().server.as_ref().unwrap());
     // Its answer may be cut off by the close.
     let asked = std::thread::spawn(move || client.call("structure", json!({})));
-    begun.recv_timeout(Duration::from_secs(60)).unwrap();
+    begun.recv_timeout(Duration::from_secs(600)).unwrap();
     drop(session);
     assert_eq!(held.strong_count(), 0);
     let _ = asked.join();

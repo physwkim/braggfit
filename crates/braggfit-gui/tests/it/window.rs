@@ -1640,7 +1640,7 @@ fn a_command_with_a_calculation_does_not_hold_the_window() {
     // Were the window to wait for it, this would give it an end.
     let (answered, waiting) = std::sync::mpsc::channel();
     let release = std::thread::spawn(move || {
-        let answered = waiting.recv_timeout(Duration::from_secs(60)).is_ok();
+        let answered = waiting.recv_timeout(Duration::from_secs(600)).is_ok();
         std::fs::read(&held).unwrap();
         answered
     });

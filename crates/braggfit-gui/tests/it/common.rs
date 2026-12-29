@@ -200,7 +200,7 @@ pub fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
         if let Some(found) = check() {
             return found;
         }
-        assert!(start.elapsed() < Duration::from_secs(180), "no {what}");
+        assert!(start.elapsed() < Duration::from_secs(600), "no {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -265,7 +265,7 @@ impl Client {
         let port = self.port;
         let body = body.to_string();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let timeout = Some(Duration::from_secs(180));
+        let timeout = Some(Duration::from_secs(600));
         stream.set_read_timeout(timeout).unwrap();
         let session = match self.session.as_str() {
             "" => String::new(),

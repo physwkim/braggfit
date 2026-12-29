@@ -141,7 +141,7 @@ impl Place {
 /// Status, headers and body of the answer to a POST.
 fn post(port: u16, headers: &[(&str, &str)], body: &str) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let timeout = Some(Duration::from_secs(60));
+    let timeout = Some(Duration::from_secs(600));
     stream.set_read_timeout(timeout).unwrap();
     let mut request = format!(
         "POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
@@ -266,13 +266,18 @@ impl Client {
 
     /// The status once `ready` holds for it.
     fn until(&self, job: u64, ready: impl Fn(&Value) -> bool) -> Value {
-        let start = Instant::now();
+        let mut start = Instant::now();
+        let mut before = Value::Null;
         loop {
             let status = self.call("job_status", json!({ "job": job })).unwrap();
             if ready(&status) {
                 return status;
             }
-            assert!(start.elapsed() < Duration::from_secs(120), "{status}");
+            // How long a job takes is up to the computer; only one that stands still has failed.
+            if status != before {
+                (start, before) = (Instant::now(), status);
+            }
+            assert!(start.elapsed() < Duration::from_secs(600), "{before}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }

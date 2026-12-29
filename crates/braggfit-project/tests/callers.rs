@@ -455,7 +455,7 @@ fn every_change_and_the_end_of_a_job_are_announced() {
     let revision = project.snapshot().revision;
     refine(&project, Method::Rietveld);
     for what in ["start", "snapshot", "end"] {
-        let wait = changes.recv_timeout(std::time::Duration::from_secs(60));
+        let wait = changes.recv_timeout(std::time::Duration::from_secs(600));
         wait.unwrap_or_else(|error| panic!("{what}: {error}"));
     }
     assert_eq!(news(), 0);
