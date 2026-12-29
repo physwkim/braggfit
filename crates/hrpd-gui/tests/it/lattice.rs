@@ -79,11 +79,10 @@ fn a_phase_with_atoms_goes_to_the_usual_cell() {
     screen.picture("lattice-moved");
     let ours = screen.session().view().snapshot.params.clone();
 
-    let (session, client) = client(&path);
+    let (_session, client) = client(&path);
     let theirs = client.call("conventional_cell", json!({})).unwrap();
-    let base = session.view().now();
-    let turn =
-        json!({ "base_revision": base.revision, "phase": "g", "axes": theirs["cells"][0]["axes"] });
+    let base = client.call("view_state", json!({})).unwrap()["revision"].clone();
+    let turn = json!({ "base_revision": base, "phase": "g", "axes": theirs["cells"][0]["axes"] });
     client.call("change_axes", turn).unwrap();
     let there = path.with_file_name("theirs.json");
     let saved = json!({ "kind": "project", "path": there });
