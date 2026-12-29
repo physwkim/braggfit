@@ -69,7 +69,8 @@ pub struct Beside {
     pub pointed: Option<Pointed>,
     /// An AI may look and point, and no more. What it started before goes on to its end.
     pub read_only: bool,
-    /// The last ones, the oldest first.
+    /// The last ones, the oldest first, and the last that started a job however often a client
+    /// asks for the state of it.
     pub calls: VecDeque<Call>,
     /// The revision that the last change by a person made, or with which the project came.
     pub touched: u64,
@@ -179,7 +180,8 @@ impl Beside {
             job: None,
         });
         if self.calls.len() > CALLS {
-            self.calls.pop_front();
+            let started = self.calls.iter().rposition(|call| call.job.is_some());
+            self.calls.remove(usize::from(started == Some(0)));
         }
         number
     }

@@ -515,6 +515,34 @@ fn an_ai_opens_another_project_only_when_nothing_is_lost() {
 }
 
 #[test]
+fn the_call_that_started_the_last_job_outlasts_questions_about_it() {
+    let project = project(50);
+    let ask = |times: usize| {
+        for _ in 0..times {
+            project.call_ended(project.called("job_status", ""), Ok(()));
+        }
+    };
+    let jobs = || -> Vec<_> {
+        let calls = project.beside().calls;
+        calls.iter().filter_map(|call| call.job).collect()
+    };
+    for job in [1, 2] {
+        let number = project.called("refine", "");
+        project.call_started(number, job);
+        project.call_ended(number, Ok(()));
+    }
+    ask(200);
+    assert_eq!(jobs(), [2]);
+    let calls = project.beside().calls;
+    assert_eq!(calls.len(), 50);
+    assert!(calls.iter().is_sorted_by_key(|call| call.number));
+    assert_eq!(calls[1].number + 48, calls[49].number);
+    project.call_started(project.called("refine", ""), 3);
+    ask(1);
+    assert_eq!(jobs(), [3]);
+}
+
+#[test]
 fn what_changed_since_a_person_last_did_something_is_known() {
     let project = project(50);
     let since = || {
