@@ -1,7 +1,8 @@
 # LaB6 at 20 keV as mythen-reduce writes it: monochromatic, no polarisation correction left.
-# Used by scripts/validate-4b-sim.sh.
-# lab6.xye is not in the repository: it is a simulated pattern of the 4B detector, reduced by
-# mythen-reduce to steps of 0.003°. Put it, or a pattern of your own, beside this file.
+# lab6.xye is not in the repository. One command simulates it, from the values in
+# lab6-4b-truth.toml, which the refinement has to find again:
+#   hrpd simulate examples/lab6-4b-truth.toml --from 5 --to 70 --step 0.003 --counts 50000 --out examples/lab6.xye
+# scripts/validate-4b-sim.sh uses this file with patterns that were simulated for the detector.
 
 [data]
 file = "lab6.xye"

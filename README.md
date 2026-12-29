@@ -32,6 +32,16 @@ python3 -I scripts/validate-public.py <dir> [set …]  # published real patterns
 `hrpd mcp [input] --folder DIR [--export DIR]` serves a project to an AI client over stdio; `--http PORT` serves
 it on localhost with the token in `HRPD_MCP_TOKEN`, or a random one printed on stderr.
 
+`examples/lab6-4b-sim.toml` is a synchrotron pattern of a line detector. Its data are too long for the repository; write them
+first with `hrpd simulate examples/lab6-4b-truth.toml --from 5 --to 70 --step 0.003 --counts 50000 --out examples/lab6.xye`,
+and `hrpd rietveld examples/lab6-4b-sim.toml` finds the values of the first file again. The other examples have their data here
+or from `scripts/fetch-nist-660c.sh`.
+
+`hrpd-gui [input]` needs system libraries that a desktop has and a bare server lacks. On Debian and Ubuntu they are
+`libxkbcommon0`, `libxkbcommon-x11-0`, `libwayland-client0`, `libwayland-egl1`, `libx11-6`, `libx11-xcb1`, `libxcb1`,
+`libxcursor1`, `libxi6`, `libfontconfig1`, `libdbus-1-3`, and `libvulkan1` or `libegl1` with the driver of the graphics card;
+`xdg-desktop-portal` with the part for the desktop gives the file dialogs. The command line needs none of them.
+
 `hrpd-gui [input]` opens the project in a window. "AI client" in its menu Tools switches on the same server for the
 project in the window, and shows the address and the token. The steps of a refinement are on the left (Ctrl+1 to Ctrl+7), the
 parameters of the chosen one on the right, and Result, History and Series open below the plot (Ctrl+J). The box of a step

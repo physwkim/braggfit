@@ -64,6 +64,12 @@ const MOLECULE: &str = "peroxide\n\n\n  4  3  0  0  0  0            999 V2000\n 
 
 /// Commands in the prose, and what stands in place of signs that are no values.
 const COMMANDS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "hrpd simulate examples/lab6-4b-truth.toml --from 5 --to 70 --step 0.003 --counts 50000 --out examples/lab6.xye",
+        // Another command reads the file at the same time.
+        &[("examples/lab6.xye", "again.xye")],
+    ),
+    ("hrpd rietveld examples/lab6-4b-sim.toml", &[]),
     ("hrpd zone cold.toml", &[]),
     ("hrpd pcr pbso4.toml --out pbso4.pcr", &[]),
     ("hrpd sequence lab6.h5 --list run.txt", &[]),
@@ -841,6 +847,9 @@ fn prepared(name: &str, readme: &Readme) -> PathBuf {
     );
     run(
         "cp data/nist660c/100a.xye run/a.xye && cp run/a.xye run/b.xye && cp run/a.xye run/c.xye && echo 'run/a.xye 5' > run.txt",
+    );
+    run(
+        "hrpd simulate examples/lab6-4b-truth.toml --from 5 --to 70 --step 0.003 --counts 50000 --out examples/lab6.xye",
     );
     frames(&folder);
     folder
