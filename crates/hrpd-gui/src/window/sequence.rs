@@ -304,6 +304,7 @@ impl Sequence {
         if let (true, Ok(frames), Ok(rwp_factor), Ok(x_axis)) =
             (clicked.inner, frames, rwp_factor, x_axis)
         {
+            self.against = x_axis.as_ref().map(XAxis::title);
             let order = Order {
                 method: self.method,
                 pattern: self.pattern.clone(),
@@ -519,6 +520,7 @@ impl Sequence {
             return;
         };
         let ui = trend;
+        let mut against = None;
         let shown = desk.shown(&chosen);
         ui.horizontal(|ui| {
             ui.label("Plot");
@@ -538,8 +540,9 @@ impl Sequence {
             name(ui.ctx(), response.response.id, "parameter to plot");
             ui.label("against");
             let given = runs::given(job);
-            self.against = self.against.take().filter(|name| given.contains(name));
-            let shown = self.against.as_deref().unwrap_or(NUMBER);
+            // Before the first file is done nothing is known, and the wish has to outlast that.
+            against = self.against.clone().filter(|name| given.contains(name));
+            let shown = against.as_deref().unwrap_or(NUMBER);
             let combo = ComboBox::from_id_salt("trend against").width(130.0);
             let response = combo.selected_text(shown).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.against, None, NUMBER);
@@ -549,7 +552,7 @@ impl Sequence {
             });
             name(ui.ctx(), response.response.id, "what to plot against");
         });
-        let against = self.against.as_deref();
+        let against = against.as_deref();
         // By what is drawn, whatever was given.
         let summary = job.summary(Some(against.unwrap_or(NUMBER)));
         if let Ok(summary) = summary {

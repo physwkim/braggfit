@@ -997,7 +997,7 @@ fn a_sequence_gives_a_table_and_a_trend() {
     screen.settle();
     screen.picture("sequence");
     let job = screen.session().view().sequence.clone().unwrap();
-    let summary = job.summary(Some("file number")).unwrap();
+    let summary = job.summary(Some("temperature (K)")).unwrap();
     let mut all = summary.quantities.iter();
     let own = all.find(|own| own.name == "g/scale").unwrap();
     assert!(own.lowest.file == 1 && own.highest.file == 4);
@@ -1113,6 +1113,12 @@ fn a_file_of_a_series_opens_as_the_tool_draws_it() {
         matches!(end, Some(End::Sequence { .. }))
     });
     let job = screen.session().view().job.as_ref().unwrap().id;
+    // Against what was given for the files, unless another axis is chosen.
+    assert!(screen.sees("by temperature (K)"));
+    screen.click("what to plot against");
+    screen.click("file number");
+    screen.settle();
+    assert!(screen.sees("by file number"));
     screen.click("what to plot against");
     screen.click("temperature (K)");
     screen.click("parameter to plot");
