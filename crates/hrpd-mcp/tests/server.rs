@@ -5593,7 +5593,7 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     let folder = place.root.join("project");
     let input = "[data]\nfile = \"search.xy\"\nsampling = { bin_width = 0.02 }\n\
                  weighting = \"sqrt\"\n\
-                 [instrument]\nwavelength = 1.5\npolarization = 0.9\naxial = [0.001, 0.002]\n\
+                 [instrument]\nwavelength = 1.5406\npolarization = 0.9\naxial = [0.001, 0.002]\n\
                  radius_mm = 700\n[specimen.capillary]\nmu_r = 0.06\noffset = true\n\
                  [[phase]]\nname = \"sulfate\"\ncif = \"search.cif\"\n\
                  [parameters]\n\"sulfate/scale\" = { refine = true }\n\
@@ -5614,7 +5614,7 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     let asked = json!({
         "patterns": ["search.xy"],
         "structures": [{ "path": "search.cif", "name": "sulfate" }],
-        "wavelength": 1.5,
+        "wavelength": 1.5406,
         "weighting": "sqrt",
         "mu_per_cm": 3.0,
         "instrument": {
@@ -5660,7 +5660,12 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
 
     with(json!({})).unwrap();
     let made = client.call("list_snapshots", json!({})).unwrap();
-    assert_eq!(refined(&json!({ "revision": made["current"] })), by_input);
+    let by_call = refined(&json!({ "revision": made["current"] }));
+    // μR is 0.06 in the one and 3 · 0.02 in the other.
+    for (name, value) in by_input.as_object().unwrap() {
+        let [a, b] = [value, &by_call[name]].map(|value| value.as_f64().unwrap());
+        assert!((a - b).abs() <= 1e-12 * a.abs(), "{name}: {a} {b}");
+    }
 
     // What only the intensities determine is ticked by now, and a Le Bail fit goes all the same.
     let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
@@ -7545,7 +7550,7 @@ fn an_instrument_of_another_program_starts_a_project_or_goes_onto_a_pattern() {
         "geometry": null, "axial": null, "radius_mm": null, "capillary_radius_mm": null,
     });
     std::fs::write(folder.join("kept.json"), kept.to_string()).unwrap();
-    asked(json!({ "instrument_file": "kept.json", "wavelength": 1.5 })).unwrap();
+    asked(json!({ "instrument_file": "kept.json", "wavelength": 1.5406 })).unwrap();
     let job = client
         .call("refine", json!({ "base_revision": current() }))
         .unwrap()["job"]

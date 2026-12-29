@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Calculation, EngineError, Experiment, Extracted, Fitted, Member, Observed, Outcome, Params,
-    esd_of_sum,
+    Calculation, EngineError, Experiment, Extracted, Fitted, Member, Observed, Outcome, Param,
+    Params, Phase, State, esd_of_sum, is_scale,
 };
 use hrpd_search::{Overlap, clusters, sums, write_intensities};
 
@@ -59,6 +59,37 @@ pub(crate) fn held(snapshot: &Snapshot, method: Method) -> Result<Vec<String>, E
     }
     let refused = hrpd_engine::not_in_lebail(&*experiment, &snapshot.params)?;
     Ok(refused.into_keys().collect())
+}
+
+/// The first pattern of which a fit by `method` that refined scales left no phase: each one has
+/// them all at 0. A phase whose intensities are taken from the data has no use for its scale.
+pub(crate) fn emptied<'a>(
+    experiment: &'a Experiment,
+    params: &Params,
+    method: Method,
+) -> Option<&'a Member> {
+    let scales = |member: &Member, phase: &Phase| -> Vec<&Param> {
+        let within = format!("{}/", member.name);
+        let own = params.iter().filter(|(name, _)| {
+            let local = name.strip_prefix(&*within);
+            [Some(&***name), local].into_iter().flatten().any(|name| {
+                name.rsplit_once('/')
+                    .is_some_and(|(of, last)| *of == *phase.name && is_scale(last))
+            })
+        });
+        own.map(|(_, param)| param).collect()
+    };
+    if method == Method::LeBail {
+        return None;
+    }
+    experiment.patterns.iter().find(|member| {
+        let phases = &member.setup.phases;
+        let all: Vec<_> = phases.iter().map(|phase| scales(member, phase)).collect();
+        !phases.iter().any(|phase| phase.lebail)
+            && all.iter().all(|own| !own.is_empty())
+            && all.iter().flatten().all(|own| own.value == 0.0)
+            && (all.iter().flatten()).any(|own| !matches!(own.state, State::Fixed))
+    })
 }
 
 /// What a fit made of each pattern, `None` of one that it left out.

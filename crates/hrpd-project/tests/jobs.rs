@@ -5,7 +5,7 @@ mod scratch;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_engine::{Experiment, Line, Member, Param, State, Status, Weighting};
+use hrpd_engine::{Experiment, Line, Member, Param, Params, Setup, State, Status, Weighting};
 use hrpd_project::{
     Command, End, FileEnd, FileFit, FilesOf, JobStatus, Method, NUMBER, Opened, Origin, Project,
     ProjectError, RWP, RWP_FACTOR, Reply, Sequence, Start, XAxis,
@@ -1243,4 +1243,112 @@ fn several_patterns_take_their_files_together() {
     std::fs::copy(&others[0].files[0], &others[0].files[1]).unwrap();
     let error = job.open(2).unwrap_err().to_string();
     assert!(error.contains("was changed since"), "{error}");
+}
+
+/// The peaks of one phase of `params`, the highest at 1.
+fn peaks(setup: &Setup, params: &Params, phase: &str) -> Vec<f64> {
+    let mut params = params.clone();
+    params.get_mut("pattern/background/0").unwrap().value = 0.0;
+    for (name, param) in &mut params {
+        if name.ends_with("/scale") {
+            param.value = f64::from(u8::from(name.starts_with(phase)));
+        }
+    }
+    let peaks = hrpd_engine::calculate(setup, &params).unwrap().calculated;
+    let top = peaks.iter().copied().fold(0.0, f64::max);
+    peaks.iter().map(|y| y / top).collect()
+}
+
+fn free(project: &Project, names: &[&str]) {
+    for name in names {
+        let state = State::Free {
+            min: None,
+            max: None,
+        };
+        let name = (*name).into();
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+}
+
+#[test]
+fn a_fit_that_ends_without_any_phase_is_not_applied() {
+    let mut setup = common::setup(50);
+    let params = hrpd_engine::initial_parameters(&setup).unwrap();
+    // Dips where the peaks belong.
+    let dips = (peaks(&setup, &params, "g/").into_iter()).map(|y| 1e4 - 2e3 * y);
+    let dips = dips.collect();
+    Arc::make_mut(&mut setup.data).intensity = dips;
+    let project = Project::new(setup).unwrap();
+    project.execute(sqrt()).unwrap();
+    free(&project, &["g/scale", "pattern/background/0"]);
+    let before = project.snapshot();
+    let End::Refined { outcome, committed } = refine(&project, Method::Rietveld) else {
+        panic!("a refinement");
+    };
+    assert_eq!(outcome.params["g/scale"].value, 0.0);
+    assert!(committed.is_none());
+    assert!(
+        matches!(&outcome.status, Status::NotConverged(why) if why.contains("scale of every phase")),
+        "{:?}",
+        outcome.status
+    );
+    assert!(Arc::ptr_eq(&before, &project.snapshot()));
+
+    let file = directory("no-phase").join("dips.xye");
+    data(&project, &file, 1.0, 7);
+    let status = run(&project, sequence(&[file], Start::Initial));
+    assert!(
+        matches!(&status.files[0].end, FileEnd::Rejected(fit)
+            if matches!(&fit.report.status, Status::NotConverged(why) if why.contains("scale"))),
+        "{:?}",
+        status.files[0].end
+    );
+
+    // The person who fixes the scale at 0 wants the background alone.
+    let set = |name: &str, value| Command::Set {
+        name: name.into(),
+        value,
+    };
+    project.execute(set("g/scale", 0.0)).unwrap();
+    let state = State::Fixed;
+    let name = "g/scale".into();
+    project.execute(Command::SetState { name, state }).unwrap();
+    assert!(matches!(
+        refine(&project, Method::Rietveld),
+        End::Refined {
+            committed: Some(_),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_fit_that_ends_with_one_phase_of_two_is_applied() {
+    let mut setup = common::setup(50);
+    let mut other = setup.phases[0].clone();
+    other.name = "h".into();
+    setup.phases.push(other);
+    let mut away = hrpd_engine::initial_parameters(&setup).unwrap();
+    for (name, param) in &mut away {
+        if ["h/a", "h/b", "h/c"].contains(&&**name) {
+            param.value *= 1.03;
+        }
+    }
+    let [g, h] = ["g/", "h/"].map(|phase| peaks(&setup, &away, phase));
+    let counts = g.iter().zip(&h).map(|(g, h)| 1e4 + 1e4 * g - 1e3 * h);
+    Arc::make_mut(&mut setup.data).intensity = counts.collect();
+    let project = Project::new(setup).unwrap();
+    project.execute(sqrt()).unwrap();
+    for name in ["h/a", "h/b", "h/c"] {
+        let value = away[name].value;
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    }
+    free(&project, &["g/scale", "h/scale", "pattern/background/0"]);
+    let End::Refined { outcome, committed } = refine(&project, Method::Rietveld) else {
+        panic!("a refinement");
+    };
+    assert_eq!(outcome.params["h/scale"].value, 0.0);
+    assert!(outcome.params["g/scale"].value > 0.0);
+    assert!(committed.is_some(), "{:?}", outcome.status);
 }
