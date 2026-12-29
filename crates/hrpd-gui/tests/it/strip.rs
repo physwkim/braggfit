@@ -1,10 +1,12 @@
 //! The line with the verdict, and undoing by button and key.
 
+use std::sync::Arc;
+
 use egui::{Key, Modifiers};
 use hrpd_engine::State;
 use hrpd_project::{Command, Project};
 
-use crate::common::{folder, project, save};
+use crate::common::{folder, project, save, setup};
 use crate::screen::Screen;
 
 const FREE: State = State::Free {
@@ -137,4 +139,31 @@ fn what_is_typed_counts_when_the_refinement_starts() {
         .iter()
         .any(|s| s.params["g/scale"].value == 3.5);
     assert!(typed);
+}
+
+#[test]
+fn a_fit_that_ends_without_any_phase_is_a_rejected_run() {
+    let mut setup = setup(900, 1.0);
+    let params = hrpd_engine::initial_parameters(&setup).unwrap();
+    let peaks = hrpd_engine::calculate(&setup, &params).unwrap().calculated;
+    let top = peaks.iter().copied().fold(0.0, f64::max);
+    // Dips where the peaks belong.
+    let dips = peaks.iter().map(|y| 1e4 - 2e3 * y / top).collect();
+    Arc::make_mut(&mut setup.data).intensity = dips;
+    let project = Project::new(setup).unwrap();
+    for name in ["g/scale", "pattern/background/0"] {
+        project.execute(free(name)).unwrap();
+    }
+    let mut screen = opened("no-phase", &project);
+    let before = screen.session().view().now();
+    screen.click("Refine");
+    screen.until("the end", |s| s.sees("Not converged"));
+    screen.settle();
+    screen.drawer("Result");
+    screen.settle();
+    screen.picture("no-phase");
+    assert!(screen.sees("Show the refinement that was not kept"));
+    assert!(screen.sees("· rejected run: Rwp "));
+    assert!(screen.sees("Values of the rejected run"));
+    assert_eq!(screen.session().view().now(), before);
 }
