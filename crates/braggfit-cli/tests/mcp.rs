@@ -202,7 +202,9 @@ fn a_sequence_refines_every_file_and_leaves_the_project() {
     let table = std::fs::read_to_string(folder.join("table.csv")).unwrap();
     assert_eq!(table.lines().count(), 4, "{table}");
     let beside = folder.join("table-sequence.h5");
-    assert_eq!(started["hdf5"], json!(beside.canonicalize().unwrap()));
+    let whole = beside.canonicalize().unwrap();
+    let whole = whole.to_str().unwrap().trim_start_matches(r"\\?\");
+    assert_eq!(started["hdf5"], whole);
     assert!(std::fs::read(beside).unwrap().starts_with(b"\x89HDF"));
     client.close();
 }
