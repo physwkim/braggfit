@@ -458,9 +458,7 @@ impl Sequence {
                         file: index + 1,
                     };
                     line.set_selected(desk.session.wanted().source == source);
-                    let number = |value: Option<f64>| {
-                        value.map_or_else(String::new, |value| format!("{value:.2}"))
-                    };
+                    let number = |value: Option<f64>| value.map_or_else(String::new, runs::short);
                     line.col(|ui| {
                         ui.label((index + 1).to_string());
                     });

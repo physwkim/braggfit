@@ -148,6 +148,15 @@ pub fn height(series: &Series) -> Option<(f64, f64)> {
     span(&ends)
 }
 
+/// For a narrow column.
+pub fn short(value: f64) -> String {
+    match value.abs() {
+        large if large >= 1e6 => format!("{value:.1e}"),
+        large if large >= 1e3 => format!("{value:.0}"),
+        _ => format!("{value:.2}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +173,17 @@ mod tests {
         assert!(low <= 4.5 && high >= 6.25);
         assert!(low > 3.0 && high < 8.0);
         assert_eq!(height(&Series::default()), None);
+    }
+
+    #[test]
+    fn a_large_chi2_fits_its_column() {
+        for (value, text) in [
+            (1.234, "1.23"),
+            (999.99, "999.99"),
+            (103_380.4, "103380"),
+            (2.5e7, "2.5e7"),
+        ] {
+            assert_eq!(short(value), text);
+        }
     }
 }
