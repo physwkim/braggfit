@@ -6,7 +6,7 @@ use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
 use hrpd_mcp::resolution::FitResolution;
 use hrpd_project::numbers::with_esd;
-use hrpd_project::peaks::{Filter, PeakEdit, Search, Smoothing, spacings};
+use hrpd_project::peaks::{Filter, PeakEdit, Search, Smoothing, found, spacings};
 use hrpd_project::resolution::Resolution;
 use hrpd_project::williamson_hall::{Kind, WilliamsonHall};
 use hrpd_project::{Caller, Command as Request};
@@ -189,6 +189,8 @@ pub fn run(args: &Args) -> Result<(), Error> {
             },
         };
         project.execute_as(caller, find)?;
+        let snapshot = project.snapshot();
+        println!("{pattern}: {}", found(snapshot.peaks(&pattern)));
     }
     let edits = [
         (!args.unused.is_empty()).then(|| PeakEdit::Use {
