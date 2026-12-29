@@ -275,6 +275,12 @@ impl Client {
         }
     }
 
+    /// The first files of a sequence, each with all that is known of it.
+    fn in_full(&self, job: u64) -> Value {
+        let asked = json!({ "job": job, "first_file": 1 });
+        self.call("job_status", asked).unwrap()
+    }
+
     fn refine(&self, base: u64) -> (u64, Value) {
         let started = self
             .call("refine", json!({ "base_revision": base }))
@@ -2688,7 +2694,8 @@ fn a_sequence_says_where_its_rwp_rises() {
     assert!(run(json!(0.5)).unwrap_err().contains("1 or more"));
     let done = |factor: Value| {
         let job = run(factor).unwrap()["job"].as_u64().unwrap();
-        client.until(job, |status| status["state"] != "running")
+        client.until(job, |status| status["state"] != "running");
+        client.in_full(job)
     };
     let status = done(json!(null));
     assert_eq!(status["rwp_risen"], json!([3]), "{status}");
@@ -3712,7 +3719,9 @@ fn a_disputed_length_is_a_note_and_no_problem() {
     let base = project.snapshot().revision;
     let asked = json!({ "base_revision": base, "files": ["a.xye", "b.xye"] });
     let job = client.call("run_sequence", asked).unwrap()["job"].clone();
-    let status = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    let job = job.as_u64().unwrap();
+    client.until(job, |status| status["state"] != "running");
+    let status = client.in_full(job);
     let notes = |file: usize| status["files"][file]["notes"].to_string();
     assert_eq!(
         (
@@ -6108,7 +6117,8 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     };
     assert!(sequence("some").unwrap_err().contains("2 to 9"));
     let job = sequence("1 to 3 by 2").unwrap()["job"].as_u64().unwrap();
-    let status = client.until(job, |status| status["state"] != "running");
+    client.until(job, |status| status["state"] != "running");
+    let status = client.in_full(job);
     assert_eq!(status["file_count"], 2, "{status}");
     assert_eq!(status["files"][1]["frame"], 3, "{status}");
     let from_file = &status["files"][1]["from_file"];
@@ -6139,7 +6149,7 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     let start = ask(1);
     assert_eq!(
         (count(&start), &start["files"][0]["end"]),
-        (20, &json!("failed"))
+        (10, &json!("failed"))
     );
     assert_eq!(count(&ask(22)), 1);
     assert_eq!(count(&ask(23)), 0);
@@ -6177,6 +6187,16 @@ fn a_file_of_a_sequence_is_opened_with_the_value_it_was_given() {
     let started = sequence(json!({ "name": "field", "unit": "T", "values": [0, 1, 2.5] }));
     let job = started.unwrap()["job"].as_u64().unwrap();
     let status = client.until(job, |status| status["state"] != "running");
+    assert_eq!(status["revision"], shared.snapshot().revision);
+    assert_eq!(status["summary"]["against"], "field (T)", "{status}");
+    let [first, failed, _] = &status["files"].as_array().unwrap()[..] else {
+        panic!("{status}");
+    };
+    let names: Vec<&String> = first.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["end", "file", "number", "rwp_percent"]);
+    assert_eq!(failed["reason"], "line 1: not a number");
+    let status = client.in_full(job);
+    assert!(status["summary"].is_null() && status["files"][0]["values"].is_array());
     assert_eq!(status["files"][2]["x_axis"], json!({ "field (T)": 2.5 }));
 
     let ask = |against: Value| {
