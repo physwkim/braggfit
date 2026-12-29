@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Button, ComboBox, Grid, ScrollArea, Ui};
-use hrpd_engine::Weighting;
+use hrpd_engine::{Weighting, bin_width_of, check_bins};
+use hrpd_io::Loaded;
 use hrpd_project::create::{
     Beam, Data, Geometry, Instrument, Monochromator, New, Polarization, Resolution, Sampling,
     Structure, Told, Widths, look, read_structure,
@@ -22,6 +23,7 @@ use crate::plot::Colors;
 /// Why a field has a word instead of a number.
 const UNKNOWN: &str = "not known";
 const FROM_FILE: &str = "from the data file";
+const FROM_STEP: &str = "the step of the data";
 const FROM_INSTRUMENT: &str = "from the file of the instrument";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -95,6 +97,12 @@ impl Fields {
             widths: instrument.widths,
             resolution: instrument.resolution,
         }
+    }
+
+    /// Whether the bin width is that of the data, or waits for it.
+    fn takes_step(&self, step: Option<&String>) -> bool {
+        let own = &self.bin_width;
+        self.points == Points::Bins && (own.trim().is_empty() || Some(own) == step)
     }
 
     fn width_of(told: &Told) -> Option<String> {
@@ -189,9 +197,11 @@ const LONG: f64 = 50.0;
 pub struct Form {
     /// For the answers to its questions for files.
     pub alive: Arc<()>,
-    patterns: Vec<(PathBuf, Result<Data, String>)>,
+    /// With the angles, which are empty for G(r) and for a file that was not read.
+    patterns: Vec<(PathBuf, Result<Data, String>, Vec<f64>)>,
     /// Of the files with more than one.
     frame: String,
+    step_of_data: Option<String>,
     /// What the files say of the experiment, which fills only what is empty.
     told: Told,
     structures: Vec<(PathBuf, Result<(), String>)>,
@@ -243,9 +253,12 @@ impl Form {
 
     pub fn add_patterns(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
-            if self.patterns.iter().all(|(own, _)| *own != path) {
+            if self.patterns.iter().all(|(own, ..)| *own != path) {
                 let data = look(&path);
-                self.patterns.push((path, data));
+                let has_angles = data.as_ref().is_ok_and(|own| !own.is_pairs);
+                let read = has_angles.then(|| Loaded::read(&path, Some(1)).ok());
+                let angles = read.flatten().map(|read| read.pattern.two_theta);
+                self.patterns.push((path, data, angles.unwrap_or_default()));
             }
         }
         if self.frame.is_empty() {
@@ -257,7 +270,7 @@ impl Form {
     /// Fills in what the files say, after a change of them.
     fn listen(&mut self) {
         let files = self.patterns.iter();
-        let told = files.map(|(_, data)| data.as_ref().map(|own| own.told).unwrap_or_default());
+        let told = files.map(|(_, data, _)| data.as_ref().map(|own| own.told).unwrap_or_default());
         let before = std::mem::replace(&mut self.told, Told::by_all(told));
         let text = |told: &Told| told.wavelength.map(|value| value.to_string());
         if text(&before).is_some_and(|own| own == self.wavelength) {
@@ -266,7 +279,19 @@ impl Form {
         if let (true, Some(own)) = (self.wavelength.trim().is_empty(), text(&self.told)) {
             self.wavelength = own;
         }
+        let step = self.step();
+        let step_before = std::mem::replace(&mut self.step_of_data, step);
+        // What a file says of its bins goes before the step.
+        let is_step = self.fields.takes_step(step_before.as_ref());
+        if is_step && before.sampling.is_none() {
+            self.fields.points = Points::Unknown;
+            self.fields.bin_width.clear();
+        }
         self.fields.told(&before, &self.told);
+        if is_step && self.fields.points == Points::Unknown {
+            self.fields.points = Points::Bins;
+            self.fields.bin_width = self.step_of_data.clone().unwrap_or_default();
+        }
         let text = |told: &Told| told.qmax.map(|value| value.to_string());
         if text(&before).is_some_and(|own| own == self.qmax) {
             self.qmax.clear();
@@ -276,11 +301,43 @@ impl Form {
         }
     }
 
+    /// The width that fits all of the data.
+    fn step(&self) -> Option<String> {
+        let widths = self.patterns.iter().filter_map(|own| bin_width_of(&own.2));
+        widths.reduce(f64::min).map(|width| width.to_string())
+    }
+
+    /// What the engine says of the bin width: a refusal, or a remark.
+    fn bins(&self) -> Result<Option<String>, String> {
+        let width = match self.fields.points {
+            Points::Bins => parse_optional(&self.fields.bin_width).ok().flatten(),
+            Points::Unknown | Points::Point => None,
+        };
+        let Some(width) = width else {
+            return Ok(None);
+        };
+        let mut remark = None;
+        let files = self.patterns.iter().filter(|own| !own.2.is_empty());
+        let several = files.clone().count() > 1;
+        for (path, _, angles) in files {
+            let whose = |text: String| match path.file_name() {
+                Some(file) if several => format!("{}: {text}", file.to_string_lossy()),
+                _ => text,
+            };
+            let said = check_bins(angles, width, "°").map_err(|error| whose(error.to_string()))?;
+            remark = remark.or(said.map(whose));
+        }
+        Ok(remark)
+    }
+
     /// The files that are G(r), or those that are not.
     fn data(&self, pairs: bool) -> Vec<PathBuf> {
         let is = |data: &Result<Data, String>| data.as_ref().is_ok_and(|own| own.is_pairs);
-        let files = self.patterns.iter().filter(|(_, data)| is(data) == pairs);
-        files.map(|(path, _)| path.clone()).collect()
+        let files = self
+            .patterns
+            .iter()
+            .filter(|(_, data, _)| is(data) == pairs);
+        files.map(|(path, ..)| path.clone()).collect()
     }
 
     fn is_pairs(&self) -> bool {
@@ -301,7 +358,7 @@ impl Form {
         let read = self
             .patterns
             .iter()
-            .filter_map(|(_, data)| data.as_ref().ok());
+            .filter_map(|(_, data, _)| data.as_ref().ok());
         read.map(|data| data.frames).max().unwrap_or(1)
     }
 
@@ -431,7 +488,7 @@ impl Form {
         let mut read = self
             .patterns
             .iter()
-            .filter_map(|(_, data)| data.as_ref().ok());
+            .filter_map(|(_, data, _)| data.as_ref().ok());
         read.any(|data| !data.has_sigma && !data.is_pairs)
     }
 
@@ -481,19 +538,23 @@ impl Form {
             }
             let unread = source.and_then(|own| own.reason.clone());
             let is_read = unread.is_none();
-            let trouble = match &new {
-                Err(reason) => Some(reason.clone()),
-                Ok(_) => unread.or_else(|| self.reason.clone()),
+            let bins = self.bins();
+            let trouble = match (&new, &bins) {
+                (Err(reason), _) | (Ok(_), Err(reason)) => Some(reason.clone()),
+                (Ok(_), Ok(_)) => unread.or_else(|| self.reason.clone()),
             };
             if let Some(reason) = trouble {
                 refusal(ui, &format!("⚠ {reason}"), colors);
+            }
+            if let Ok(Some(remark)) = &bins {
+                wrapped(ui, &format!("⚠ {remark}"), colors.notice);
             }
             if !needed.is_empty() {
                 let text = format!("Missing: {}", needed.join(", "));
                 ui.label(colored(text, colors.critical));
             }
             ui.horizontal(|ui| {
-                let ready = !self.sent && needed.is_empty() && is_read;
+                let ready = !self.sent && needed.is_empty() && is_read && bins.is_ok();
                 if let (true, Ok(new)) = (
                     ui.add_enabled(ready && new.is_ok(), Button::new("Create"))
                         .clicked(),
@@ -530,7 +591,7 @@ impl Form {
         ui.label("Data");
         ui.vertical(|ui| {
             let mut gone = None;
-            for (index, (path, data)) in self.patterns.iter().enumerate() {
+            for (index, (path, data, _)) in self.patterns.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(short(path))
                         .on_hover_text(path.display().to_string());
@@ -678,7 +739,7 @@ impl Form {
         let read = self
             .patterns
             .iter()
-            .filter_map(|(_, data)| data.as_ref().ok());
+            .filter_map(|(_, data, _)| data.as_ref().ok());
         let ends = read.filter(|own| own.is_pairs).map(|own| own.to);
         let end = ends.reduce(f64::max).unwrap_or_default();
         let last = self.distances().ok().and_then(|[_, last]| last);
@@ -966,13 +1027,25 @@ impl Form {
             let text = "the intensity at its 2θ";
             ui.radio_value(&mut fields.points, Points::Point, text)
                 .on_hover_text("As in a step scan");
-            ui.radio_value(&mut fields.points, Points::Bins, "the mean of a bin")
+            let bins = ui
+                .radio_value(&mut fields.points, Points::Bins, "the mean of a bin")
                 .on_hover_text("As from a position-sensitive detector");
+            if let (true, true, Some(step)) = (
+                bins.clicked(),
+                fields.bin_width.trim().is_empty(),
+                &self.step_of_data,
+            ) {
+                fields.bin_width.clone_from(step);
+            }
             match fields.points {
                 Points::Bins => {
                     field(ui, "Bin width (°)", "width (°)", &mut fields.bin_width);
                     let own = Fields::width_of(&told);
-                    from_file(ui, own.is_some_and(|own| own == fields.bin_width));
+                    let is_told = own.is_some_and(|own| own == fields.bin_width);
+                    from_file(ui, is_told);
+                    if !is_told && self.step_of_data.as_ref() == Some(&fields.bin_width) {
+                        ui.label(colored(FROM_STEP, colors.muted));
+                    }
                 }
                 Points::Unknown if !self.patterns.is_empty() => {
                     ui.label(colored(UNKNOWN, colors.critical));
@@ -1051,10 +1124,14 @@ fn field(ui: &mut Ui, label: &str, hint: &str, text: &mut String) {
     name(ui.ctx(), response.id, label);
 }
 
-/// One may hold a path, which is longer than the window is wide.
 fn refusal(ui: &mut Ui, reason: &str, colors: &Colors) {
+    wrapped(ui, reason, colors.critical);
+}
+
+/// One may hold a path, which is longer than the window is wide.
+fn wrapped(ui: &mut Ui, text: &str, color: egui::Color32) {
     ui.scope(|ui| {
         ui.set_max_width(480.0);
-        ui.add(egui::Label::new(colored(reason, colors.critical)).wrap());
+        ui.add(egui::Label::new(colored(text, color)).wrap());
     });
 }

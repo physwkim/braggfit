@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use egui::{Key, Modifiers};
-use hrpd_engine::{Experiment, TimeOfFlight};
+use hrpd_engine::{Experiment, Sampling, TimeOfFlight};
 use hrpd_project::create::Instrument;
 use hrpd_project::{Project, Simulation, Steps};
 use serde_json::json;
@@ -184,6 +184,51 @@ fn a_model_without_data_is_made_and_simulated() {
     };
     let same = hrpd_mcp::simulate::simulated(&project, None, None, asked).unwrap();
     assert_eq!(std::fs::read_to_string(made).unwrap(), same.text());
+}
+
+#[test]
+fn the_bin_width_comes_from_the_data_and_is_checked_while_it_is_typed() {
+    let there = folder("bins");
+    input(&there);
+    let mut screen = Screen::new("bins-window", None);
+    by_key(&mut screen);
+    // Chosen before the data, it waits for them.
+    screen.click("the mean of a bin");
+    files(&mut screen, &there);
+    screen.until("step", |s| s.sees("the step of the data"));
+    for label in ["X-ray tube", "Cu Kα1 + Kα2", "Fraction"] {
+        screen.click(label);
+    }
+    screen.typed("Polarized fraction", "0.5");
+    screen.until("nothing needed", |s| !s.sees("Missing:") && !s.sees("⚠"));
+    screen.typed("Bin width (°)", "0.05");
+    screen.until("refusal", |s| {
+        s.sees("a bin width of 0.05 ° does not fit points 0.020000 ° apart")
+    });
+    assert!(!screen.sees("the step of the data"));
+    screen.settle();
+    screen.picture("bins-too-wide");
+    no_clash(&screen);
+    screen.click("Create");
+    screen.settle();
+    assert!(screen.sees("New refinement"));
+    screen.typed("Bin width (°)", "0.005");
+    screen.until("remark", |s| {
+        s.sees("0.005000 °, is below the step of the data")
+    });
+    screen.settle();
+    screen.picture("bins-narrow");
+    no_clash(&screen);
+    screen.typed("Bin width (°)", "");
+    screen.click("the intensity at its 2θ");
+    screen.click("the mean of a bin");
+    screen.until("step", |s| s.sees("the step of the data"));
+    screen.click("Create");
+    screen.until("project", |s| !s.session().view().rows.is_empty());
+    assert_eq!(
+        experiment(&screen).patterns[0].setup.sampling,
+        Sampling::Bins { width: 0.02 }
+    );
 }
 
 #[test]
