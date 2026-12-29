@@ -8019,6 +8019,34 @@ fn a_cell_is_found_from_the_peaks() {
     assert!(stale.contains("revision"), "{stale}");
 }
 
+/// The tails of all lines end at the same distance, as behind a monochromator.
+#[test]
+fn a_search_of_peaks_tells_of_those_that_it_does_not_use() {
+    let flat = project(11_000, 5).snapshot();
+    let mut experiment = Experiment::clone(&flat.experiment);
+    let two_theta: Vec<f64> = (0..11_000).map(|i| 12.0 + 0.005 * f64::from(i)).collect();
+    let edges = [4.157, 4.157, 4.157, 90.0, 90.0, 90.0];
+    let counts = cell::counts(&two_theta, edges, |_| true, 0.0, &[]);
+    let tail = |i: usize| (counts.get(i + 44)).map_or(0.0, |y| 0.02 * (y - 100.0));
+    experiment.patterns[0].setup.data = Arc::new(Pattern {
+        intensity: (0..counts.len())
+            .map(|i| (counts[i] + tail(i)).round())
+            .collect(),
+        two_theta,
+        sigma: None,
+    });
+    let own = Project::new(experiment).unwrap();
+    let place = Place::new("shape-of-lines", Some(own.clone()));
+    let asked = json!({ "base_revision": own.snapshot().revision });
+    let found = place.client().call("find_peaks", asked).unwrap();
+    let peaks = found["peaks"].as_array().unwrap();
+    let unused = peaks.iter().filter(|own| own["used"] == false).count();
+    assert!(unused > 0, "{found}");
+    let told = format!("{} peaks found, {unused} of them not used", peaks.len());
+    let note = found["notes"][0].as_str().unwrap();
+    assert!(note.starts_with(&told), "{found}");
+}
+
 #[test]
 fn the_peaks_of_a_pattern_are_found_changed_and_written() {
     let flat = project(6_000, 5).snapshot();
