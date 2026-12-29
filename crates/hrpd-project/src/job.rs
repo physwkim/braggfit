@@ -68,9 +68,9 @@ impl Jobs {
         self.0.iter().rfind(|job| job.kind() == kind)
     }
 
-    /// The one that made the snapshot `revision`.
-    pub fn made(&self, revision: u64) -> Option<&Arc<Job>> {
-        self.0.iter().find(|job| job.made() == Some(revision))
+    pub fn made(&self, snapshot: &Arc<Snapshot>) -> Option<&Arc<Job>> {
+        let of_it = |made: Arc<Snapshot>| Arc::ptr_eq(&made, snapshot);
+        self.0.iter().find(|job| job.made().is_some_and(of_it))
     }
 
     pub fn add(&mut self, job: Arc<Job>) {
@@ -481,9 +481,9 @@ impl Job {
         &self.snapshot
     }
 
-    fn made(&self) -> Option<u64> {
+    fn made(&self) -> Option<Arc<Snapshot>> {
         match &self.done().end {
-            Some(End::Refined { committed, .. }) => committed.as_ref().map(|made| made.revision),
+            Some(End::Refined { committed, .. }) => committed.clone(),
             _ => None,
         }
     }

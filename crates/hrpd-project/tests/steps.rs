@@ -170,11 +170,9 @@ fn a_file_keeps_the_steps() {
             .unwrap();
         let opened = Project::open(&path).unwrap();
         assert_eq!(steps(&history(&opened)), expected);
-        // A project that already has a history gives the snapshots of the file its own numbers.
         project.execute(Command::Open { path }).unwrap();
-        let first = history(&project)[0].revision;
-        assert!(first > 0);
-        assert_eq!(went(&project, Command::Redo), first + b);
+        assert_eq!(steps(&history(&project)), expected);
+        assert_eq!(went(&project, Command::Redo), b);
         let open = Command::Open {
             path: directory.join("steps.json"),
         };

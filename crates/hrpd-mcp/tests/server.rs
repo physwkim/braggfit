@@ -112,8 +112,11 @@ impl Place {
         Self { root, http }
     }
 
+    /// One that has seen the state of what is open.
     fn client(&self) -> Client {
-        Client::new(self.http.port())
+        let client = Client::new(self.http.port());
+        let _ = client.call("view_state", json!({}));
+        client
     }
 
     /// The file of `project`, without who made its snapshots and in how many calls.
@@ -2908,6 +2911,54 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
     );
     let opened = json!({ "path": "g.h5", "base_revision": shared.snapshot().revision });
     client.call("open_project", opened).unwrap();
+}
+
+#[test]
+fn a_revision_of_another_project_is_refused_until_the_client_has_looked() {
+    let shared = project(300, 50);
+    let place = Place::new("replaced", Some(shared.clone()));
+    let path = place.root.join("project").join("same.json");
+    let save = Command::Save { path: path.clone() };
+    shared.execute(save).unwrap();
+    let base = shared.snapshot().revision;
+    let change = json!([{ "name": "g/scale", "value": 3.0 }]);
+    let [client, other] = [place.client(), place.client()];
+    shared.execute(Command::Open { path }).unwrap();
+    assert_eq!(shared.snapshot().revision, base, "as in the file");
+
+    let new = Client::new(place.http.port());
+    for client in [&client, &new] {
+        for refused in [
+            client.set(base, change.clone()).map(drop),
+            client
+                .call("get_result", json!({ "revision": base }))
+                .map(drop),
+            client
+                .call("compare", json!({ "from": base, "to": base }))
+                .map(drop),
+        ] {
+            let reason = refused.unwrap_err();
+            assert!(reason.contains("view_state"), "{reason}");
+        }
+        client.call("list_parameters", json!({})).unwrap();
+        client.set(base, change.clone()).unwrap_err();
+    }
+    let reason = (other.call("open_project", json!({ "path": "same.json" }))).unwrap_err();
+    assert!(reason.contains("view_state"), "{reason}");
+    client.call("view_state", json!({})).unwrap();
+    assert_eq!(client.set(base, change.clone()).unwrap(), base + 1);
+
+    let again = json!({ "path": "same.json", "base_revision": base + 1, "discard_unsaved": true });
+    let opened = client.call("open_project", again).unwrap();
+    assert_eq!(opened["revision"], base);
+    let base = client.set(base, change).unwrap();
+    let (job, ended) = client.refine(base);
+    assert!(ended.get("former_project").is_none(), "{ended}");
+    let again = json!({ "path": "same.json", "base_revision": shared.snapshot().revision,
+        "discard_unsaved": true });
+    client.call("open_project", again).unwrap();
+    let ended = client.call("job_status", json!({ "job": job })).unwrap();
+    assert!(ended["former_project"].is_string(), "{ended}");
 }
 
 #[test]
@@ -7160,7 +7211,7 @@ fn seen() -> Seen {
 fn a_client_sees_the_window_and_points_at_something_there() {
     let shared = project(60, 5);
     let place = Place::new("beside", Some(shared.clone()));
-    let client = place.client();
+    let client = Client::new(place.http.port());
     let state = || client.call("view_state", json!({})).unwrap();
     assert_eq!(state()["window"], json!(null));
     let a = json!({ "parameter": "g/a", "words": "too long for this space group" });

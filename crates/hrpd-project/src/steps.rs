@@ -27,15 +27,6 @@ impl Origin {
             _ => None,
         }
     }
-
-    pub(crate) fn back_to_mut(&mut self) -> Option<&mut u64> {
-        match self {
-            Self::Undone { revision }
-            | Self::Redone { revision }
-            | Self::Changed(Command::Restore { revision }) => Some(revision),
-            _ => None,
-        }
-    }
 }
 
 /// The history in steps: the snapshots of each call, the oldest first.

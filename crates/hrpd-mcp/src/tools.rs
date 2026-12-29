@@ -78,12 +78,12 @@ use crate::survey;
 use crate::trial::{TrialCell, trial_cell};
 use crate::valence;
 use crate::view::{
-    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text,
-    cycles_of_file, cycles_text, data_text, diverging_shapes, example_bodies, example_faults,
-    example_form_factors, example_restraints, example_scattering_lengths, example_shells, found,
-    geometry, history, job_status, makes_parameters_anew, matches, model, one, parts, pattern_name,
-    progress, reached, report_text, shapes, shapes_by, shown, structure, structure_file, terms,
-    words,
+    Entry, LOOK_FIRST, REACH, Together, background_parts, bodies, compare, corrections,
+    curves_text, cycles_of_file, cycles_text, data_text, diverging_shapes, example_bodies,
+    example_faults, example_form_factors, example_restraints, example_scattering_lengths,
+    example_shells, found, geometry, history, job_status, makes_parameters_anew, matches, model,
+    one, parts, pattern_name, progress, reached, report_text, shapes, shapes_by, shown, structure,
+    structure_file, terms, words,
 };
 use crate::waves::{self, PropagationVector};
 use crate::williamson_hall::{self, AskWilliamsonHall};
@@ -2043,6 +2043,19 @@ const ANY: Caller = Caller {
     threads: 0,
 };
 
+/// A revision that the arguments name, at any depth.
+fn named_revision(tool: &str, arguments: &JsonObject) -> Option<u64> {
+    let names: &[&str] = match tool {
+        "compare" => &["from", "to"],
+        _ => &["base_revision", "revision"],
+    };
+    arguments.iter().find_map(|(name, value)| match value {
+        Value::Object(inner) => named_revision(tool, inner),
+        _ if names.contains(&name.as_str()) => value.as_u64(),
+        _ => None,
+    })
+}
+
 /// What a call is about, in a few words from its arguments.
 fn about(arguments: Option<&JsonObject>) -> String {
     fn say(value: &Value) -> Option<String> {
@@ -2276,8 +2289,10 @@ impl Server {
     }
 
     fn project(&self) -> Result<Project, String> {
-        let project = self.slot().clone();
-        project.ok_or_else(|| "no project is open: call open_project or new_project first".into())
+        let project = self.slot().clone().zip(self.called_on);
+        project
+            .map(|(project, opening)| project.seen_in(opening))
+            .ok_or_else(|| "no project is open: call open_project or new_project first".into())
     }
 
     /// Runs `work` where it may take its time.
@@ -2439,15 +2454,28 @@ impl Server {
         let mut slot = self.slot();
         let Some(project) = &*slot else {
             *slot = Some(opened.project.clone());
-            return Ok(opened.project.snapshot());
+            let snapshot = opened.project.snapshot();
+            self.knows(&snapshot);
+            return Ok(snapshot);
+        };
+        let project = match self.called_on {
+            Some(opening) => &project.seen_in(opening),
+            None => project,
         };
         let Some(base) = base else {
+            if !self.has_seen(project.snapshot().opening) {
+                return Err(format!(
+                    "a project is open: give its revision as base_revision. {LOOK_FIRST}"
+                ));
+            }
             return Err(format!(
                 "a project is open: give base_revision, which is {} now",
                 project.snapshot().revision
             ));
         };
-        replace(project, caller(base)).map_err(words)
+        let snapshot = replace(project, caller(base)).map_err(words)?;
+        self.knows(&snapshot);
+        Ok(snapshot)
     }
 
     fn start(&self, base: u64, command: Command) -> Result<Value, String> {
@@ -3696,8 +3724,13 @@ impl Server {
         Parameters(asked): Parameters<Progress>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let status = job_status(&server.project()?, asked.job)?;
+            let project = server.project()?;
+            let status = job_status(&project, asked.job)?;
             let mut value = progress(&status, asked.first_file);
+            if status.snapshot.opening != project.snapshot().opening {
+                value["former_project"] =
+                    json!("another project is open now: the revisions here are not of that one");
+            }
             let sequence = status.kind == hrpd_project::Kind::Sequence;
             if asked.against.is_some() || sequence && status.tally().accepted > 1 {
                 let summary = status.summary(asked.against.as_deref()).map_err(words)?;
@@ -3926,6 +3959,7 @@ impl Server {
     async fn list_snapshots(&self) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let history = history(&server.project()?)?;
+            server.knows(history.last().expect("never empty"));
             let list: Vec<Entry> = history
                 .iter()
                 .map(|snapshot| Entry::new(snapshot))
@@ -5082,9 +5116,11 @@ impl Server {
             let project = server.project()?;
             let beside = project.beside();
             let job = project.job().filter(|job| job.running());
+            let snapshot = project.snapshot();
+            server.knows(&snapshot);
             answer(&json!({
                 "window": beside.seen,
-                "revision": project.snapshot().revision,
+                "revision": snapshot.revision,
                 "running_job": job.map(|job| job.id()),
                 "read_only": beside.read_only,
             }))
@@ -5126,7 +5162,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and compare_cells give the cell and the space groups, and add_cell takes them to a Le Bail refinement. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since; answers of changes and finished jobs give the new one. In a project that you did not open yourself, call view_state first. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and compare_cells give the cell and the space groups, and add_cell takes them to a Le Bail refinement. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {
     /// Tells the project of the call, so that a window can show what the client does.
@@ -5144,16 +5180,30 @@ impl ServerHandler for Server {
         let router = Self::tool_router();
         let hints = router.get(&tool).and_then(|tool| tool.annotations.as_ref());
         let reads = hints.is_some_and(|hints| hints.read_only_hint == Some(true));
-        let allowed = match &before {
-            Some(project) if !reads => project.may_change(ANY).map_err(words),
+        let opening = before.as_ref().map(|project| project.snapshot().opening);
+        let named = (request.arguments.as_ref()).and_then(|given| named_revision(&tool, given));
+        let known = match (opening, named) {
+            (Some(opening), Some(revision)) if !self.has_seen(opening) => {
+                Err(ProjectError::Replaced(revision))
+            }
             _ => Ok(()),
+        };
+        let allowed = match &before {
+            Some(project) if !reads => project.may_change(ANY).and(known),
+            _ => known,
+        };
+        let server = Self {
+            called_on: opening,
+            ..self.clone()
         };
         let answer = match allowed {
             Ok(()) => {
-                let context = ToolCallContext::new(self, request, context);
+                let context = ToolCallContext::new(&server, request, context);
                 router.call(context).await
             }
-            Err(reason) => Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into()),
+            Err(refused) => {
+                Ok(CallToolResult::error(vec![ContentBlock::text(words(refused))]).into())
+            }
         };
         let end = match &answer {
             Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true) => {
