@@ -74,7 +74,10 @@ pub fn list(
                     }
                     if *check == Check::Some {
                         let text = format!("{}/{}", step.refined, step.rows.len());
-                        ui.label(colored(text, desk.colors.muted));
+                        // A wider one pushes the name of the step out at the left.
+                        if width(ui, &text) + width(ui, words(group).0) <= room(ui) {
+                            ui.label(colored(text, desk.colors.muted));
+                        }
                     }
                 }
                 None => {
@@ -107,6 +110,18 @@ pub fn list(
     let about = format!("{} of {} refined", refined.count(), rows.len());
     choose(ui, Side::All, "All parameters", &about);
     chosen
+}
+
+fn width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = (ui.painter()).layout_no_wrap(text.into(), font, egui::Color32::PLACEHOLDER);
+    galley.size().x
+}
+
+/// For the texts of a line, a label and a button.
+fn room(ui: &Ui) -> f32 {
+    let spacing = ui.spacing();
+    ui.available_width() - spacing.item_spacing.x - 2.0 * spacing.button_padding.x
 }
 
 /// The names of the first rows of these.

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use egui::Pos2;
+use egui_kittest::kittest::Queryable;
 use hrpd_engine::{
     Component, FourierMoment, IntensityList, ListKind, Magnetic, MagneticAtom, MagneticDomain,
     MagneticFormFactor, MapKind, Moments, Phase, RadialTerm, Radiation, State, Synthesis, TermSpec,
@@ -1017,4 +1018,12 @@ fn atoms_chosen_in_the_picture_become_a_z_matrix_and_a_rigid_body() {
             serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(told, *own);
     }
+}
+
+#[test]
+fn a_long_count_leaves_the_names_of_the_steps() {
+    let mut screen = slow("long-count");
+    screen.settle();
+    let left = |text: &str| screen.harness.get_by_label(text).rect().left();
+    assert_eq!(left("3 Scale, bkg"), left("1 Data"));
 }
