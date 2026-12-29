@@ -491,7 +491,8 @@ pub enum TermSpec {
 impl TermSpec {
     /// Whether it says that the specimen is a plate whose displacement does not move the lines as
     /// cos θ, so that there is no `pattern/displacement`; [`TermSpec::Offset`] has the law for it.
-    fn is_plate_in_transmission_or_fixed(&self) -> bool {
+    #[must_use]
+    pub fn is_plate_in_transmission_or_fixed(&self) -> bool {
         matches!(
             self,
             Self::FixedIncidence { .. } | Self::Transmission { .. }

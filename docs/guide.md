@@ -362,7 +362,8 @@ free = ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/x"]
 - `offset = true` adds `pattern/offset_across` and `pattern/offset_along`: the shift of the specimen across and along
   the beam in mm. It needs `radius_mm`. If the plate is too high or too low, the beam meets it further along
   its path or nearer, which is `offset_along`.
-- Do not use `pattern/displacement` here. The program still offers it, but its law is that of the symmetric geometry.
+- There is no `pattern/displacement` here: its law is that of the symmetric geometry. An input that names it runs
+  without it, with a note.
 - In the window: create the project as "Flat plate", then in step "1 Data" choose "Add correction" ▸ "Plate under a
   fixed beam".
 

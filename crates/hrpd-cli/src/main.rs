@@ -1104,11 +1104,15 @@ fn fractions(fractions: &[Fraction]) {
     }
 }
 
-fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
-    let snapshot = project.snapshot();
-    for note in snapshot.notes() {
+fn note_left_out(project: &Project) {
+    for note in project.snapshot().notes() {
         println!("note: {note}");
     }
+}
+
+fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
+    note_left_out(project);
+    let snapshot = project.snapshot();
     let experiment = &snapshot.experiment;
     let told = of_cifs(experiment);
     let notes = (input.iter()).flat_map(|input| input.notes(folder(path), project));
@@ -1445,6 +1449,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 }
                 _ => open(input)?.1,
             };
+            note_left_out(&project);
             note_missing_factors(&project);
             let simulation = Simulation {
                 seed: *seed,
