@@ -1827,7 +1827,6 @@ impl App {
             Some(Ok(judged)) => judged,
         };
         let verdict = &judged.verdict;
-        let cancelled = summary::cancelled(judged, view.refinement.as_ref());
         ui.horizontal_wrapped(|ui| {
             let sign = if self.problems { "▾" } else { "▸" };
             let mut list = |ui: &mut Ui, text: &str, color| {
@@ -1838,15 +1837,12 @@ impl App {
             };
             let color = summary::color(verdict.kind, colors);
             match verdict.kind {
-                _ if cancelled => {
-                    ui.label(colored(summary::CANCELLED, colors.notice));
-                }
                 Grade::Problems => list(ui, &verdict.text, color),
                 _ => {
                     ui.label(colored(&verdict.text, color));
                 }
             }
-            if let Some(count) = summary::count(judged).filter(|_| !cancelled) {
+            if let Some(count) = summary::count(judged) {
                 ui.label("·");
                 list(ui, &count, color);
             }
@@ -1876,7 +1872,7 @@ impl App {
             if let Some(texts) = self.settings.notation.texts() {
                 ui.label(colored(texts, colors.muted));
             }
-            for problem in judged.problems.iter().filter(|_| !cancelled) {
+            for problem in &judged.problems {
                 let text = RichText::new(format!("• {}", problem.text));
                 let there = result::leading(ui, view, self.settings.notation, problem, text);
                 wanted = there.or(wanted);
@@ -2279,7 +2275,7 @@ impl App {
                     self.session.show(Source::Fit);
                 }
                 let freed = match &shown.judged {
-                    Some(Ok(judged)) if !summary::cancelled(judged, view.refinement.as_ref()) => {
+                    Some(Ok(judged)) if judged.verdict.kind != Grade::Cancelled => {
                         still_free(&judged.last_freed, &view.snapshot)
                     }
                     _ => Vec::new(),
