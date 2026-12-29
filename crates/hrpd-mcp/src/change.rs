@@ -80,7 +80,7 @@ pub enum AskedChange {
 
 impl AskedChange {
     /// `input`: where a file that is named is.
-    pub fn of(&self, input: impl Fn(&Path) -> PathBuf) -> Result<Change, String> {
+    pub fn of(&self, input: impl Fn(&Path) -> Result<PathBuf, String>) -> Result<Change, String> {
         Ok(match self {
             Self::Derivative { points } => Change::Derivative {
                 points: points.unwrap_or(3),
@@ -89,7 +89,7 @@ impl AskedChange {
                 smoothing: (*smoothing).into(),
             },
             Self::Correct { efficiency } => Change::Correct {
-                by: input(efficiency),
+                by: input(efficiency)?,
             },
             Self::Adjust {
                 stretch,
@@ -111,7 +111,8 @@ impl AskedChange {
                 background: match (background, background_file) {
                     (Some(_), Some(_)) => return Err("give one background, not two".into()),
                     (Some(parts), None) => Some(Ground::Found(*parts)),
-                    (None, file) => file.as_deref().map(|file| Ground::File(input(file))),
+                    (None, Some(file)) => Some(Ground::File(input(file)?)),
+                    (None, None) => None,
                 },
                 factor: factor.unwrap_or(1.0),
                 offset: offset.unwrap_or(0.0),

@@ -277,8 +277,7 @@ impl From<NewWeighting> for Weighting {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OpenProject {
-    /// A saved project (.h5, or .json) or an input file of hrpd (.toml). A relative path starts
-    /// from the project folder.
+    /// A saved project (.h5, or .json) or an input file of hrpd (.toml).
     path: PathBuf,
     /// The current revision; needed when a project is open, which this replaces.
     base_revision: Option<u64>,
@@ -2020,12 +2019,12 @@ fn with_units<T: Serialize>(value: &T) -> Answer {
 
 /// A table of magnetic form factors.
 fn text(server: &Server, path: &str) -> Result<String, String> {
-    let path = server.folders.input(Path::new(path));
+    let path = server.folders.input(Path::new(path))?;
     hrpd_io::text(&path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn table(server: &Server, path: &str) -> Result<String, String> {
-    hrpd_project::magnetic::ion_table(&server.folders.input(Path::new(path)))
+    hrpd_project::magnetic::ion_table(&server.folders.input(Path::new(path))?)
 }
 
 fn caller(base: u64) -> Caller {
@@ -2272,13 +2271,13 @@ impl Server {
         if let Some(layout) = layout {
             return match (file, frame, pattern) {
                 (Some(file), None, None) => {
-                    change::Source::laid_out(&self.folders.input(file), layout.parse()?)
+                    change::Source::laid_out(&self.folders.input(file)?, layout.parse()?)
                 }
                 _ => Err("`as` is of a data file, without a frame or the name of a pattern".into()),
             };
         }
         match (file, frame, pattern) {
-            (Some(file), frame, None) => change::Source::read(&self.folders.input(file), frame),
+            (Some(file), frame, None) => change::Source::read(&self.folders.input(file)?, frame),
             (None, None, pattern) => {
                 let snapshot = self.project()?.snapshot();
                 change::Source::of(&snapshot, &pattern_name(&snapshot, pattern)?)
@@ -2309,7 +2308,7 @@ impl Server {
     fn valences(&self, asked: AskedValences) -> Result<Valences, String> {
         let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
         if let Some(table) = &asked.table {
-            pairs.extend(valence::read(&self.folders.input(table))?.pairs);
+            pairs.extend(valence::read(&self.folders.input(table)?)?.pairs);
         }
         Ok(Valences {
             charges: asked.charges,
@@ -2318,11 +2317,12 @@ impl Server {
         })
     }
 
-    fn with_table(&self, asked: landscape::Asked) -> landscape::Asked {
-        landscape::Asked {
-            table: asked.table.map(|table| self.folders.input(&table)),
+    fn with_table(&self, asked: landscape::Asked) -> Result<landscape::Asked, String> {
+        let table = (asked.table.as_deref()).map(|table| self.folders.input(table));
+        Ok(landscape::Asked {
+            table: table.transpose()?,
             ..asked
-        }
+        })
     }
 
     fn map(
@@ -2337,7 +2337,7 @@ impl Server {
             return density::density(project, revision, pattern, phase, wanted);
         };
         let given = given::Given {
-            path: self.folders.input(&from.path),
+            path: self.folders.input(&from.path)?,
             columns: from.columns.clone(),
             whole: from.f000.unwrap_or(0.0),
             scale: from.scale.unwrap_or(1.0),
@@ -2411,7 +2411,7 @@ impl Server {
                 let asked = landscape::Asked {
                     revision: Some(revision),
                     phase: Some(phase.to_owned()),
-                    ..self.with_table(own.clone())
+                    ..self.with_table(own.clone())?
                 };
                 Volume::of_landscape(&landscape::landscape(&project, &asked)?)
             }
@@ -2493,8 +2493,9 @@ impl Server {
             radius_mm: asked.radius_mm,
             drop_unsupported: asked.drop_unsupported,
         };
-        let [data, table] = [&asked.data, &asked.magnetic_form_factors]
-            .map(|path| path.as_deref().map(|path| self.folders.input(path)));
+        let input =
+            |path: &Option<PathBuf>| path.as_deref().map(|p| self.folders.input(p)).transpose();
+        let (data, table) = (input(&asked.data)?, input(&asked.magnetic_form_factors)?);
         let beside = Beside {
             data: data.as_slice(),
             seek: !asked.without_data,
@@ -2630,9 +2631,9 @@ impl Server {
             if asked.pattern.is_some() || asked.phase.is_some() {
                 return Err("an archive has every pattern and phase: leave them out".into());
             }
-            let input = |path: &PathBuf| self.folders.input(path);
-            let [items, picture] =
-                [&asked.items, &asked.picture].map(|own| own.as_ref().map(input));
+            let input =
+                |path: &Option<PathBuf>| path.as_deref().map(|p| self.folders.input(p)).transpose();
+            let (items, picture) = (input(&asked.items)?, input(&asked.picture)?);
             let further = Further {
                 items: items.as_deref(),
                 picture: picture.as_deref(),
@@ -2730,7 +2731,7 @@ impl Server {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say of what the map is in `valence_map`".into());
             }
-            let found = landscape::landscape(&project, &self.with_table(own.clone()))?;
+            let found = landscape::landscape(&project, &self.with_table(own.clone())?)?;
             let file = found.file(&asked.path)?;
             let (path, ()) = self.folders.write(&asked.path, |path| {
                 std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
@@ -2892,7 +2893,7 @@ impl Server {
         Parameters(asked): Parameters<OpenProject>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let path = server.folders.input(&asked.path);
+            let path = server.folders.input(&asked.path)?;
             let opened = (server.reader)(Source::File(&path))?;
             let snapshot = server.put(&opened, asked.base_revision, |project, caller| {
                 project.take_over(caller, &opened.project, asked.discard_unsaved)
@@ -2928,15 +2929,17 @@ impl Server {
                     return Err("give `instrument` or `instrument_file`, not both".into());
                 }
                 (None, None) => Given::default(),
-                (None, Some(path)) => Given::read(&folders.input(path), choice)?.of_angles()?,
+                (None, Some(path)) => Given::read(&folders.input(path)?, choice)?.of_angles()?,
                 (Some(values), None) => Given {
                     instrument: serde_json::from_value(json!(values)).map_err(|e| e.to_string())?,
                     ..Given::default()
                 },
             };
-            let structures = asked.structures.into_iter().map(|own| Structure {
-                path: folders.input(&own.path),
-                name: own.name,
+            let structures = asked.structures.into_iter().map(|own| {
+                Ok(Structure {
+                    path: folders.input(&own.path)?,
+                    name: own.name,
+                })
             });
             let mut lines = (
                 asked.wavelength,
@@ -2950,10 +2953,10 @@ impl Server {
                 lines = (Some(first), Some(second));
             }
             let mut new = New {
-                patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
+                patterns: folders.inputs(&asked.patterns)?,
                 pairs: Vec::new(),
                 frame: asked.frame,
-                structures: structures.collect(),
+                structures: structures.collect::<Result<_, String>>()?,
                 instrument: given.instrument.clone(),
                 wavelength: lines.0,
                 second: lines.1,
@@ -3035,7 +3038,7 @@ impl Server {
                 let read = serde_json::from_value(json!(list)).map_err(|e| e.to_string())?;
                 let command = Command::LoadIntensityList {
                     pattern: pattern_name(&snapshot, asked.pattern.as_deref())?,
-                    path: server.folders.input(&asked.path),
+                    path: server.folders.input(&asked.path)?,
                     list: read,
                     wavelength: list.wavelength,
                 };
@@ -3057,7 +3060,7 @@ impl Server {
                 .transpose()?
                 .and_then(|read| read.into_iter().next());
             let pattern = pattern_name(&snapshot, asked.pattern.as_deref())?;
-            let path = server.folders.input(&asked.path);
+            let path = server.folders.input(&asked.path)?;
             let (at, read) = (pattern.clone(), path.clone());
             let (min, max) = (asked.min, asked.max);
             let command = match detector {
@@ -3121,7 +3124,7 @@ impl Server {
         Parameters(asked): Parameters<ImportModel>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let path = server.folders.input(&asked.path);
+            let path = server.folders.input(&asked.path)?;
             let is = |end: &str| {
                 path.extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case(end))
@@ -3505,7 +3508,7 @@ impl Server {
             if let Some(file) = asked.resolution {
                 commands.push(Command::LoadResolution {
                     pattern: pattern.clone(),
-                    path: server.folders.input(&file.path),
+                    path: server.folders.input(&file.path)?,
                     res: file.res,
                     bank: file.bank,
                     wavelengths: file.wavelengths,
@@ -3534,7 +3537,7 @@ impl Server {
             if let Some(path) = &asked.background_file {
                 commands.push(Command::LoadBackground {
                     pattern: pattern.clone(),
-                    path: server.folders.input(path),
+                    path: server.folders.input(path)?,
                 });
             }
             let mut list = None;
@@ -3560,7 +3563,7 @@ impl Server {
                         Some(Command::LoadIntensities {
                             pattern: pattern.clone(),
                             phase: phase.clone(),
-                            path: server.folders.input(&path),
+                            path: server.folders.input(&path)?,
                             amount: amount.into(),
                         })
                     }
@@ -3793,7 +3796,7 @@ impl Server {
         self.run(move |server| {
             let mut asked = asked;
             for file in &mut asked.files {
-                *file = server.folders.input(file);
+                *file = server.folders.input(file)?;
             }
             let axis = match server.project() {
                 Err(_) => Axis::default(),
@@ -3832,7 +3835,7 @@ impl Server {
         self.run(move |server| {
             let mut asked = asked;
             for file in [&mut asked.file, &mut asked.angles].into_iter().flatten() {
-                *file = server.folders.input(file);
+                *file = server.folders.input(file)?;
             }
             let project = asked.needs_phase().then(|| server.project()).transpose()?;
             let format = asked.path.as_deref().map_or(Ok(Format::Png), Format::of)?;
@@ -3861,8 +3864,8 @@ impl Server {
         Parameters(asked): Parameters<CombinePatterns>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let files = asked.files.iter().map(|file| server.folders.input(file));
-            let made = asked.combination(files.collect())?.run()?;
+            let files = server.folders.inputs(&asked.files)?;
+            let made = asked.combination(files)?.run()?;
             let write = |path: &Path| made.write(path);
             let (path, ()) = server.folders.write(&asked.path, write)?;
             let places = &made.pattern.two_theta;
@@ -4269,7 +4272,7 @@ impl Server {
         Parameters(asked): Parameters<landscape::Asked>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let asked = server.with_table(asked);
+            let asked = server.with_table(asked)?;
             answer(&landscape::landscape(&server.project()?, &asked)?.shown())
         })
         .await
@@ -4283,8 +4286,7 @@ impl Server {
         Parameters(asked): Parameters<AskedSurvey>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let files = asked.files.iter().map(|file| server.folders.input(file));
-            let files = files.collect();
+            let files = server.folders.inputs(&asked.files)?;
             let wanted = server.with_table(landscape::Asked {
                 ion: asked.ion,
                 charges: asked.charges,
@@ -4298,7 +4300,7 @@ impl Server {
                 step: asked.step,
                 above: asked.above,
                 ..landscape::Asked::default()
-            });
+            })?;
             let survey = survey::survey(files, &wanted, asked.map)?;
             answer(&server.start(asked.base_revision, Command::Survey(Box::new(survey)))?)
         })
@@ -4559,20 +4561,18 @@ impl Server {
         Parameters(asked): Parameters<RunSequence>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let input = |files: &[PathBuf]| -> Vec<PathBuf> {
-                files
-                    .iter()
-                    .map(|path| server.folders.input(path))
-                    .collect()
-            };
+            let input = |files: &[PathBuf]| server.folders.inputs(files);
             let (files, others, x_axis) = match &asked.list {
                 None => {
-                    let others = asked.others.iter().map(|other| FilesOf {
-                        pattern: other.pattern.clone(),
-                        files: input(&other.files),
+                    let others = asked.others.iter().map(|other| {
+                        Ok(FilesOf {
+                            pattern: other.pattern.clone(),
+                            files: input(&other.files)?,
+                        })
                     });
+                    let others = others.collect::<Result<_, String>>()?;
                     let x_axis = asked.x_axis.clone().map(XAxis::from);
-                    (input(&asked.files), others.collect(), x_axis)
+                    (input(&asked.files)?, others, x_axis)
                 }
                 Some(list) => {
                     let named = asked.others.iter().any(|other| !other.files.is_empty());
@@ -4583,7 +4583,7 @@ impl Server {
                                 .into(),
                         );
                     }
-                    let list = FileList::read(&server.folders.input(list))?;
+                    let list = FileList::read(&server.folders.input(list)?)?;
                     let first = asked.pattern.clone().unwrap_or_default();
                     let others = asked.others.iter().map(|other| other.pattern.clone());
                     let patterns: Vec<String> = std::iter::once(first).chain(others).collect();
@@ -4651,7 +4651,7 @@ impl Server {
             let file = asked.cells_file.clone();
             let mut index = hrpd_project::index::Index::from(asked);
             if let Some(path) = file {
-                let path = server.folders.input(Path::new(&path));
+                let path = server.folders.input(Path::new(&path))?;
                 index.cells.extend(hrpd_project::index::cells_of(&path)?);
             }
             answer(&server.start(base, Command::Index(Box::new(index)))?)
@@ -4732,7 +4732,7 @@ impl Server {
         Parameters(asked): Parameters<crystal::AskedReduction>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let path = server.folders.input(&asked.path);
+            let path = server.folders.input(&asked.path)?;
             let found = crystal::reduction(&path, &asked.file, &asked.how)?;
             let mut shown = found.shown();
             if let Some(out) = &asked.out {
@@ -4757,7 +4757,8 @@ impl Server {
         Parameters(asked): Parameters<GroupsFromReflections>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            let path = asked.path.as_ref().map(|own| server.folders.input(own));
+            let path = asked.path.as_deref().map(|own| server.folders.input(own));
+            let path = path.transpose()?;
             let asked = GroupsFromReflections { path, ..asked };
             let found = absences::from_reflections(&asked, || server.project())?;
             answer(&absences::shown(&found, asked.most))
@@ -5084,7 +5085,7 @@ impl Server {
                 })
                 | hrpd_crystal::Calculate::File(hrpd_crystal::AskFile { file: own })
                 | hrpd_crystal::Calculate::Radii(hrpd_crystal::AskRadii { file: own, .. }) => {
-                    *own = server.folders.input(own);
+                    *own = server.folders.input(own)?;
                 }
                 _ => {}
             }
@@ -5162,7 +5163,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since; answers of changes and finished jobs give the new one. In a project that you did not open yourself, call view_state first. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and compare_cells give the cell and the space groups, and add_cell takes them to a Le Bail refinement. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since; answers of changes and finished jobs give the new one. In a project that you did not open yourself, call view_state first. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and compare_cells give the cell and the space groups, and add_cell takes them to a Le Bail refinement. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. A relative path to read is looked for in the project folder and in the export folder; one to write goes to the export folder, if there is one. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {
     /// Tells the project of the call, so that a window can show what the client does.

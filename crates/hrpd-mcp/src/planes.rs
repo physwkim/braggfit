@@ -52,7 +52,7 @@ pub struct AskedPlane {
     pub shown: Option<Shown>,
     /// The pattern of `shown`, if the project has several.
     pub pattern: Option<String>,
-    /// Or measured intensities of a crystal; the path starts from the project folder.
+    /// Or measured intensities of a crystal.
     pub file: Option<PathBuf>,
     /// How to read `file`.
     pub format: Option<CrystalFile>,

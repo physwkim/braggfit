@@ -12,7 +12,7 @@ use crate::groups::spelled_out;
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskedReduction {
-    /// The file of measured intensities; a relative path starts from the project folder.
+    /// The file of measured intensities.
     pub path: PathBuf,
     pub file: CrystalFile,
     /// Needs a `cell` or a `group`.

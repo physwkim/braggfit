@@ -34,7 +34,7 @@ pub struct Search {
     beside: Vec<Another>,
     /// A list of intensities in place of those of the pattern: a title, a Fortran format of h, k, l,
     /// value and σ, a line with the wavelength, 0 for F² or 1 for F, and 0 for a crystal or 2 for
-    /// a powder, then one reflection on each line. A relative path starts from the project folder.
+    /// a powder, then one reflection on each line.
     intensities: Option<PathBuf>,
     /// The points of a profile as sums over the reflections of `intensities`, or for moments over
     /// those of the list that the pattern is, compared in place of its values: the .spr file that FullProf writes with that list.
@@ -327,8 +327,7 @@ enum Near {
         /// Each as "La3+ O2- 2.172 0.37": cation, anion, r0 and b in Å.
         #[serde(default)]
         pairs: Vec<String>,
-        /// A CIF with parameters, for what `pairs` lacks. A relative path starts from the project
-        /// folder.
+        /// A CIF with parameters, for what `pairs` lacks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         table: Option<PathBuf>,
         /// How far off a sum may be during the search, in valence units.
@@ -657,11 +656,11 @@ impl From<Beside> for Another {
 }
 
 impl Another {
-    fn of(self, folders: &Folders) -> Beside {
+    fn of(self, folders: &Folders) -> Result<Beside, String> {
         let mut own = Beside::new(self.pattern);
         put(&mut own.weight, self.weight);
-        own.intensities = self.intensities.map(|path| folders.input(&path));
-        own.points = self.points.map(|path| folders.input(&path));
+        own.intensities = (self.intensities.map(|path| folders.input(&path))).transpose()?;
+        own.points = (self.points.map(|path| folders.input(&path))).transpose()?;
         put(&mut own.overlap.within, self.overlap_within);
         put(&mut own.overlap.error, self.overlap_error);
         put(&mut own.overlap.equal, self.equal_weights);
@@ -669,7 +668,7 @@ impl Another {
         put(&mut own.profile, self.profile);
         own.cost = self.cost.map(Into::into);
         own.scale = self.scale.map(Into::into);
-        own
+        Ok(own)
     }
 }
 
@@ -694,9 +693,9 @@ impl Search {
             pattern: self.pattern,
             beside: (self.beside.into_iter())
                 .map(|own| own.of(folders))
-                .collect(),
-            intensities: self.intensities.map(|path| folders.input(&path)),
-            points: self.points.map(|path| folders.input(&path)),
+                .collect::<Result<_, _>>()?,
+            intensities: (self.intensities.map(|path| folders.input(&path))).transpose()?,
+            points: (self.points.map(|path| folders.input(&path))).transpose()?,
             bodies: (self.bodies.map(|asked| bodies(snapshot, asked))).transpose()?,
             limits: self.limits,
             around: self.around.map(|around| hrpd_search::Around {
@@ -708,8 +707,17 @@ impl Search {
             periodic: self.periodic,
             fixed: self.fixed,
             contacts: (self.contacts.into_iter())
-                .map(|near| Contact::from(near).with_table(|path| folders.input(&path)))
-                .collect(),
+                .map(|near| {
+                    let mut own = Contact::from(near);
+                    if let Contact::Valences {
+                        table: Some(table), ..
+                    } = &mut own
+                    {
+                        *table = folders.input(table)?;
+                    }
+                    Ok(own)
+                })
+                .collect::<Result<_, String>>()?,
             cost: self.cost.map(Into::into),
             scale: self.scale.map(Into::into),
             ..hrpd_project::Search::default()

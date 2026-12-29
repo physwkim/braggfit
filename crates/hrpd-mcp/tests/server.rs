@@ -2962,6 +2962,39 @@ fn a_revision_of_another_project_is_refused_until_the_client_has_looked() {
 }
 
 #[test]
+fn what_was_exported_is_opened_by_the_same_name() {
+    let root = scratch::folder().join("same-name");
+    let _ = std::fs::remove_dir_all(&root);
+    let [folder, export] = ["project", "export"].map(|name| root.join(name));
+    for made in [&folder, &export] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let shared = project(60, 5);
+    let folders = Folders::new(&folder, Some(&export)).unwrap();
+    let server = Server::new(Some(shared.clone()), folders, Arc::new(hrpd_cli::read));
+    let place = Place::serving(root, server);
+    let client = place.client();
+    let save = json!({ "kind": "project", "path": "it.json" });
+    client.call("export", save).unwrap();
+    assert!(export.join("it.json").exists());
+    let open = |name: &str| {
+        let base = shared.snapshot().revision;
+        client.call(
+            "open_project",
+            json!({ "path": name, "base_revision": base }),
+        )
+    };
+    open("it.json").unwrap();
+    let lost = open("other.json").unwrap_err();
+    assert!(
+        lost.contains("/project") && lost.contains("/export"),
+        "{lost}"
+    );
+    std::fs::copy(export.join("it.json"), folder.join("it.json")).unwrap();
+    assert!(open("it.json").unwrap_err().contains("both folders"));
+}
+
+#[test]
 fn every_tool_answers_for_a_pattern_without_a_phase() {
     let mut setup = project(1500, 50).snapshot().experiment.patterns[0]
         .setup
