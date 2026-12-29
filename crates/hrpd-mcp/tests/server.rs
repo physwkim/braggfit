@@ -2945,6 +2945,9 @@ fn a_revision_of_another_project_is_refused_until_the_client_has_looked() {
             client
                 .call("compare", json!({ "from": base, "to": base }))
                 .map(drop),
+            client
+                .call("fit_resolution", json!({ "apply_at_revision": base }))
+                .map(drop),
         ] {
             let reason = refused.unwrap_err();
             assert!(reason.contains("view_state"), "{reason}");
@@ -2968,6 +2971,7 @@ fn a_revision_of_another_project_is_refused_until_the_client_has_looked() {
     client.call("open_project", again).unwrap();
     let ended = client.call("job_status", json!({ "job": job })).unwrap();
     assert!(ended["former_project"].is_string(), "{ended}");
+    assert_eq!(ended["revision"], json!(null), "{ended}");
 }
 
 #[test]
@@ -6826,6 +6830,75 @@ fn freed() -> Project {
     shared
 }
 
+/// All that a call answers in words after its first part.
+fn told_beside(client: &Client, tool: &str, arguments: Value) -> String {
+    let asked = json!({ "name": tool, "arguments": arguments });
+    let result = client.message("tools/call", asked)["result"].clone();
+    assert_ne!(result["isError"], true, "{result}");
+    let parts = result["content"].as_array().unwrap()[1..].iter();
+    parts.filter_map(|part| part["text"].as_str()).collect()
+}
+
+#[test]
+fn a_client_gets_no_revision_with_changes_it_was_not_told_of() {
+    let shared = freed();
+    let place = Place::new("two-clients", Some(shared.clone()));
+    let (one, other) = (place.client(), place.client());
+    let base = shared.snapshot().revision;
+    let (job, status) = one.refine(base);
+    let made = shared.snapshot().revision;
+    assert_eq!((made, &status["revision"]), (base + 1, &json!(made)));
+    assert!(status.get("changed_since").is_none(), "{status}");
+    // What the own job made is no news.
+    assert_eq!(told_beside(&one, "list_parameters", json!({})), "");
+    let change = |factor: f64| {
+        let value = shared.snapshot().params["g/scale"].value;
+        json!([{ "name": "g/scale", "value": factor * value }])
+    };
+
+    let looked = other.call("view_state", json!({})).unwrap();
+    let current = other.set(looked["revision"].as_u64().unwrap(), change(1.1));
+    let current = current.unwrap();
+    assert_eq!(told_beside(&other, "list_parameters", json!({})), "");
+    let status = one.call("job_status", json!({ "job": job })).unwrap();
+    assert_eq!(status["revision"], made, "{status}");
+    let words = status["changed_since"].as_str().unwrap();
+    assert!(
+        words.contains(&format!("revision is {current}")) && words.contains("view_state"),
+        "{words}"
+    );
+    let refused = one.set(made, change(1.2)).unwrap_err();
+    assert!(refused.contains("out of date"), "{refused}");
+
+    // Each kind of answer with a revision tells of it, once.
+    let asked = [
+        ("list_parameters", json!({})),
+        ("structure", json!({ "phase": "g" })),
+        ("export", json!({ "path": "all.json", "kind": "project" })),
+        ("export", json!({ "path": "curves.csv", "kind": "curves" })),
+    ];
+    for (tool, arguments) in asked {
+        let base = shared.snapshot().revision;
+        let current = other.set(base, change(1.1)).unwrap();
+        let words = told_beside(&one, tool, arguments.clone());
+        assert!(
+            words.contains(&format!("revision is {current}")) && words.contains("view_state"),
+            "{tool}: {words}"
+        );
+        let words = told_beside(&one, tool, arguments);
+        assert!(!words.contains("changed since"), "{tool}: {words}");
+    }
+    let current = one.set(shared.snapshot().revision, change(1.1)).unwrap();
+    assert_eq!(told_beside(&one, "list_parameters", json!({})), "");
+
+    let refused = other.call("open_project", json!({ "path": "all.json" }));
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.contains(&current.to_string()) && refused.contains("view_state"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn an_undone_refinement_is_not_the_result_of_the_project() {
     let shared = freed();
@@ -6849,7 +6922,7 @@ fn an_undone_refinement_is_not_the_result_of_the_project() {
     let revision = || client.call("job_status", job.clone()).unwrap()["revision"].clone();
     assert_eq!(revision(), second);
     step("undo");
-    assert_eq!(revision(), shared.snapshot().revision);
+    assert_eq!(revision(), second);
     let shown = result().unwrap();
     assert_eq!(
         (&shown["revision"], &shown["note"]),

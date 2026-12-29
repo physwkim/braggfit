@@ -83,7 +83,7 @@ use crate::view::{
     example_faults, example_form_factors, example_restraints, example_scattering_lengths,
     example_shells, found, geometry, history, job_status, makes_parameters_anew, matches, model,
     one, parts, pattern_name, progress, reached, report_text, shapes, shapes_by, shown, structure,
-    structure_file, terms, words,
+    structure_file, terms, went_on, words,
 };
 use crate::waves::{self, PropagationVector};
 use crate::williamson_hall::{self, AskWilliamsonHall};
@@ -2049,14 +2049,13 @@ const ANY: Caller = Caller {
     threads: 0,
 };
 
-/// A revision that the arguments name, at any depth.
-fn named_revision(tool: &str, arguments: &JsonObject) -> Option<u64> {
-    let names: &[&str] = match tool {
-        "compare" => &["from", "to"],
-        _ => &["base_revision", "revision"],
-    };
+/// The revision that a change is meant for.
+const BASES: [&str; 2] = ["base_revision", "apply_at_revision"];
+
+/// The first of `names` that the arguments give, at any depth.
+fn named_revision(names: &[&str], arguments: &JsonObject) -> Option<u64> {
     arguments.iter().find_map(|(name, value)| match value {
-        Value::Object(inner) => named_revision(tool, inner),
+        Value::Object(inner) => named_revision(names, inner),
         _ if names.contains(&name.as_str()) => value.as_u64(),
         _ => None,
     })
@@ -2494,6 +2493,12 @@ impl Server {
                     "a project is open: give its revision as base_revision. {LOOK_FIRST}"
                 ));
             }
+            if let Some(current) = self.unseen(project) {
+                return Err(format!(
+                    "a project is open: give its revision as base_revision; {}",
+                    went_on(&current)
+                ));
+            }
             return Err(format!(
                 "a project is open: give base_revision, which is {} now",
                 project.snapshot().revision
@@ -2504,6 +2509,25 @@ impl Server {
         Ok(snapshot)
     }
 
+    /// Adds to an answer, whose revision may be the current one, that others changed the project.
+    /// A call that was meant for revision `base` knew it, and got the one that it made.
+    fn tell_changes(&self, project: &Project, base: Option<u64>, result: &mut CallToolResult) {
+        if let Some(base) = base {
+            let said = result.content.first().and_then(|part| part.as_text());
+            let said = said.and_then(|own| serde_json::from_str::<Value>(&own.text).ok());
+            let made = said.and_then(|value| value["revision"].as_u64());
+            if let Some(known) = &mut *self.known()
+                && Some(known.opening) == self.called_on
+            {
+                known.revision = known.revision.max(made.unwrap_or(base));
+            }
+        }
+        if let Some(current) = self.unseen(project) {
+            result.content.push(ContentBlock::text(went_on(&current)));
+            self.knows(&current);
+        }
+    }
+
     fn start(&self, base: u64, command: Command) -> Result<Value, String> {
         let project = self.project()?;
         let started = project.execute_as(caller(base), command).map_err(words)?;
@@ -2512,6 +2536,9 @@ impl Server {
         };
         if let Some(call) = self.call {
             project.call_started(call, job.id());
+        }
+        if let Some(known) = &mut *self.known() {
+            known.job = Some(job.id());
         }
         Ok(json!({ "job": job.id(), "base_revision": base }))
     }
@@ -3750,7 +3777,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: `revision`, that of the project now, for the base_revision of the next call; iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells, and the structures of survey_structures, 50 at once: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence the last 20 files come with their end and Rwp only; `first_file` gives 10 in full from that one on: values, problems, warnings and notes. `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary`, once the job has ended and without `first_file`, has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
+        description = "How far a job is and how it ended: `revision`, the one that it made, or started from if it made none, for the base_revision of the next call; `changed_since` if the project has gone on from there, so that view_state comes first; iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells, and the structures of survey_structures, 50 at once: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence the last 20 files come with their end and Rwp only; `first_file` gives 10 in full from that one on: values, problems, warnings and notes. `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary`, once the job has ended and without `first_file`, has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -3759,13 +3786,18 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let project = server.project()?;
+            // Before the status, which then has what the job itself made up to here.
+            let now = project.snapshot();
             let status = job_status(&project, asked.job)?;
             let mut value = progress(&status, asked.first_file);
-            let now = project.snapshot();
-            value["revision"] = json!(now.revision);
             if status.snapshot.opening != now.opening {
-                value["former_project"] =
-                    json!("another project is open now: only `revision` is of that one");
+                value["revision"] = Value::Null;
+                value["former_project"] = json!(format!(
+                    "another project is open now, so that no revision of the job counts. {LOOK_FIRST}"
+                ));
+            } else if value["revision"].as_u64() < Some(now.revision) {
+                value["changed_since"] = json!(went_on(&now));
+                server.knows(&now);
             }
             let sequence = status.kind == hrpd_project::Kind::Sequence;
             let whole = sequence && status.end.is_some() && asked.first_file.is_none();
@@ -5201,7 +5233,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since; answers of changes and finished jobs give the new one. In a project that you did not open yourself, call view_state first. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and compare_cells give the cell and the space groups, and add_cell takes them to a Le Bail refinement. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. A relative path to read is looked for in the project folder and in the export folder; one to write goes to the export folder, if there is one. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since; answers of changes and finished jobs give the new one, and the first answer after a change by someone else says so. In a project that you did not open yourself, call view_state first. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and compare_cells give the cell and the space groups, and add_cell takes them to a Le Bail refinement. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. A relative path to read is looked for in the project folder and in the export folder; one to write goes to the export folder, if there is one. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {
     /// Tells the project of the call, so that a window can show what the client does.
@@ -5220,7 +5252,16 @@ impl ServerHandler for Server {
         let hints = router.get(&tool).and_then(|tool| tool.annotations.as_ref());
         let reads = hints.is_some_and(|hints| hints.read_only_hint == Some(true));
         let opening = before.as_ref().map(|project| project.snapshot().opening);
-        let named = (request.arguments.as_ref()).and_then(|given| named_revision(&tool, given));
+        let named = |names: &[&str]| {
+            let given = request.arguments.as_ref();
+            given.and_then(|given| named_revision(names, given))
+        };
+        let base = named(&BASES);
+        let shown: &[&str] = match &*tool {
+            "compare" => &["from", "to"],
+            _ => &["revision"],
+        };
+        let named = base.or_else(|| named(shown));
         let known = match (opening, named) {
             (Some(opening), Some(revision)) if !self.has_seen(opening) => {
                 Err(ProjectError::Replaced(revision))
@@ -5236,7 +5277,7 @@ impl ServerHandler for Server {
             call: number,
             ..self.clone()
         };
-        let answer = match allowed {
+        let mut answer = match allowed {
             Ok(()) => {
                 let context = ToolCallContext::new(&server, request, context);
                 router.call(context).await
@@ -5245,6 +5286,11 @@ impl ServerHandler for Server {
                 Ok(CallToolResult::error(vec![ContentBlock::text(words(refused))]).into())
             }
         };
+        if let (Ok(CallToolResponse::Complete(result)), Some(project)) = (&mut answer, &before)
+            && result.is_error != Some(true)
+        {
+            server.tell_changes(project, base, result);
+        }
         let end = match &answer {
             Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true) => {
                 let said = result.content.iter().find_map(|part| part.as_text());

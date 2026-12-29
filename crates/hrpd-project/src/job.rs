@@ -9,7 +9,7 @@ use hrpd_engine::{
 use hrpd_search::Run;
 
 use crate::beside_lines::Apart;
-use crate::bragg::{as_fitted, emptied, held};
+use crate::bragg::{Emptied, as_fitted, emptied, held};
 use crate::compare::{Compare, Compared, Trial};
 use crate::guard::guarded;
 use crate::index::{self, Index, Stage};
@@ -424,17 +424,23 @@ impl Job {
             }
         }
         outcome.warnings.extend(not_refined(&held));
-        if outcome.status == Status::Converged
-            && let Some(member) = emptied(experiment, &outcome.params, method)
-        {
-            let of = match experiment.patterns.len() {
-                1 => String::new(),
-                _ => format!(" of {}", member.name),
-            };
-            outcome.status = Status::NotConverged(format!(
-                "the scale of every phase{of} went to 0, which leaves no calculated peaks; check \
-                 the cell, the zero, the widths and the structure"
-            ));
+        if outcome.status == Status::Converged {
+            let Emptied { members, all } = emptied(experiment, &outcome.params, method);
+            let said = members.iter().map(|member| {
+                let of = match experiment.patterns.len() {
+                    1 => String::new(),
+                    _ => format!(" of {}", member.name),
+                };
+                format!(
+                    "the scale of every phase{of} went to 0, which leaves no calculated peaks; \
+                     check the cell, the zero, the widths and the structure"
+                )
+            });
+            let mut said = said.collect::<Vec<_>>();
+            match all && !said.is_empty() {
+                true => outcome.status = Status::NotConverged(said.swap_remove(0)),
+                false => outcome.warnings.extend(said),
+            }
         }
         Ok(outcome)
     }

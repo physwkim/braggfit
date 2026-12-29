@@ -1310,6 +1310,64 @@ fn free(project: &Project, names: &[&str]) {
     }
 }
 
+/// Two patterns together, whose highest peaks rise by `heights` over a background.
+fn over_background(heights: [f64; 2]) -> Project {
+    let setup = common::setup(50);
+    let params = hrpd_engine::initial_parameters(&setup).unwrap();
+    let shape = peaks(&setup, &params, "g/");
+    let member = |(name, height): (&str, f64)| {
+        let mut setup = setup.clone();
+        setup.weighting = Some(Weighting::Sqrt);
+        let counts = shape.iter().map(|y| 1e4 + height * y);
+        Arc::make_mut(&mut setup.data).intensity = counts.collect();
+        Member {
+            name: name.into(),
+            weight: 1.0,
+            setup,
+        }
+    };
+    let project = Project::new(Experiment {
+        patterns: ["a", "b"].into_iter().zip(heights).map(member).collect(),
+        restraints: Vec::new(),
+        restraints_by_chi2: false,
+        bodies: Vec::new(),
+    });
+    let project = project.unwrap();
+    for name in ["a", "b"] {
+        let own = ["g/scale", "background/0"].map(|own| format!("{name}/{own}"));
+        free(&project, &own.each_ref().map(String::as_str));
+    }
+    project
+}
+
+#[test]
+fn a_pattern_without_its_phases_is_told_while_another_has_some() {
+    let project = over_background([5e3, -2e3]);
+    let End::Refined { outcome, committed } = refine(&project, Method::Rietveld) else {
+        panic!("a refinement");
+    };
+    assert_eq!(outcome.status, Status::Converged);
+    assert!(outcome.params["a/g/scale"].value > 0.0);
+    assert_eq!(outcome.params["b/g/scale"].value, 0.0);
+    assert!(committed.is_some());
+    let told = |name: &str| {
+        let of = format!("the scale of every phase of {name} went to 0");
+        outcome.warnings.iter().any(|warning| warning.contains(&of))
+    };
+    assert!(told("b") && !told("a"), "{:?}", outcome.warnings);
+
+    let project = over_background([-2e3, -2e3]);
+    let End::Refined { outcome, committed } = refine(&project, Method::Rietveld) else {
+        panic!("a refinement");
+    };
+    assert!(committed.is_none());
+    assert!(
+        matches!(&outcome.status, Status::NotConverged(why) if why.contains("scale of every phase")),
+        "{:?}",
+        outcome.status
+    );
+}
+
 #[test]
 fn a_fit_that_ends_without_any_phase_is_not_applied() {
     let mut setup = common::setup(50);

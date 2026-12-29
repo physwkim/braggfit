@@ -61,13 +61,20 @@ pub(crate) fn held(snapshot: &Snapshot, method: Method) -> Result<Vec<String>, E
     Ok(refused.into_keys().collect())
 }
 
-/// The first pattern of which a fit by `method` that refined scales left no phase: each one has
-/// them all at 0. A phase whose intensities are taken from the data has no use for its scale.
+/// The patterns of which a fit by `method` that refined scales left no phase: each one has them
+/// all at 0. A phase whose intensities are taken from the data has no use for its scale.
+#[derive(Default)]
+pub(crate) struct Emptied<'a> {
+    pub members: Vec<&'a Member>,
+    /// Whether no pattern beside them has peaks either.
+    pub all: bool,
+}
+
 pub(crate) fn emptied<'a>(
     experiment: &'a Experiment,
     params: &Params,
     method: Method,
-) -> Option<&'a Member> {
+) -> Emptied<'a> {
     let scales = |member: &Member, phase: &Phase| -> Vec<&Param> {
         let within = format!("{}/", member.name);
         let own = params.iter().filter(|(name, _)| {
@@ -80,16 +87,24 @@ pub(crate) fn emptied<'a>(
         own.map(|(_, param)| param).collect()
     };
     if method == Method::LeBail {
-        return None;
+        return Emptied::default();
     }
-    experiment.patterns.iter().find(|member| {
-        let phases = &member.setup.phases;
-        let all: Vec<_> = phases.iter().map(|phase| scales(member, phase)).collect();
-        !phases.iter().any(|phase| phase.lebail)
-            && all.iter().all(|own| !own.is_empty())
-            && all.iter().flatten().all(|own| own.value == 0.0)
-            && (all.iter().flatten()).any(|own| !matches!(own.state, State::Fixed))
-    })
+    let without = experiment.patterns.iter().filter(|member| {
+        member.setup.phases.iter().all(|phase| {
+            let own = scales(member, phase);
+            !phase.lebail && !own.is_empty() && own.iter().all(|own| own.value == 0.0)
+        })
+    });
+    let without: Vec<&Member> = without.collect();
+    let all = without.len() == experiment.patterns.len();
+    let refined = |member: &&Member| {
+        let mut own = (member.setup.phases.iter()).flat_map(|phase| scales(member, phase));
+        own.any(|own| !matches!(own.state, State::Fixed))
+    };
+    Emptied {
+        members: without.into_iter().filter(refined).collect(),
+        all,
+    }
 }
 
 /// What a fit made of each pattern, `None` of one that it left out.

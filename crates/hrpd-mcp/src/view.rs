@@ -52,6 +52,13 @@ pub fn words(error: ProjectError) -> String {
 pub const LOOK_FIRST: &str =
     "Call view_state for its revision, and look at what it holds before you change it";
 
+pub fn went_on(current: &Snapshot) -> String {
+    format!(
+        "the project was changed since: its current revision is {}. {LOOK_FIRST}",
+        current.revision
+    )
+}
+
 /// `*` in a pattern stands for any text.
 pub fn matches(pattern: &str, name: &str) -> bool {
     let mut parts = pattern.split('*');
@@ -1132,11 +1139,16 @@ pub fn progress(status: &JobStatus, asked: Option<usize>) -> Value {
             ),
         ),
     };
+    let made = match &status.end {
+        Some(End::Refined { committed, .. }) => committed.as_ref(),
+        _ => None,
+    };
     let mut value = json!({
         "job": status.id,
         "state": state,
         "detail": detail,
         "base_revision": status.snapshot.revision,
+        "revision": made.unwrap_or(&status.snapshot).revision,
         "iteration": status.step.as_ref().map(|step| step.iteration),
         "chi2": status.step.as_ref().map(|step| step.chi2),
     });
