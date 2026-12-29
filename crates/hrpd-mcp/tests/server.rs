@@ -5706,7 +5706,10 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
         result["patterns"][0]["factors"].clone()
     };
     let opened = json!({ "path": "same.toml" });
-    client.call("open_project", opened.clone()).unwrap();
+    refined(
+        &client,
+        &client.call("open_project", opened.clone()).unwrap(),
+    );
 
     let asked = json!({
         "patterns": ["search.xy"],
@@ -7742,9 +7745,12 @@ fn a_control_file_is_told_the_geometry_and_the_temperature() {
         .replacen(plots, &format!("{restraints}{plots}"), 1);
     std::fs::write(folder.join("cooled.pcr"), cooled).unwrap();
     let client = place.client();
-    client
-        .call("open_project", json!({ "path": "search.toml" }))
-        .unwrap();
+    let first = json!({ "path": "held.pcr" });
+    let first = client.call("import_model", first).unwrap();
+    let list = client.call("list_snapshots", json!({})).unwrap();
+    assert_eq!(list["snapshots"][0]["author"], "ai", "{list}");
+    let next = json!({ "path": "search.toml", "base_revision": first["revision"] });
+    client.call("open_project", next).unwrap();
     let import = |more: Value| {
         let listed = client.call("list_snapshots", json!({})).unwrap();
         let mut asked = json!({ "base_revision": listed["current"] });
@@ -8011,6 +8017,34 @@ fn a_cell_is_found_from_the_peaks() {
     assert!((a - edges[0]).abs() < 0.01, "{a}");
     let stale = client.call("add_cell", add).unwrap_err();
     assert!(stale.contains("revision"), "{stale}");
+}
+
+/// The tails of all lines end at the same distance, as behind a monochromator.
+#[test]
+fn a_search_of_peaks_tells_of_those_that_it_does_not_use() {
+    let flat = project(11_000, 5).snapshot();
+    let mut experiment = Experiment::clone(&flat.experiment);
+    let two_theta: Vec<f64> = (0..11_000).map(|i| 12.0 + 0.005 * f64::from(i)).collect();
+    let edges = [4.157, 4.157, 4.157, 90.0, 90.0, 90.0];
+    let counts = cell::counts(&two_theta, edges, |_| true, 0.0, &[]);
+    let tail = |i: usize| (counts.get(i + 44)).map_or(0.0, |y| 0.02 * (y - 100.0));
+    experiment.patterns[0].setup.data = Arc::new(Pattern {
+        intensity: (0..counts.len())
+            .map(|i| (counts[i] + tail(i)).round())
+            .collect(),
+        two_theta,
+        sigma: None,
+    });
+    let own = Project::new(experiment).unwrap();
+    let place = Place::new("shape-of-lines", Some(own.clone()));
+    let asked = json!({ "base_revision": own.snapshot().revision });
+    let found = place.client().call("find_peaks", asked).unwrap();
+    let peaks = found["peaks"].as_array().unwrap();
+    let unused = peaks.iter().filter(|own| own["used"] == false).count();
+    assert!(unused > 0, "{found}");
+    let told = format!("{} peaks found, {unused} of them not used", peaks.len());
+    let note = found["notes"][0].as_str().unwrap();
+    assert!(note.starts_with(&told), "{found}");
 }
 
 #[test]

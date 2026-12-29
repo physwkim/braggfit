@@ -114,6 +114,7 @@ pub enum PeakChange {
         peaks: Vec<usize>,
     },
     /// Whether the cell has to explain them. One of an impurity is better kept and not used.
+    /// find_peaks does not use those that are part of the shape of the lines.
     Use {
         peaks: Vec<usize>,
         used: bool,
@@ -192,6 +193,16 @@ pub fn list(snapshot: &Snapshot, asked: Option<&str>) -> Result<Value, String> {
         "pattern": pattern,
         "peaks": shown.collect::<Vec<_>>(),
     }))
+}
+
+/// The list after a search, with a note where peaks of it are not used.
+pub fn found(snapshot: &Snapshot, pattern: &str) -> Result<Value, String> {
+    let mut value = list(snapshot, Some(pattern))?;
+    let peaks = snapshot.peaks(pattern);
+    if peaks.iter().any(|own| !own.used) {
+        value["notes"] = json!([peaks::found(peaks)]);
+    }
+    Ok(value)
 }
 
 /// Where the planes of a peak reflect the other lines of the tube.

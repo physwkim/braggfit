@@ -1013,7 +1013,6 @@ pub fn read(name: &str, text: &str) -> Result<Structure, Refusal> {
         None => format!("not known and passed over: {named}"),
     }));
     let phase = Phase::from_cif_text(name, crystal.cif().into())?;
-    notes.extend_from_slice(phase.cif_notes());
     Ok(Structure {
         phase,
         ties: Vec::new(),

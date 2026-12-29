@@ -277,9 +277,30 @@ impl From<ProfileR> for Profile {
 #[derive(Debug, Serialize)]
 pub struct DurbinWatson {
     pub d: f64,
-    /// Below it neighbouring residuals follow each other, above 4 - limit they alternate.
-    pub limit: f64,
-    pub serial_correlation: SerialCorrelation,
+    /// What noise alone gives: below it neighbouring residuals follow each other, above it they
+    /// alternate.
+    pub range: [f64; 2],
+    /// `None` where d tells nothing.
+    pub serial_correlation: Option<SerialCorrelation>,
+    pub meaning: &'static str,
+}
+
+impl DurbinWatson {
+    fn of(own: &Statistics) -> Option<Self> {
+        let ((d, _), range) = own.durbin_watson.zip(own.durbin_watson_range)?;
+        let serial_correlation = own.serial_correlation();
+        Some(Self {
+            d,
+            range,
+            serial_correlation,
+            meaning: match serial_correlation {
+                Some(SerialCorrelation::Positive) => "neighbouring residuals follow each other",
+                Some(SerialCorrelation::None) => "neighbouring residuals are independent",
+                Some(SerialCorrelation::Negative) => "neighbouring residuals alternate",
+                None => "d tells nothing here, with so few points for the free parameters",
+            },
+        })
+    }
 }
 
 /// What the pattern is worth where reflections within `reach_fwhm` widths count as one.
@@ -323,20 +344,13 @@ impl PatternStatistics {
         let counted = curves.sigma.as_deref().filter(|_| counts);
         let y = [&*curves.observed, &*curves.calculated, &*curves.background];
         let own = Statistics::new(y, sigma, counted, free);
-        let serial = own.serial_correlation();
         Some(Self {
             without_background: own.without_background.map(Profile::from),
             at_reflections: own.at_reflections.map(Profile::from),
             at_reflections_without_background: (own.at_reflections_without_background)
                 .map(Profile::from),
             rp_of_noise_percent: own.expected_rp.map(|rp| 100.0 * rp),
-            durbin_watson: (own.durbin_watson.zip(serial)).map(|((d, limit), serial)| {
-                DurbinWatson {
-                    d,
-                    limit,
-                    serial_correlation: serial,
-                }
-            }),
+            durbin_watson: DurbinWatson::of(&own),
             deviance: own.deviance,
             akaike: own.akaike,
             schwarz: own.schwarz,
@@ -369,13 +383,8 @@ impl PatternStatistics {
             line("Rp of noise alone", format!("{rp:.2}%"));
         }
         if let Some(own) = &self.durbin_watson {
-            let meaning = match own.serial_correlation {
-                SerialCorrelation::Positive => "neighbouring residuals follow each other",
-                SerialCorrelation::None => "neighbouring residuals are independent",
-                SerialCorrelation::Negative => "neighbouring residuals alternate",
-            };
-            let [low, high] = [own.limit, 4.0 - own.limit];
-            let text = format!("{:.3}, noise {low:.3} to {high:.3}: {meaning}", own.d);
+            let [low, high] = own.range;
+            let text = format!("{:.3}, noise {low:.3} to {high:.3}: {}", own.d, own.meaning);
             line("Durbin-Watson d", text);
         }
         for (name, value) in [
@@ -827,6 +836,41 @@ mod tests {
             restraints_by_chi2: false,
             bodies: Vec::new(),
         }
+    }
+
+    /// By hand of 402 points off by +1 and -1 in turn, two by two: 201 steps of 0 and 200 of 2, so
+    /// that d is 800 / 402. With 2 free parameters noise gives 2 -+ 0.308 about 2 to 2.005; with
+    /// 202, 2 - 0.435 to 4.01 + 0.435.
+    #[test]
+    fn the_range_of_noise_is_wider_above_where_many_parameters_are_free() {
+        let y: Vec<f64> = (0..402)
+            .map(|i| if i / 2 % 2 == 0 { 101.0 } else { 99.0 })
+            .collect();
+        let curves = Curves {
+            pattern: "pattern".into(),
+            axis: Axis::default(),
+            two_theta: (0..402).map(f64::from).collect(),
+            reflections: Vec::new(),
+            ratios: false,
+            observed: y.clone(),
+            sigma: None,
+            weighted_by: Some(vec![1.0; 402]),
+            calculated: vec![100.0; 402],
+            background: vec![10.0; 402],
+        };
+        let line = |free: usize| {
+            let lines = PatternStatistics::new(&curves, true, free).unwrap().lines();
+            let (_, text) = lines
+                .into_iter()
+                .find(|(name, _)| name == "Durbin-Watson d")
+                .unwrap();
+            text
+        };
+        let few = "1.990, noise 1.692 to 2.313: neighbouring residuals are independent";
+        assert_eq!(line(2), few);
+        let many = "1.990, noise 1.565 to 4.445: \
+                    d tells nothing here, with so few points for the free parameters";
+        assert_eq!(line(202), many);
     }
 
     #[test]

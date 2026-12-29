@@ -172,7 +172,8 @@ struct InstrumentValues {
     /// From the specimen to the detector.
     radius_mm: Option<f64>,
     capillary_radius_mm: Option<f64>,
-    /// Starting values of the peak widths.
+    /// Starting values of the peak widths. Left out, W and X are estimated from the peaks of the
+    /// data, where these are over angles.
     widths: Option<WidthValues>,
     /// Degrees.
     zero: Option<f64>,
@@ -251,7 +252,8 @@ struct MonochromatorValue {
 enum PointName {
     /// The intensity at its 2theta, as in a step scan.
     Point,
-    /// The mean over a bin of this width (degrees), as from a position-sensitive detector.
+    /// The mean over a bin of this width (degrees), as from a position-sensitive detector, no
+    /// wider than the points are apart. A refinement warns of one that is below every step.
     #[serde(untagged)]
     Bins { bin_width: f64 },
 }
@@ -539,7 +541,8 @@ struct Change {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<GroupName>,
     /// With `group` and `refine`: true, only those that a refinement usually frees: of the widths
-    /// W, of the atoms the coordinates and displacements but not the occupancies.
+    /// U, V, W, X and Y (sigma1 over times of flight, sigma0 over energies), of the atoms the
+    /// coordinates and displacements but not the occupancies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     usual: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -589,10 +592,14 @@ struct SetModel {
     /// or without, of the pattern or, with its `axial`, of a phase; "none" goes with a change to another shape.
     axial: Option<AxialName>,
     /// Goniometer radius of a pattern in Bragg-Brentano geometry: "none", or {"mm": 217.5}, which
-    /// brings in pattern/displacement (mm). The radius in an absorption correction is its own.
+    /// brings in pattern/displacement (mm). A plate with `transmission` or `fixed_incidence` has no
+    /// such parameter: the correction `offset` has the law for it. The radius in an absorption
+    /// correction is its own.
     radius: Option<RadiusName>,
     /// What a point of the data is: "point" of a step scan, or {"bins": {"width": 0.01}}, the mean
-    /// over a bin that wide (degrees 2θ, µs of time of flight or keV), no wider than the points are apart.
+    /// over a bin that wide (degrees 2θ, µs of time of flight or keV), no wider than the points are apart. One
+    /// below every step is right only where the detector sees no more than that at each point; a
+    /// refinement warns of it.
     sampling: Option<SamplingName>,
     /// How points without a standard uncertainty are weighted.
     weighting: Option<WeightingName>,
@@ -2437,12 +2444,6 @@ impl Server {
         answer(&Changed::of(&snapshot))
     }
 
-    fn change_peaks(&self, caller: Caller, pattern: &str, command: Command) -> Answer {
-        let project = self.project()?;
-        let snapshot = project.change(caller, vec![command]).map_err(words)?;
-        answer(&peaks::list(&snapshot, Some(pattern))?)
-    }
-
     fn step(&self, base: u64, command: Command) -> Answer {
         let project = self.project()?;
         let undoes = matches!(command, Command::Undo);
@@ -4186,7 +4187,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Find the peaks of a pattern and fit each by itself, without a model of the sample, in the place of the list it has. The answer is the new list: place, spacing d, width, height and area with uncertainties. The parameters and the last refinement stay as they are. The list is what a search of the cell starts from; put it right with edit_peaks, then call index."
+        description = "Find the peaks of a pattern and fit each by itself, without a model of the sample, in the place of the list it has. The answer is the new list: place, spacing d, width, height and area with uncertainties, and whether it is used. A weak one whose like stands beside the other strong lines too, as from the band of a monochromator or a weak line of the source, is part of the shape of the lines and is not used; `notes` tells how many. The parameters and the last refinement stay as they are. The list is what a search of the cell starts from; put it right with edit_peaks, then call index."
     )]
     async fn find_peaks(
         &self,
@@ -4202,7 +4203,9 @@ impl Server {
                 threads: asked.threads.unwrap_or(0),
                 ..caller(asked.base_revision)
             };
-            server.change_peaks(caller, &pattern, command)
+            let made = server.project()?.change(caller, vec![command]);
+            let snapshot = made.map_err(words)?;
+            answer(&peaks::found(&snapshot, &pattern)?)
         })
         .await
     }
@@ -4224,7 +4227,9 @@ impl Server {
                 threads: asked.threads.unwrap_or(0),
                 ..caller(asked.base_revision)
             };
-            server.change_peaks(caller, &pattern, command)
+            let made = server.project()?.change(caller, vec![command]);
+            let snapshot = made.map_err(words)?;
+            answer(&peaks::list(&snapshot, Some(&pattern))?)
         })
         .await
     }
