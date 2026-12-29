@@ -2,7 +2,7 @@
 
 This guide takes you from a fresh copy of hrpd to refinements of your own data. It is written for people who know
 powder diffraction and have used FullProf or GSAS-II. The [README](../README.md) is the reference: it lists every
-option. The guide shows the usual way through.
+option. The guide shows the usual way through. It is also there as a [PDF](guide.pdf).
 
 The commands are meant to be typed in order, in the folder of the repository. The outputs are real; `[...]` marks
 lines left out here.
@@ -57,20 +57,19 @@ and the difference. Nothing is refined yet: the line at the top says "Not refine
 
 **The steps on the left** are the order in which one usually works. Click the name of a step to see its parameters on
 the right. Tick the box beside the name to refine what a first fit normally refines there. That is not always
-everything: the box of "6 Widths" frees only W, and that of "7 Atoms" leaves the occupancies. Single parameters have
-boxes of their own on the right, and "Refine all" there frees the whole step.
+everything: the box of "7 Atoms" leaves the occupancies, for example. Single parameters have boxes of their own on the
+right, and "Refine all" there frees the whole step.
 
 **Refine by hand.** Tick "3 Scale, bkg" and press "Refine" (Ctrl+R). Then tick the next step and press "Refine" again.
 With this example Rwp goes down like this:
 
 | after ticking | 3 Scale, bkg | 5 Cell | 4 Zero | 6 Widths | 7 Atoms |
 |---|---|---|---|---|---|
-| Rwp % | 27.93 | 26.77 | 16.91 | 12.74 | 12.67 |
-
-The peaks are not yet well described, because only W of the widths is free.
+| Rwp % | 27.93 | 26.77 | 16.91 | 10.71 | 10.60 |
 
 **Or run the stages.** This input file brings its own order of refinement. Open the example again, press "Stages" and
-choose "All in order". The six stages end at Rwp 8.70 %. The button is there only when the input file has stages.
+choose "All in order". The six stages end at Rwp 8.70 %, because they also free the asymmetry of the peaks. The button
+is there only when the input file has stages.
 
 ![The result after all stages, with the drawer Result open](guide/result.png)
 
@@ -160,14 +159,8 @@ solution, 1 for an error.
 7. "Axial divergence", "Detector radius (mm)", "Capillary radius (mm)" and "Absorption µ (1/cm)" may stay empty. The
    form then says what cannot be calculated.
 
-What is still needed stands after "Missing:". Then press "Create". The project starts with only the scale and the
-background free, so press "Refine" at once and then go on with the steps.
-
-> **Look at the widths yourself.** A new project starts with X = 0.01°, and the box of "6 Widths" frees only W. If
-> your peaks are narrower than that, W runs into its bound and the fit ends far from the data, but the line at the top
-> still reads "Converged", with "1 problem". On a simulated synchrotron pattern of LaB6 with narrow peaks, Rwp stayed
-> at 32 %. Click "6 Widths", tick X and Y too (or press "Refine all"), and refine again: Rwp went to 10 %. Always look
-> at Rwp and the plot, not only at the word.
+What is still needed stands after "Missing:". Then press "Create". The start values of the widths are taken from the
+data, and only the scale and the background are free. Press "Refine" at once and then go on with the steps.
 
 ### The input file, line by line
 
@@ -265,13 +258,14 @@ That is the next subject.
 heights in the example above, and the refinement took them for bins 0.010° wide, so W came out too low by 0.010²/12 =
 0.000008. Rwp did not show it. In your own data the wrong choice falsifies the widths, and with them size and strain.
 
-**The bin width must be the spacing of the data.** A wider bin is refused: `a bin width of 0.02 does not fit points
-0.010000 apart`. A narrower one is accepted without a word, so check that number yourself.
+**The bin width must be the spacing of the data.** A wider bin is refused: `a bin width of 0.02 ° does
+not fit points 0.010000 ° apart at 7 °`. A narrower one is accepted with a warning, because it is right only where the
+detector sees no more than that at each point.
 
 ### `weighting`
 
-If the file has a third column, it is σ, and you need no `weighting`. For raw counts in two columns write
-`weighting = "sqrt"` in `[data]`. `"unit"` gives every point the same weight, and then Rexp and chi2 say nothing about counting
+If the file has a third column, it is σ, and you need no `weighting`. For raw counts in two columns write `weighting =
+"sqrt"` in `[data]`. `"unit"` gives every point the same weight, and then Rexp and chi2 say nothing about counting
 noise. `"likelihood"` treats raw counts by Poisson statistics; it is meant for very few counts.
 
 ### Formats
@@ -362,7 +356,7 @@ free = ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/x"]
 - `offset = true` adds `pattern/offset_across` and `pattern/offset_along`: the shift of the specimen across and along
   the beam in mm. It needs `radius_mm`. If the plate is too high or too low, the beam meets it further along
   its path or nearer, which is `offset_along`.
-- Do not use `pattern/displacement` here. The program still offers it, but its law is that of the symmetric geometry.
+- `pattern/displacement`, the height of a plate that turns with the detector, does not exist here.
 - In the window: create the project as "Flat plate", then in step "1 Data" choose "Add correction" ▸ "Plate under a
   fixed beam".
 
@@ -459,7 +453,7 @@ Data") if Rwp was still falling. If it was not, free fewer parameters at once or
 refinement that was not kept" shows where it went, and "Fix the last freed parameters" fixes those of the last step
 again.
 
-**`NOT A SOLUTION`**
+**`status: NOT CONVERGED (the scale of every phase went to 0, …)`** and **`NOT A SOLUTION`**
 
 Here the cell starts at 4.25 Å instead of 4.156:
 
@@ -469,17 +463,16 @@ hrpd rietveld try/cell.toml
 ```
 ```text
 [...]
-at bound: LaB6/scale = 0.00000000: the lower limit 0 of LaB6/scale
-warning: LaB6/B/uiso is held at 0.0035, without an esd: the data do not determine it; fix it
+status: NOT CONVERGED (the scale of every phase went to 0, which leaves no calculated peaks; check the cell, the zero, the widths and the structure)
 [...]
 Rp 90.309%  Rwp 86.119%  Rexp 4.640%  chi2 344.530  unexplained 100.0%  (5332 points, 8 free)
 [...]
-NOT A SOLUTION: 100% of the peak misfit is left; check the starting cell, zero, peak widths and structure
+the project keeps the values from before this stage
 ```
 
-The calculated peaks do not touch the measured ones, so the program has nothing to follow. Look at the plot and
-correct the cell or the zero by hand. The lines must overlap at the start. If the cell is unknown, find it (section
-6).
+The calculated peaks do not touch the measured ones, so the program has nothing to follow. `NOT A SOLUTION` is the
+milder case: the fit converged, but most of the peaks are not described. Look at the plot and correct the cell or the
+zero by hand. The lines must overlap at the start. If the cell is unknown, find it (section 6).
 
 **`at bound: …`** A value ran into a limit. The message says which. Three common cases:
 
@@ -495,11 +488,11 @@ correct the cell or the zero by hand. The lines must overlap at the start. If th
 tie them. `hrpd correlations lab6.h5` lists the strong ones of a saved fit, −0.996 for these two.
 A high correlation of the cell with zero or displacement is normal. More data at high angles lower it.
 
-**`error: unknown parameter …`** A name in `[parameters]` or `[[stage]]` is misspelt. `hrpd params` on the input lists
-the right ones. A wrong name in a later stage is noticed only when that stage begins.
+**`error: unknown parameter …`** A name in `[parameters]` or `[[stage]]` is misspelt. All names are
+checked before the first fit. `hrpd params` on the input lists the right ones.
 
-**"Converged", but the plot is bad.** Converged means only that no small step makes the fit better. Look at "Worst
-regions" and at X and Y (see the box in section 4).
+**"Converged", but the plot is bad.** Converged means only that no small step makes the fit better. Look at Rwp,
+the plot and "Worst regions". Often a second phase, the widths or the background are behind it.
 
 ## 6. More tasks
 
@@ -611,15 +604,15 @@ Fit the first file well before you start the series, and look at a few fits in t
 ### Peaks and an unknown cell
 
 ```sh
-hrpd peaks examples/lab6.toml --significance 20 --save peaks.h5
+hrpd peaks examples/lab6.toml --save peaks.h5
 hrpd index peaks.h5 --systems cubic,tetragonal,hexagonal --compare 1
 ```
 ```text
-pattern: 24 peaks, 24 used
+pattern: 31 peaks, 25 used
 [...]
-  1   71.2 3947.7 1245.2  20/20      71.84  cubic        P 4.15716(2) 4.15716(2) 4.15716(2) 90 90 90  zero 0.0341  (trial, dichotomy)
+  1   71.0 2012.9  499.5  20/20      71.84  cubic        P 4.157135(98) 4.157135(98) 4.157135(98) 90 90 90  zero 0.0333  (trial, dichotomy)
 [...]
-   1     0.0   11.26           24  P m -3 m, P m -3, P 4 3 2, P -4 3 m, P 2 3
+   1     0.0   11.24           24  P m -3 m, P m -3, P 4 3 2, P -4 3 m, P 2 3
 [...]
 ```
 
@@ -627,9 +620,10 @@ The columns before the volume are the rank and two figures of merit, then how ma
 `--compare` fits the whole pattern with the first cells and lists the space groups. Groups in one line cannot be told
 apart by their absences.
 
-**Check the peak list first.** One false peak can give a false cell. With the default `--significance` weak bumps of
-this same pattern count as peaks, and the search ends with an orthorhombic cell that is wrong. The space group table
-is a help as well, not a verdict: with `examples/search.toml` the true group is not in its first line.
+**Check the peak list first.** One false peak can give a false cell. Here hrpd leaves out six small bumps, because the
+like of each stands beside other strong lines too; the list of `hrpd peaks` marks them "not used". A line of an
+impurity is not told that way: take it out yourself, with `--unused` or in the window. The table of space groups is a
+help and not a verdict either.
 
 In the window: Tools ▸ "Peaks of the pattern" ▸ "Find the peaks", then Tools ▸ "Cell from the peaks" ▸ "Look for the
 cell", "Compare the cells" and "Le Bail fit".
@@ -693,7 +687,7 @@ hrpd ones.
 | FullProf | hrpd | note |
 |---|---|---|
 | `Zero` | `pattern/zero` | |
-| `SyCos` | `pattern/displacement` | in mm; needs `radius_mm` |
+| `SyCos` | `pattern/displacement` | in mm; needs `radius_mm`. Read as `<phase>/shift_cos_theta` for a plate under a fixed beam or in transmission |
 | `SySin` | transparency, or `pattern/offset_along` | by the geometry |
 | `Scale` | `<phase>/scale` | another normalization, so the numbers differ |
 | `Bov` | `<phase>/b_overall` | |
@@ -773,7 +767,7 @@ screen.
    command to copy. Run that command in a terminal, and start the client.
 3. Ask for something, such as "why is chi2 high?". A line below the menus says what the client does. "Stop" ends its
    job.
-4. "Undo AI changes" goes back to how you left the project.
+4. "What it did" lists its calls. "Undo AI changes" goes back to how you left the project.
 5. "Switch off" ends the access.
 
 **The token is a secret.** Whoever has it can change the project, and can read and write files in the folder that the
@@ -782,12 +776,8 @@ panel names. Do not put it into a chat, an e-mail or a repository. The server li
 data.
 
 Without a window, `hrpd mcp lab6.h5 --folder .` serves a project over stdio, and `--http 8123` over HTTP. HTTP takes
-the token from the environment variable `HRPD_MCP_TOKEN` or prints a random one. Two things to know when you give
-instructions:
-
-- With `--export` a relative file name is **written** in the export folder but **opened** from `--folder`. To open
-  what was exported, give the full path.
-- The numbers of snapshots change when a project is opened again. Do not keep them in notes; describe the fit instead.
+the token from the environment variable `HRPD_MCP_TOKEN` or prints a random one. With
+`--export` the client writes only into that folder.
 
 An AI makes mistakes in crystallography that sound right. Check the result as you would check that of a new student:
 plot, distances, esds.
@@ -839,9 +829,9 @@ and `calculated_LaB6` lie beside the curves, the reflections are in `pattern/ref
 |---|---|
 | The window does not start | A system library or a graphics driver is missing: see section 1. The command line works without them. |
 | `error: data needs its sampling, "point" or { bin_width = … }` | Say which: section 4. |
-| `a bin width of … does not fit points … apart` | Write the spacing of the data. |
+| `a bin width of … does not fit points … apart`, or a warning that it is below the step | Write the spacing of the data. |
 | `No such file or directory` for the data | Paths start at the folder of the input file. For `--out` the folder must exist. |
-| "Converged" with a very high Rwp | Free X and Y as well; look whether the lines overlap; read "Problems". |
+| "Converged" with a high Rwp | Look whether the lines overlap; read "Problems" and "Worst regions". |
 | `nothing is free to refine: free some parameters first, …` | Tick a step on the left. |
 | The cell is too long or too short by many esds | Wavelength, zero against displacement, and the geometry of the plate. |
 | uiso ends at 0 | Absorption, polarization, geometry: section 5. |
