@@ -29,5 +29,5 @@ pub use export::{ExportError, FORM_FACTORS, Left, Loss, Source, Written, export}
 pub use mcif::magnetic_cif;
 pub use model::*;
 pub use representations::{Irrep, LittleGroup, little_group};
-pub use shelx::{Structure, structure};
+pub use shelx::{Structure, cif_notes, structure};
 pub use text::{At, Issue, IssueKind, Number};

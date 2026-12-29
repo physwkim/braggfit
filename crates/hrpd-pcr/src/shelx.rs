@@ -97,7 +97,7 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
         _ => {
             let phase = Phase::from_cif(name, path)?;
             return Ok(Structure {
-                notes: phase.cif_notes().to_vec(),
+                notes: cif_notes(&phase),
                 phase,
                 ties: Vec::new(),
                 restraints: Vec::new(),
@@ -114,6 +114,15 @@ pub fn structure(name: &str, path: &Path) -> Result<Structure, EngineError> {
         *note = format!("{file}: {note}");
     }
     Ok(made)
+}
+
+/// What was read of the CIF of a phase otherwise than it is written, with the name of the phase.
+#[must_use]
+pub fn cif_notes(phase: &Phase) -> Vec<String> {
+    let notes = phase.cif_notes().iter();
+    notes
+        .map(|note| format!("{}: {note}", phase.name))
+        .collect()
 }
 
 /// A file that cannot be read is left to the reader of it.

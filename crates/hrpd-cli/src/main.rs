@@ -958,8 +958,7 @@ fn structures(outcome: &Outcome) {
 fn of_cifs(experiment: &Experiment) -> Vec<String> {
     let mut found = Vec::new();
     for phase in (experiment.patterns.iter()).flat_map(|pattern| &pattern.setup.phases) {
-        for note in phase.cif_notes() {
-            let note = format!("{}: {note}", phase.name);
+        for note in hrpd_pcr::cif_notes(phase) {
             if !found.contains(&note) {
                 found.push(note);
             }
@@ -1107,13 +1106,12 @@ fn fractions(fractions: &[Fraction]) {
 
 fn note_files(input: Option<&Input>, path: &Path, project: &Project) {
     let experiment = &project.snapshot().experiment;
-    let phases = (experiment.patterns.iter()).flat_map(|pattern| &pattern.setup.phases);
-    let told: Vec<&String> = phases.flat_map(|phase| phase.cif_notes()).collect();
+    let told = of_cifs(experiment);
     let notes = (input.iter()).flat_map(|input| input.notes(folder(path), project));
-    for note in notes.filter(|note| !told.contains(&note)) {
+    for note in notes.filter(|note| !told.contains(note)) {
         println!("note: {note}");
     }
-    for note in of_cifs(experiment) {
+    for note in told {
         println!("warning: {note}");
     }
 }
