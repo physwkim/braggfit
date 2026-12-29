@@ -99,12 +99,6 @@ impl Fields {
         }
     }
 
-    /// Whether the bin width is that of the data, or waits for it.
-    fn takes_step(&self, step: Option<&String>) -> bool {
-        let own = &self.bin_width;
-        self.points == Points::Bins && (own.trim().is_empty() || Some(own) == step)
-    }
-
     fn width_of(told: &Told) -> Option<String> {
         match told.sampling {
             Some(Sampling::Bins { bin_width }) => Some(bin_width.to_string()),
@@ -279,19 +273,8 @@ impl Form {
         if let (true, Some(own)) = (self.wavelength.trim().is_empty(), text(&self.told)) {
             self.wavelength = own;
         }
-        let step = self.step();
-        let step_before = std::mem::replace(&mut self.step_of_data, step);
-        // What a file says of its bins goes before the step.
-        let is_step = self.fields.takes_step(step_before.as_ref());
-        if is_step && before.sampling.is_none() {
-            self.fields.points = Points::Unknown;
-            self.fields.bin_width.clear();
-        }
+        self.step_of_data = self.step();
         self.fields.told(&before, &self.told);
-        if is_step && self.fields.points == Points::Unknown {
-            self.fields.points = Points::Bins;
-            self.fields.bin_width = self.step_of_data.clone().unwrap_or_default();
-        }
         let text = |told: &Told| told.qmax.map(|value| value.to_string());
         if text(&before).is_some_and(|own| own == self.qmax) {
             self.qmax.clear();

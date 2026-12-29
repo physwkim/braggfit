@@ -9,6 +9,7 @@ use hrpd_project::{Project, Simulation, Steps};
 use serde_json::json;
 
 use crate::common::{Client, cif, folder, input, save, setup, times};
+use crate::nxazint::Azint;
 use crate::pictures::{SMALL, no_clash};
 use crate::screen::{SIZES, Screen};
 
@@ -201,9 +202,12 @@ fn the_bin_width_comes_from_the_data_and_is_checked_while_it_is_typed() {
     input(&there);
     let mut screen = Screen::new("bins-window", None);
     by_key(&mut screen);
-    // Chosen before the data, it waits for them.
-    screen.click("the mean of a bin");
     files(&mut screen, &there);
+    // Neither is chosen for whoever measured in steps.
+    screen.until("data", |s| s.sees("Missing:"));
+    screen.settle();
+    assert!(!screen.sees("Bin width (°)") && !screen.sees("the step of the data"));
+    screen.click("the mean of a bin");
     screen.until("step", |s| s.sees("the step of the data"));
     for label in ["X-ray tube", "Cu Kα1 + Kα2", "Fraction"] {
         screen.click(label);
@@ -238,6 +242,24 @@ fn the_bin_width_comes_from_the_data_and_is_checked_while_it_is_typed() {
         experiment(&screen).patterns[0].setup.sampling,
         Sampling::Bins { width: 0.02 }
     );
+}
+
+#[test]
+fn a_file_without_bins_after_one_with_them_leaves_the_sampling_open() {
+    let there = folder("bins-gone");
+    input(&there);
+    let axis: Vec<f64> = (0..500).map(|i| 12.0 + f64::from(i) / 64.0).collect();
+    let frames = vec![vec![1.0; axis.len()]];
+    Azint::new(axis, frames).write(&there.join("bins.h5"));
+    let mut screen = Screen::new("bins-gone-window", None);
+    by_key(&mut screen);
+    screen.pick(&there.join("bins.h5"));
+    screen.click("Choose data files…");
+    screen.until("bins", |s| s.sees("Bin width (°)"));
+    screen.click("Remove bins.h5");
+    files(&mut screen, &there);
+    screen.settle();
+    assert!(!screen.sees("Bin width (°)"));
 }
 
 #[test]
