@@ -10,7 +10,7 @@ use eframe::App as _;
 use egui::pos2;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hrpd_engine::{BackgroundSpec, Formula, Sides, State};
-use hrpd_gui::session::{Action, Session, Subject};
+use hrpd_gui::session::{Action, CallState, Session, Subject};
 use hrpd_mcp::drawing;
 use hrpd_mcp::stack::Look;
 use hrpd_mcp::structure::{Choice, Mode, drawn};
@@ -323,6 +323,54 @@ fn a_person_lets_an_ai_only_read() {
     screen.click("Read only");
     screen.until("the switch", |s| !s.session().view().beside.read_only);
     change(7.2).unwrap();
+}
+
+#[test]
+fn a_call_whose_job_fails_is_marked_as_failed() {
+    let path = folder("failed-job").join("p.json");
+    let project = project(800);
+    for name in project.snapshot().params.keys() {
+        let (name, state) = (name.clone(), State::Fixed);
+        // What the symmetry ties has no state of its own.
+        let _ = project.execute(Command::SetState { name, state });
+    }
+    save(&project, &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::looking(screen.session().place().server.as_ref().unwrap());
+    let base = screen.session().view().snapshot.revision;
+    client
+        .call("refine", json!({ "base_revision": base }))
+        .unwrap();
+    screen.until("the reason", |s| {
+        s.sees("⚠") && s.sees("nothing is free to refine")
+    });
+    screen.until("the line", |s| s.sees("refine, failed"));
+    screen.settle();
+    screen.picture("ai-failed");
+
+    // The project forgets the failed job when the next refinement starts.
+    let free = json!([{ "name": "g/scale", "refine": true }]);
+    let asked = json!({ "base_revision": base, "changes": free });
+    client.call("set_parameters", asked).unwrap();
+    let revision = client.call("view_state", json!({})).unwrap()["revision"].clone();
+    client
+        .call("refine", json!({ "base_revision": revision }))
+        .unwrap();
+    screen.until("both ends", |s| {
+        let view = s.session().view();
+        let calls = view
+            .beside
+            .calls
+            .iter()
+            .filter(|call| call.tool == "refine");
+        let states: Vec<CallState> = calls.map(|call| view.state_of(call)).collect();
+        matches!(&states[..], [CallState::Failed(_), CallState::Done])
+    });
+    screen.settle();
+    assert!(screen.sees("nothing is free to refine"));
 }
 
 #[test]

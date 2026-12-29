@@ -8,7 +8,7 @@ use super::desk::{colored, name};
 use super::find::Go;
 use super::{App, Drawer, Side};
 use crate::plot::Colors;
-use crate::session::{Action, Place, View};
+use crate::session::{Action, CallState, Place, View};
 use crate::table::Only;
 
 /// The job of an AI that runs.
@@ -35,14 +35,21 @@ fn doing(view: &View, place: &Place) -> (bool, String) {
         };
         return (true, format!("{what} (job {})", job.id));
     }
-    if let Some(call) = calls.iter().rev().find(|call| call.ended.is_none()) {
+    if let Some(call) = calls
+        .iter()
+        .rev()
+        .find(|call| view.state_of(call) == CallState::Runs)
+    {
         return (true, called(call));
     }
     let text = match calls.back() {
         _ if place.server.is_none() => "switched off".into(),
         None => "has not called yet".into(),
-        Some(call) if matches!(call.ended, Some(Err(_))) => format!("{}, refused", called(call)),
-        Some(call) => format!("last: {}", called(call)),
+        Some(call) => match view.state_of(call) {
+            CallState::Refused(_) => format!("{}, refused", called(call)),
+            CallState::Failed(_) => format!("{}, failed", called(call)),
+            _ => format!("last: {}", called(call)),
+        },
     };
     (false, text)
 }
@@ -78,16 +85,21 @@ pub fn calls(ui: &mut Ui, view: &View, colors: &Colors) {
         ui.label(colored("Nothing yet", colors.muted));
     }
     for call in view.beside.calls.iter().rev() {
-        let (sign, color) = match call.ended {
-            None => ("●", colors.notice),
-            Some(Ok(())) => ("✔", colors.muted),
-            Some(Err(_)) => ("⚠", colors.warning),
+        let state = view.state_of(call);
+        let (sign, color) = match state {
+            CallState::Runs => ("●", colors.notice),
+            CallState::Done => ("✔", colors.muted),
+            CallState::Refused(_) | CallState::Failed(_) => ("⚠", colors.warning),
+            CallState::Unknown => ("–", colors.muted),
         };
         ui.horizontal(|ui| {
             ui.label(colored(sign, color));
             ui.label(&call.tool);
-            let text = match &call.ended {
-                Some(Err(reason)) => format!("{} · {reason}", call.about),
+            let text = match &state {
+                CallState::Refused(reason) | CallState::Failed(reason) => {
+                    format!("{} · {reason}", call.about)
+                }
+                CallState::Unknown => format!("{} · not seen how it ended", call.about),
                 _ => call.about.clone(),
             };
             let text = text.trim_start_matches(" · ");

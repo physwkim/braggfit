@@ -1,7 +1,7 @@
 //! The project behind the window. The window sends actions and reads the last [`View`]; every
 //! command, file and calculation runs on a thread of its own.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -410,9 +410,23 @@ pub struct View {
     pub survey: Option<JobStatus>,
     pub unsaved: bool,
     pub beside: beside::Beside,
+    /// By job that a call of [`Self::beside`] started and that has ended: why, if it failed. The
+    /// project forgets a job when the next one of its kind starts.
+    pub ended: BTreeMap<u64, Option<String>>,
     /// `None` if a person had the last word.
     pub theirs: Option<Arc<Theirs>>,
     handle: Option<Arc<Job>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CallState {
+    Runs,
+    Done,
+    Refused(String),
+    /// Its job did.
+    Failed(String),
+    /// Its job gave way to the next one before the window looked.
+    Unknown,
 }
 
 /// What an AI changed since a person last did something.
@@ -453,6 +467,21 @@ impl View {
 
     pub fn steps(&self) -> Steps {
         steps(&self.history)
+    }
+
+    /// A call that started a job ends with that job.
+    pub fn state_of(&self, call: &beside::Call) -> CallState {
+        match (&call.ended, call.job) {
+            (None, _) => CallState::Runs,
+            (Some(Err(reason)), _) => CallState::Refused(reason.clone()),
+            (Some(Ok(())), None) => CallState::Done,
+            (Some(Ok(())), Some(id)) => match self.ended.get(&id) {
+                Some(None) => CallState::Done,
+                Some(Some(reason)) => CallState::Failed(reason.clone()),
+                None if self.job.as_ref().is_some_and(|job| job.id == id) => CallState::Runs,
+                None => CallState::Unknown,
+            },
+        }
     }
 
     /// What tells the open project from those before it.
@@ -1036,6 +1065,16 @@ fn look(project: &Project, before: Option<&View>) -> View {
     for row in &mut rows {
         row.by_ai = (theirs.as_ref()).is_some_and(|theirs| theirs.names.contains(&row.name));
     }
+    let started = beside.calls.iter().filter_map(|call| call.job);
+    let ended = started.filter_map(|id| {
+        let known = before.and_then(|before| before.ended.get(&id)).cloned();
+        let why = known.or_else(|| match project.job_by_id(id).ok()?.status().end? {
+            End::Failed(reason) => Some(Some(reason)),
+            _ => Some(None),
+        })?;
+        Some((id, why))
+    });
+    let ended = ended.collect();
     let unsaved = project.unsaved();
     let handle = project.job();
     let last = |kind| project.last(kind).map(|job| job.status());
@@ -1054,6 +1093,7 @@ fn look(project: &Project, before: Option<&View>) -> View {
         survey: last(Kind::Survey),
         unsaved,
         beside,
+        ended,
         theirs,
         handle,
     }
