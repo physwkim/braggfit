@@ -12,8 +12,8 @@ Take the programs for Linux, Windows or macOS from the [release page](https://gi
 or build them with Rust 1.95 or newer and a C compiler:
 
 ```sh
-cargo install braggfit                  # the command line
-cargo install braggfit --features gui   # with the window
+cargo install --locked braggfit                  # the command line
+cargo install --locked braggfit --features gui   # with the window
 ```
 
 The programs are not signed, and the window was not tried on Windows and macOS yet: see the [notes](CHANGELOG.md).

@@ -4,7 +4,7 @@
 
 The twelve crates of 0.1.0 are one: `braggfit`, with the library, the command line and the window. Their items are in modules of the same names, so `braggfit_engine::Setup` is now `braggfit::engine::Setup`. The `braggfit-*` crates get no further versions.
 
-`cargo install braggfit` installs `braggfit` and `braggfit-pcr`; `cargo install braggfit --features gui` the window `braggfit-gui` too. The programs work as in 0.1.0.
+`cargo install --locked braggfit` installs `braggfit` and `braggfit-pcr`; `cargo install --locked braggfit --features gui` the window `braggfit-gui` too. The programs work as in 0.1.0.
 
 Know before you use it:
 
