@@ -515,7 +515,7 @@ fn end_of_published(c: f64, [a, _]: [f64; 2], [b, b_by_cos]: [f64; 2]) -> Option
         return (under >= 0.0 && turn > 0.0).then_some((turn, 0.0));
     }
     // Half way to the pole.
-    (b < 0.0).then(|| (-0.5 / b, 0.5 * b_by_cos / (b * b)))
+    (b < 0.0).then_some((-0.5 / b, 0.5 * b_by_cos / (b * b)))
 }
 
 fn curve(form: BeckerCoppensForm, law: Law, x: f64, sine: f64) -> Curve {

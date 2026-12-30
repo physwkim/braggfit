@@ -32,7 +32,7 @@ impl Mean {
     }
 
     fn value(&self) -> Option<f64> {
-        (self.weight > 0.0).then(|| self.sum / self.weight)
+        (self.weight > 0.0).then_some(self.sum / self.weight)
     }
 
     fn esd(&self) -> Option<f64> {
@@ -392,7 +392,7 @@ impl Model<'_> {
 fn nearest_root([c0, c1, c2]: [f64; 3], target: f64) -> Option<f64> {
     let size = c0.abs().max(c1.abs()).max(c2.abs());
     if c2.abs() <= 1.0e-12 * size {
-        return (c1.abs() > 1.0e-12 * size).then(|| -c0 / c1);
+        return (c1.abs() > 1.0e-12 * size).then_some(-c0 / c1);
     }
     let square = c1 * c1 - 4.0 * c2 * c0;
     // A double root that rounding takes away.

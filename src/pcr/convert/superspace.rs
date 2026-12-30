@@ -635,7 +635,7 @@ pub fn least_satellite(setting: &Setting, member: &Member) -> Option<f64> {
     let limits = &member.phase.superspace.as_ref()?.limits;
     let limit = limits.iter().map(|own| own.item.get()).reduce(f64::max)?;
     let is_within = limit > 0.0 && limit < 1.0 / setting.wavelength()?;
-    (is_within && setting.pattern.flight.is_none()).then(|| 0.5 / limit)
+    (is_within && setting.pattern.flight.is_none()).then_some(0.5 / limit)
 }
 
 pub fn superspace(

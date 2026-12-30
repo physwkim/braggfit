@@ -277,7 +277,7 @@ fn pieces(
         let steps = planes.iter().filter_map(|(_, g)| {
             let speed = dot(along, *g);
             let left = 0.5 * dot(*g, *g) - dot(own, *g);
-            (speed > EVEN * dot(*g, *g)).then(|| left / speed)
+            (speed > EVEN * dot(*g, *g)).then_some(left / speed)
         });
         u += SAME + steps.fold(f64::INFINITY, f64::min).max(0.0);
         cuts.push(u);

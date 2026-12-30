@@ -284,7 +284,7 @@ impl<'a> Areas<'a> {
                 let column = &self.columns[one.0];
                 let slopes = column.values.iter().zip(&self.sigma[column.start..]);
                 let weight: f64 = slopes.map(|(slope, sigma)| (slope / sigma).powi(2)).sum();
-                (weight > 0.0).then(|| self.unit / weight)
+                (weight > 0.0).then_some(self.unit / weight)
             }
             _ => None,
         }
@@ -317,7 +317,7 @@ impl Model<'_> {
             }
             area += v;
         }
-        (area > 0.0).then(|| shared / area)
+        (area > 0.0).then_some(shared / area)
     }
 
     /// The σ of [`Self::share`] if `net` has these.

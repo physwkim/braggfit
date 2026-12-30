@@ -120,7 +120,7 @@ fn mean(points: &[Point], weights: &[f64], weighted: bool) -> (f64, Option<f64>,
     let mean = pairs().map(|(p, w)| w * p.value).sum::<f64>() / total;
     let left: f64 = pairs().map(|(p, w)| w * (p.value - mean).powi(2)).sum();
     let more = points.len() - 1;
-    let scatter = (more > 0).then(|| left / more as f64);
+    let scatter = (more > 0).then_some(left / more as f64);
     match weighted {
         true => (mean, Some(total.sqrt().recip()), scatter),
         false => {

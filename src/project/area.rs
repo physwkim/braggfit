@@ -117,7 +117,7 @@ impl Part<'_> {
 /// Where the line between two points is 0, if it is.
 fn crossing(from: (f64, f64), to: (f64, f64)) -> Option<f64> {
     let falls = from.1 > 0.0 && to.1 <= 0.0;
-    falls.then(|| from.0 + (to.0 - from.0) * from.1 / (from.1 - to.1))
+    falls.then_some(from.0 + (to.0 - from.0) * from.1 / (from.1 - to.1))
 }
 
 impl Limits {
@@ -243,7 +243,7 @@ impl Part<'_> {
             height,
             centroid,
             fwhm: (left.zip(right).filter(|_| stands)).map(|(left, right)| right - left),
-            breadth: positive.then(|| net.0 / height.0),
+            breadth: positive.then_some(net.0 / height.0),
             line: [from, to].map(|at| self.sum(&self.line(at))),
             notes: source.notes.clone(),
         }

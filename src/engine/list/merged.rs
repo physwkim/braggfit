@@ -82,14 +82,14 @@ impl Spread {
     /// Σ|I − ⟨I⟩| / Σ I
     #[must_use]
     pub fn r_internal(&self) -> Option<f64> {
-        (self.sum > 0.0).then(|| self.apart / self.sum)
+        (self.sum > 0.0).then_some(self.apart / self.sum)
     }
 
     /// The same whatever the number of equivalents (Diederichs & Karplus, Nat. Struct. Biol. 4
     /// (1997) 269).
     #[must_use]
     pub fn r_measured(&self) -> Option<f64> {
-        (self.sum > 0.0).then(|| self.redundant / self.sum)
+        (self.sum > 0.0).then_some(self.redundant / self.sum)
     }
 }
 

@@ -75,7 +75,7 @@ impl Misfit {
     }
 
     pub fn ratio(self) -> Option<f64> {
-        (self.total > 0.0).then(|| self.difference / self.total)
+        (self.total > 0.0).then_some(self.difference / self.total)
     }
 }
 

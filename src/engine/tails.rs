@@ -1,7 +1,7 @@
 //! Moments of exponential tails under a pseudo-Voigt, of which the pulse shapes of time-of-flight
 //! neutrons are made: T_n(x) = ∫₀^∞ tⁿ e^(-kt) P(x - t) dt.
 
-use std::f64::consts::{FRAC_1_PI, LN_2, LOG2_E, PI};
+use std::f64::consts::{EULER_GAMMA, FRAC_1_PI, LN_2, LOG2_E, PI};
 use std::ops::{Add, Mul, Sub};
 use std::sync::LazyLock;
 
@@ -12,8 +12,6 @@ use crate::engine::tof::PulseShape;
 
 /// The most moments anything here asks for.
 const MOMENTS: usize = 14;
-/// Euler's constant.
-const GAMMA: f64 = 0.577_215_664_901_532_9;
 
 /// T_n of one n, with its slopes by x and by the width of P: the variance of a Gaussian, the half
 /// width of a Lorentzian, the FWHM and η of a pseudo-Voigt.
@@ -118,7 +116,7 @@ fn summed_e1(z: Complex) -> Complex {
     let size = z.re.hypot(z.im);
     if size + z.re < 4.0 {
         let mut power = Complex::new(-1.0, 0.0);
-        let mut sum = Complex::new(-GAMMA, 0.0).plus(z.ln().scaled(-1.0));
+        let mut sum = Complex::new(-EULER_GAMMA, 0.0).plus(z.ln().scaled(-1.0));
         for n in 1..=200 {
             let n = f64::from(n);
             power = power.times(z).scaled(-1.0 / n);

@@ -413,7 +413,7 @@ impl WilliamsonHall {
             intercept, slope, ..
         } = *self.line(kind);
         let inverse =
-            |[value, esd]: [f64; 2]| (value > 0.0).then(|| [1.0 / value, esd / (value * value)]);
+            |[value, esd]: [f64; 2]| (value > 0.0).then_some([1.0 / value, esd / (value * value)]);
         match kind {
             Kind::WilliamsonHall => Specimen {
                 size: inverse(intercept),

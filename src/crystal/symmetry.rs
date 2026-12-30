@@ -194,8 +194,7 @@ fn with_axes(group: &SpaceGroup, axes: &Affine) -> Result<SpaceGroup, CrystalErr
     let back = axes.inverse();
     let translations = translations(group);
     let new = |own: Vector| times(&back.linear, own);
-    for j in 0..3 {
-        let axis = [0, 1, 2].map(|i| axes.linear[i][j]);
+    for axis in [0, 1, 2].map(|j| axes.linear.map(|row| row[j])) {
         let known = (translations.iter()).any(|own| (0..3).all(|i| whole(axis[i] - own[i])));
         if !known {
             return refuse(format!(

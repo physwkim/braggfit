@@ -1256,8 +1256,8 @@ impl Search {
         let mut marks: Vec<(f64, Mark)> = Vec::new();
         for (index, ball) in drawing.balls.iter().enumerate() {
             marks.push((seen(ball.at)[2], Mark::Ball(index)));
-            for other in index + 1..drawing.balls.len() {
-                let far = drawing.balls[other].at;
+            for (other, far) in drawing.balls.iter().enumerate().skip(index + 1) {
+                let far = far.at;
                 let length = distance(ball.at, far);
                 if length > 0.1 && length <= joined {
                     let depth = 0.5 * (seen(ball.at)[2] + seen(far)[2]);

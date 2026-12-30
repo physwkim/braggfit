@@ -939,7 +939,7 @@ fn shells(metric: &Matrix, same: &Equivalents<'_>, groups: &[Merged]) -> Vec<She
             unique: own.len(),
             possible: possible[n],
             r_internal: spread.r_internal(),
-            r_sigma: (sum > 0.0).then(|| sigma / sum),
+            r_sigma: (sum > 0.0).then_some(sigma / sum),
             over_sigma: mean(own.iter().map(|own| own.2[0] / own.2[1])),
         }
     });
@@ -969,7 +969,7 @@ fn friedel(list: &[MeanIntensity], same: &Equivalents<'_>) -> Option<Friedel> {
             pairs += 1.0;
         }
     }
-    (sum > 0.0).then(|| Friedel {
+    (sum > 0.0).then_some(Friedel {
         pairs: pairs as usize,
         r: apart / sum,
         over_sigma: over / pairs,
@@ -1267,7 +1267,7 @@ pub fn reduce(data: &CrystalData, asked: &Reduce) -> Result<Reduced, CrystalErro
         used: list.iter().map(|own| own.count).sum(),
         r_internal: spread.r_internal(),
         r_measured: spread.r_measured(),
-        r_sigma: (sum > 0.0).then(|| sigma / sum),
+        r_sigma: (sum > 0.0).then_some(sigma / sum),
         over_sigma: mean(list.iter().map(|own| own.intensity / own.esd)),
         friedel: if asked.friedel_apart {
             friedel(&list, &same)

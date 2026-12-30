@@ -106,7 +106,7 @@ impl Listed {
             observed: Some(own.area),
             esd: own.esd,
             calculated: None,
-            squared_observed: (own.factor > 0.0).then(|| own.area / own.factor),
+            squared_observed: (own.factor > 0.0).then_some(own.area / own.factor),
             squared_esd: (own.esd.filter(|_| own.factor > 0.0)).map(|esd| esd / own.factor),
             squared_calculated: None,
             factor: None,
