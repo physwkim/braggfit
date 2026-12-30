@@ -165,9 +165,10 @@ jobs:
           cache-on-failure: true
       - run: >
           cargo nextest run --profile ci --locked
-          --lib --bins --test io --test crystal --test magnetic --test mcp --test cli -E '
-          (binary_id(braggfit) and test(/^(io|crystal|magnetic|mcp)::/))
+          --lib --bins --test io --test crystal --test magnetic --test index --test mcp --test cli -E '
+          (binary_id(braggfit) and test(/^(io|crystal|magnetic|index|mcp)::/))
           or binary_id(/^braggfit::(io|crystal|magnetic|mcp)$/)
+          or (binary_id(braggfit::index) and test(/^peaks::/))
           or (binary_id(braggfit::cli) and test(/^(cif|first_fit|pcr|peaks|simulate)::/))'
       # Only checked, and also after a failure of the tests above, so that one run shows all.
       - if: ${{ !cancelled() }}

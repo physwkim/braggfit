@@ -422,3 +422,40 @@ fn a_weak_line_beside_one_or_two_strong_ones_is_a_line() {
         assert_eq!(told_apart(&made, &waves, seed)[0].len(), 10, "{seed}");
     }
 }
+
+/// Counts without scatter, of which the fit leaves nothing over.
+#[test]
+fn a_calculated_peak_is_found_without_and_with_a_width() {
+    let places: Vec<f64> = (0..300).map(|i| 15.0 + 0.2 * f64::from(i)).collect();
+    let counts: Vec<f64> = (0..300)
+        .map(|i| 50.0 + 3000.0 * (-(f64::from(i - 150) / 2.0).powi(2)).exp())
+        .collect();
+    let sum: f64 = counts.iter().sum();
+    assert!((sum - 25634.7231).abs() < 1.0e-3, "{sum}");
+    let data = Data {
+        places: &places,
+        counts: &counts,
+        errors: None,
+    };
+    let wide = 0.4 * std::f64::consts::LN_2.sqrt() * 2.0;
+    let found = |width: Option<f64>, threads: usize| {
+        let search = Search {
+            width,
+            ..Search::default()
+        };
+        find(&data, &Wavelengths::default(), &search, threads)
+    };
+    let all = [(None, 1), (None, 0), (Some(wide), 1), (Some(wide), 0)];
+    let all = all.map(|(width, threads)| (width, threads, found(width, threads)));
+    for (.., found) in &all {
+        let is_it = |own: &Peak| {
+            (own.at - 45.0).abs() < 1.0e-6
+                && (own.height - 3000.0).abs() < 0.01
+                && (own.fwhm - wide).abs() < 1.0e-5
+        };
+        assert!(
+            matches!(found.as_deref(), Ok([own]) if is_it(own)),
+            "{all:?}"
+        );
+    }
+}
