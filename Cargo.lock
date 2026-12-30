@@ -553,7 +553,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "braggfit-cli"
+name = "braggfit"
 version = "0.1.0"
 dependencies = [
  "braggfit-crystal",
@@ -611,7 +611,7 @@ dependencies = [
 name = "braggfit-gui"
 version = "0.1.0"
 dependencies = [
- "braggfit-cli",
+ "braggfit",
  "braggfit-crystal",
  "braggfit-engine",
  "braggfit-io",
@@ -670,7 +670,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
- "braggfit-cli",
+ "braggfit",
  "braggfit-crystal",
  "braggfit-engine",
  "braggfit-io",

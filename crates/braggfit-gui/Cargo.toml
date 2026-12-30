@@ -11,7 +11,7 @@ braggfit-io.workspace = true
 braggfit-crystal.workspace = true
 braggfit-engine.workspace = true
 braggfit-project.workspace = true
-braggfit-cli = { path = "../braggfit-cli" }
+braggfit = { path = "../braggfit-cli" }
 braggfit-mcp = { path = "../braggfit-mcp" }
 braggfit-search.workspace = true
 clap.workspace = true

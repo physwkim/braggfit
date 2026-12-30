@@ -165,7 +165,7 @@ jobs:
       # Also after a failure of the tests above, so that one run shows all.
       - if: ${{ !cancelled() }}
         run: >
-          cargo nextest run --profile ci --locked -p braggfit-cli
+          cargo nextest run --profile ci --locked -p braggfit
           --test cif --test first_fit --test pcr --test peaks --test simulate
       # Only checked: with the window the libraries get other features, and all would be compiled twice.
       - if: ${{ !cancelled() }}
