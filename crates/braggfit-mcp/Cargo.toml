@@ -1,17 +1,21 @@
 [package]
 name = "braggfit-mcp"
+description = "MCP server that lets an AI client work in a BraggFit refinement"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["mcp", "rietveld", "diffraction", "crystallography"]
+categories = ["science"]
 
 [dependencies]
 braggfit-io.workspace = true
 braggfit-crystal.workspace = true
 braggfit-engine.workspace = true
 braggfit-magnetic.workspace = true
-braggfit-pcr = { path = "../braggfit-pcr" }
+braggfit-pcr.workspace = true
 braggfit-project.workspace = true
 braggfit-search.workspace = true
 phasesmith-crystallography.workspace = true
@@ -34,5 +38,6 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
+# Without a version, so that it is left out of the published package: braggfit needs this one.
 braggfit = { path = "../braggfit-cli" }
 rust-hdf5.workspace = true

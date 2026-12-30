@@ -1,16 +1,20 @@
 [package]
 name = "braggfit-crystal"
+description = "Crystal symmetry, CIF and single-crystal calculations of BraggFit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["crystallography", "symmetry", "cif", "diffraction"]
+categories = ["science"]
 
 [dependencies]
 braggfit-engine.workspace = true
 braggfit-io.workspace = true
 braggfit-magnetic.workspace = true
-braggfit-pcr = { path = "../braggfit-pcr" }
+braggfit-pcr.workspace = true
 moyo.workspace = true
 nalgebra.workspace = true
 phasesmith-crystallography.workspace = true

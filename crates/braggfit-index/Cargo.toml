@@ -1,10 +1,14 @@
 [package]
 name = "braggfit-index"
+description = "Peak search and indexing of powder diffraction patterns"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["indexing", "diffraction", "powder", "xrd", "crystallography"]
+categories = ["science"]
 
 [dependencies]
 fearless_simd.workspace = true

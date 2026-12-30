@@ -1,18 +1,23 @@
 [package]
 name = "braggfit"
+description = "Rietveld and Le Bail refinement of powder diffraction patterns: the command line"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["rietveld", "diffraction", "powder", "xrd", "crystallography"]
+categories = ["science", "command-line-utilities"]
+exclude = ["tests/data"]
 
 [dependencies]
 mimalloc = "3.7.3"
 braggfit-io.workspace = true
 braggfit-crystal.workspace = true
 braggfit-engine.workspace = true
-braggfit-mcp = { path = "../braggfit-mcp" }
-braggfit-pcr = { path = "../braggfit-pcr" }
+braggfit-mcp.workspace = true
+braggfit-pcr.workspace = true
 braggfit-project.workspace = true
 clap.workspace = true
 serde.workspace = true

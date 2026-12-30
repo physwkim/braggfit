@@ -1,10 +1,14 @@
 [package]
 name = "braggfit-search"
+description = "Structure solution from diffraction intensities by simulated annealing"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["annealing", "diffraction", "structure", "crystallography"]
+categories = ["science"]
 
 [dependencies]
 fearless_simd.workspace = true

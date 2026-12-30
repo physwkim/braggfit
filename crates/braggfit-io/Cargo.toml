@@ -1,10 +1,14 @@
 [package]
 name = "braggfit-io"
+description = "Reads powder diffraction patterns, instrument resolution files and CIF text for BraggFit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["diffraction", "powder", "xrd", "cif", "crystallography"]
+categories = ["science", "parser-implementations"]
 
 [dependencies]
 roxmltree = "0.21"

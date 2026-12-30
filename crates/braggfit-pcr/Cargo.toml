@@ -1,10 +1,15 @@
 [package]
 name = "braggfit-pcr"
+description = "Reads and writes FullProf control files (PCR) and converts them for BraggFit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["fullprof", "rietveld", "diffraction", "crystallography"]
+categories = ["science", "parser-implementations"]
+exclude = ["tests/data"]
 
 [dependencies]
 braggfit-engine.workspace = true

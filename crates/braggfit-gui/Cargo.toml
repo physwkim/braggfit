@@ -1,18 +1,22 @@
 [package]
 name = "braggfit-gui"
+description = "Rietveld and Le Bail refinement of powder diffraction patterns in a window"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["rietveld", "diffraction", "powder", "xrd", "crystallography"]
+categories = ["science", "visualization"]
 
 [dependencies]
 braggfit-io.workspace = true
 braggfit-crystal.workspace = true
 braggfit-engine.workspace = true
 braggfit-project.workspace = true
-braggfit = { path = "../braggfit-cli" }
-braggfit-mcp = { path = "../braggfit-mcp" }
+braggfit.workspace = true
+braggfit-mcp.workspace = true
 braggfit-search.workspace = true
 clap.workspace = true
 serde.workspace = true

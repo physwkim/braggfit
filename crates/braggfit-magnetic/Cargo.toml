@@ -1,10 +1,14 @@
 [package]
 name = "braggfit-magnetic"
+description = "Magnetic neutron diffraction: symmetry, representations and intensities of magnetic structures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["neutron", "magnetism", "diffraction", "crystallography"]
+categories = ["science"]
 
 [dependencies]
 num-complex = "0.4"

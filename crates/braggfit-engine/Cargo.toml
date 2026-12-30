@@ -1,10 +1,16 @@
 [package]
 name = "braggfit-engine"
+description = "Rietveld and Le Bail refinement of X-ray and neutron powder patterns: the calculation behind BraggFit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# The table data/anomalous.txt is under CC BY 4.0.
+license = "(MIT OR Apache-2.0) AND CC-BY-4.0"
 repository.workspace = true
+readme = "README.md"
+keywords = ["rietveld", "diffraction", "powder", "xrd", "crystallography"]
+categories = ["science"]
+exclude = ["tests/data"]
 
 [dependencies]
 braggfit-io.workspace = true
