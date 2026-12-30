@@ -534,8 +534,9 @@ fn closing_during_a_fit_asks_and_ends_it() {
     screen.close_button();
     screen.until("question", |s| s.sees("A refinement is running"));
     screen.picture("closing");
-    screen.click("Do not save");
+    screen.click("Go on");
     assert!(screen.closes());
+    assert!(screen.session().view().running().is_some());
     let start = Instant::now();
     screen.harness.state_mut().on_exit();
     let taken = start.elapsed();
