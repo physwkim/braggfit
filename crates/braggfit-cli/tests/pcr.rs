@@ -12,6 +12,17 @@ const LINES: &str = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   1   0   0   -90.0 
 const MOMENTS: &str = include_str!("../../braggfit-pcr/tests/data/magnetic.pcr");
 
 #[test]
+fn the_program_says_its_own_name_with_its_version() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_braggfit-pcr"));
+    let output = command.arg("--version").output().unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        said.trim_end(),
+        concat!("braggfit-pcr ", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
 fn the_program_names_its_option_for_the_table() {
     let folder = scratch::folder().join("table-option");
     std::fs::create_dir_all(&folder).unwrap();

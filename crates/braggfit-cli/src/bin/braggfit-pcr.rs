@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// Reads FullProf control files (PCR) and converts them.
 #[derive(Parser)]
-#[command(version)]
+#[command(name = "braggfit-pcr", version)]
 struct Args {
     #[command(subcommand)]
     command: Command,
