@@ -6,10 +6,21 @@ is a window, `braggfit-gui`, and a command line, `braggfit`; an AI client can wo
 
 ![A mixture of two phases refined in the window](docs/guide/mixture.png)
 
+## Install
+
+Take the programs for Linux, Windows or macOS from the [release page](https://github.com/physwkim/braggfit/releases) and unpack them,
+or build them with Rust 1.95 or newer and a C compiler:
+
+```sh
+cargo install --locked braggfit braggfit-gui
+```
+
+The programs are not signed, and the window was not tried on Windows and macOS yet: see the [notes](CHANGELOG.md).
+
 ## Build and first run
 
-You need Rust 1.95 or newer and a C compiler; the script needs `curl` and `python3`. It fetches a public pattern of the
-NIST standard LaB6.
+In a copy of this repository, with the same Rust and C compiler; the script needs `curl` and `python3`. It fetches
+a public pattern of the NIST standard LaB6.
 
 ```sh
 cargo build --release
