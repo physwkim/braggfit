@@ -7,6 +7,6 @@ cd "$(dirname "$0")/.."
 # With the checks of a debug build: a sum that wraps shows only there.
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
 status=0
-cargo run --release --quiet -p braggfit-cli --bin braggfit-pcr -- check "$directory" || status=$?
+cargo run --release --quiet -p braggfit --bin braggfit-pcr -- check "$directory" || status=$?
 BRAGGFIT_PCR_EXAMPLES=$directory cargo test --release --quiet --test damage -- --ignored --nocapture
 exit $status

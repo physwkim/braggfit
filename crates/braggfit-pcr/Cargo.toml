@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["fullprof", "rietveld", "diffraction", "crystallography"]
 categories = ["science", "parser-implementations"]
-exclude = ["tests/data"]
+exclude = ["scripts", "tests/data"]
 
 [dependencies]
 braggfit-engine.workspace = true
