@@ -243,7 +243,7 @@ impl ListFile {
             sigma: None,
         };
         let mut sigma = Vec::new();
-        let mut observations = Vec::with_capacity(file.observations.len());
+        let mut observations: Vec<Vec<Component>> = Vec::with_capacity(file.observations.len());
         for (n, own) in (1..).zip(&file.observations) {
             let mut unused = seen.clone();
             let last = own.reflections.last().and_then(|last| last.phase);
