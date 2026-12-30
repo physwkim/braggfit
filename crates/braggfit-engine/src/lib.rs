@@ -10,6 +10,7 @@ mod cif;
 mod density;
 mod displacement;
 mod domains;
+mod electrons;
 mod energy;
 mod experiment;
 mod extinction;

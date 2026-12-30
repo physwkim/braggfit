@@ -35,8 +35,8 @@ use std::sync::{Arc as Shared, Mutex, OnceLock, PoisonError};
 
 use braggfit_magnetic::{Complex64, Summands};
 use phasesmith_crystallography::{
-    CellGeometry, P1ParameterLayout, ScatteringAmplitudeUnit, ScatteringBatch,
-    StructureFactorBatchView, UnitCell, calculate_powder_structure_factor_selected_with_context,
+    CellGeometry, P1ParameterLayout, StructureFactorBatchView, UnitCell,
+    calculate_powder_structure_factor_selected_with_context,
     calculate_structure_factor_selected_with_context,
 };
 use phasesmith_execution::ExecutionContext;
@@ -48,7 +48,7 @@ use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::energy::Plain;
 use crate::faults::Spread;
 use crate::fixed::FixedIntensities;
-use crate::form_factors::{ElectronFactors, FormFactors, form_factor};
+use crate::form_factors::{ElectronFactors, FormFactors, SiteAmplitudes, form_factor};
 use crate::harmonics::Metric;
 use crate::lattice::{Bounds, Lattice};
 use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, Own, SiteNow, from_crate};
@@ -210,7 +210,7 @@ enum Scattering {
 }
 
 impl Scattering {
-    fn evaluate(&self, s: &[f64], seen: f64) -> Result<ScatteringBatch, EngineError> {
+    fn evaluate(&self, s: &[f64], seen: f64) -> Result<SiteAmplitudes, EngineError> {
         match self {
             Self::XRay(factors) => factors.evaluate(s, seen),
             Self::Electron(factors) => factors.evaluate(s, seen),
@@ -230,14 +230,12 @@ impl Scattering {
             }
             Self::Neutron(lengths) => {
                 let zeros = vec![0.0; s.len() * lengths.len()];
-                Ok(ScatteringBatch {
+                Ok(SiteAmplitudes {
                     real: lengths.repeat(s.len()),
                     imag: zeros.clone(),
                     d_real_d_s: zeros.clone(),
                     d_imag_d_s: zeros,
-                    reflection_count: s.len(),
                     site_count: lengths.len(),
-                    unit: ScatteringAmplitudeUnit::Femtometres,
                 })
             }
             Self::Unknown(reason) => Err(unsupported(reason.clone())),
@@ -1340,7 +1338,7 @@ fn terms_of_atoms(
     geometry: &CellGeometry,
     s: &[f64],
     atoms: &Atoms,
-    scattering: &ScatteringBatch,
+    scattering: &SiteAmplitudes,
 ) -> Result<Vec<Summands>, EngineError> {
     use std::f64::consts::PI;
     let sites = phase.sites.len();

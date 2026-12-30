@@ -1,14 +1,12 @@
 //! Which form factor for X-rays or electrons an atom takes.
 
-use phasesmith_crystallography::{
-    BOHR_RADIUS_ANGSTROM, ElectronBeam, PreparedElectronScattering, PreparedXrayScattering,
-    ScatteringBatch, electron_species_metadata, xray_species_metadata,
-};
+use phasesmith_crystallography::{PreparedXrayScattering, xray_species_metadata};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
 use crate::background::{curvature, increasing, spline};
-use crate::{EngineError, Phase, upstream};
+use crate::electrons::{Atom, BOHR_RADIUS, relative_mass};
+use crate::{EngineError, Phase, unsupported, upstream};
 
 /// f₀ (electrons) of an atom by s = sin θ/λ (Å⁻¹), in place of the built-in table. A beam of
 /// electrons is scattered by the charge this leaves of the nucleus.
@@ -43,6 +41,16 @@ impl FormFactor {
             _ => Ok(()),
         }
     }
+}
+
+/// What every atom scatters, by reflection and then by atom, with the slopes by s = sin θ/λ:
+/// electrons for X-rays, Å for electrons, fm for neutrons.
+pub(crate) struct SiteAmplitudes {
+    pub real: Vec<f64>,
+    pub imag: Vec<f64>,
+    pub d_real_d_s: Vec<f64>,
+    pub d_imag_d_s: Vec<f64>,
+    pub site_count: usize,
 }
 
 /// The form factors of the atoms of a phase.
@@ -85,8 +93,15 @@ impl FormFactors {
 
     /// Beyond `seen` (Å⁻¹) no reflection has a peak and a table need not go on: it keeps its last
     /// value.
-    pub fn evaluate(&self, s: &[f64], seen: f64) -> Result<ScatteringBatch, EngineError> {
-        let mut batch = self.table.evaluate(s).map_err(upstream)?;
+    pub fn evaluate(&self, s: &[f64], seen: f64) -> Result<SiteAmplitudes, EngineError> {
+        let table = self.table.evaluate(s).map_err(upstream)?;
+        let mut batch = SiteAmplitudes {
+            real: table.real,
+            imag: table.imag,
+            d_real_d_s: table.d_real_d_s,
+            d_imag_d_s: table.d_imag_d_s,
+            site_count: table.site_count,
+        };
         for (i, name, factor, [knots, heights, bend]) in &self.own {
             for (row, &s) in s.iter().enumerate() {
                 let at = row * batch.site_count + i;
@@ -118,7 +133,7 @@ impl FormFactors {
 /// that of the atom, or Z - f₀ of a form factor given by hand, comes in by the formula of Mott and
 /// Bethe, International Tables C, eq. 4.3.1.13: f_e = (Z - f₀) / (8π² a₀ s²).
 pub(crate) struct ElectronFactors {
-    neutral: PreparedElectronScattering,
+    neutral: Vec<&'static Atom>,
     /// By position of the atom.
     changed: Vec<Change>,
     clouds: FormFactors,
@@ -140,33 +155,55 @@ impl ElectronFactors {
         let elements: Vec<&str> = (sites.iter())
             .map(|site| site.element_symbol.as_str())
             .collect();
+        let neutral = (elements.iter())
+            .map(|element| {
+                Atom::of(element)
+                    .ok_or_else(|| unsupported(format!("no amplitude for electrons of {element}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut changed = Vec::new();
         for (i, (site, key)) in sites.iter().zip(&species).enumerate() {
             let given = phase.form_factors.contains_key(&site.site_id);
-            let nucleus = electron_species_metadata(elements[i])
-                .filter(|_| given)
-                .map(|element| f64::from(element.atomic_number));
+            let nucleus = given.then(|| f64::from(neutral[i].atomic_number));
             if given || *key != site.element_symbol {
                 changed.push(Change { site: i, nucleus });
             }
         }
-        let beam = ElectronBeam::from_wavelength_angstrom(wavelength).map_err(upstream)?;
+        let mass = relative_mass(wavelength)
+            .ok_or_else(|| unsupported("electrons need a wavelength above 0".into()))?;
         Ok(Self {
-            neutral: PreparedElectronScattering::new(&elements).map_err(upstream)?,
+            neutral,
             changed,
             clouds: FormFactors::new(phase, species)?,
             atoms: PreparedXrayScattering::new(&elements).map_err(upstream)?,
-            mass: beam.relativistic_gamma(),
+            mass,
         })
     }
 
-    pub fn evaluate(&self, s: &[f64], seen: f64) -> Result<ScatteringBatch, EngineError> {
-        let mut batch = self.neutral.evaluate(s).map_err(upstream)?;
+    pub fn evaluate(&self, s: &[f64], seen: f64) -> Result<SiteAmplitudes, EngineError> {
+        if !s.iter().all(|s| *s >= 0.0 && s.is_finite()) {
+            return Err(unsupported("sin θ/λ is not a number of 0 or more".into()));
+        }
+        let sites = self.neutral.len();
+        let at = |s: f64| self.neutral.iter().map(move |atom| atom.amplitude(s));
+        let (real, d_real_d_s) = s
+            .iter()
+            .copied()
+            .flat_map(at)
+            .map(|[f, slope]| (f, slope))
+            .unzip();
+        let mut batch = SiteAmplitudes {
+            real,
+            imag: vec![0.0; s.len() * sites],
+            d_real_d_s,
+            d_imag_d_s: vec![0.0; s.len() * sites],
+            site_count: sites,
+        };
         if !self.changed.is_empty() {
             let clouds = self.clouds.evaluate(s, seen)?;
             let atoms = self.atoms.evaluate(s).map_err(upstream)?;
             for (row, &s) in s.iter().enumerate() {
-                let scale = 1.0 / (8.0 * PI * PI * BOHR_RADIUS_ANGSTROM * s * s);
+                let scale = 1.0 / (8.0 * PI * PI * BOHR_RADIUS * s * s);
                 for Change { site, nucleus } in &self.changed {
                     let at = row * batch.site_count + site;
                     let [charge, slope] = match nucleus {

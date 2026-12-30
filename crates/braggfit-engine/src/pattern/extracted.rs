@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::LN_2;
 
-use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
 use super::listed::NOTHING;
@@ -16,6 +15,7 @@ use super::{
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::extraction::{Held, Overlap, Part, Tie, equivalents, is_same};
 use crate::fit::Fit;
+use crate::form_factors::SiteAmplitudes;
 use crate::model::{Params, Setup};
 use crate::modulated::Waves;
 use crate::shapes::Voigt;
@@ -178,7 +178,7 @@ impl PhaseModel {
         &self,
         (s, seen): (&[f64], f64),
         anomalous: &[[f64; 2]],
-    ) -> Result<ScatteringBatch, EngineError> {
+    ) -> Result<SiteAmplitudes, EngineError> {
         let mut batch = self.scattering.evaluate(s, seen)?;
         let sites = anomalous.len();
         let rows = (batch.real.chunks_mut(sites)).zip(batch.imag.chunks_mut(sites));

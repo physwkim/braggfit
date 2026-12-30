@@ -77,7 +77,7 @@ impl Model<'_> {
         (hkl, s): (&[[i32; 3]], &[f64]),
         params: &Params,
         atoms: &Atoms,
-        scattering: &ScatteringBatch,
+        scattering: &SiteAmplitudes,
     ) -> Result<Vec<Sums>, EngineError> {
         let phase = &self.phases[p];
         let cell = self.cell(p, params)?;
@@ -217,7 +217,7 @@ impl Model<'_> {
         s: &[f64],
         params: &Params,
         atoms: &Atoms,
-        scattering: &ScatteringBatch,
+        scattering: &SiteAmplitudes,
         mates_apart: bool,
     ) -> Result<Structure, EngineError> {
         let phase = &self.phases[p];

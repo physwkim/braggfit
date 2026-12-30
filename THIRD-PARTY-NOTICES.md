@@ -4,6 +4,10 @@
 
 MIT, see [LICENSE-PhaseSmith](LICENSE-PhaseSmith).
 
+`crates/braggfit-engine/src/electrons.rs` is adapted from `electron.rs` and `scattering.rs` of its crate `phasesmith-crystallography` at
+commit `9cb95c2140b9f3b80ec638218982ae1afdda1b10`, <https://github.com/CPrescher/PhaseSmith>, which release 0.9.0 does not have yet.
+Modified: only the amplitudes of neutral atoms and the relativistic mass are taken, and the table is a text file.
+
 ## Anomalous scattering factors: EPDL2025
 
 `crates/braggfit-engine/data/anomalous.txt` is adapted from the Evaluated Photon Data Library EPDL2025,
@@ -33,6 +37,37 @@ PhaseSmith from `data_sources/waasmaeir_kirfel.dat` of XrayDB, <https://github.c
 licence file states: "To the extent possible, and unless otherwise stated, the database files, data
 sources, and documentation files here are placed in the public domain, using the Creative Commons 1.0
 Universal (CC0 1.0) Public Domain Dedication below."
+
+## Electron scattering factors: Lobato and Van Dyck, from diffBloch
+
+`crates/braggfit-engine/data/electrons.txt` has the parameters of neutral atoms from H to Lr of I. Lobato and D. Van Dyck, *Acta Cryst.*
+A70 (2014) 636–649, <https://doi.org/10.1107/S205327331401643X>. They are those of `src/diffBloch/core/data/lobato.json` of diffBloch,
+<https://github.com/Differentiable-Electron-Crystallography/diffBloch>, at commit `745a7579c51ff3b39a02496c11de1ef177320ded`, which
+PhaseSmith has too. Modified: written as a table of text, the numbers unchanged.
+
+```text
+MIT License
+
+Copyright (c) 2026 diffBloch contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Neutron scattering lengths: periodictable
 

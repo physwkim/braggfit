@@ -21,13 +21,13 @@ braggfit-pcr = { path = "crates/braggfit-pcr", version = "0.1.0" }
 braggfit-mcp = { path = "crates/braggfit-mcp", version = "0.1.0" }
 braggfit = { path = "crates/braggfit-cli", version = "0.1.0" }
 braggfit-project = { path = "crates/braggfit-project", version = "0.1.0" }
-phasesmith-workflows = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
-phasesmith-model = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
-phasesmith-core = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
-phasesmith-engine = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
-phasesmith-execution = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
-phasesmith-io = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
-phasesmith-crystallography = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
+phasesmith-workflows = "=0.9.0"
+phasesmith-model = "=0.9.0"
+phasesmith-core = "=0.9.0"
+phasesmith-engine = "=0.9.0"
+phasesmith-execution = "=0.9.0"
+phasesmith-io = "=0.9.0"
+phasesmith-crystallography = "=0.9.0"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
