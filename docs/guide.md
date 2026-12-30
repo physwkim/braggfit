@@ -19,7 +19,7 @@ efficiency. Do that first, with the program of your beamline.
 
 To build it you need:
 
-- Rust 1.95 or newer
+- Rust 1.101 or newer
 - a C compiler, such as `gcc`
 
 ```sh

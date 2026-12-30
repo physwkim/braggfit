@@ -3,7 +3,7 @@ name = "braggfit"
 description = "Rietveld and Le Bail refinement of X-ray and neutron powder diffraction patterns: library, command line and window"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.101"
 # The table src/engine/data/anomalous.txt is under CC BY 4.0.
 license = "(MIT OR Apache-2.0) AND MIT AND Apache-2.0 AND CC-BY-4.0"
 repository = "https://github.com/physwkim/braggfit"

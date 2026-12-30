@@ -9,7 +9,7 @@ is a window, `braggfit-gui`, and a command line, `braggfit`; an AI client can wo
 ## Install
 
 Take the programs for Linux, Windows or macOS from the [release page](https://github.com/physwkim/braggfit/releases) and unpack them,
-or build them with Rust 1.95 or newer and a C compiler:
+or build them with Rust 1.101 or newer and a C compiler:
 
 ```sh
 cargo install --locked braggfit                  # the command line
