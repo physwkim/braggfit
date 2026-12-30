@@ -90,7 +90,7 @@ jobs:
         run: |
           rustc -vV | grep -Fx "host: ${{ matrix.target }}"
       # No cache: what is released comes from the sources alone.
-      - run: cargo build --release --locked -p braggfit -p braggfit-gui --bins
+      - run: cargo build --release --locked --features gui --bins
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: licences

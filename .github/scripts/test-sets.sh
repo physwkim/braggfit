@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that the profiles ci, weekly and by-hand of .config/nextest.toml share out all tests.
-# Arguments go to `cargo nextest list`: --workspace, or --archive-file and what belongs to it.
+# Arguments go to `cargo nextest list`: --features gui, or --archive-file and what belongs to it.
 set -euo pipefail
 sets=$(mktemp -d)
 trap 'rm -r "$sets"' EXIT

@@ -1,0 +1,44 @@
+mod absences;
+mod area;
+mod arrows;
+mod axes;
+mod azint;
+mod background;
+mod beside_lines;
+mod callers;
+mod change;
+mod combine;
+mod common;
+mod control;
+mod energies;
+mod excluded;
+mod file;
+mod groups;
+mod index;
+mod intensities;
+mod jobs;
+mod lower;
+mod mirror;
+#[path = "../support/nxazint.rs"]
+mod nxazint;
+mod pairs;
+#[path = "../support/pattern.rs"]
+mod pattern;
+mod peaks;
+mod phaseless;
+mod random;
+mod resolution;
+mod results;
+#[path = "../support/scratch.rs"]
+mod scratch;
+mod search;
+mod search_moments;
+mod search_waves;
+mod simulate;
+mod stack_layers;
+mod state;
+mod steps;
+mod survey;
+mod times;
+mod waves;
+mod williamson_hall;

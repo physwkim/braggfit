@@ -554,70 +554,10 @@ dependencies = [
 
 [[package]]
 name = "braggfit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "braggfit-crystal",
- "braggfit-engine",
- "braggfit-io",
- "braggfit-mcp",
- "braggfit-pcr",
- "braggfit-project",
- "clap",
- "mimalloc",
- "rust-hdf5",
- "serde",
- "serde_json",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "braggfit-crystal"
-version = "0.1.0"
-dependencies = [
- "braggfit-engine",
- "braggfit-io",
- "braggfit-magnetic",
- "braggfit-pcr",
- "moyo",
- "nalgebra",
- "phasesmith-crystallography",
- "phasesmith-io",
- "schemars",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "braggfit-engine"
-version = "0.1.0"
-dependencies = [
- "braggfit-io",
- "braggfit-magnetic",
- "fearless_simd",
- "phasesmith-core",
- "phasesmith-crystallography",
- "phasesmith-engine",
- "phasesmith-execution",
- "phasesmith-io",
- "phasesmith-model",
- "phasesmith-workflows",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "braggfit-gui"
-version = "0.1.0"
-dependencies = [
- "braggfit",
- "braggfit-crystal",
- "braggfit-engine",
- "braggfit-io",
- "braggfit-mcp",
- "braggfit-project",
- "braggfit-search",
+ "ab_glyph",
+ "base64 0.22.1",
  "clap",
  "eframe",
  "egui",
@@ -625,133 +565,41 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "egui_system_font_provider",
- "image",
- "pollster 0.4.0",
- "rfd",
- "rsplot",
- "rust-hdf5",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "braggfit-index"
-version = "0.1.0"
-dependencies = [
- "braggfit-threads",
- "fearless_simd",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "braggfit-io"
-version = "0.1.0"
-dependencies = [
- "roxmltree",
- "rust-hdf5",
- "schemars",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "braggfit-magnetic"
-version = "0.1.0"
-dependencies = [
- "num-complex",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "braggfit-mcp"
-version = "0.1.0"
-dependencies = [
- "ab_glyph",
- "base64 0.22.1",
- "braggfit",
- "braggfit-crystal",
- "braggfit-engine",
- "braggfit-io",
- "braggfit-magnetic",
- "braggfit-pcr",
- "braggfit-project",
- "braggfit-search",
  "epaint_default_fonts",
+ "fearless_simd",
  "getrandom",
  "http-body-util",
  "hyper",
  "hyper-util",
- "moyo",
- "nalgebra",
- "phasesmith-crystallography",
- "phasesmith-io",
- "rmcp",
- "rust-hdf5",
- "serde",
- "serde_json",
- "subtle",
- "tiny-skia",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "braggfit-pcr"
-version = "0.1.0"
-dependencies = [
- "braggfit-engine",
- "braggfit-io",
- "braggfit-magnetic",
+ "image",
  "libm",
+ "mimalloc",
  "moyo",
  "nalgebra",
  "num-complex",
+ "phasesmith-core",
  "phasesmith-crystallography",
+ "phasesmith-engine",
+ "phasesmith-execution",
  "phasesmith-io",
+ "phasesmith-model",
  "phasesmith-workflows",
- "thiserror 2.0.21",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "braggfit-project"
-version = "0.1.0"
-dependencies = [
- "braggfit-engine",
- "braggfit-index",
- "braggfit-io",
- "braggfit-magnetic",
- "braggfit-pcr",
- "braggfit-search",
- "braggfit-threads",
- "libm",
- "phasesmith-crystallography",
- "phasesmith-io",
+ "pollster 0.4.0",
+ "rfd",
+ "rmcp",
+ "roxmltree",
+ "rsplot",
  "rust-hdf5",
+ "schemars",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror 2.0.21",
+ "tiny-skia",
+ "tokio",
+ "tokio-util",
+ "toml 0.9.12+spec-1.1.0",
 ]
-
-[[package]]
-name = "braggfit-search"
-version = "0.1.0"
-dependencies = [
- "braggfit-engine",
- "braggfit-io",
- "braggfit-threads",
- "fearless_simd",
- "phasesmith-crystallography",
- "phasesmith-workflows",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "braggfit-threads"
-version = "0.1.0"
 
 [[package]]
 name = "bumpalo"

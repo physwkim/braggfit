@@ -1,0 +1,25 @@
+mod anisotropy;
+mod cfl_pairs;
+mod cfl_pawley;
+mod cfl_search;
+mod commands;
+mod convert;
+mod damage;
+mod density;
+mod domains;
+mod energy;
+mod flight;
+mod list;
+mod magnetic;
+mod objects;
+mod panalytical;
+mod partial;
+mod read;
+mod representations;
+mod rigid;
+#[path = "../support/scratch.rs"]
+mod scratch;
+mod structure;
+mod superspace;
+mod symmetry;
+mod texture;

@@ -12,7 +12,8 @@ Take the programs for Linux, Windows or macOS from the [release page](https://gi
 or build them with Rust 1.95 or newer and a C compiler:
 
 ```sh
-cargo install --locked braggfit braggfit-gui
+cargo install braggfit                  # the command line
+cargo install braggfit --features gui   # with the window
 ```
 
 The programs are not signed, and the window was not tried on Windows and macOS yet: see the [notes](CHANGELOG.md).
@@ -23,7 +24,7 @@ In a copy of this repository, with the same Rust and C compiler; the script need
 a public pattern of the NIST standard LaB6.
 
 ```sh
-cargo build --release
+cargo build --release --features gui
 scripts/fetch-nist-660c.sh
 braggfit=target/release/braggfit
 $braggfit rietveld examples/lab6.toml --save lab6.h5

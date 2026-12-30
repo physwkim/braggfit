@@ -860,8 +860,8 @@ def main():
     if unknown := set(chosen) - set(sets):
         parser.error(f"unknown: {', '.join(unknown)}")
     build = ["cargo", "build", "--release", "-q", "--manifest-path", ROOT / "Cargo.toml"]
-    subprocess.run([*build, "-p", "braggfit"], check=True)
-    subprocess.run([*build, "-p", "braggfit-engine", "--examples"], check=True)
+    subprocess.run(build, check=True)
+    subprocess.run([*build, "--examples"], check=True)
     with tempfile.TemporaryDirectory() as scratch:
         work = arguments.keep or pathlib.Path(scratch)
         work.mkdir(parents=True, exist_ok=True)

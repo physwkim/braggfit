@@ -39,8 +39,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --doc --workspace --locked
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --features gui --locked -- -D warnings
+      - run: cargo test --doc --features gui --locked
 
   minimum-rust:
     name: declared Rust version
@@ -64,7 +65,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - run: cargo check --workspace --locked
+      - run: |
+          cargo check --locked
+          cargo check --features gui --locked
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.declared.outputs.rust }}
 
@@ -72,11 +75,10 @@ jobs:
     name: build the tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # The archive holds 169 programs with much the same code. These keep it below the 500 MB that
-    # a private repository on the free plan may store: 415 MB instead of 1.27 GB.
+    # The archive holds 16 programs with much the same code. These keep it at 123 MB, far below the
+    # 500 MB that a private repository on the free plan may store.
     env:
       CARGO_PROFILE_DEV_STRIP: symbols
-      CARGO_PROFILE_DEV_OPT_LEVEL: s
       RUSTFLAGS: -Clink-arg=-Wl,--icf=all,-z,pack-relative-relocs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,13 +92,13 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/all.tar.zst"
+      - run: cargo nextest archive --features gui --locked --archive-file "$RUNNER_TEMP/all.tar.zst"
       # nextest reads windows of up to 128 MB (27), but does not write them.
       - run: |
           zstd -dc "$RUNNER_TEMP/all.tar.zst" | zstd -q -T0 -12 --long=27 -o "$RUNNER_TEMP/tests.tar.zst"
           ls -l "$RUNNER_TEMP"/*.tar.zst
       - name: every test is in one set
-        run: .github/scripts/test-sets.sh --workspace --locked
+        run: .github/scripts/test-sets.sh --features gui --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests
@@ -141,7 +143,7 @@ jobs:
   other-systems:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Windows took 43 minutes for the workspace alone, without a cache.
+    # Windows took 43 minutes without a cache.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 60 }}
     strategy:
       fail-fast: false
@@ -161,12 +163,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - run: cargo nextest run --profile ci --locked -p braggfit-io -p braggfit-crystal -p braggfit-magnetic -p braggfit-mcp
-      # Also after a failure of the tests above, so that one run shows all.
+      - run: >
+          cargo nextest run --profile ci --locked
+          --lib --bins --test io --test crystal --test magnetic --test mcp --test cli -E '
+          (binary_id(braggfit) and test(/^(io|crystal|magnetic|mcp)::/))
+          or binary_id(/^braggfit::(io|crystal|magnetic|mcp)$/)
+          or (binary_id(braggfit::cli) and test(/^(cif|first_fit|pcr|peaks|simulate)::/))'
+      # Only checked, and also after a failure of the tests above, so that one run shows all.
       - if: ${{ !cancelled() }}
-        run: >
-          cargo nextest run --profile ci --locked -p braggfit
-          --test cif --test first_fit --test pcr --test peaks --test simulate
-      # Only checked: with the window the libraries get other features, and all would be compiled twice.
-      - if: ${{ !cancelled() }}
-        run: cargo check --workspace --locked
+        run: cargo check --features gui --locked

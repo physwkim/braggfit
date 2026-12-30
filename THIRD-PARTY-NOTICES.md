@@ -4,13 +4,13 @@
 
 MIT, see [LICENSE-PhaseSmith](LICENSE-PhaseSmith).
 
-`crates/braggfit-engine/src/electrons.rs` is adapted from `electron.rs` and `scattering.rs` of its crate `phasesmith-crystallography` at
+`src/engine/electrons.rs` is adapted from `electron.rs` and `scattering.rs` of its crate `phasesmith-crystallography` at
 commit `9cb95c2140b9f3b80ec638218982ae1afdda1b10`, <https://github.com/CPrescher/PhaseSmith>, which release 0.9.0 does not have yet.
 Modified: only the amplitudes of neutral atoms and the relativistic mass are taken, and the table is a text file.
 
 ## Anomalous scattering factors: EPDL2025
 
-`crates/braggfit-engine/data/anomalous.txt` is adapted from the Evaluated Photon Data Library EPDL2025,
+`src/engine/data/anomalous.txt` is adapted from the Evaluated Photon Data Library EPDL2025,
 part of EPICS2025, by D. E. Cullen, distributed by Lawrence Livermore National Laboratory:
 <https://nuclear.llnl.gov/EPICS/ENDF2025/EPDL2025.ALL>. The table is not covered by the MIT or Apache-2.0
 licence of this repository but by the licence of its source, which the EPICS site states as "The EPICS
@@ -40,7 +40,7 @@ Universal (CC0 1.0) Public Domain Dedication below."
 
 ## Electron scattering factors: Lobato and Van Dyck, from diffBloch
 
-`crates/braggfit-engine/data/electrons.txt` has the parameters of neutral atoms from H to Lr of I. Lobato and D. Van Dyck, *Acta Cryst.*
+`src/engine/data/electrons.txt` has the parameters of neutral atoms from H to Lr of I. Lobato and D. Van Dyck, *Acta Cryst.*
 A70 (2014) 636–649, <https://doi.org/10.1107/S205327331401643X>. They are those of `src/diffBloch/core/data/lobato.json` of diffBloch,
 <https://github.com/Differentiable-Electron-Crystallography/diffBloch>, at commit `745a7579c51ff3b39a02496c11de1ef177320ded`, which
 PhaseSmith has too. Modified: written as a table of text, the numbers unchanged.
@@ -85,7 +85,7 @@ above, whose file states "This program is in the public domain". The colours of 
 
 ## Extinction after Becker and Coppens: bc-extinction-paper
 
-The coefficients of both forms in `crates/braggfit-engine/src/becker_coppens.rs`, and the 36 reference values of its tests, are taken
+The coefficients of both forms in `src/engine/becker_coppens.rs`, and the 36 reference values of its tests, are taken
 from the files `src/bcextn/curves.py`, `recipes/bc2025.py` and `data/bcdata_*table1pts.json` of the repository of T. Kittelmann, D. D. DiJulio, S. Xu and
 J. I. Márquez Damián, <https://github.com/tkittel/bc-extinction-paper>, at commit `316d98b0b78efb39f4763ff60eb7cbd383aa7773`, under Apache-2.0
 ([LICENSE-APACHE](LICENSE-APACHE)). Modified: the formulas are written anew in Rust, with derivatives. The papers are

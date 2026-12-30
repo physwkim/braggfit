@@ -1,26 +1,32 @@
-[workspace]
-members = ["crates/*"]
-resolver = "3"
-
-[workspace.package]
-version = "0.1.0"
+[package]
+name = "braggfit"
+description = "Rietveld and Le Bail refinement of X-ray and neutron powder diffraction patterns: library, command line and window"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
-license = "MIT OR Apache-2.0"
+# The table src/engine/data/anomalous.txt is under CC BY 4.0.
+license = "(MIT OR Apache-2.0) AND MIT AND Apache-2.0 AND CC-BY-4.0"
 repository = "https://github.com/physwkim/braggfit"
+readme = "README.md"
+keywords = ["rietveld", "diffraction", "powder", "xrd", "crystallography"]
+categories = ["science", "command-line-utilities", "visualization"]
+exclude = ["/tests/*/data", "/scripts", "/docs", "/.github", "/.config"]
 
-[workspace.dependencies]
-braggfit-io = { path = "crates/braggfit-io", version = "0.1.0" }
-braggfit-engine = { path = "crates/braggfit-engine", version = "0.1.0" }
-braggfit-magnetic = { path = "crates/braggfit-magnetic", version = "0.1.0" }
-braggfit-search = { path = "crates/braggfit-search", version = "0.1.0" }
-braggfit-index = { path = "crates/braggfit-index", version = "0.1.0" }
-braggfit-crystal = { path = "crates/braggfit-crystal", version = "0.1.0" }
-braggfit-threads = { path = "crates/braggfit-threads", version = "0.1.0" }
-braggfit-pcr = { path = "crates/braggfit-pcr", version = "0.1.0" }
-braggfit-mcp = { path = "crates/braggfit-mcp", version = "0.1.0" }
-braggfit = { path = "crates/braggfit-cli", version = "0.1.0" }
-braggfit-project = { path = "crates/braggfit-project", version = "0.1.0" }
+[features]
+# The window.
+gui = [
+    "dep:eframe",
+    "dep:egui",
+    "dep:egui-wgpu",
+    "dep:egui_extras",
+    "dep:pollster",
+    "dep:rfd",
+    "dep:rsplot",
+]
+
+[dependencies]
+# All of PhaseSmith that is linked, used here or not: its packages ask for each other as ^0.9.0, and
+# without --locked `cargo install` would mix 0.9.0 with a later one.
 phasesmith-workflows = "=0.9.0"
 phasesmith-model = "=0.9.0"
 phasesmith-core = "=0.9.0"
@@ -28,34 +34,66 @@ phasesmith-engine = "=0.9.0"
 phasesmith-execution = "=0.9.0"
 phasesmith-io = "=0.9.0"
 phasesmith-crystallography = "=0.9.0"
-thiserror = "2"
-serde = { version = "1", features = ["derive"] }
-schemars = "1"
-serde_json = { version = "1", features = ["float_roundtrip"] }
-toml = "0.9"
+ab_glyph = "0.2"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+epaint_default_fonts = "0.38"
 fearless_simd = "1.4"
+getrandom = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libm = "0.2"
+mimalloc = "3.7.3"
 moyo = "0.15"
 nalgebra = "0.35"
+num-complex = "0.4"
+rmcp = { version = "3.13", features = ["transport-io", "transport-streamable-http-server"] }
+roxmltree = "0.21"
 rust-hdf5 = "0.8.8"
-clap = { version = "4", features = ["derive"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+subtle = "2"
+thiserror = "2"
+tiny-skia = "0.12"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tokio-util = "0.7"
+toml = "0.9"
+# Without x11 and wayland winit finds no window system on Linux.
+eframe = { version = "0.38.1", optional = true, default-features = false, features = [
+    "wgpu",
+    "default_fonts",
+    "x11",
+    "wayland",
+    "clipboard",
+    # File names in Korean.
+    "system_fonts",
+] }
+egui = { version = "0.38.1", optional = true }
+egui-wgpu = { version = "0.38.1", optional = true, default-features = false }
+egui_extras = { version = "0.38.1", optional = true, default-features = false }
+pollster = { version = "0.4", optional = true }
+rfd = { version = "0.17", optional = true }
+rsplot = { version = "0.9.0", optional = true }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+egui_system_font_provider = "0.38.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[bin]]
+name = "braggfit-gui"
+path = "src/bin/braggfit-gui.rs"
+required-features = ["gui"]
+
+[[test]]
+name = "gui"
+path = "tests/gui/main.rs"
+required-features = ["gui"]
 
 [profile.release]
 codegen-units = 1
 
-[profile.dev.package."*"]
-opt-level = 3
-
-[profile.dev.package.braggfit-engine]
-opt-level = 3
-
-[profile.dev.package.braggfit-magnetic]
-opt-level = 3
-
-[profile.dev.package.braggfit-search]
-opt-level = 3
-
-[profile.dev.package.braggfit-index]
-opt-level = 3
-
-[profile.dev.package.braggfit-crystal]
+[profile.dev]
 opt-level = 3

@@ -23,12 +23,12 @@ To build it you need:
 - a C compiler, such as `gcc`
 
 ```sh
-cargo build --release
+cargo build --release --features gui
 export PATH=$PWD/target/release:$PATH
 braggfit --version
 ```
 ```text
-braggfit 0.1.0
+braggfit 0.2.0
 ```
 
 The command line needs nothing else. The window loads some system libraries when it starts. A Linux desktop normally

@@ -1,0 +1,42 @@
+mod absences;
+mod azint;
+mod cfl;
+mod change;
+mod cif;
+mod columns;
+mod combine;
+mod contrast;
+mod control_file;
+mod crystal;
+mod density;
+mod first_fit;
+mod flipping;
+mod fragment;
+mod index;
+mod layers;
+mod left_out;
+mod mcp;
+mod merged;
+mod mixture;
+mod moments;
+#[path = "../support/nxazint.rs"]
+mod nxazint;
+#[path = "../support/pattern.rs"]
+mod pattern;
+mod pcr;
+mod peaks;
+mod phaseless;
+mod pipe;
+mod polyhedra;
+mod readme;
+mod restraints;
+#[path = "../support/scratch.rs"]
+mod scratch;
+mod search;
+mod shelx;
+mod simulate;
+mod simulate_crystal;
+mod structure_alone;
+mod valence_map;
+mod valences;
+mod waves;

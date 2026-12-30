@@ -47,13 +47,14 @@ NOT_LINKED = {"tests", "test", "examples", "benches", "doc", "docs"}
 def packages(target):
     metadata = json.loads(
         subprocess.check_output(
-            ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target],
+            ["cargo", "metadata", "--locked", "--features", "gui", "--format-version", "1"]
+            + ["--filter-platform", target],
             cwd=ROOT,
         )
     )
     known = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    todo = [i for i, p in known.items() if p["name"] in ("braggfit", "braggfit-gui")]
+    todo = [i for i, p in known.items() if p["name"] == "braggfit"]
     seen = set()
     while todo:
         package = todo.pop()

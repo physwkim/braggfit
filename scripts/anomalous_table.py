@@ -1,6 +1,6 @@
-"""Writes crates/braggfit-engine/data/anomalous.txt from EPDL2025.ALL.
+"""Writes src/engine/data/anomalous.txt from EPDL2025.ALL.
 
-python3 -I scripts/anomalous_table.py EPDL2025.ALL > crates/braggfit-engine/data/anomalous.txt
+python3 -I scripts/anomalous_table.py EPDL2025.ALL > src/engine/data/anomalous.txt
 
 Source: https://nuclear.llnl.gov/EPICS/ENDF2025/EPDL2025.ALL, SHA-256 SOURCE_SHA256 below.
 f'' is the optical theorem applied to the photoelectric cross section (MF 23, MT 522); the

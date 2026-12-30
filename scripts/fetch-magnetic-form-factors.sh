@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Magnetic form factors <j0>, <j2>, <j4> of 95 ions, from neutronpy, for braggfit-magnetic.
+# Magnetic form factors <j0>, <j2>, <j4> of 95 ions, from neutronpy, for `braggfit::magnetic`.
 #
 # The coefficients are those of P. J. Brown, published by the Institut Laue-Langevin
 # (https://www.ill.eu/sites/ccsl/ffacts/ffachtml.html) and in International Tables for
