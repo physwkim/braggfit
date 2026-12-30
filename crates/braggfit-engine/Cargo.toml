@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 # The table data/anomalous.txt is under CC BY 4.0.
-license = "(MIT OR Apache-2.0) AND CC-BY-4.0"
+license = "(MIT OR Apache-2.0) AND MIT AND Apache-2.0 AND CC-BY-4.0"
 repository.workspace = true
 readme = "README.md"
 keywords = ["rietveld", "diffraction", "powder", "xrd", "crystallography"]
