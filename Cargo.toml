@@ -36,7 +36,7 @@ toml = "0.9"
 fearless_simd = "1.4"
 moyo = "0.15"
 nalgebra = "0.35"
-rust-hdf5 = "0.8.7"
+rust-hdf5 = "0.8.8"
 clap = { version = "4", features = ["derive"] }
 
 [profile.release]
